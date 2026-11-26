@@ -17,6 +17,7 @@ export async function attachHost(project, row, job, save, controller, { stop = f
   const journal = eventPath(project, addr);
   let resume = row.sessionId;
   let start = !job.host;
+  let existingHello;
   if (job.host) {
     if (!hostUUID.test(job.host.incarnation)) throw new Error('Invalid stored session host incarnation');
     const dir = hostDirectory(project, addr, job.host.incarnation);
@@ -39,13 +40,18 @@ export async function attachHost(project, row, job, save, controller, { stop = f
       if (owner.addr !== addr || owner.project !== project || owner.incarnation !== job.host.incarnation) {
         throw new Error('Session host binding changed');
       }
+      const socket = hostSocket(project, addr, owner.incarnation);
       start = !sameProcess(owner.identity, (await processTable([owner.identity.pid])).get(owner.identity.pid));
+      if (start) {
+        try { existingHello = await hostHello(socket, owner.incarnation); }
+        catch (error) { if (!hostAbsent(error)) throw error; }
+        if (existingHello) start = false;
+      }
       if (start) {
         const event = lastExit(journal);
         if (event && ['exited', 'released'].includes(event.type) && event.incarnation === owner.incarnation) {
           return { endedAt: event.at };
         }
-        const socket = hostSocket(project, addr, owner.incarnation);
         if (lstatSync(socket, { throwIfNoEntry: false })?.isSocket()) unlinkSync(socket);
       }
     }
@@ -72,7 +78,7 @@ export async function attachHost(project, row, job, save, controller, { stop = f
     try { return await hostHello(path, incarnation); }
     catch (error) { if (!hostAbsent(error)) throw error; }
   }
-  let hello = await connect();
+  let hello = existingHello ?? await connect();
   if (!hello && !readJSON(join(dir, 'owner.json'))) {
     let env;
     if (row.role === 'worker' && row.cli === 'codex') env = { ...process.env, OAR_CODEX_SANDBOX: 'inherit' };
