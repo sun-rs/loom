@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -43,6 +43,124 @@ test('resolveCliExecutable accepts absolute executable paths and rejects relativ
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Claude resolution and refresh prefer the native version over a wrapper symlink', async t => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-claude-native-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const bin = join(home, '.local/bin');
+  const versions = join(home, '.local/share/claude/versions');
+  const sentinel = join(home, 'wrapper-ran');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(versions, { recursive: true });
+  const wrapper = makeStub(home, 'claude-wrapper', `
+    require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, '');
+    process.exit(2);
+  `);
+  symlinkSync(wrapper, join(bin, 'claude'));
+  const native = makeStub(versions, '2.1.331', `
+    const fx = ${JSON.stringify(fixtures.claude)};
+    const command = process.argv[2];
+    console.log(command === '--version' ? ${JSON.stringify(fixtures.versions.claude)} :
+      JSON.stringify(command === 'auth' ? fx.authStatus : fx.usageJson));
+  `);
+
+  const { resolveCliExecutable } = await import('./executables.mjs');
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const result = await refreshAccounts({ providers: ['claude'], env: isolatedEnv(home) });
+  const resolved = resolveCliExecutable('claude', { home, env: isolatedEnv(home) });
+  assert.deepEqual(
+    { resolved, status: result.outcomes.claude.status, wrapperRan: existsSync(sentinel) },
+    { resolved: native, status: 'ok', wrapperRan: false },
+  );
+  assert.equal(resolveCliExecutable('claude', { home, env: {} }), native);
+});
+
+test('Claude resolution rejects a symlink outside the native versions directory', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'loom-acct-claude-link-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const bin = join(home, '.local/bin');
+  const wrapperDir = join(home, 'ccp/bin');
+  const sentinel = join(home, 'wrapper-ran');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(wrapperDir, { recursive: true });
+  const wrapper = makeStub(wrapperDir, 'claude-protected', `
+    require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, '');
+  `);
+  const link = join(bin, 'claude');
+  symlinkSync(wrapper, link);
+
+  const { resolveCliExecutable } = await import('./executables.mjs');
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const result = await refreshAccounts({ providers: ['claude'], env: isolatedEnv(home) });
+  assert.equal(result.outcomes.claude.reason, 'invalid-cli-executable');
+  assert.equal(existsSync(sentinel), false);
+  assert.throws(() => resolveCliExecutable('claude', { home, env: isolatedEnv(home) }),
+    /symlink.*outside.*versions directory/i);
+
+  const external = makeStub(home, 'claude-wrapper', 'process.exit(2);');
+  unlinkSync(link);
+  symlinkSync(external, link);
+  assert.throws(() => resolveCliExecutable('claude', { home, env: isolatedEnv(home) }),
+    /symlink.*outside.*versions directory/i);
+});
+
+test('all refresh providers reject protected realpaths before launching', async t => {
+  const { resolveCliExecutable } = await import('./executables.mjs');
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const { readProvider } = await import('./account-refresh/providers.mjs');
+  for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
+    for (const target of ['CcP/stub', 'ClAuDe-PrOtEcTeD']) {
+      await t.test(cli + ' rejects ' + target, async t => {
+        const home = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-guard-'));
+        t.after(() => rmSync(home, { recursive: true, force: true }));
+        const bin = join(home, '.local/bin');
+        const sentinel = join(home, 'invocations');
+        mkdirSync(bin, { recursive: true });
+        mkdirSync(join(home, 'CcP'));
+        const wrapper = makeStub(home, target, `
+          require('node:fs').appendFileSync(${JSON.stringify(sentinel)}, 'ran\\n');
+          process.exit(2);
+        `);
+        const link = join(bin, cli);
+        symlinkSync(wrapper, link);
+        const readOriginal = readProvider[cli];
+        const read = t.mock.method(readProvider, cli, (binary, ctx) => {
+          // Allow only the temporary target to run, even if resolution regresses to a host path.
+          assert.equal(binary, wrapper);
+          return readOriginal(binary, ctx);
+        });
+        const env = isolatedEnv(home);
+        const override = { ...env, ['LOOM_' + cli.toUpperCase() + '_BIN']: link };
+        for (const options of [{ env }, { env: override }, { env, executables: { [cli]: link } }]) {
+          const result = await refreshAccounts({ providers: [cli], ...options });
+          assert.equal(existsSync(sentinel), false);
+          assert.equal(result.outcomes[cli].reason, 'invalid-cli-executable');
+          assert.equal(result.resolvedExecutables?.[cli], 'rejected');
+        }
+        assert.equal(read.mock.callCount(), 0);
+        for (const candidateEnv of [env, override]) {
+          assert.throws(() => resolveCliExecutable(cli, { env: candidateEnv }), /protected CLI executable/i);
+        }
+      });
+    }
+  }
+});
+
+test('refreshAccounts gives a provider at least 45 seconds by default', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'loom-acct-default-timeout-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const agy = makeStub(home, 'agy-stub', 'process.exit(2);');
+  const { readProvider } = await import('./account-refresh/providers.mjs');
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const read = t.mock.method(readProvider, 'agy', async () => ({ windows: [] }));
+
+  const before = performance.now();
+  const result = await refreshAccounts({ executables: { agy }, env: isolatedEnv(home) });
+  assert.equal(result.outcomes.agy.status, 'ok');
+  assert.equal(read.mock.callCount(), 1);
+  const { deadline } = read.mock.calls[0].arguments[1];
+  assert.ok(deadline >= before + 45_000, `default provider budget was ${deadline - before} ms`);
 });
 
 test('refreshAccounts calls each B-class CLI once with absolute paths, zero polling, no write RPCs, and masks emails', async () => {

@@ -19,6 +19,7 @@ const baseEnvKeys = [
   'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR',
 ];
 const projectKeys = new WeakMap();
+const defaultRefreshTimeoutMs = 50_000;
 const safeRef = value => typeof value === 'string' && /^[a-z\d][a-z\d_.:-]{0,127}$/i.test(value);
 const absolute = value => typeof value === 'string' && isAbsolute(value) && !/[\x00-\x1f\x7f]/.test(value);
 const emailParts = value => typeof value === 'string' &&
@@ -110,17 +111,33 @@ function makeObservations(data, profile, observedAt, secret) {
   }));
 }
 
+function resolveRefreshExecutable(cli, executables, env) {
+  try {
+    const binary = executables && Object.hasOwn(executables, cli) ?
+      validateCliExecutable(executables[cli]) : resolveCliExecutable(cli, { env });
+    return { binary };
+  } catch (error) {
+    return { status: ['rejected', 'not-found'].includes(error.code) ? error.code : 'invalid-cli-executable' };
+  }
+}
+
 export async function refreshAccounts({
-  executables, env = process.env, timeoutMs = 10_000, now = Date.now, providers, accounts,
+  executables, env = process.env, timeoutMs = defaultRefreshTimeoutMs, now = Date.now, providers, accounts,
   lastAttempts = new Map(), minRefreshIntervalMs = 60_000, secret,
 } = {}) {
   const startedAt = Number(now());
   const refreshed_at = new Date(startedAt).toISOString();
   const interval = Number.isFinite(minRefreshIntervalMs) && minRefreshIntervalMs > 0 ? minRefreshIntervalMs : 60_000;
-  const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 2_147_483_647) : 10_000;
+  const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 2_147_483_647) : defaultRefreshTimeoutMs;
   const clis = [...new Set(providers ?? Object.keys(executables ?? sources))]
     .filter(cli => Object.hasOwn(sources, cli));
   const selected = selectAccounts(clis, accounts);
+  const selectedClis = new Set(selected.map(profile => profile.cli));
+  const resolutions = new Map([...selectedClis].map(cli => [cli, resolveRefreshExecutable(cli, executables, env)]));
+  const resolvedExecutables = Object.fromEntries(Object.keys(sources).map(cli => {
+    const result = resolutions.get(cli);
+    return [cli, result?.binary ?? result?.status ?? 'not-selected'];
+  }));
   if (!secret) {
     if (!projectKeys.has(lastAttempts)) projectKeys.set(lastAttempts, randomBytes(32));
     secret = projectKeys.get(lastAttempts);
@@ -138,11 +155,8 @@ export async function refreshAccounts({
     const ctx = { cli, configDir: profile.configDir, startedAt, deadline: performance.now() + timeout, version: null };
     try {
       if (profile.invalid) throw new RefreshFailure('error', 'invalid-account-directory');
-      let binary;
-      try {
-        binary = executables && Object.hasOwn(executables, cli) ?
-          validateCliExecutable(executables[cli]) : resolveCliExecutable(cli, { env });
-      } catch { throw new RefreshFailure('error', 'invalid-cli-executable'); }
+      const { binary } = resolutions.get(cli);
+      if (!binary) throw new RefreshFailure('error', 'invalid-cli-executable');
       ctx.env = commandEnv(cli, env, profile);
       const data = await readProvider[cli](binary, ctx);
       const observedAt = new Date(now()).toISOString();
@@ -162,5 +176,6 @@ export async function refreshAccounts({
     counts.set(outcome.cli, ordinal);
     return [ordinal === 1 ? outcome.cli : outcome.cli + ':' + ordinal, outcome];
   }));
-  return { ok: true, refreshed_at, outcomes, observations: results.flatMap(result => result.observations) };
+  return { ok: true, refreshed_at, outcomes, resolvedExecutables,
+    observations: results.flatMap(result => result.observations) };
 }

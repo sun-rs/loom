@@ -2,6 +2,12 @@ import { accountStaleMs, readAccounts, redactAccountText } from '../daemon/accou
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 
 const minute = 60_000;
+const executableStatusText = new Map([
+  ['rejected', '路径已拒绝'],
+  ['not-found', '未找到'],
+  ['invalid-cli-executable', '可执行文件路径无效'],
+  ['not-selected', '本次未选中'],
+]);
 const date = value => typeof value === 'string' ? Date.parse(value) : NaN;
 const ageLabel = age => {
   if (age >= 60 * minute) return Math.floor(age / (60 * minute)) + ' 小时';
@@ -124,6 +130,9 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
   if (data.snapshotUnavailable) rows.push('快照不可读 · 用 --refresh 刷新');
   else if (!accounts.length) rows.push('暂无快照 · 用 --refresh 刷新');
   if (data.refreshUnavailable) rows.push('刷新不可用 · loomd 离线');
+  for (const [cli, value] of Object.entries(data.resolvedExecutables ?? {})) {
+    rows.push('可执行文件 · ' + cli + ' · ' + (executableStatusText.get(value) ?? value));
+  }
   return rows.join('\n');
 }
 

@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 function makeProject() {
   const dir = mkdtempSync(join(tmpdir(), 'loom-acct-cli-'));
@@ -72,6 +74,40 @@ test('running cli/loom.mjs directly emits accounts refresh JSON', () => {
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
+});
+
+test('accounts --refresh prints each resolved executable in JSON and text only on refresh', async t => {
+  const project = realpathSync(makeProject());
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { refreshAccounts } = await import('../daemon/account-refresh.mjs');
+  const { socketPath } = await import('./project.mjs');
+  const executables = {};
+  const expected = {};
+  for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
+    expected[cli] = join(project, cli + '-stub');
+    executables[cli] = join(project, cli);
+    writeFileSync(expected[cli], '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+    symlinkSync(expected[cli], executables[cli]);
+  }
+  const refresh = await refreshAccounts({ executables, env: { HOME: project, PATH: '' } });
+  const server = createServer(socket => socket.once('data', () => {
+    socket.end(JSON.stringify({ ok: true, accounts: [], outcomes: refresh.outcomes,
+      resolvedExecutables: refresh.resolvedExecutables }));
+  }));
+  await new Promise((resolve, reject) => server.once('error', reject).listen(socketPath(project), resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const run = (...flags) => promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL('./loom.mjs', import.meta.url)), 'accounts', '--project', project, ...flags,
+  ]);
+  const [json, text, snapshot] = await Promise.all([run('--refresh', '--json'), run('--refresh'), run('--json')]);
+  assert.equal(JSON.parse(snapshot.stdout).resolvedExecutables, undefined);
+  await t.test('JSON', () => assert.deepEqual(JSON.parse(json.stdout).resolvedExecutables, expected));
+  await t.test('text', () => {
+    for (const [cli, binary] of Object.entries(expected)) {
+      assert.ok(text.stdout.split('\n').includes('可执行文件 · ' + cli + ' · ' + binary));
+    }
+  });
 });
 
 test('runAccounts without --refresh reads cached snapshots only and never invokes RPC', async () => {

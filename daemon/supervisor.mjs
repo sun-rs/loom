@@ -129,7 +129,7 @@ export function createSupervisor(project, {
     const result = await refresh({ executables: accountOptions.executables, accounts: configured, now,
       secret: accountOperation(() => accountStore.identitySecret()),
       lastAttempts: lastAccountAttempts, minRefreshIntervalMs: 60_000 });
-    const { observations, outcomes } = result;
+    const { observations, outcomes, resolvedExecutables } = result;
     accountOperation(() => accountStore.observe(observations ?? []));
     const observedAt = result.refreshed_at ?? new Date(now()).toISOString();
     const diagnostics = [];
@@ -150,6 +150,7 @@ export function createSupervisor(project, {
     publishAccountWarnings();
     const { accounts, diagnostics: rejected, snapshotUnavailable } = accountStore.read();
     return { accounts, refreshed_at: result.refreshed_at, outcomes: publicOutcomes, ...(rejected.length && { diagnostics: rejected }),
+      ...(resolvedExecutables && { resolvedExecutables }),
       ...(snapshotUnavailable && { snapshotUnavailable }) };
   }
 
