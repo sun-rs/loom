@@ -7,6 +7,7 @@ import { join } from 'node:path';
 const claudeFixture = JSON.parse(
   readFileSync(new URL('./fixtures/claude-passive.json', import.meta.url), 'utf8'),
 ).statuslinePayload;
+const agyFixture = JSON.parse(readFileSync(new URL('./fixtures/agy-statusline.json', import.meta.url), 'utf8'));
 
 test('launch-scoped statusline settings for Claude and agy never modify global settings.json', async () => {
   const fakeHome = mkdtempSync(join(tmpdir(), 'loom-acct-sl-home-'));
@@ -25,6 +26,7 @@ test('launch-scoped statusline settings for Claude and agy never modify global s
     const sinkPath = join(workDir, '.project', 'loomd', 'statusline-claude.jsonl');
     const claudeStatusLine = createStatuslineSettings({
       cli: 'claude',
+      cliVersion: '2.1.331',
       sinkPath,
       sessionId: 'loom-claude-1',
       generation: 'gen-1',
@@ -45,6 +47,7 @@ test('launch-scoped statusline settings for Claude and agy never modify global s
     const agySink = join(workDir, '.project', 'loomd', 'statusline-agy.jsonl');
     const agyStatusLine = createStatuslineSettings({
       cli: 'agy',
+      cliVersion: '1.5.17',
       sinkPath: agySink,
       sessionId: 'loom-agy-1',
       generation: 'gen-2',
@@ -73,16 +76,18 @@ test('runStatuslineWrapper chains user command unchanged, writes 0600 deduped si
     const sinkPath = join(dir, 'sink.jsonl');
     const rawStdin = JSON.stringify(claudeFixture);
     const echoCmd = `${JSON.stringify(process.execPath)} -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{process.stdout.write('USER:'+d);process.stderr.write('ERR_OK');process.exit(0);})"`;
+    const env = { HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 
     const first = await runStatuslineWrapper({
       cli: 'claude',
+      cliVersion: '2.1.331',
       sinkPath,
       sessionId: 'loom-claude-1',
       generation: 'gen-1',
       userCommand: echoCmd,
       stdin: rawStdin,
       cwd: dir,
-      env: { HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      env,
     });
     assert.equal(first.exitCode, 0);
     assert.equal(first.stdout, `USER:${rawStdin}`);
@@ -92,13 +97,14 @@ test('runStatuslineWrapper chains user command unchanged, writes 0600 deduped si
     // Identical payload should be deduplicated
     await runStatuslineWrapper({
       cli: 'claude',
+      cliVersion: '2.1.331',
       sinkPath,
       sessionId: 'loom-claude-1',
       generation: 'gen-1',
       userCommand: echoCmd,
       stdin: rawStdin,
       cwd: dir,
-      env: { HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      env,
     });
     const lines = readFileSync(sinkPath, 'utf8').trim().split('\n').filter(Boolean);
     assert.equal(lines.length, 1);
@@ -109,13 +115,14 @@ test('runStatuslineWrapper chains user command unchanged, writes 0600 deduped si
     const failingUserCmd = `${JSON.stringify(process.execPath)} -e "process.stdout.write('PASSTHROUGH');process.exit(7)"`;
     const fallback = await runStatuslineWrapper({
       cli: 'claude',
+      cliVersion: '2.1.331',
       sinkPath: badSink,
       sessionId: 'loom-claude-1',
       generation: 'gen-1',
       userCommand: failingUserCmd,
       stdin: rawStdin,
       cwd: dir,
-      env: { HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      env,
     });
     assert.equal(fallback.exitCode, 7);
     assert.equal(fallback.stdout, 'PASSTHROUGH');
@@ -123,3 +130,38 @@ test('runStatuslineWrapper chains user command unchanged, writes 0600 deduped si
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const { cli, version, payload, quotaKey } of [
+  { cli: 'Claude', version: '2.1.331', payload: claudeFixture, quotaKey: 'rate_limits' },
+  { cli: 'agy', version: '1.5.17', payload: agyFixture, quotaKey: 'quotas' },
+]) {
+  test(`${cli} statusline writes only a diagnostic for an unlisted version or mismatched shape`, async t => {
+    const { runStatuslineWrapper } = await import('./statusline.mjs');
+    const dir = mkdtempSync(join(tmpdir(), 'loom-acct-sl-rejected-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const provider = cli.toLowerCase();
+    const sessionId = payload.session_id;
+    const generation = 'gen-1';
+    for (const [cliVersion, input] of [
+      ['999.0.0', payload],
+      [version, { ...payload, [quotaKey]: 'wrong-shape' }],
+    ]) {
+      const sinkPath = join(dir, `sink-${cliVersion}.jsonl`);
+      const start = Date.now();
+      await runStatuslineWrapper({
+        cli: provider, cliVersion, sessionId, generation, sinkPath,
+        stdin: JSON.stringify(input), cwd: dir,
+        env: { HOME: dir, XDG_CONFIG_HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      });
+      const lines = readFileSync(sinkPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert.equal(lines.length, 1);
+      const [{ observedAt, ...diagnostic }] = lines;
+      assert.ok(Date.parse(observedAt) >= start && Date.parse(observedAt) <= Date.now());
+      assert.equal(new Date(observedAt).toISOString(), observedAt);
+      assert.deepEqual(diagnostic, {
+        cli: provider, status: 'unsupported', reason: 'unsupported-version-shape',
+        cliVersion, source: `${provider}-statusline`, sessionId, generation,
+      });
+    }
+  });
+}

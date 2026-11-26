@@ -28,6 +28,41 @@ test('policy accounts.warningPercent defaults to 85 and validates range 0..100',
   }
 });
 
+test('passive version rejection enters the project notification queue for Super', async t => {
+  const project = makeProject();
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { createAccountStore } = await import('./accounts.mjs');
+  const { projectNotifications } = await import('./notifications.mjs');
+  const observedAt = '2026-11-26T14:59:00.000Z';
+  const now = () => Date.parse(observedAt);
+  const store = createAccountStore(project, { now });
+  const notifications = projectNotifications(project, now);
+  store.observeDiagnostics([{
+    cli: 'agy', status: 'unsupported', reason: 'unsupported-version-shape',
+    cliVersion: '999.0.0', source: 'agy-statusline', observedAt, accountRef: 'fixture-agy',
+  }]);
+
+  const pending = store.pendingWarnings();
+  assert.equal(pending.length, 1);
+  notifications.add(...pending);
+  store.ackWarnings(pending.map(event => event.id));
+
+  const delivered = [];
+  await notifications.push(batch => {
+    delivered.push(...batch);
+    return 'managed-super';
+  });
+  assert.equal(delivered.length, 1);
+  const [event] = delivered;
+  assert.equal(event.type, 'account-version-unsupported');
+  assert.equal(event.reason, 'unsupported-version-shape');
+  assert.equal(event.cli, 'agy');
+  assert.equal(event.cliVersion, '999.0.0');
+  assert.match(event.text, /该版本暂不支持解析/);
+  assert.doesNotMatch(JSON.stringify(event), /fixture-agy/, 'Super notification must omit internal account identity');
+  assert.equal(projectNotifications(project, now).list(project)[0].pushRoute, 'managed-super');
+});
+
 test('account-quota-warning fires once per window/reset cycle, re-alerts on next cycle, and skips unknown reset or stale samples', async () => {
   const project = makeProject({ preferred: [], deny: [], accounts: { warningPercent: 85 } });
   try {

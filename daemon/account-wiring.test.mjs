@@ -39,7 +39,7 @@ function stubUnusedRuntimes(project) {
   });
 }
 
-test('loomd ingests a Claude headless event, persists it, and loom accounts reads it offline', async t => {
+async function withClaudeFrame(t, cliVersion, verify) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-wiring-'));
   t.after(() => rmSync(project, { recursive: true, force: true }));
   mkdirSync(join(project, '.project'));
@@ -77,13 +77,16 @@ test('loomd ingests a Claude headless event, persists it, and loom accounts read
       sessionOptions: {
         open: async row => {
           assert.equal(row.cli, 'claude');
+          const isSuper = row.role === 'super';
           return {
-            id: headlessEvent.session_id,
+            id: isSuper ? 'claude-sess-super' : headlessEvent.session_id,
+            cliVersion: isSuper ? '2.1.331' : cliVersion,
             nativeSessionFile: async () => transcript,
             status: () => ({ value: { kind: 'idle' } }),
             events: () => () => {},
-            records: () => records,
+            records: () => isSuper ? [] : records,
             rawEvents(observer) {
+              if (isSuper) return () => {};
               onFrame = observer;
               return () => { onFrame = undefined; };
             },
@@ -96,8 +99,9 @@ test('loomd ingests a Claude headless event, persists it, and loom accounts read
       cwd: project, project, prompt: 'Observe recorded rate-limit data',
     });
 
-    const readSnapshots = () => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).snapshots : [];
-    assert.deepEqual(readSnapshots(), [], 'no provider evidence has reached loomd yet');
+    const readState = () => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+    assert.deepEqual(readState().snapshots ?? [], [], 'no provider evidence has reached loomd yet');
+    assert.deepEqual(readState().diagnostics ?? [], []);
 
     const frame = {
       kind: 'frame',
@@ -111,15 +115,21 @@ test('loomd ingests a Claude headless event, persists it, and loom accounts read
     assert.equal(typeof onFrame, 'function', 'loomd must subscribe to raw Claude frames');
     await onFrame(frame);
 
-    const snapshots = readSnapshots();
-    assert.equal(snapshots.length, 1);
-    assert.equal(snapshots[0].source, 'claude-headless');
-    assert.equal(snapshots[0].used_percent, 87);
+    await verify(readState(), daemon, project);
   } finally {
     hooks.deregister();
     for (const key of Object.keys(process.env)) delete process.env[key];
     Object.assign(process.env, priorEnv);
   }
+  return { project, env };
+}
+
+test('loomd ingests a Claude headless event, persists it, and loom accounts reads it offline', async t => {
+  const { project, env } = await withClaudeFrame(t, '2.1.331', ({ snapshots }) => {
+    assert.equal(snapshots.length, 1);
+    assert.equal(snapshots[0].source, 'claude-headless');
+    assert.equal(snapshots[0].used_percent, 87);
+  });
 
   // No RPC server is started. The CLI must open the snapshot produced above.
   const accounts = (...args) => execFileSync(process.execPath, [loomEntry, 'accounts', '--project', project, ...args], {
@@ -136,4 +146,27 @@ test('loomd ingests a Claude headless event, persists it, and loom accounts read
   assert.equal(window.observedAt, headlessEvent.timestamp);
   assert.equal(window.source, 'claude-headless');
   assert.match(accounts(), /claude[^\r\n]*87%/i);
+});
+
+test('loomd delivers a Claude headless version rejection to the account store without numbers', async t => {
+  await withClaudeFrame(t, '999.0.0', async ({ snapshots, diagnostics }, daemon, project) => {
+    assert.deepEqual(snapshots, []);
+    assert.equal(diagnostics.length, 1);
+    const [{ generation, ...diagnostic }] = diagnostics;
+    assert.deepEqual(diagnostic, {
+      cli: 'claude', status: 'unsupported', reason: 'unsupported-version-shape',
+      cliVersion: '999.0.0', source: 'claude-headless',
+      observedAt: headlessEvent.timestamp, sessionId: headlessEvent.session_id,
+    });
+
+    const { session: superSession } = await daemon.handle('spawn', {
+      role: 'super', cli: 'claude', mode: 'headless', model: 'model', effort: 'high',
+      cwd: project, project, prompt: 'Receive project notifications',
+    });
+    await daemon.tick();
+    const { notifications } = await daemon.handle('notifications', { project }, superSession.addr);
+    const rejection = notifications.find(event => event.type === 'account-version-unsupported');
+    assert.equal(rejection?.reason, 'unsupported-version-shape');
+    assert.equal(rejection.pushRoute, superSession.addr);
+  });
 });

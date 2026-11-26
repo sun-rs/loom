@@ -181,6 +181,36 @@ const passiveWindow = {
   observed_at: '2026-11-26T14:50:00.000Z',
 };
 
+test('version rejection persists separately and preserves the previous window numbers and evidence', async t => {
+  const project = makeProject();
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { accountsPath, createAccountStore } = await import('./accounts.mjs');
+  const options = { now: () => Date.parse('2026-11-26T15:00:00Z') };
+  const store = createAccountStore(project, options);
+  store.observe([passiveWindow]);
+  const diagnostic = {
+    cli: 'codex', status: 'unsupported', reason: 'unsupported-version-shape',
+    cliVersion: '999.0.0', source: 'codex-app-server-push',
+    observedAt: '2026-11-26T14:59:00.000Z', accountRef: passiveWindow.account_ref,
+  };
+  store.observeDiagnostics([diagnostic]);
+
+  const { snapshots, diagnostics } = JSON.parse(readFileSync(accountsPath(project), 'utf8'));
+  assert.deepEqual(diagnostics, [diagnostic]);
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0].used_percent, passiveWindow.used_percent);
+  assert.equal(snapshots[0].source, passiveWindow.source);
+  assert.equal(snapshots[0].observed_at, passiveWindow.observed_at);
+
+  const { accounts } = createAccountStore(project, options).read();
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0].windows.length, 1);
+  const [window] = accounts[0].windows;
+  assert.equal(window.usedPercent, passiveWindow.used_percent);
+  assert.equal(window.source, passiveWindow.source);
+  assert.equal(window.observedAt, passiveWindow.observed_at);
+});
+
 test('fresh passive evidence takes precedence over a newer on-demand reading until it becomes stale', async t => {
   const project = makeProject();
   t.after(() => rmSync(project, { recursive: true, force: true }));

@@ -22,6 +22,12 @@ Wave 1 勘察基线为 `323a3eb7`，Wave 2 已补齐 Paseo (`4201a4d`) / Magpie 
 
 C 卡在 supervisor 创建项目唯一的账号 store，并向 `ownedSessions` 提供 `observeAccounts(observations)`。A 卡通过会话接线将它传至各被动入口；测试使用的 `sessionOptions.open` 和正式入口共享被动订阅和入库路径。已接收的 Claude 原始帧经解析后直接交给该回调，由真实 store 落盘。接线红测从 supervisor 创建 headless 会话并注入录制帧，随后启动当前工作树的 CLI 读取该文件。测试替换未走到的 OAR 启动、Codex 分类器和 TUI 依赖，保留 loomd 的会话跟踪。
 
+版本拒收走独立接线。C 向 `ownedSessions` 注入 `observeAccountDiagnostics(diagnostics)`，直接转交 `createAccountStore(...).observeDiagnostics(diagnostics)`。参数为脱敏诊断数组，每项为 `{ cli, status: 'unsupported', reason: 'unsupported-version-shape', cliVersion, source, observedAt, accountRef?, sessionId?, generation? }`。身份按 `(cli, accountRef || sessionId || generation)` 归组，至少有一个已绑定的内部身份键。保留已知的 CLI 版本字符串，无法确认时用 `null`。使用来源白名单和 UTC ISO 8601 时间，不带额度、邮箱或原始载荷。
+
+A 的被动解析器从 `ctx.cliVersion` 取已绑定的版本证据，在识别到额度事件但版本未知或结构不符时返回 `[]`，并调用 `ctx.observeAccountDiagnostics([diagnostic])`。无关行及无法定位时间的重放行仍跳过。Claude headless 测试从注入的 `session.cliVersion` 取证，正式入口从会话已绑定的版本证据取值。A 不为被动验证启动 CLI。启动级 statusline 用 `createStatuslineSettings` 透传 `cliVersion`，`runStatuslineWrapper` 用相同字段写诊断 JSON 行，使用启动绑定的 `sessionId`/`generation` 和该次接收时间。loomd 读取后校验启动绑定，补上已知 `accountRef`，再调用同一回调。
+
+C 将失败结果存入 `accounts.json` 的 `diagnostics[]`，旧文件缺该字段时视为空。被动诊断通过 `observeDiagnostics` 写入，B 的失败结果沿刷新结果路径保存。既有快照及各自的来源和观测时间保持原值。对外诊断省略内部身份键。被动版本拒收生成 `account-version-unsupported` 项目通知，带 `reason`、`cli`、`cliVersion` 和脱敏文本。通知沿 `pendingWarnings` → `projectNotifications.add` → supervisor 的 Super 路由交付并确认。
+
 Statusline wrapper 接收原始 stdin 后，向项目受控目录的 0600 非跟随路径写白名单 JSON 行（同值去重）；即使 sink 写入失败，仍将原始字节、工作目录和环境透传给已授权的用户下游 `statusLine` 命令，保持原有 stdout、stderr 和退出码。
 
 ## B 类调用、CLI 和展示
@@ -55,7 +61,7 @@ Statusline wrapper 接收原始 stdin 后，向项目受控目录的 0600 非跟
 
 1. **账号隔离**。B 使用现有多登录管理提供的账号身份与独立目录，通过子进程环境设置相应的 `CODEX_HOME`、`CLAUDE_CONFIG_DIR` 等。保留原来的活动账号和会话环境，禁止调用登录、登出或切换账号命令。每个账号单独绑定观察，`active` 取自现有活动账号证据。
 2. **状态如实呈现**。官方接口明确未登录时用 `not-signed-in`，已确认无法获取可靠读数时用 `unsupported`，历史窗口超过新鲜度或重置时间时用 `stale: true`。未知数字用 `null`，不生成百分比或计量条。过期的已知读数保留原值并标记「过期」，文本有颜色时变灰。
-3. **按 CLI 版本校验结构**。A 和 B 各自校验来源的受支持版本及结构，优先 JSON，每个受支持的版本有录制样本。B 可用已验证的协议版本信息或绝对路径 CLI 的只读 `--version`。版本未知或结构不匹配时拒收该次数字，并向 C 提交包含 `status: 'unsupported'`、`reason: 'unsupported-version-shape'` 和已知 `version` 的脱敏结果。A 通过会话接线交付等价诊断；C 在展示中标注「该版本暂不支持解析」并上报 Super。失败结果与既有快照分别保存，既有数字仍标自己的来源和时效。
+3. **按 CLI 版本校验结构**。A 和 B 各自校验来源的受支持版本及结构，优先 JSON，每个受支持的版本有录制样本。B 可用已验证的协议版本信息或绝对路径 CLI 的只读 `--version`。版本未知或结构不匹配时拒收该次数字。A 按「A 类接线」交付诊断，B 通过刷新结果交付含相同状态和原因、保留已知 `version` 的脱敏结果。C 在展示中标注「该版本暂不支持解析」并上报 Super。失败结果与既有快照分别保存，既有数字仍标自己的来源和时效。
 4. **来源顺序和冷却**。同账号同窗口且处于有效重置周期时，新鲜的被动快照优先于按需刷新，即使刷新时间更新；被动值缺失或过期时可采纳新鲜的刷新值。C 为 B 提供项目级刷新尝试记录，B 按账号在发起调用前检查并记录冷却，失败同样计入。只有显式请求触发刷新，无轮询。绑定到同一账号的实时额度或认证报错优先于数字，额度错误优先使用报错提供的重置时间，隐藏受影响窗口的用量；认证失效隐藏该账号用量。报错归一化为 `quota-wait` 或 `auth-expired`，按真实重置或可信健康恢复解除。旧快照及重放无法解除报错，无法可靠绑定的报错保留在实时会话健康段。
 5. **数字的来源与观测时间**。每个窗口带 `source`、`observedAt` 和 `stale`，其用量、窗口长度和重置时间共用该窗口的证据。重置卡可由不同事件更新，对外以 `resetCreditsEvidence: { source, observedAt }` 保留自己的证据；有效期沿用账号元数据的来源和观测时间。文本在对应读数旁显示来源、观测时间及过期标记。
 
