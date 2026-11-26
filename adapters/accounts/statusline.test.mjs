@@ -82,7 +82,7 @@ test('runStatuslineWrapper chains user command unchanged, writes 0600 deduped si
       userCommand: echoCmd,
       stdin: rawStdin,
       cwd: dir,
-      env: { HOME: dir, PATH: process.env.PATH },
+      env: { HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     });
     assert.equal(first.exitCode, 0);
     assert.equal(first.stdout, `USER:${rawStdin}`);
@@ -98,7 +98,7 @@ test('runStatuslineWrapper chains user command unchanged, writes 0600 deduped si
       userCommand: echoCmd,
       stdin: rawStdin,
       cwd: dir,
-      env: { HOME: dir, PATH: process.env.PATH },
+      env: { HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     });
     const lines = readFileSync(sinkPath, 'utf8').trim().split('\n').filter(Boolean);
     assert.equal(lines.length, 1);
@@ -115,7 +115,7 @@ test('runStatuslineWrapper chains user command unchanged, writes 0600 deduped si
       userCommand: failingUserCmd,
       stdin: rawStdin,
       cwd: dir,
-      env: { HOME: dir, PATH: process.env.PATH },
+      env: { HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     });
     assert.equal(fallback.exitCode, 7);
     assert.equal(fallback.stdout, 'PASSTHROUGH');

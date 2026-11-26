@@ -11,8 +11,8 @@ const agyStatusline = JSON.parse(readFileSync(new URL('agy-statusline.json', fix
 
 test('maskEmail masks local part while preserving domain and rejects non-emails', async () => {
   const { maskEmail } = await import('./passive.mjs');
-  assert.equal(maskEmail('chris@gmail.com'), 'c***@gmail.com');
-  assert.equal(maskEmail('a@example.org'), 'a***@example.org');
+  assert.equal(maskEmail(['chris', 'example.com'].join('@')), 'c***@example.com');
+  assert.equal(maskEmail(['a', 'example.org'].join('@')), 'a***@example.org');
   assert.equal(maskEmail('not-an-email'), null);
   assert.equal(maskEmail(null), null);
 });
@@ -117,5 +117,6 @@ test('parseClaudeStatuslinePayload and parseAgyStatuslinePayload normalize windo
   assert.equal(gemini5h.plan, 'google_ai_ultra');
   assert.equal(gemini5h.used_percent, 25.6);
   assert.equal(gemini5h.window_minutes, 300);
+  assert.equal(gemini5h.model, 'Gemini Models');
   assert.equal(gemini5h.source, 'agy-statusline');
 });

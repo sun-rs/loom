@@ -5,10 +5,10 @@ Wave 1 勘察基线为 `323a3eb7`，Wave 2 已补齐 Paseo (`4201a4d`) / Magpie 
 ## 快照和落盘
 
 - 每项目一个 `runtimeDirectory(project)/accounts.json`（`.project/loomd/accounts.json`），格式为 `{version:1,snapshots:[],pending_warnings:[]}`。复用 `daemon/io.mjs` 的 `writeState` 和读入校验，由该项目的 loomd 单写。普通 CLI 可只读最近完整文件，缺文件视为空。写失败保留旧状态，源解析失败不影响运行时投递。
-- 每条快照最少包含 `cli`、`masked_account`、`plan`、`limit_id`、`bucket`、`used_percent`、`window_minutes`、`resets_at`、`source`、`observed_at`，未知字段为 `null`。时间统一为 UTC ISO 8601，百分比统一 0–100，分钟为已知窗口长度。可选 `scope`（`'account' | 'model' | 'pool' | null`）区分账号、单模型和共享模型池。额度响应缺项只表示无观察值；`0` 是已知值。Codex 的窗口长度由字段决定，`primary` 可能就是周配额；agy 未使用池的 `1970-01-01T00:00:00Z` 归一化为 `resets_at: null`。余额/重置券不参与百分比、告警和会话状态。
-- 逻辑主键为 `(cli, account_ref || session_id || generation, plan, limit_id, bucket)`。内部另带项目内 `account_ref` 防止相同打码与同套餐的账号碰撞：优先使用 CLI 已验证的稳定标识计算项目本地带密钥摘要；仅有邮箱时只在内存中计算摘要并掩码，原文不出采集边界。持久化时保留 `account_ref` 作消歧；面向用户的 JSON（`readAccounts` / `loom accounts --json`）不输出内部 `account_ref`。未知身份以已绑定会话或启动代际独立分组；不同身份或不同已知套餐不合并。独立 refresh 的账号信息不得贴到所有同 CLI 的存量会话上。
+- 每条快照最少包含 `cli`、`masked_account`、`plan`、`limit_id`、`bucket`、`used_percent`、`window_minutes`、`resets_at`、`source`、`observed_at`，未知字段为 `null`。时间统一为 UTC ISO 8601，百分比统一 0–100，分钟为已知窗口长度。可选 `scope`（`'account' | 'model' | 'pool' | null`）区分账号、单模型和共享模型池。额度响应缺项只表示无观察值；`0` 是已知值。Codex 的窗口长度由字段决定，`primary` 可能就是周配额；agy 未使用池的 `1970-01-01T00:00:00Z` 归一化为 `resets_at: null`。另可携带 `active`、`reset_credits`、`expires_at` 和 `model`；同一账号下的新观察缺少元数据时保留上次已知值。余额与重置卡独立于用量百分比、告警和会话状态。
+- 逻辑主键为 `(cli, account_ref || session_id || generation, plan, limit_id, bucket)`。内部另带项目内 `account_ref` 防止相同打码与同套餐的账号碰撞：优先使用 CLI 已验证的稳定标识计算项目本地带密钥摘要；仅有邮箱时只在内存中计算摘要并掩码，原文不出采集边界。持久化时保留 `account_ref` 作消歧；对外投影按内部身份分组，`readAccounts` 和 `loom accounts --json` 都省略 `account_ref`。未知身份以已绑定会话或启动代际独立分组；不同身份或不同已知套餐不合并。独立 refresh 的账号信息不得贴到所有同 CLI 的存量会话上。
 - 生成来源标记：`codex-rollout`、`codex-app-server-push`、`claude-headless`、`claude-transcript`、`claude-statusline`、`agy-statusline`、`codex-app-server`、`claude-cli`、`agy-cli`、`opencode-api`。只由新证据更新被观察的 bucket；用源时间及稳定序号判断新旧，重放保留原时间，拒绝旧重置周期。对同一窗口、同一时刻重复推送幂等。无法定位时间的重放记录不以当前时间补写；在线无源时间的事件使用首次接收时间。局部更新保留其它 bucket；失败、空数组和未知套餐不清除历史可用值。
-- 用 `observed_at` 计算数据年龄，默认 1 小时（`3_600_000` ms）标记 `stale: true`，已过 `resets_at` 也标陈旧并保留上次读数。JSON 保留数值与 UTC 时间及 `stale` / `age_ms`；文本显示本地时间、距离重置的相对时长以及 `stale 3h` 一类年龄。
+- 用 `observed_at` 计算数据年龄，默认 1 小时（`3_600_000` ms）标记 `stale: true`，已过 `resets_at` 也标陈旧并保留上次读数。内部读取保留 `stale` / `age_ms`；对外窗口保留观测和重置的 UTC 时间。
 
 ## A 类接线
 
@@ -16,9 +16,11 @@ Wave 1 勘察基线为 `323a3eb7`，Wave 2 已补齐 Paseo (`4201a4d`) / Magpie 
 |---|---|
 | Codex rollout | 已绑定的 TUI transcript 经过 `tui/native.mjs` 的 `jsonlTail`；headless 的 `daemon/sessions.mjs` 在确认 `checkedTranscript` 后取得路径。按已验证会话 ID、当前启动绑定和行时间读取 `event_msg.payload.type === 'token_count'` 的 `rate_limits`，与 `adapters/codex/parse.mjs` 的 token 总数计算解耦。不得全局搜索 rollout 或读取 provider home。 |
 | Codex app-server push | `daemon/codex-pipe-session.mjs` 的 `receive → notification` 已从 holder pipe 序列回放 JSON-RPC。以该序列与稳定接收时间做幂等，从 `account/rateLimits/updated` 提取窗口；只在正常运行或重放已拥有的流时采集，不为 A 类新建 app-server。 |
-| Claude headless | `daemon/oar.mjs` 的 `trackOar` 订阅会话事件，旁听 `rate_limit_event`，匹配根会话并在退出时注销。typed event 的 0–1 比例转成 0–100 百分数；被拒但无 utilization 时保留已知 `resets_at`，与健康事件独立。 |
+| Claude headless | `daemon/oar.mjs` 的 `trackOar` 订阅会话事件，旁听 `rate_limit_event`，通过 OAR 的公开 `rawEvents()` 订阅 `kind: "frame"` 中 `body.native` 的 `rate_limit_event`，校验 `sessionId` 与空 `agentPath`，退出时注销。源利用率的 0–1 比例转成 0–100 百分数；被拒但无 utilization 时保留已知 `resets_at`，与健康事件独立。 |
 | Claude transcript | 已绑定 transcript tail 在行级转发 `rate_limit_info`，覆盖顶层事件和嵌套形态。保持现有主会话/侧链过滤（忽略 `isSidechain` / `agent_id` / `parent_tool_use_id`），保留真实行时间。 |
 | Claude / agy TUI statusline | `daemon/tui.mjs::openTui` 注入本次启动专用 sink/会话身份，沿 `runtimes/tui/transport.mjs` / `tui/providers.mjs` 传入 provider launch，合并进 `adapters/claude/launch.mjs` 和 `adapters/agy/launch.mjs` 现有启动级 `--settings` JSON。绝不编辑 `~/.claude/settings.json` 或其它全局配置，不改 `holder/`。 |
+
+C 卡在 supervisor 创建项目唯一的账号 store，并向 `ownedSessions` 提供 `observeAccounts(observations)`。A 卡通过会话接线将它传至各被动入口；测试使用的 `sessionOptions.open` 和正式入口共享被动订阅和入库路径。已接收的 Claude 原始帧经解析后直接交给该回调，由真实 store 落盘。接线红测从 supervisor 创建 headless 会话并注入录制帧，随后启动当前工作树的 CLI 读取该文件。
 
 Statusline wrapper 接收原始 stdin 后，向项目受控目录的 0600 非跟随路径写白名单 JSON 行（同值去重）；即使 sink 写入失败，仍将原始字节、工作目录和环境透传给已授权的用户下游 `statusLine` 命令，保持原有 stdout、stderr 和退出码。
 
@@ -26,11 +28,21 @@ Statusline wrapper 接收原始 stdin 后，向项目受控目录的 0600 非跟
 
 1. `cli/loom.mjs` 注册 `accounts [--project DIR] [--json] [--refresh]`，由 `cli/accounts.mjs` 实现。无 `--refresh` 时直接只读快照，绝不触发 RPC 或启动任何 CLI；daemon 离线时亦可展示存量快照。`--refresh` 通过 Unix RPC `accounts-refresh` 进入 `daemon/supervisor.mjs::handle`，单项目同批去重，每个来源至多调一次；daemon 离线时报告 `refreshUnavailable: true` 并返回存量快照。
 2. `daemon/account-refresh.mjs` 只接收已验证的绝对路径 executable（由 `daemon/executables.mjs::resolveCliExecutable` 校验，拒绝相对路径与非法参数），无轮询，不扫描 provider home，不传凭据 env，限制超时与输出字节。任一 provider 失败不影响其它 provider 入库；错误结果只保留白名单状态（`ok` / `not-signed-in` / `unsupported` / `timeout` / `error`）与打码摘要，不透传原始 stdout/stderr。
-3. **Codex**：独立有界 stdio caller（或经验证无重发的 OAR Codex runtime），依次发送 `initialize`、`initialized`、`account/read {refreshToken:false}`、单次无参 `account/rateLimits/read`，按 JSON-RPC `id` 乱序匹配。绝不调用 `account/rateLimitResetCredit/consume`；失败不重试。
-4. **Claude**：单次 `auth status --json` 取打码邮箱、`subscriptionType`/`planTier`；单次 `-p "/usage" --no-session-persistence --output-format json`（Wave 2 已在 2.1.331 实证 `num_turns:0`、`duration_api_ms:0`、`total_cost_usd:0`、`local_command:"usage"`）解析各窗口（`Current session`→`five_hour`/300m，`Current week (all models)`→`seven_day`/10080m，`Current week (<model>)`→`seven_day_<model>`/10080m）百分比与带时区重置时间。若 `num_turns > 0` 则视为异常拒绝采纳。
-5. **agy**：单次 `-p "/usage" --output-format json`（Wave 2 已在 1.5.17 实证 `status:"SUCCESS"`、`num_turns:0`、`usage.total_tokens:0`），解析 `command.data.groups[].buckets[]`，`used_percent = round((1 - remaining_fraction) * 100, 2)`，`window === '5h'`→300m、`window === 'weekly'`→10080m；`reset_time === '1970-01-01T00:00:00Z'` 归一化为 `null`。不额外调 `models`/`credits`。
+3. **Codex**：独立有界 stdio caller（或经验证无重发的 OAR Codex runtime），依次发送 `initialize`、`initialized`、`account/read {refreshToken:false}`、单次无参 `account/rateLimits/read`，按 JSON-RPC `id` 乱序匹配。成功的当前账号为 `active: true`。使用响应的 `rateLimitResetCredits.availableCount` 作为 `reset_credits`，保留零值；rollout 中的通用余额与重置卡各自处理。绝不调用 `account/rateLimitResetCredit/consume`；失败不重试。
+4. **Claude**：单次 `auth status --json` 取打码邮箱、`subscriptionType`/`planTier`、`loggedIn` 和 `loginExpiresAt`（`expires_at`）；单次 `-p "/usage" --no-session-persistence --output-format json`（Wave 2 已在 2.1.331 实证 `num_turns:0`、`duration_api_ms:0`、`total_cost_usd:0`、`local_command:"usage"`）解析各窗口（`Current session`→`five_hour`/300m，`Current week (all models)`→`seven_day`/10080m，`Current week (<model>)`→`seven_day_<model>`/10080m）百分比与带时区重置时间。按模型的窗口保留模型名，例如 `Fable`。若 `num_turns > 0` 则视为异常拒绝采纳。
+5. **agy**：单次 `-p "/usage" --output-format json`（Wave 2 已在 1.5.17 实证 `status:"SUCCESS"`、`num_turns:0`、`usage.total_tokens:0`），解析 `command.data.groups[].buckets[]`，将共享池名称（如 `Gemini Models`、`Claude and GPT models`）写入各窗口的 `model`，`used_percent = round((1 - remaining_fraction) * 100, 2)`，`window === '5h'`→300m、`window === 'weekly'`→10080m；`reset_time === '1970-01-01T00:00:00Z'` 归一化为 `null`。不额外调 `models`/`credits`。
 6. **OpenCode**：单次 `--standalone api GET /api/experimental/usage/limits`；`data: null`（Wave 2 已在 v2.3.0 实证）或非 Go/Console 返回 `not-signed-in`/`unsupported`；有有效窗口结构时正常映射。
 7. **`loom status` 与 Status TUI**：`cli/status.mjs::projectStatus` 返回 `accounts` 摘要，`printStatus` 输出 `Accounts · ...` 短行并完整保留原有 `Quota and authentication` 实时 `quota-wait`/`auth-expired` 段。`cli/status-tui.mjs::boardLines` 渲染 `board.accounts`（缺失时向下兼容旧 board），TUI 刷新只读快照不触发 B 类请求。
+
+## 对外账号契约与终端呈现
+
+遵循章程「目标 1 补充」。与 main 侧 TUI-STATUS-2 的 `docs/ACCOUNTS-SCHEMA.md` 对齐，发现分歧报 Super。Wave 2 r2 以章程定义编写测试，等待该草案可用后核对。
+
+- `loom accounts --json` 在顶层输出 `accounts[]`。每项含 `cli`、`accountMasked`、`plan`、`active`、`resetCredits`、`expiresAt` 和 `windows[]`。同一 CLI 可有多个账号，即使掩码和套餐相同也按内部身份分行。使用可靠的账号证据设置 `active`，分别用 `true`、`false` 和 `null` 表达在用、已知未在用及未知；其余未知元数据用 `null`。重置卡数为 Codex 的非负整数或 `null`。按身份合并元数据时保留零值与 `false`，较旧或缺项的观察不覆盖已知值。
+- 每个窗口含稳定 `id`、可读 `label`、`kind`（`5h | weekly | model`）、`model`、`usedPercent`、`windowMinutes`、`resetsAt`、`source` 和 `observedAt`。账号窗口按实际时长确定 `5h` / `weekly`，有模型或共享池的用 `model`，并带真实窗口长度。例如 Claude Fable 周为 10080 分钟，agy 的 Gemini 和 Claude/GPT 两个池各保留 300 与 10080 分钟的独立窗口。OpenCode 的其它周期保留真实长度，待 TUI-STATUS-2 草案核定对应窗口种类。已知用量为零时输出 `0`。时间使用 UTC ISO 8601。
+- `readAccounts` 同时提供供内部使用的已脱敏 `snapshots` 和分组的 `accounts`。CLI 和刷新 RPC 使用分组投影，公开 CLI JSON 保留 `ok` 与可选刷新结果。无快照时 `accounts` 为 `[]`。
+- 文本每个账号一行，包括 `CLI · 套餐`、打码邮箱、最近的未来重置倒计时及本地时间、有效期日期和已知重置卡数。已知在用者标记「使用中」。为每个窗口显示标签、一根计量条及已用百分比；例如用方括号包住由 `█`、`░` 和时间标记 `│` 组成的条。条的填充来自 `usedPercent`，标记位置来自 `clamp(1 - (resetsAt - now) / windowDuration, 0, 1)`。缺少重置或长度数据时标记时间进度未知。时间标记覆盖一个单元，填充与标记分别计算。
+- 距观测超过新鲜度阈值或已过重置时间时保留上次读数并显示「数据 N 小时前」等实际年龄及「用 --refresh 刷新」。无快照时显示「暂无快照」和刷新提示。所有邮箱在进入存储或文本/JSON 输出前统一打码。
 
 ## 通知与护栏
 
@@ -60,6 +72,6 @@ Wave 2 红测直接锚定以下模块导出，Wave 3 三张实现卡按此实现
 
 | Wave 3 卡 | 独占实现文件 | 对应 Wave 2 红测与夹具 |
 |---|---|---|
-| **CELL-ACCT-1-A**（被动采集与启动级 statusline） | `adapters/accounts/passive.mjs`、`adapters/accounts/statusline.mjs`、`adapters/{claude,agy}/launch.mjs`、`daemon/{sessions,oar,codex-pipe-session,tui}.mjs`、`runtimes/tui/transport.mjs`、`tui/{providers,native}.mjs`（如需扩展原生行解码仅限 `adapters/{codex/transcript,claude/parse}.mjs`） | `adapters/accounts/passive.test.mjs`、`adapters/accounts/statusline.test.mjs`、`adapters/accounts/fixtures/*` |
-| **CELL-ACCT-1-B**（B 类按需刷新与路径校验） | `daemon/account-refresh.mjs`、`daemon/account-refresh/*`、`daemon/executables.mjs` | `daemon/account-refresh.test.mjs`、`daemon/account-refresh/fixtures/*` |
-| **CELL-ACCT-1-C**（快照存储、告警、CLI 与 Status/TUI） | `daemon/{accounts,supervisor,notifications,rpc}.mjs`、`cli/{loom,accounts,status,status-tui,policy}.mjs` | `daemon/accounts.test.mjs`、`daemon/account-notifications.test.mjs`、`cli/accounts.test.mjs`、`cli/account-status.test.mjs` |
+| [**CELL-ACCT-1-A**](CELL-ACCT-1-A.md)（被动采集与启动级 statusline） | `adapters/accounts/passive.mjs`、`adapters/accounts/statusline.mjs`、`adapters/{claude,agy}/launch.mjs`、`daemon/{sessions,oar,codex-pipe-session,tui}.mjs`、`runtimes/tui/transport.mjs`、`tui/{providers,native}.mjs`（如需扩展原生行解码仅限 `adapters/{codex/transcript,claude/parse}.mjs`） | `adapters/accounts/passive.test.mjs`、`adapters/accounts/statusline.test.mjs`、`adapters/accounts/fixtures/*`；与 C 共跑 `daemon/account-wiring.test.mjs` |
+| [**CELL-ACCT-1-B**](CELL-ACCT-1-B.md)（B 类按需刷新与路径校验） | `daemon/account-refresh.mjs`、`daemon/account-refresh/*`、`daemon/executables.mjs` | `daemon/account-refresh.test.mjs`、`daemon/account-refresh/fixtures/*` |
+| [**CELL-ACCT-1-C**](CELL-ACCT-1-C.md)（快照存储、告警、CLI 与 Status/TUI） | `daemon/{accounts,supervisor,notifications,rpc}.mjs`、`cli/{loom,accounts,status,status-tui,policy}.mjs` | `daemon/accounts.test.mjs`、`daemon/account-notifications.test.mjs`、`cli/accounts.test.mjs`、`cli/account-status.test.mjs`、`daemon/account-wiring.test.mjs`（与 A 共跑） |

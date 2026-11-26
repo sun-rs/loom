@@ -10,12 +10,13 @@
     "accountRead": {
       "account": {
         "type": "chatgpt",
-        "email": "alice.tester@example.com",
+        "email": "a***@example.com",
         "planType": "pro"
       },
       "requiresOpenaiAuth": false
     },
     "rateLimitsRead": {
+      "rateLimitResetCredits": { "availableCount": 2, "credits": null },
       "rateLimits": {
         "limitId": "codex",
         "planType": "pro",
@@ -53,8 +54,8 @@
       "loggedIn": true,
       "authMethod": "claude.ai",
       "apiProvider": "firstParty",
-      "email": "bob.tester@meiguoly.com",
-      "orgId": "5a0933e5-a2be-42ee-8280-0261a29df642",
+      "email": "b***@example.com",
+      "orgId": "00000000-0000-4000-8000-000000000001",
       "subscriptionType": "max",
       "planTier": "max_5x",
       "loginExpiresAt": "2026-12-19T18:28:28.275Z"

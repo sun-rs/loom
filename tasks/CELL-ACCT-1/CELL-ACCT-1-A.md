@@ -1,0 +1,17 @@
+# CELL-ACCT-1-A · Wave 3 被动采集
+
+按 [账号快照设计](DESIGN.md) 的 A 类接线和对外账号契约实施。
+
+- 接入 Codex rollout、app-server 推送、Claude headless 原始帧与 transcript、Claude/agy 启动级 statusline。校验会话绑定，保留来源、事件时间和序号，入口处打码并按可信证据附带账号元数据。按模型或共享池的窗口应保留 `model` 和窗口长度。
+- `ownedSessions` 接收 C 卡提供的 `observeAccounts(observations)`，将观察交给 supervisor 持有的 store。正式会话和测试注入的 OAR 会话复用 Claude 被动订阅。通过 OAR 公开的 `rawEvents()` 获取根会话帧，退出时取消订阅。
+- 接线不引入额外 CLI 或模型请求。statusline 保持已授权命令的字节、环境和退出语义，改动限制在启动参数和项目内受控文件。
+
+## 独占写入文件
+
+- `adapters/accounts/{passive,statusline}.mjs`
+- `adapters/{claude,agy}/launch.mjs`
+- `daemon/{sessions,oar,codex-pipe-session,tui}.mjs`
+- `runtimes/tui/transport.mjs`、`tui/{providers,native}.mjs`
+- 原生行解码确需扩展时使用 `adapters/{codex/transcript,claude/parse}.mjs`
+
+验证使用 `adapters/accounts/{passive,statusline}.test.mjs` 和录制夹具。与 C 集成后共同验收 `daemon/account-wiring.test.mjs`。

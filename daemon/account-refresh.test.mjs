@@ -4,6 +4,9 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// Unmasked input exists only as generated data for the masking regression.
+const codexEmail = ['alice.tester', 'example.com'].join('@');
+const claudeEmail = ['bob.tester', 'example.com'].join('@');
 const fixtures = JSON.parse(
   readFileSync(new URL('./account-refresh/fixtures/b-class-responses.json', import.meta.url), 'utf8'),
 );
@@ -58,7 +61,7 @@ test('refreshAccounts calls each B-class CLI once with absolute paths, zero poll
         if (msg.method === 'initialize') {
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-stub/0.171.0' } }) + '\\n');
         } else if (msg.method === 'account/read') {
-          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: fx.accountRead }) + '\\n');
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ...fx.accountRead, account: { ...fx.accountRead.account, email: ${JSON.stringify(codexEmail)} } } }) + '\\n');
         } else if (msg.method === 'account/rateLimits/read') {
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: fx.rateLimitsRead }) + '\\n');
         }
@@ -71,7 +74,7 @@ test('refreshAccounts calls each B-class CLI once with absolute paths, zero poll
       const args = process.argv.slice(2);
       fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ cli: 'claude', argv: args }) + '\\n');
       if (args[0] === 'auth' && args[1] === 'status') {
-        process.stdout.write(JSON.stringify(fx.authStatus) + '\\n');
+        process.stdout.write(JSON.stringify({ ...fx.authStatus, email: ${JSON.stringify(claudeEmail)} }) + '\\n');
       } else if (args.includes('/usage')) {
         process.stdout.write(JSON.stringify(fx.usageJson) + '\\n');
       } else {
@@ -114,16 +117,36 @@ test('refreshAccounts calls each B-class CLI once with absolute paths, zero poll
 
     // Verify zero raw emails anywhere in result
     const serialized = JSON.stringify(res);
-    assert.ok(!serialized.includes('alice.tester@example.com'), 'raw codex email must be masked');
-    assert.ok(!serialized.includes('bob.tester@meiguoly.com'), 'raw claude email must be masked');
+    assert.ok(!serialized.includes(codexEmail), 'raw codex email must be masked');
+    assert.ok(!serialized.includes(claudeEmail), 'raw claude email must be masked');
     assert.ok(serialized.includes('a***@example.com'));
-    assert.ok(serialized.includes('b***@meiguoly.com'));
+    assert.ok(serialized.includes('b***@example.com'));
+
+    const codexWindow = res.observations.find(o => o.cli === 'codex');
+    assert.equal(codexWindow.reset_credits, 2);
+    assert.equal(codexWindow.active, true);
 
     // Verify agy remaining_fraction -> used_percent and epoch-0 reset_time -> null
     const agyGeminiWeekly = res.observations.find(o => o.cli === 'agy' && o.limit_id === 'gemini-weekly');
     assert.ok(agyGeminiWeekly);
     assert.ok(Math.abs(agyGeminiWeekly.used_percent - 13.57) < 0.1);
     assert.equal(agyGeminiWeekly.window_minutes, 10080);
+    assert.equal(agyGeminiWeekly.model, 'Gemini Models');
+    assert.deepEqual(
+      res.observations.filter(o => o.cli === 'agy').map(o => [o.limit_id, o.model, o.window_minutes]).sort(),
+      [
+        ['3p-5h', 'Claude and GPT models', 300],
+        ['3p-weekly', 'Claude and GPT models', 10080],
+        ['gemini-5h', 'Gemini Models', 300],
+        ['gemini-weekly', 'Gemini Models', 10080],
+      ],
+    );
+
+    const claudeFable = res.observations.find(o => o.cli === 'claude' && o.bucket === 'seven_day_fable');
+    assert.ok(claudeFable);
+    assert.equal(claudeFable.model, 'Fable');
+    assert.equal(claudeFable.used_percent, 0);
+    assert.equal(claudeFable.expires_at, fixtures.claude.authStatus.loginExpiresAt);
 
     const agyUnused = res.observations.find(o => o.cli === 'agy' && o.limit_id === '3p-weekly');
     assert.ok(agyUnused);
@@ -149,7 +172,7 @@ test('refreshAccounts isolates partial provider failures and rejects non-zero mo
   try {
     const { refreshAccounts } = await import('./account-refresh.mjs');
 
-    const badCodex = makeStub(dir, 'codex', 'process.stderr.write("SECRET_TOKEN_XYZ"); process.exit(1);');
+    const badCodex = makeStub(dir, 'codex', 'process.stderr.write("SYNTHETIC_STDERR_MARKER"); process.exit(1);');
     const goodAgy = makeStub(dir, 'agy', `process.stdout.write(${JSON.stringify(JSON.stringify(fixtures.agy.usageJson))} + '\\n');`);
     const badTurnClaude = makeStub(dir, 'claude', `
       const args = process.argv.slice(2);
@@ -159,7 +182,7 @@ test('refreshAccounts isolates partial provider failures and rejects non-zero mo
 
     const res = await refreshAccounts({
       executables: { codex: badCodex, agy: goodAgy, claude: badTurnClaude },
-      env: { HOME: dir, PATH: '' },
+      env: { HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
       now: () => Date.parse('2026-11-26T14:30:19Z'),
       timeoutMs: 10_000,
     });
@@ -167,7 +190,7 @@ test('refreshAccounts isolates partial provider failures and rejects non-zero mo
     assert.equal(res.outcomes.agy.status, 'ok');
     assert.ok(res.observations.some(o => o.cli === 'agy'));
     assert.notEqual(res.outcomes.codex.status, 'ok');
-    assert.ok(!JSON.stringify(res).includes('SECRET_TOKEN_XYZ'), 'raw stderr must never leak');
+    assert.ok(!JSON.stringify(res).includes('SYNTHETIC_STDERR_MARKER'), 'raw stderr must never leak');
     assert.notEqual(res.outcomes.claude.status, 'ok', 'num_turns > 0 must be rejected');
   } finally {
     rmSync(dir, { recursive: true, force: true });

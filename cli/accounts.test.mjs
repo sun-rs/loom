@@ -10,41 +10,47 @@ function makeProject() {
   return dir;
 }
 
-const sampleData = {
-  version: 1,
-  snapshots: [
+const now = () => Date.parse('2026-11-26T15:00:00Z');
+const sampleWindow = {
+  id: 'codex-weekly',
+  label: 'Weekly',
+  kind: 'weekly',
+  model: null,
+  usedPercent: 58,
+  windowMinutes: 10080,
+  resetsAt: '2026-12-03T15:00:00.000Z',
+  source: 'codex-rollout',
+  observedAt: '2026-11-26T14:55:00.000Z',
+};
+const activeAccount = {
+  cli: 'codex',
+  accountMasked: 'c***@example.com',
+  plan: 'pro',
+  active: true,
+  resetCredits: 2,
+  expiresAt: '2026-12-19T18:28:28.275Z',
+  windows: [
+    sampleWindow,
     {
-      cli: 'claude',
-      masked_account: 'b***@meiguoly.com',
-      plan: 'max_5x',
-      limit_id: 'default',
-      bucket: 'five_hour',
-      scope: 'account',
-      used_percent: 10,
-      window_minutes: 300,
-      resets_at: '2026-11-26T17:00:00.000Z',
-      source: 'claude-cli',
-      observed_at: '2026-11-26T11:30:00.000Z',
-      stale: true,
-      age_ms: 3 * 3_600_000,
-    },
-    {
-      cli: 'agy',
-      masked_account: null,
-      plan: null,
-      limit_id: 'gemini-weekly',
-      bucket: 'weekly',
-      scope: 'pool',
-      used_percent: 13.6,
-      window_minutes: 10080,
-      resets_at: '2026-12-03T07:02:03.000Z',
-      source: 'agy-cli',
-      observed_at: '2026-11-26T14:25:00.000Z',
-      stale: false,
-      age_ms: 5 * 60_000,
+      ...sampleWindow,
+      id: 'codex-5h',
+      label: '5h',
+      kind: '5h',
+      usedPercent: 20,
+      windowMinutes: 300,
+      resetsAt: '2026-11-26T17:30:00.000Z',
+      observedAt: '2026-11-26T12:00:00.000Z',
     },
   ],
 };
+const inactiveAccount = {
+  ...activeAccount,
+  active: false,
+  resetCredits: 0,
+  expiresAt: '2026-12-26T18:28:28.275Z',
+  windows: [{ ...sampleWindow, usedPercent: 12 }],
+};
+const sampleData = { version: 1, accounts: [activeAccount, inactiveAccount] };
 
 test('runAccounts without --refresh reads cached snapshots only and never invokes RPC', async () => {
   const project = makeProject();
@@ -60,7 +66,7 @@ test('runAccounts without --refresh reads cached snapshots only and never invoke
     );
     assert.equal(rpcCalled, 0);
     assert.equal(result.ok, true);
-    assert.equal(result.snapshots.length, 2);
+    assert.deepEqual(result.accounts, sampleData.accounts);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
@@ -77,13 +83,14 @@ test('runAccounts with --refresh calls accounts-refresh RPC once and degrades gr
         readAccounts: () => sampleData,
         request: async (dir, cmd) => {
           calls.push([dir, cmd]);
-          return { ok: true, snapshots: sampleData.snapshots, outcomes: { claude: { status: 'ok' } } };
+          return { ok: true, accounts: sampleData.accounts, outcomes: { claude: { status: 'ok' } } };
         },
       },
     );
     assert.deepEqual(calls, [[project, 'accounts-refresh']]);
     assert.equal(online.ok, true);
     assert.equal(online.outcomes.claude.status, 'ok');
+    assert.deepEqual(online.accounts, sampleData.accounts);
 
     const offline = await runAccounts(
       { project, json: true, refresh: true },
@@ -98,22 +105,141 @@ test('runAccounts with --refresh calls accounts-refresh RPC once and degrades gr
     );
     assert.equal(offline.ok, true);
     assert.equal(offline.refreshUnavailable, true);
-    assert.equal(offline.snapshots.length, 2);
+    assert.deepEqual(offline.accounts, sampleData.accounts);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
 });
 
-test('formatAccountsText includes masked account, plan, used %, local + relative reset time, and stale age', async () => {
+test('accounts JSON groups snapshots by identity and preserves account and model-window fields', async () => {
+  const project = makeProject();
+  try {
+    const { createAccountStore } = await import('../daemon/accounts.mjs');
+    const { runAccounts } = await import('./accounts.mjs');
+    const store = createAccountStore(project, { now });
+    const observation = {
+      cli: 'codex',
+      masked_account: activeAccount.accountMasked,
+      account_ref: 'fixture-a',
+      plan: 'pro',
+      active: true,
+      reset_credits: 2,
+      expires_at: activeAccount.expiresAt,
+      limit_id: 'codex',
+      bucket: 'primary',
+      scope: 'account',
+      used_percent: 58,
+      window_minutes: 10080,
+      resets_at: sampleWindow.resetsAt,
+      source: sampleWindow.source,
+      observed_at: sampleWindow.observedAt,
+    };
+    store.observe([
+      observation,
+      { ...observation, account_ref: 'fixture-b', active: false, reset_credits: 0,
+        expires_at: inactiveAccount.expiresAt, used_percent: 12 },
+      { ...observation, bucket: 'secondary', used_percent: 20, window_minutes: 300,
+        resets_at: activeAccount.windows[1].resetsAt },
+      { ...observation, cli: 'claude', account_ref: 'fixture-claude', masked_account: 'b***@example.com',
+        plan: 'max_5x', reset_credits: null, expires_at: null, limit_id: 'default', bucket: 'seven_day_fable',
+        scope: 'model', model: 'Fable', used_percent: 0, source: 'claude-cli' },
+      ...[['gemini', 'Gemini Models'], ['3p', 'Claude and GPT models']].flatMap(([id, model]) =>
+        [['5h', 300], ['weekly', 10080]].map(([bucket, window_minutes]) => ({
+          ...observation, cli: 'agy', account_ref: 'fixture-agy', masked_account: null,
+          plan: null, active: null, reset_credits: null, expires_at: null, limit_id: `${id}-${bucket}`,
+          bucket, scope: 'pool', model, used_percent: 0, window_minutes, resets_at: null, source: 'agy-cli',
+        }))),
+    ]);
+
+    const result = await runAccounts({ project, json: true, refresh: false });
+    const codex = result.accounts.filter(account => account.cli === 'codex');
+    assert.equal(codex.length, 2, 'equal masked addresses must still have separate accounts');
+    for (const expected of [activeAccount, inactiveAccount]) {
+      const account = codex.find(item => item.active === expected.active);
+      assert.ok(account);
+      const { windows, ...metadata } = expected;
+      for (const [field, value] of Object.entries(metadata)) assert.equal(account[field], value, field);
+      assert.deepEqual(account.windows.map(window => window.kind).sort(), windows.map(window => window.kind).sort());
+    }
+
+    const weekly = codex.find(account => account.active).windows.find(window => window.kind === 'weekly');
+    assert.equal(typeof weekly.id, 'string');
+    assert.ok(weekly.id.trim());
+    assert.equal(typeof weekly.label, 'string');
+    assert.ok(weekly.label.trim());
+    for (const key of ['kind', 'model', 'usedPercent', 'windowMinutes', 'resetsAt', 'source', 'observedAt']) {
+      assert.equal(weekly[key], sampleWindow[key], key);
+    }
+    const claude = result.accounts.find(account => account.cli === 'claude');
+    assert.equal(claude.resetCredits, null);
+    assert.equal(claude.expiresAt, null);
+    assert.equal(claude.windows[0].kind, 'model');
+    assert.equal(claude.windows[0].model, 'Fable');
+    assert.equal(claude.windows[0].usedPercent, 0);
+
+    const agy = result.accounts.find(account => account.cli === 'agy');
+    assert.equal(agy.active, null);
+    assert.equal(agy.accountMasked, null);
+    assert.equal(agy.windows.length, 4);
+    assert.equal(new Set(agy.windows.map(window => window.id)).size, 4);
+    assert.deepEqual(agy.windows.map(window => [window.kind, window.model, window.windowMinutes]).sort(), [
+      ['model', 'Claude and GPT models', 300],
+      ['model', 'Claude and GPT models', 10080],
+      ['model', 'Gemini Models', 300],
+      ['model', 'Gemini Models', 10080],
+    ]);
+    assert.ok(agy.windows.every(window => window.resetsAt === null));
+    const serialized = JSON.stringify(result);
+    assert.doesNotMatch(serialized, /account_ref|fixture-a|fixture-b/);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('formatAccountsText puts each account and its time-marked meters on one line', async () => {
   const { formatAccountsText } = await import('./accounts.mjs');
-  const text = formatAccountsText(sampleData, {
-    now: () => Date.parse('2026-11-26T14:30:00Z'),
-    timeZone: 'America/New_York',
-  });
-  assert.ok(text.includes('b***@meiguoly.com'));
-  assert.ok(text.includes('max_5x'));
-  assert.ok(text.includes('10%'));
-  assert.ok(/stale\s+3h/i.test(text), 'must display stale age like "stale 3h"');
-  assert.ok(/in\s+2h|2h\s*30m/i.test(text), 'must include relative time until reset');
-  assert.ok(/12:00|12pm|Nov 26/i.test(text), 'must include local reset time');
+  const options = { now, timeZone: 'UTC' };
+  const text = formatAccountsText(sampleData, options);
+  const rows = text.split('\n').filter(line => line.includes('c***@example.com'));
+  assert.equal(rows.length, 2);
+  const activeRow = rows.find(line => line.includes('使用中'));
+  const inactiveRow = rows.find(line => !line.includes('使用中'));
+  assert.ok(activeRow);
+  assert.ok(inactiveRow);
+  assert.match(activeRow, /codex\s*·\s*pro/i);
+  assert.match(activeRow, /2h\s*30m/);
+  assert.match(activeRow, /17:30/);
+  assert.match(activeRow, /58%/);
+  assert.match(activeRow, /20%/);
+  assert.match(activeRow, /重置卡\s*2\b/);
+  assert.match(inactiveRow, /重置卡\s*0\b/);
+  assert.match(activeRow, /有效期.*2026-12-19/);
+  assert.match(inactiveRow, /有效期.*2026-12-26/);
+  assert.match(text, /数据\s*3\s*小时前.*用 --refresh 刷新/);
+
+  const bars = [...activeRow.matchAll(/\[([█░│]+)\]/g)].map(match => match[1]);
+  assert.equal(bars.length, 2);
+  assert.equal([...inactiveRow.matchAll(/\[([█░│]+)\]/g)].length, 1);
+  const fiveHourMeter = bars.find(bar => bar.indexOf('│') >= (bar.length - 1) / 3);
+  assert.ok(fiveHourMeter, 'the five-hour window is halfway through its duration');
+  const marker = fiveHourMeter.indexOf('│');
+  assert.equal(fiveHourMeter.lastIndexOf('│'), marker);
+  assert.ok(Math.abs(marker - (fiveHourMeter.length - 1) / 2) <= 1);
+  assert.ok(Math.abs((fiveHourMeter.match(/█/g) ?? []).length - fiveHourMeter.length * 0.2) <= 1);
+  const weeklyMeter = bars.find(bar => bar !== fiveHourMeter);
+  assert.equal(weeklyMeter.indexOf('│'), 0, 'weekly window is near the start of its duration');
+  assert.equal(weeklyMeter.lastIndexOf('│'), 0);
+});
+
+test('formatAccountsText offers manual refresh for missing and expired snapshots', async () => {
+  const { formatAccountsText } = await import('./accounts.mjs');
+  const options = { now, timeZone: 'UTC' };
+  assert.match(formatAccountsText({ version: 1, accounts: [] }, options), /暂无快照.*用 --refresh 刷新/);
+  const expired = {
+    ...sampleWindow,
+    resetsAt: '2026-11-26T14:59:00.000Z',
+  };
+  const text = formatAccountsText({ accounts: [{ ...activeAccount, windows: [expired] }] }, options);
+  assert.match(text, /58%/);
+  assert.match(text, /数据.*前.*用 --refresh 刷新/);
 });
