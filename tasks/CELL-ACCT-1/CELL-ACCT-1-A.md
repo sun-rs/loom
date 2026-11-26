@@ -5,6 +5,8 @@
 - 接入 Codex rollout、app-server 推送、Claude headless 原始帧与 transcript、Claude/agy 启动级 statusline。校验会话绑定，保留来源、事件时间和序号，入口处打码并按可信证据附带账号元数据。按模型或共享池的窗口应保留 `model` 和窗口长度。
 - `ownedSessions` 接收 C 卡提供的 `observeAccounts(observations)`，将观察交给 supervisor 持有的 store。正式会话和测试注入的 OAR 会话复用 Claude 被动订阅。通过 OAR 公开的 `rawEvents()` 获取根会话帧，退出时取消订阅。
 - 接线不引入额外 CLI 或模型请求。statusline 保持已授权命令的字节、环境和退出语义，改动限制在启动参数和项目内受控文件。
+- 沿用会话已绑定的独立账号目录和账号身份采集，禁止切换活动登录。按来源对应的 CLI 版本校验结构并使用录制样本验证；无法解析的版本或结构向 C 传脱敏诊断，未知数字保持空值。
+- 给每个数值附上实际来源和观测时间，保持被动来源标记和原始时间。向 C 交付有可靠账号绑定的额度及认证报错和已知重置时间，由 C 决定报错优先级与过期展示。
 
 ## 独占写入文件
 

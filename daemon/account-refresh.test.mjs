@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,9 +13,17 @@ const fixtures = JSON.parse(
 
 function makeStub(dir, name, jsBody) {
   const file = join(dir, name);
-  writeFileSync(file, `#!${process.execPath}\n${jsBody}\n`, 'utf8');
+  const version = fixtures.versions[name];
+  const probe = version
+    ? `if (process.argv.slice(2).join(' ') === '--version') { console.log(${JSON.stringify(version)}); process.exit(0); }`
+    : '';
+  writeFileSync(file, `#!${process.execPath}\n${probe}\n${jsBody}\n`, 'utf8');
   chmodSync(file, 0o755);
   return file;
+}
+
+function isolatedEnv(dir) {
+  return { HOME: dir, XDG_CONFIG_HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 }
 
 test('resolveCliExecutable accepts absolute executable paths and rejects relative paths', async () => {
@@ -59,7 +67,7 @@ test('refreshAccounts calls each B-class CLI once with absolute paths, zero poll
           process.exit(99);
         }
         if (msg.method === 'initialize') {
-          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-stub/0.171.0' } }) + '\\n');
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-stub/${fixtures.versions.codex}' } }) + '\\n');
         } else if (msg.method === 'account/read') {
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ...fx.accountRead, account: { ...fx.accountRead.account, email: ${JSON.stringify(codexEmail)} } } }) + '\\n');
         } else if (msg.method === 'account/rateLimits/read') {
@@ -104,7 +112,7 @@ test('refreshAccounts calls each B-class CLI once with absolute paths, zero poll
 
     const res = await refreshAccounts({
       executables: { codex: codexStub, claude: claudeStub, agy: agyStub, opencode: opencodeStub },
-      env: { HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      env: isolatedEnv(dir),
       now: () => Date.parse('2026-11-26T14:30:19Z'),
       timeoutMs: 10_000,
     });
@@ -113,7 +121,8 @@ test('refreshAccounts calls each B-class CLI once with absolute paths, zero poll
     assert.equal(res.outcomes.codex.status, 'ok');
     assert.equal(res.outcomes.claude.status, 'ok');
     assert.equal(res.outcomes.agy.status, 'ok');
-    assert.ok(['not-signed-in', 'unsupported'].includes(res.outcomes.opencode.status));
+    assert.equal(res.outcomes.opencode.status, 'unsupported');
+    assert.ok(!res.observations.some(o => o.cli === 'opencode'));
 
     // Verify zero raw emails anywhere in result
     const serialized = JSON.stringify(res);
@@ -182,7 +191,7 @@ test('refreshAccounts isolates partial provider failures and rejects non-zero mo
 
     const res = await refreshAccounts({
       executables: { codex: badCodex, agy: goodAgy, claude: badTurnClaude },
-      env: { HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      env: isolatedEnv(dir),
       now: () => Date.parse('2026-11-26T14:30:19Z'),
       timeoutMs: 10_000,
     });
@@ -195,4 +204,100 @@ test('refreshAccounts isolates partial provider failures and rejects non-zero mo
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('refreshAccounts reads independent login directories and cools down each account separately', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-profiles-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const profiles = ['current', 'other'].map((accountRef, index) => {
+    const configDir = join(dir, accountRef);
+    mkdirSync(configDir);
+    return { cli: 'claude', accountRef, configDir, active: index === 0 };
+  });
+  const log = join(dir, 'calls.jsonl');
+  const claude = makeStub(dir, 'profile-claude', `
+    const { appendFileSync } = require('node:fs');
+    const args = process.argv.slice(2);
+    const config = process.env.CLAUDE_CONFIG_DIR;
+    const fx = ${JSON.stringify(fixtures.claude)};
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify({ config, args }) + '\\n');
+    if (args.join(' ') === '--version') {
+      console.log(${JSON.stringify(fixtures.versions.claude)});
+    } else if (args.join(' ') === 'auth status --json') {
+      console.log(JSON.stringify(fx.authStatus));
+    } else if (args.includes('/usage') && args.includes('--no-session-persistence')) {
+      console.log(JSON.stringify(fx.usageJson));
+    } else {
+      process.exit(2);
+    }
+  `);
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  let time = Date.parse(fixtures.recordedAt);
+  const env = { ...isolatedEnv(dir), CLAUDE_CONFIG_DIR: profiles[0].configDir };
+  const options = {
+    executables: { claude }, env, now: () => time, timeoutMs: 10_000,
+    lastAttempts: new Map(), minRefreshIntervalMs: 60_000,
+  };
+  const refresh = async accounts => {
+    writeFileSync(log, '');
+    const result = await refreshAccounts({ ...options, accounts });
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    return { result, calls };
+  };
+  const first = await refresh([profiles[0]]);
+  time += 30_000;
+  const second = await refresh(profiles);
+  time += 30_000;
+  const third = await refresh(profiles);
+
+  for (const [{ result, calls }, profile] of [[first, profiles[0]], [second, profiles[1]], [third, profiles[0]]]) {
+    assert.ok(result.observations.length > 0);
+    assert.deepEqual(new Set(result.observations.map(o => o.account_ref)), new Set([profile.accountRef]));
+    assert.ok(result.observations.every(o => o.active === profile.active));
+    assert.ok(calls.every(call => call.config === profile.configDir));
+    assert.equal(calls.filter(call => call.args.includes('/usage')).length, 1);
+    assert.deepEqual(calls.filter(call => call.args[0] === 'auth').map(call => call.args),
+      [['auth', 'status', '--json']]);
+    assert.ok(calls.filter(call => call.args.join(' ') === '--version').length <= 1);
+  }
+  assert.equal(env.CLAUDE_CONFIG_DIR, profiles[0].configDir);
+});
+
+test('refreshAccounts reports unsupported CLI versions and shape mismatches without publishing usage', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-versions-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  for (const [version, payload] of [
+    ['999.0.0', fixtures.agy.usageJson],
+    [fixtures.versions.agy, { ...fixtures.agy.usageJson, command: { name: 'usage', data: { groups: {} } } }],
+  ]) {
+    const agy = makeStub(dir, 'versioned-agy', `
+      if (process.argv.includes('--version')) console.log(${JSON.stringify(version)});
+      else if (process.argv.includes('/usage')) console.log(${JSON.stringify(payload)});
+      else process.exit(2);
+    `);
+    const result = await refreshAccounts({ executables: { agy }, env: isolatedEnv(dir), timeoutMs: 10_000 });
+    assert.equal(result.outcomes.agy.status, 'unsupported');
+    assert.equal(result.outcomes.agy.reason, 'unsupported-version-shape');
+    assert.equal(result.outcomes.agy.version, version);
+    assert.deepEqual(result.observations, []);
+  }
+});
+
+test('refreshAccounts reports a signed-out Claude without attempting usage', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-signed-out-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, 'calls.jsonl');
+  const claude = makeStub(dir, 'claude', `
+    const args = process.argv.slice(2);
+    require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+    if (args.join(' ') !== 'auth status --json') process.exit(2);
+    console.log(${JSON.stringify(JSON.stringify(fixtures.claude.authLoggedOut))});
+  `);
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const result = await refreshAccounts({ executables: { claude }, env: isolatedEnv(dir), timeoutMs: 10_000 });
+  assert.equal(result.outcomes.claude.status, 'not-signed-in');
+  assert.deepEqual(result.observations, []);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)),
+    [['auth', 'status', '--json']]);
 });

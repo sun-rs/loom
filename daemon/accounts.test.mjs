@@ -165,3 +165,73 @@ test('createAccountStore preserves other buckets on partial update, rejects olde
     rmSync(project, { recursive: true, force: true });
   }
 });
+
+const passiveWindow = {
+  cli: 'codex',
+  account_ref: 'fixture-codex',
+  masked_account: 'c***@example.com',
+  plan: 'pro',
+  limit_id: 'codex',
+  bucket: 'primary',
+  scope: 'account',
+  used_percent: 58,
+  window_minutes: 300,
+  resets_at: '2026-11-26T17:00:00.000Z',
+  source: 'codex-rollout',
+  observed_at: '2026-11-26T14:50:00.000Z',
+};
+
+test('fresh passive evidence takes precedence over a newer on-demand reading until it becomes stale', async t => {
+  const project = makeProject();
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { createAccountStore } = await import('./accounts.mjs');
+  let time = Date.parse('2026-11-26T15:00:00Z');
+  const store = createAccountStore(project, { now: () => time, staleMs: 3_600_000 });
+  const refreshed = { ...passiveWindow, source: 'codex-app-server', used_percent: 70 };
+  store.observe([passiveWindow]);
+  store.observe([{ ...refreshed, observed_at: '2026-11-26T14:59:00.000Z' }]);
+  const readWindow = () => store.read().accounts[0].windows[0];
+  assert.equal(readWindow().usedPercent, passiveWindow.used_percent);
+  assert.equal(readWindow().source, passiveWindow.source);
+  assert.equal(readWindow().observedAt, passiveWindow.observed_at);
+  assert.equal(readWindow().stale, false);
+
+  time += 3_600_000;
+  store.observe([{ ...refreshed, observed_at: new Date(time).toISOString() }]);
+  assert.equal(readWindow().usedPercent, refreshed.used_percent);
+  assert.equal(readWindow().source, refreshed.source);
+  assert.equal(readWindow().observedAt, new Date(time).toISOString());
+  assert.equal(readWindow().stale, false);
+});
+
+test('quota and auth incidents override replayed usage for the affected account only', async t => {
+  const project = makeProject();
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { createAccountStore, readAccounts } = await import('./accounts.mjs');
+  const now = () => Date.parse('2026-11-26T15:00:00Z');
+  const store = createAccountStore(project, { now });
+  const authWindow = { ...passiveWindow, account_ref: 'fixture-auth', masked_account: 'a***@example.com' };
+  const unaffected = { ...passiveWindow, account_ref: 'fixture-other', masked_account: 'o***@example.com' };
+  const since = '2026-11-26T14:55:00.000Z';
+  const reset = '2026-11-26T17:05:00.000Z';
+  const observations = [passiveWindow, authWindow, unaffected];
+  store.observe(observations);
+  store.observeIncidents([
+    { cli: 'codex', account_ref: passiveWindow.account_ref, status: 'quota-wait',
+      limit_id: passiveWindow.limit_id, bucket: passiveWindow.bucket, resets_at: reset, observed_at: since },
+    { cli: 'codex', account_ref: authWindow.account_ref, status: 'auth-expired', observed_at: since },
+  ]);
+  store.observe(observations.map(item => ({ ...item, observed_at: '2026-11-26T14:54:00.000Z' })));
+
+  const { accounts } = readAccounts(project, { now });
+  const account = observation => accounts.find(item => item.accountMasked === observation.masked_account);
+  const window = account(passiveWindow).windows[0];
+  assert.equal(window.status, 'quota-wait');
+  assert.equal(window.usedPercent, null);
+  assert.equal(window.resetsAt, reset);
+  assert.equal(window.source, 'runtime-error');
+  assert.equal(window.observedAt, since);
+  assert.equal(account(authWindow).status, 'auth-expired');
+  assert.equal(account(authWindow).windows[0].usedPercent, null);
+  assert.equal(account(unaffected).windows[0].usedPercent, unaffected.used_percent);
+});

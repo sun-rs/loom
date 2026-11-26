@@ -28,6 +28,7 @@ const activeAccount = {
   plan: 'pro',
   active: true,
   resetCredits: 2,
+  resetCreditsEvidence: { source: 'codex-app-server', observedAt: '2026-11-26T14:53:00.000Z' },
   expiresAt: '2026-12-19T18:28:28.275Z',
   windows: [
     sampleWindow,
@@ -131,14 +132,21 @@ test('accounts JSON groups snapshots by identity and preserves account and model
       used_percent: 58,
       window_minutes: 10080,
       resets_at: sampleWindow.resetsAt,
+      source: activeAccount.resetCreditsEvidence.source,
+      observed_at: activeAccount.resetCreditsEvidence.observedAt,
+    };
+    const passiveObservation = {
+      ...observation,
+      reset_credits: null,
       source: sampleWindow.source,
       observed_at: sampleWindow.observedAt,
     };
     store.observe([
       observation,
+      passiveObservation,
       { ...observation, account_ref: 'fixture-b', active: false, reset_credits: 0,
         expires_at: inactiveAccount.expiresAt, used_percent: 12 },
-      { ...observation, bucket: 'secondary', used_percent: 20, window_minutes: 300,
+      { ...passiveObservation, bucket: 'secondary', used_percent: 20, window_minutes: 300,
         resets_at: activeAccount.windows[1].resetsAt },
       { ...observation, cli: 'claude', account_ref: 'fixture-claude', masked_account: 'b***@example.com',
         plan: 'max_5x', reset_credits: null, expires_at: null, limit_id: 'default', bucket: 'seven_day_fable',
@@ -157,8 +165,10 @@ test('accounts JSON groups snapshots by identity and preserves account and model
     for (const expected of [activeAccount, inactiveAccount]) {
       const account = codex.find(item => item.active === expected.active);
       assert.ok(account);
-      const { windows, ...metadata } = expected;
+      const { windows, resetCreditsEvidence, ...metadata } = expected;
       for (const [field, value] of Object.entries(metadata)) assert.equal(account[field], value, field);
+      assert.equal(account.resetCreditsEvidence.source, resetCreditsEvidence.source);
+      assert.equal(account.resetCreditsEvidence.observedAt, resetCreditsEvidence.observedAt);
       assert.deepEqual(account.windows.map(window => window.kind).sort(), windows.map(window => window.kind).sort());
     }
 
@@ -242,4 +252,32 @@ test('formatAccountsText offers manual refresh for missing and expired snapshots
   const text = formatAccountsText({ accounts: [{ ...activeAccount, windows: [expired] }] }, options);
   assert.match(text, /58%/);
   assert.match(text, /数据.*前.*用 --refresh 刷新/);
+});
+
+test('accounts distinguishes signed-out, unsupported-version, and stale evidence without guessing usage', async () => {
+  const { formatAccountsText } = await import('./accounts.mjs');
+  const staleWindow = { ...sampleWindow, observedAt: '2026-11-26T12:00:00.000Z', stale: true };
+  const text = formatAccountsText({
+    accounts: [{ ...activeAccount, windows: [staleWindow] }],
+    outcomes: {
+      claude: { status: 'not-signed-in' },
+      agy: { status: 'unsupported', reason: 'unsupported-version-shape', version: '999.0.0' },
+    },
+  }, { now, timeZone: 'UTC' });
+  const row = cli => text.split('\n').find(line => line.trim().toLowerCase().startsWith(cli)) ?? '';
+  assert.match(row('claude'), /未登录/);
+  assert.match(row('agy'), /该版本暂不支持解析/);
+  assert.match(row('agy'), /999\.0\.0/);
+  assert.doesNotMatch(row('claude'), /%|[█░│]/);
+  assert.doesNotMatch(row('agy'), /%|[█░│]/);
+  assert.match(row('codex'), /58%/);
+  assert.match(row('codex'), /过期/);
+});
+
+test('formatAccountsText labels window metrics and reset credits with their own source and observation time', async () => {
+  const { formatAccountsText } = await import('./accounts.mjs');
+  const text = formatAccountsText({ accounts: [activeAccount] }, { now, timeZone: 'UTC' });
+  assert.match(text, /58%.*codex-rollout.*14:55/);
+  assert.match(text, /20%.*codex-rollout.*12:00/);
+  assert.match(text, /重置卡\s*2\b.*codex-app-server.*14:53/);
 });

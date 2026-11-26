@@ -20,7 +20,7 @@ Wave 1 勘察基线为 `323a3eb7`，Wave 2 已补齐 Paseo (`4201a4d`) / Magpie 
 | Claude transcript | 已绑定 transcript tail 在行级转发 `rate_limit_info`，覆盖顶层事件和嵌套形态。保持现有主会话/侧链过滤（忽略 `isSidechain` / `agent_id` / `parent_tool_use_id`），保留真实行时间。 |
 | Claude / agy TUI statusline | `daemon/tui.mjs::openTui` 注入本次启动专用 sink/会话身份，沿 `runtimes/tui/transport.mjs` / `tui/providers.mjs` 传入 provider launch，合并进 `adapters/claude/launch.mjs` 和 `adapters/agy/launch.mjs` 现有启动级 `--settings` JSON。绝不编辑 `~/.claude/settings.json` 或其它全局配置，不改 `holder/`。 |
 
-C 卡在 supervisor 创建项目唯一的账号 store，并向 `ownedSessions` 提供 `observeAccounts(observations)`。A 卡通过会话接线将它传至各被动入口；测试使用的 `sessionOptions.open` 和正式入口共享被动订阅和入库路径。已接收的 Claude 原始帧经解析后直接交给该回调，由真实 store 落盘。接线红测从 supervisor 创建 headless 会话并注入录制帧，随后启动当前工作树的 CLI 读取该文件。
+C 卡在 supervisor 创建项目唯一的账号 store，并向 `ownedSessions` 提供 `observeAccounts(observations)`。A 卡通过会话接线将它传至各被动入口；测试使用的 `sessionOptions.open` 和正式入口共享被动订阅和入库路径。已接收的 Claude 原始帧经解析后直接交给该回调，由真实 store 落盘。接线红测从 supervisor 创建 headless 会话并注入录制帧，随后启动当前工作树的 CLI 读取该文件。测试替换未走到的 OAR 启动、Codex 分类器和 TUI 依赖，保留 loomd 的会话跟踪。
 
 Statusline wrapper 接收原始 stdin 后，向项目受控目录的 0600 非跟随路径写白名单 JSON 行（同值去重）；即使 sink 写入失败，仍将原始字节、工作目录和环境透传给已授权的用户下游 `statusLine` 命令，保持原有 stdout、stderr 和退出码。
 
@@ -31,7 +31,7 @@ Statusline wrapper 接收原始 stdin 后，向项目受控目录的 0600 非跟
 3. **Codex**：独立有界 stdio caller（或经验证无重发的 OAR Codex runtime），依次发送 `initialize`、`initialized`、`account/read {refreshToken:false}`、单次无参 `account/rateLimits/read`，按 JSON-RPC `id` 乱序匹配。成功的当前账号为 `active: true`。使用响应的 `rateLimitResetCredits.availableCount` 作为 `reset_credits`，保留零值；rollout 中的通用余额与重置卡各自处理。绝不调用 `account/rateLimitResetCredit/consume`；失败不重试。
 4. **Claude**：单次 `auth status --json` 取打码邮箱、`subscriptionType`/`planTier`、`loggedIn` 和 `loginExpiresAt`（`expires_at`）；单次 `-p "/usage" --no-session-persistence --output-format json`（Wave 2 已在 2.1.331 实证 `num_turns:0`、`duration_api_ms:0`、`total_cost_usd:0`、`local_command:"usage"`）解析各窗口（`Current session`→`five_hour`/300m，`Current week (all models)`→`seven_day`/10080m，`Current week (<model>)`→`seven_day_<model>`/10080m）百分比与带时区重置时间。按模型的窗口保留模型名，例如 `Fable`。若 `num_turns > 0` 则视为异常拒绝采纳。
 5. **agy**：单次 `-p "/usage" --output-format json`（Wave 2 已在 1.5.17 实证 `status:"SUCCESS"`、`num_turns:0`、`usage.total_tokens:0`），解析 `command.data.groups[].buckets[]`，将共享池名称（如 `Gemini Models`、`Claude and GPT models`）写入各窗口的 `model`，`used_percent = round((1 - remaining_fraction) * 100, 2)`，`window === '5h'`→300m、`window === 'weekly'`→10080m；`reset_time === '1970-01-01T00:00:00Z'` 归一化为 `null`。不额外调 `models`/`credits`。
-6. **OpenCode**：单次 `--standalone api GET /api/experimental/usage/limits`；`data: null`（Wave 2 已在 v2.3.0 实证）或非 Go/Console 返回 `not-signed-in`/`unsupported`；有有效窗口结构时正常映射。
+6. **OpenCode**：单次 `--standalone api GET /api/experimental/usage/limits`；`data: null`（Wave 2 已在 v2.3.0 实证）或非 Go/Console 返回 `unsupported`，有明确未登录证据时返回 `not-signed-in`；有有效窗口结构时正常映射。
 7. **`loom status` 与 Status TUI**：`cli/status.mjs::projectStatus` 返回 `accounts` 摘要，`printStatus` 输出 `Accounts · ...` 短行并完整保留原有 `Quota and authentication` 实时 `quota-wait`/`auth-expired` 段。`cli/status-tui.mjs::boardLines` 渲染 `board.accounts`（缺失时向下兼容旧 board），TUI 刷新只读快照不触发 B 类请求。
 
 ## 对外账号契约与终端呈现
@@ -51,6 +51,14 @@ Statusline wrapper 接收原始 stdin 后，向项目受控目录的 0600 非跟
 - 快照与 `pending_warnings` 原子落盘，交 `daemon/notifications.mjs::projectNotifications.add` 入账后清待发；进程重启重放不丢不重。
 - 护栏：旧快照绝不覆盖实时 `quota-wait`/`auth-expired`；读取/刷新失败不制造会话健康事件；不因额度自动换模型或调用额度消费接口。
 
+## 可靠性要求
+
+1. **账号隔离**。B 使用现有多登录管理提供的账号身份与独立目录，通过子进程环境设置相应的 `CODEX_HOME`、`CLAUDE_CONFIG_DIR` 等。保留原来的活动账号和会话环境，禁止调用登录、登出或切换账号命令。每个账号单独绑定观察，`active` 取自现有活动账号证据。
+2. **状态如实呈现**。官方接口明确未登录时用 `not-signed-in`，已确认无法获取可靠读数时用 `unsupported`，历史窗口超过新鲜度或重置时间时用 `stale: true`。未知数字用 `null`，不生成百分比或计量条。过期的已知读数保留原值并标记「过期」，文本有颜色时变灰。
+3. **按 CLI 版本校验结构**。A 和 B 各自校验来源的受支持版本及结构，优先 JSON，每个受支持的版本有录制样本。B 可用已验证的协议版本信息或绝对路径 CLI 的只读 `--version`。版本未知或结构不匹配时拒收该次数字，并向 C 提交包含 `status: 'unsupported'`、`reason: 'unsupported-version-shape'` 和已知 `version` 的脱敏结果。A 通过会话接线交付等价诊断；C 在展示中标注「该版本暂不支持解析」并上报 Super。失败结果与既有快照分别保存，既有数字仍标自己的来源和时效。
+4. **来源顺序和冷却**。同账号同窗口且处于有效重置周期时，新鲜的被动快照优先于按需刷新，即使刷新时间更新；被动值缺失或过期时可采纳新鲜的刷新值。C 为 B 提供项目级刷新尝试记录，B 按账号在发起调用前检查并记录冷却，失败同样计入。只有显式请求触发刷新，无轮询。绑定到同一账号的实时额度或认证报错优先于数字，额度错误优先使用报错提供的重置时间，隐藏受影响窗口的用量；认证失效隐藏该账号用量。报错归一化为 `quota-wait` 或 `auth-expired`，按真实重置或可信健康恢复解除。旧快照及重放无法解除报错，无法可靠绑定的报错保留在实时会话健康段。
+5. **数字的来源与观测时间**。每个窗口带 `source`、`observedAt` 和 `stale`，其用量、窗口长度和重置时间共用该窗口的证据。重置卡可由不同事件更新，对外以 `resetCreditsEvidence: { source, observedAt }` 保留自己的证据；有效期沿用账号元数据的来源和观测时间。文本在对应读数旁显示来源、观测时间及过期标记。
+
 ## Wave 2 冻结的模块接口清单
 
 Wave 2 红测直接锚定以下模块导出，Wave 3 三张实现卡按此实现且文件严格互斥：
@@ -61,9 +69,9 @@ Wave 2 红测直接锚定以下模块导出，Wave 3 三张实现卡按此实现
    - `adapters/claude/launch.mjs` / `adapters/agy/launch.mjs`：接收可选 `statusLine` 启动级透传参数，仅写入本次 `--settings` JSON，绝不修改全局配置。
 2. **B 卡接口**
    - `daemon/executables.mjs`：`resolveCliExecutable(cli, { env })`
-   - `daemon/account-refresh.mjs`：`refreshAccounts({ executables, env, timeoutMs, now, providers })` -> `{ ok: true, refreshed_at, outcomes, observations }`
+   - `daemon/account-refresh.mjs`：`refreshAccounts({ executables, env, timeoutMs, now, providers, accounts, lastAttempts, minRefreshIntervalMs })` -> `{ ok: true, refreshed_at, outcomes, observations }`。可选 `accounts` 提供 `{ cli, accountRef, configDir, active }` 列表，观察保留对应的 `account_ref`；不传时沿用每来源一次的调用。显式账号的冷却以 CLI 和账号身份为键，由 supervisor 跨请求保存 `lastAttempts`，并采用非零最小间隔。
 3. **C 卡接口**
-   - `daemon/accounts.mjs`：`accountsPath(project)`、`readAccounts(project, { now, staleMs })`、`createAccountStore(project, { now, staleMs, secret })`（含 `observe`、`read`、`pendingWarnings`、`ackWarnings`、`formatBoardSummary`）
+   - `daemon/accounts.mjs`：`accountsPath(project)`、`readAccounts(project, { now, staleMs })`、`createAccountStore(project, { now, staleMs, secret })`（含 `observe`、`observeIncidents`、`read`、`pendingWarnings`、`ackWarnings`、`formatBoardSummary`）。`observeIncidents` 接收 `cli`、`account_ref`、`status`、`observed_at` 及已知额度窗的 `limit_id`、`bucket` 和 `resets_at`。对外的额度窗口以 `runtime-error` 标记错误来源；认证失效状态挂在账号上。
    - `cli/policy.mjs`：`accountWarningPercent(project)` 及 `readPolicy` 对 `accounts.warningPercent` 的校验
    - `cli/accounts.mjs`：`formatAccountsText(data, { now, timeZone })`、`runAccounts({ project, json, refresh }, deps)`
    - `cli/status.mjs` / `cli/status-tui.mjs`：`projectStatus` / `printStatus` / `boardLines` 展示账号摘要并与实时 `quota-wait`/`auth-expired` 共存

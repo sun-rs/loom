@@ -3,13 +3,41 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { registerHooks } from 'node:module';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const { headlessEvent } = JSON.parse(
   readFileSync(new URL('../adapters/accounts/fixtures/claude-passive.json', import.meta.url), 'utf8'),
 );
 const loomEntry = fileURLToPath(new URL('../bin/loom', import.meta.url));
+
+function stubUnusedRuntimes(project) {
+  // Keep loomd's real session tracking. Only the provider launch, Codex
+  // classifiers, and TUI dependency are unreachable with the injected session.
+  const modules = {
+    '@botiverse/oar': 'oar.mjs',
+    '@xterm/headless': 'xterm.mjs',
+  };
+  const unexpected = 'throw new Error("Unexpected runtime call in Claude wiring test")';
+  writeFileSync(join(project, 'oar.mjs'), `
+    export const antigravityRuntime = {}, claudeRuntime = {}, codexRuntime = {}, opencodeRuntime = {};
+    export const appRequestKind = () => { ${unexpected}; };
+    export const createRuntimeRegistry = () => ({ require() { ${unexpected}; } });
+  `);
+  writeFileSync(join(project, 'xterm.mjs'), `export default { Terminal: class { constructor() { ${unexpected}; } } };`);
+  const codex = join(project, 'runtimes', 'codex');
+  mkdirSync(codex, { recursive: true });
+  writeFileSync(join(project, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(codex, 'failure.js'), `export function codexFailure() { ${unexpected}; }`);
+  writeFileSync(join(codex, 'refusal.js'), `export function codexControlRefusal() { ${unexpected}; }`);
+  return registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (!Object.hasOwn(modules, specifier)) return nextResolve(specifier, context);
+      return { url: pathToFileURL(join(project, modules[specifier])).href, shortCircuit: true };
+    },
+  });
+}
 
 test('loomd ingests a Claude headless event, persists it, and loom accounts reads it offline', async t => {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-wiring-'));
@@ -34,6 +62,7 @@ test('loomd ingests a Claude headless event, persists it, and loom accounts read
   };
   // This test file runs in its own Node test process. Isolate loomd's
   // in-process startup too, including native callers of getenv.
+  const hooks = stubUnusedRuntimes(project);
   const priorEnv = { ...process.env };
   for (const key of Object.keys(priorEnv)) delete process.env[key];
   Object.assign(process.env, env);
@@ -87,6 +116,7 @@ test('loomd ingests a Claude headless event, persists it, and loom accounts read
     assert.equal(snapshots[0].source, 'claude-headless');
     assert.equal(snapshots[0].used_percent, 87);
   } finally {
+    hooks.deregister();
     for (const key of Object.keys(process.env)) delete process.env[key];
     Object.assign(process.env, priorEnv);
   }
