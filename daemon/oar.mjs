@@ -20,7 +20,7 @@ import { allowNativeQuestions, claudeAuthMode, claudeIdleCompaction } from '../c
 import { managedEnvironment } from './release.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { integrationPs } from './integration-processes.mjs';
-import { sandboxNativeWorker, workerEnvironment, workerNativeLogin,
+import { accountEnvironment, sandboxNativeWorker, workerEnvironment, workerNativeLogin,
   workerProviderEnvironment } from './worker-environment.mjs';
 
 const registry = createRuntimeRegistry([codexRuntime, antigravityRuntime, opencodeRuntime, claudeRuntime]);
@@ -45,7 +45,7 @@ export function checkedTranscript(path, row) {
   catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
 }
 
-export async function openOar(row, project, resume) {
+export async function openOar(row, project, resume, { account } = {}) {
   const runtime = registry.require(row.runtimeId);
   const managed = managedEnvironment(project, row.addr);
   const isolated = workerEnvironment(row);
@@ -99,14 +99,16 @@ export async function openOar(row, project, resume) {
   try {
     let installation = await runtime.installation({ env: probe });
     if (installation.kind !== 'available') throw new Error(`${row.cli} unavailable: ${installation.reason ?? installation.kind}`);
-    if (login) installation = { ...installation, command: sandboxNativeWorker(project, row, login, isolated, installation.command) };
+    if (login) installation = { ...installation,
+      command: sandboxNativeWorker(project, row, { ...login, ...accountEnvironment(row.cli, account) }, isolated, installation.command) };
     integration = await integrationPs(row, isolated, managed.PATH);
     if (integration) {
       Object.assign(env, integration.env);
       if (row.cli === 'codex') launchArgs = codexConfiguration(project, row, { ...managed, ...integration.env }, isolated);
     }
     const { cwd, model, effort } = row;
-    const session = await runtime.session(installation, { cwd, model, effort, env, launchArgs,
+    const session = await runtime.session(installation, { cwd, model, effort,
+      env: { ...env, ...accountEnvironment(row.cli, account) }, launchArgs,
       ...(row.cli === 'claude' && !questions && { disallowedTools: ['AskUserQuestion'] }),
       ...(row.cli === 'codex' && { endTurnProcessesOnAbort: true }), ...(resume ? { resume } : {}) });
     installationVersions.set(session, installation.version);
@@ -128,10 +130,11 @@ export async function openOar(row, project, resume) {
   }
 }
 
-export async function bindOarTranscript(session, row) {
+export async function bindOarTranscript(session, row, account) {
   const reported = checkedTranscript(await session.nativeSessionFile?.(), row);
   if (reported) return reported;
-  return checkedTranscript(await adapters[row.cli]?.transcript.locate({ cwd: row.cwd, sessionId: session.id }), row);
+  return checkedTranscript(await adapters[row.cli]?.transcript.locate({ cwd: row.cwd, sessionId: session.id,
+    ...(account && { codexHome: account.configDir, configDir: account.configDir }) }), row);
 }
 
 export function trackOar(project, row, session, onError, incarnation, onExit, accounts = {}) {
@@ -150,7 +153,8 @@ export function trackOar(project, row, session, onError, incarnation, onExit, ac
   const prompts = new Map();
   const cliVersion = installationVersions.get(session) ?? session.cliVersion;
   const accountBinding = { ...accounts.binding, cliVersion, sessionId: session.id, generation: incarnation ?? streamId };
-  let accountIncident;
+  const priorIncident = rows.findLast(event => event.type === 'account-incident' && event.sessionId === session.id)?.incident;
+  let accountIncident = priorIncident?.cleared_at ? undefined : priorIncident;
   let unsubscribeRaw;
   let readingRaw = true;
 
@@ -266,17 +270,19 @@ export function trackOar(project, row, session, onError, incarnation, onExit, ac
       const bucket = /^seven_day(?:_(?:opus|sonnet|haiku|fable))?$|^five_hour$/.test(outcome.rateLimitType) ?
         outcome.rateLimitType : undefined;
       const next = reason && { status: reason === 'auth' ? 'auth-expired' : 'quota-wait',
-        observed_at, resets_at: accountTime(outcome.resetsAt), ...(row.cli === 'claude' && bucket && { limit_id: 'claude', bucket }) };
+        observed_at, resets_at: accountTime(outcome.resetsAt) ?? accountTime(outcome.retryAt),
+        ...(row.cli === 'claude' && bucket && { limit_id: 'claude', bucket }) };
       const incidents = [
         ...(accountIncident && (!next || accountIncident.status !== next.status || accountIncident.bucket !== next.bucket) ?
           [{ ...accountIncident, cleared_at: observed_at }] : []),
         ...(next ? [next] : []),
       ];
       accountIncident = next;
-      if (incarnation) {
+      if (incarnation || accountBinding.accountRef) {
         try { for (const incident of incidents) append(event, 'account-incident', { incident }); }
         catch { onError(new Error('Could not collect OAR account incident')); }
-      } else if (accountBinding.accountRef && incidents.length) {
+      }
+      if (!incarnation && accountBinding.accountRef && incidents.length) {
         try {
           accounts.observeAccountIncidents?.(incidents.map(incident => ({
             cli: row.cli, account_ref: accountBinding.accountRef, session_id: row.addr, ...incident,

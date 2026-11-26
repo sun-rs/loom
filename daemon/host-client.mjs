@@ -26,7 +26,13 @@ export async function attachHost(project, row, job, save, controller, { stop = f
     const native = readJSON(join(dir, 'native.json'));
     resume = native?.sessionId ?? resume;
     let owner = readJSON(join(dir, 'owner.json'));
-    if (ended || failure) {
+    const retryFailedStart = failure && job.scheduleLaunchPending && !stop && !resume &&
+      (!owner || owner.addr === addr && owner.project === project && owner.incarnation === job.host.incarnation &&
+        !sameProcess(owner.identity, (await processTable([owner.identity.pid])).get(owner.identity.pid)));
+    if (retryFailedStart) {
+      start = true;
+      owner = undefined;
+    } else if (ended || failure) {
       if (failure && !stop) throw new Error(failure.message);
       return { endedAt: ended?.at ?? Date.now(), sessionId: ended?.sessionId ?? native?.sessionId,
         transcriptPath: ended?.transcriptPath };
@@ -65,7 +71,7 @@ export async function attachHost(project, row, job, save, controller, { stop = f
     writeState(join(dir, 'launch.json'), JSON.stringify({ row: { ...row, sessionId: resume,
       ...(job.integration && { integration: true }),
       ...(job.fast !== undefined && { fast: job.fast }),
-      ...(job.authMode && { authMode: job.authMode }) } }));
+      ...(job.authMode && { authMode: job.authMode }) }, ...(job.account && { account: job.account }) }));
     syncDirectory(join(dir, '..'));
     save(job);
   }

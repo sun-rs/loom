@@ -9,16 +9,20 @@ import { roles } from '../index/index.mjs';
 import { managedProject } from './project.mjs';
 import { accountSummaryLines } from './accounts.mjs';
 import { readAccounts, redactAccountText } from '../daemon/accounts.mjs';
+import { offlineScheduleQueue, scheduleQueueLines } from './status.mjs';
 
 const exec = promisify(execFile);
 const refreshMs = 5_000;
 const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
 
-export function boardLines(project, { board, error, offlineAccounts } = {}) {
+export function boardLines(project, { board, error, offlineAccounts, offlineQueue } = {}) {
   const lines = [`Loom · ${project}${error ? ' · disconnected' : board ? ' · online' : ' · connecting'}`];
+  const queueLines = scheduleQueueLines(offlineQueue ?? board?.scheduleQueue ?? []);
+  const queueSection = queueLines.length ? ['', 'Schedule queue', ...queueLines.map(line => '  ' + line)] : [];
   if (error) lines.push(error);
   if (!board) {
     if (offlineAccounts) lines.push('', 'Accounts', ...accountSummaryLines(offlineAccounts).map(line => '  ' + line));
+    lines.push(...queueSection);
     return lines;
   }
   const { layout, roles, workers, delivery, gates, notifications, pyramids, release } = board;
@@ -32,6 +36,7 @@ export function boardLines(project, { board, error, offlineAccounts } = {}) {
   for (const role of roles) lines.push(`  ${role.role} · ${role.cli} · ${role.state} · ${role.addr}${role.awaitingHandover ? ' · awaiting handover' : ''}`);
   if (!roles.length) lines.push('  none');
   lines.push('', 'Accounts', ...accountSummaryLines(offlineAccounts ?? board.accounts).map(line => '  ' + line));
+  lines.push(...queueSection);
   if (board.sessionHealth?.length) {
     lines.push('', 'Quota and authentication');
     for (const row of board.sessionHealth) {
@@ -138,7 +143,8 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
         snapshots.set(directory, { board });
       } catch (error) {
         const previous = snapshots.get(directory);
-        snapshots.set(directory, { ...previous, offlineAccounts: readAccounts(directory), error: ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'not-ready'].includes(error.code) ?
+        snapshots.set(directory, { ...previous, offlineAccounts: readAccounts(directory),
+          offlineQueue: await offlineScheduleQueue(directory), error: ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'not-ready'].includes(error.code) ?
           'Waiting for loomd to reconnect.' : error.message });
       }
     }));

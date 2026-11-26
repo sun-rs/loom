@@ -82,6 +82,10 @@ export async function main(args, { pollInterval = 350, ...options } = {}) {
     partialWindow: optionalTimeout('LOOM_WAVE_PARTIAL_MS'), uncertainWindow: optionalTimeout('LOOM_UNCERTAIN_MS'),
     blockedWindow: optionalTimeout('LOOM_BLOCKED_COALESCE_MS'),
     ...options,
+    runScheduled: callback => serial(() => canDispatch() && callback()).catch(error => {
+      lastPollError = error;
+      console.error(error.message);
+    }),
     sessionOptions: { layout: projectLayout(project), ...options.sessionOptions, controller },
   });
   const recovering = Boolean(handoff && values['handoff-recovery']);

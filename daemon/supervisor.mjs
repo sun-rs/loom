@@ -1,9 +1,11 @@
 import { approval, choice } from '../adapters/prompt-state.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { accountVersion, createAccountStore, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
 import { CommandError } from '../cli/sessions.mjs';
+import { createScheduleQueue } from '../lib/cell/queue.mjs';
+import { selectAccount } from '../lib/cell/scheduler.mjs';
 import { projectIndex } from '../cli/project.mjs';
 import { defaultStallMs, inbox, pendingWork, receipt, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
 import { conclusoryReply, deliveryFailed, isBlockedReply, messageIdPattern } from '../inbox/message.mjs';
@@ -16,7 +18,7 @@ import { jsonRows, prepareJournal, readText } from './io.mjs';
 import { desktopEnabled, notifyExternal, projectNotifications } from './notifications.mjs';
 import { organization } from './org.mjs';
 import { clip } from '../evidence/checks.mjs';
-import { defaultCoalesceMs, readPolicy, setWorkerProfile, workerLimit } from '../cli/policy.mjs';
+import { defaultCoalesceMs, readAccountScheduling, readPolicy, setWorkerProfile, workerLimit } from '../cli/policy.mjs';
 import { isStartupBlocker } from '../tui/agent-status.mjs';
 import { gateId, saveGatePacket } from './gate-packet.mjs';
 import { gateBoundary, roleBudget } from './role-budget.mjs';
@@ -53,6 +55,7 @@ export function createSupervisor(project, {
   report = console.log, window = 900_000, sealWindow = window, partialWindow = Math.min(window, 120_000),
   uncertainWindow, blockedWindow = 60_000, sessionOptions, now = Date.now, watchOptions,
   externalNotification = notifyExternal, accountOptions = {},
+  schedulingOptions = {}, runScheduled = callback => callback(),
 } = {}) {
   if (![window, sealWindow, partialWindow, uncertainWindow ?? defaultStallMs, blockedWindow].every(value => Number.isSafeInteger(value) && value >= 0)) {
     throw new RangeError('Invalid loomd timeout in milliseconds');
@@ -64,22 +67,49 @@ export function createSupervisor(project, {
   const lastAccountAttempts = new Map();
   const sessionAccountIncidents = new Map();
   let accountRefresh;
+  let accountEvidenceDirty = true;
   function accountOperation(operation) {
     try { return operation(); }
     catch { report('Could not persist project account evidence'); }
   }
   const accountBinding = accountOptions.bindSession ?? sessionOptions?.accountBinding;
+  function recordAccountEvidence(method, rows) {
+    accountStore[method](rows);
+    accountEvidenceDirty ||= rows.length > 0;
+  }
   const sessions = ownedSessions(project, index, report, {
     ...sessionOptions, accountBinding,
-    observeAccounts: rows => accountOperation(() => accountStore.observe(rows)),
+    observeAccounts: rows => accountOperation(() => recordAccountEvidence('observe', rows)),
     observeAccountDiagnostics: rows => accountOperation(() => accountStore.observeDiagnostics(rows)),
-    observeAccountIncidents: rows => accountOperation(() => accountStore.observeIncidents(rows)),
+    observeAccountIncidents: rows => accountOperation(() => recordAccountEvidence('observeIncidents', rows)),
   });
   const policyForTick = () => {
     try { return readPolicy(project, { optional: true }); }
     catch { return {}; }
   };
   let policy = policyForTick();
+  const readSchedulingConfig = () => schedulingOptions.readConfig?.(project) ?? readAccountScheduling(project);
+  function checkedProfiles(profiles) {
+    const paths = new Set();
+    for (const { cli, configDir } of profiles) {
+      let key;
+      try {
+        const path = realpathSync(configDir);
+        if (statSync(path).isDirectory()) key = JSON.stringify([cli, path]);
+      } catch { /* Report only the policy field. */ }
+      if (!key || paths.has(key)) throw new CommandError('invalid-policy', 'Invalid accounts.profiles.configDir');
+      paths.add(key);
+    }
+    return profiles;
+  }
+  const setTimer = schedulingOptions.setTimer ?? ((callback, delay) => setTimeout(callback, delay).unref());
+  const scheduleQueue = createScheduleQueue(project, {
+    now,
+    setTimer: (callback, delay) => setTimer(() => runScheduled(callback), delay),
+    clearTimer: schedulingOptions.clearTimer ?? clearTimeout,
+    resume: resumeScheduled,
+    onError: () => report('Could not resume a scheduled worker'),
+  });
   const mail = inbox(project, sessions.transport, report, { replyLimit: () => policy.delivery?.replyBytes,
     isSeniorSender: addr => ['super', 'leader', 'auditor'].includes(sessions.rowFor(addr)?.role) });
   const org = organization(project, index, sessions, mail, now, report);
@@ -125,12 +155,17 @@ export function createSupervisor(project, {
 
   async function refreshProjectAccounts() {
     const refresh = accountOptions.refresh ?? (await import('./account-refresh.mjs')).refreshAccounts;
-    const configured = typeof accountOptions.profiles === 'function' ? await accountOptions.profiles() : accountOptions.profiles;
+    const defaults = () => {
+      const profiles = checkedProfiles(readSchedulingConfig().profiles);
+      return profiles.length ? profiles : undefined;
+    };
+    const configured = typeof accountOptions.profiles === 'function' ? await accountOptions.profiles() :
+      accountOptions.profiles ?? defaults();
     const result = await refresh({ executables: accountOptions.executables, accounts: configured, now,
       secret: accountOperation(() => accountStore.identitySecret()),
       lastAttempts: lastAccountAttempts, minRefreshIntervalMs: 60_000 });
     const { observations, outcomes, resolvedExecutables } = result;
-    accountOperation(() => accountStore.observe(observations ?? []));
+    accountOperation(() => recordAccountEvidence('observe', observations ?? []));
     const observedAt = result.refreshed_at ?? new Date(now()).toISOString();
     const diagnostics = [];
     const publicOutcomes = {};
@@ -147,6 +182,7 @@ export function createSupervisor(project, {
         ...(version !== null && { version }) };
     }
     accountOperation(() => accountStore.observeDiagnostics(diagnostics));
+    await wakeSchedule();
     publishAccountWarnings();
     const { accounts, diagnostics: rejected, snapshotUnavailable } = accountStore.read();
     return { accounts, refreshed_at: result.refreshed_at, outcomes: publicOutcomes, ...(rejected.length && { diagnostics: rejected }),
@@ -155,14 +191,18 @@ export function createSupervisor(project, {
   }
 
   function observeAccountHealth(row, job, snapshot, health) {
-    const ref = accountBinding?.(row)?.accountRef ?? job.accountRef ?? job.account_ref;
+    // Headless incidents already have a durable native event and account identity.
+    if (job.account && row.backend === 'headless' && nativeAccountIncident(row)) return;
+    const ref = job.account?.accountRef ?? job.boundAccount?.metadata?.accountRef ??
+      accountBinding?.(row)?.accountRef ?? job.accountRef ?? job.account_ref;
     const prior = sessionAccountIncidents.get(row.addr);
     const failed = health && ['quota-wait', 'auth-expired'].includes(health.status);
     if (!ref || !snapshot || !failed && (!prior || health?.status === 'silent-hang')) return;
-    const next = failed ? { cli: row.cli, account_ref: ref, session_id: row.sessionId ?? row.addr,
+    const next = failed ? { cli: row.cli, account_ref: ref, session_id: job.account ? row.addr : row.sessionId ?? row.addr,
       status: health.status, observed_at: health.since, resets_at: health.retryAt,
       limit_id: health.limit_id ?? health.limitId, bucket: health.bucket } : undefined;
-    accountStore.observeIncidents([next ?? { ...prior, status: 'recovered', observed_at: now() }]);
+    if (next && prior && JSON.stringify(next) === JSON.stringify(prior)) return;
+    recordAccountEvidence('observeIncidents', [next ?? { ...prior, status: 'recovered', observed_at: now() }]);
     if (next) sessionAccountIncidents.set(row.addr, next);
     else sessionAccountIncidents.delete(row.addr);
   }
@@ -334,12 +374,26 @@ ${details}`, {
     },
     async managedWorkers() {
       const rows = workers();
+      const pending = new Set(scheduleQueue.list().map(entry => entry.id));
+      const members = new Map();
+      for (const row of rows) {
+        const job = sessions.jobs.get(row.addr);
+        const key = job.scheduleMember ?? row.addr;
+        if (!members.has(key) || members.get(key).startedAt < row.startedAt) members.set(key, row);
+      }
+      for (const job of sessions.jobs.values()) {
+        if (!members.has(job.row.addr) && pending.has(job.schedulePlaceholder)) {
+          members.set(job.row.addr, { ...job.row, endedAt: null });
+        }
+      }
       const byId = new Map(mail.messages.map(message => [message.id, message]));
-      return Promise.all(rows.map(async row => {
+      return Promise.all([...members].map(async ([memberAddr, row]) => {
         const job = sessions.jobs.get(row.addr);
         const message = byId.get(job.firstId);
         const completion = message?.completion;
-        const settled = completion?.body || completion?.noReply || row.endedAt !== null || deliveryFailed(message);
+        const queued = [job.schedulePlaceholder, job.scheduleStopPending, job.scheduleQueueId].some(id => pending.has(id));
+        const settled = !queued && (completion?.body || completion?.noReply || row.endedAt !== null || deliveryFailed(message));
+        const continued = Boolean(job.scheduleMember);
         const unconfirmed = completion?.unconfirmed;
         const reply = settled ? {
           key: job.firstId, at: completion?.at ?? row.endedAt ?? now(),
@@ -356,8 +410,10 @@ ${details}`, {
         const sealed = job.deliver !== 'stream' && (stepRelay.isSealed(row.parent, row.project, job.barrier ?? row.wave, job.deliver) ||
           await sessions.sealed(row.parent, job.gate));
         return { id: row.task, addr: row.addr, provider: row.cli, wave: row.wave, managed: {
-          parent: row.parent ?? liveRole(row.project, 'leader')?.addr, project: row.project, startedAt: row.startedAt, activityAt, reply,
-          superseded: superseded(row, rows), sealed,
+          parent: row.parent ?? liveRole(row.project, 'leader')?.addr, project: row.project,
+          startedAt: job.scheduleStartedAt ?? row.startedAt, activityAt, reply,
+          memberAddr, schedulePending: queued || continued && !settled,
+          superseded: !continued && !queued && superseded(row, rows), sealed,
           deliver: job.deliver, barrier: job.barrier,
         } };
       }));
@@ -379,8 +435,9 @@ ${details}`, {
   });
 
   function checkBarrier(parent, name, barrier, gate) {
+    const queued = new Set(scheduleQueue.list().map(entry => entry.id));
     const prior = [...sessions.jobs.values()].filter(job => job.row.role === 'worker' && job.row.parent === parent &&
-      job.row.project === name && job.barrier === barrier);
+      job.row.project === name && job.barrier === barrier && (!job.schedulePlaceholder || queued.has(job.schedulePlaceholder)));
     if (stepRelay.isSealed(parent, name, barrier, 'barrier') || prior.some(job => now() >= job.row.startedAt + sealWindow ||
         (Boolean(gate) !== Boolean(job.gate) || (gate && !sessions.transport.sameTurn(job.gate, gate))))) {
       throw new CommandError('wave-sealed', 'Use a new barrier set for later dispatch');
@@ -755,6 +812,172 @@ ${details}`, {
     }
   }
 
+  const schedulingNotice = 'account-scheduling-unavailable';
+  const schedulingKey = row => batchDeliveryId(row.project, JSON.stringify([row.cli, row.model]));
+  function announceScheduling(row, decision) {
+    const key = schedulingKey(row);
+    const open = notifications.list(row.project, false, true)
+      .findLast(event => event.type === schedulingNotice && event.schedulingKey === key && event.resolvedAt == null);
+    if (decision.kind === 'select') {
+      if (open) notifications.refresh(open.id, { resolvedAt: now() });
+    } else if (!open) {
+      const at = now();
+      const retry = decision.resetsAt == null ? '' : ` · ${new Date(decision.resetsAt).toISOString()}`;
+      notifications.add({ id: randomUUID(), project: row.project, at, type: schedulingNotice, schedulingKey: key,
+        reason: decision.reason, text: redactAccountText(`${row.cli} / ${row.model} · ${decision.reason}${retry}`) });
+    }
+  }
+
+  function accountDecision(row) {
+    const config = readSchedulingConfig();
+    if (!config.profiles.some(profile => profile.cli === row.cli)) return;
+    const profiles = checkedProfiles(config.profiles);
+    return selectAccount({ ...config, ...accountStore.readScheduling(), profiles, cli: row.cli, model: row.model, now: now() });
+  }
+
+  function bindScheduledAccount(job, decision) {
+    if (!decision) return;
+    const { accountRef, configDir } = decision.account;
+    job.account = { accountRef, configDir };
+    announceScheduling(job.row, decision);
+  }
+
+  function enqueueScheduled(job, id, decision, previousAddr) {
+    const { task, wave, cli, model } = job.row;
+    const { reason, resetsAt } = decision;
+    announceScheduling(job.row, decision);
+    return scheduleQueue.enqueue({ id, task, wave, cli, model, reason, resetsAt,
+      request: job.scheduleRequest, ...(previousAddr && { previousAddr }) });
+  }
+
+  async function launchSession(job) {
+    if (!job.herdr) await sessionOptions?.layout?.ensure(false).catch(error => {
+      if (error.code !== 'herdr-unavailable') throw error;
+      report(`Herdr layout unavailable for ${job.row.addr}: ${error.message}`);
+    });
+    return sessions.activate(job, mail);
+  }
+
+  async function stopScheduledWorker(addr) {
+    const row = sessions.rowFor(addr);
+    if (row?.endedAt === null) {
+      const ended = await sessions.stop(row);
+      if (ended.endedAt === null) throw new CommandError('not-ready', 'Scheduled worker has not stopped');
+    }
+  }
+
+  async function resumeScheduled(entry) {
+    await stopScheduledWorker(entry.previousAddr);
+    const jobs = [...sessions.jobs.values()];
+    const previous = sessions.jobs.get(entry.previousAddr);
+    const placeholder = jobs.find(job => job.schedulePlaceholder === entry.id);
+    const original = previous ?? placeholder;
+    let job = jobs.find(job => job.scheduleQueueId === entry.id);
+    if (!job) {
+      if (previous?.scheduleInterruption?.resetsAt === null &&
+          accountStore.readScheduling().incidents.some(incident => incident.cli === previous.row.cli &&
+            incident.accountRef === previous.account.accountRef && incident.status === 'quota-wait' && incident.resetsAt === null)) {
+        return { kind: 'deferred', reason: entry.reason, resetsAt: null };
+      }
+      try {
+        // The persisted request already passed barrier admission. Only the
+        // internal queue may continue a member after its barrier seals.
+        job = await sessions.prepareJob(entry.request, original?.sender?.addr, () => {}, occupied, handoverState);
+      } catch (error) {
+        if (error.code === 'worker-capacity') return { kind: 'deferred', reason: 'worker-capacity', resetsAt: null };
+        throw error;
+      }
+      if (original) {
+        job.row.project = original.row.project;
+        job.gate = original.gate;
+        job.fast = original.fast;
+        job.fastRequested = original.fastRequested;
+        job.requested = original.requested;
+        job.scheduleMember = original.scheduleMember ?? original.row.addr;
+        job.scheduleStartedAt = original.scheduleStartedAt ?? original.row.startedAt;
+      }
+      if (typeof entry.request.fast === 'boolean') job.fast = entry.request.fast;
+      const decision = accountDecision(job.row);
+      if (decision && decision.kind !== 'select') {
+        announceScheduling(job.row, decision);
+        return { kind: 'deferred', reason: decision.reason, resetsAt: decision.resetsAt };
+      }
+      bindScheduledAccount(job, decision);
+      if (!job.account) delete job.scheduleRequest;
+      job.scheduleQueueId = entry.id;
+      job.scheduleLaunchPending = true;
+      sessions.persistJob(job);
+    }
+    const indexed = sessions.rowFor(job.row.addr);
+    const started = () => mail.messages.some(message => message.id === job.firstId && message.target.addr === job.row.addr);
+    if (!(indexed?.endedAt != null && started())) await launchSession(job);
+    if (!started()) throw new CommandError('not-ready', 'Scheduled worker startup has not been accepted');
+    if (job.scheduleLaunchPending) {
+      delete job.scheduleLaunchPending;
+      sessions.persistJob(job);
+    }
+    return { kind: 'dispatched' };
+  }
+
+  function nativeAccountIncident(row) {
+    return sessions.events(row.addr).findLast(event => event.type === 'account-incident' &&
+      event.addr === row.addr && event.sessionId === row.sessionId)?.incident;
+  }
+
+  async function queueInterruptedWorkers() {
+    for (const row of workers()) {
+      const job = sessions.jobs.get(row.addr);
+      if (!job.account || !job.scheduleRequest || job.scheduleLaunchPending) continue;
+      if (job.scheduleStopPending && row.endedAt !== null) continue;
+      const finished = mail.messages.find(message => message.id === job.firstId)?.completion;
+      if (!job.scheduleStopPending && (job.stopping || finished?.body || finished?.noReply)) continue;
+      let decision = job.scheduleInterruption;
+      if (!decision) {
+        const latest = nativeAccountIncident(row);
+        let retryAt;
+        if (latest?.status === 'quota-wait' && !latest.cleared_at) {
+          recordAccountEvidence('observeIncidents',
+            [{ ...latest, cli: row.cli, account_ref: job.account.accountRef, session_id: row.addr }]);
+          retryAt = latest.resets_at;
+        } else if (!latest && row.endedAt === null) {
+          const { snapshot } = await inspectSession(row);
+          const result = await liveness.observe(row, snapshot, job.liveness);
+          if (result?.health?.status !== 'quota-wait') continue;
+          observeAccountHealth(row, job, snapshot, result.health);
+          retryAt = result.health.retryAt;
+        } else continue;
+        const resetsAt = typeof retryAt === 'string' ? Date.parse(retryAt) : retryAt;
+        decision = { reason: 'quota-wait', resetsAt: Number.isSafeInteger(resetsAt) && resetsAt >= 0 ? resetsAt : null };
+        job.scheduleInterruption = decision;
+        job.scheduleStopPending = 'quota-' + row.addr;
+        sessions.persistJob(job);
+      }
+      enqueueScheduled(job, job.scheduleStopPending, decision, row.addr);
+      await stopScheduledWorker(row.addr).catch(() => report(`${row.addr}: could not stop scheduled worker`));
+    }
+  }
+
+  let scheduleEvidence;
+  let accountEvidence;
+  function scheduleWakeState() {
+    if (accountEvidenceDirty) {
+      accountEvidence = accountOperation(() => JSON.stringify(accountStore.readScheduling()));
+      accountEvidenceDirty = false;
+    }
+    return JSON.stringify([
+      schedulingOptions.readConfig?.(project) ?? policy.accounts, accountEvidence, workerLimit(policy),
+      workers().flatMap(row => row.endedAt === null && !sessions.jobs.get(row.addr).scheduleLaunchPending && occupied(row) ? [row.addr] : []),
+    ]);
+  }
+
+  async function wakeSchedule() {
+    if (!scheduleQueue.list().length) { scheduleEvidence = undefined; return; }
+    const state = scheduleWakeState();
+    if (state === scheduleEvidence) return;
+    await scheduleQueue.wake();
+    scheduleEvidence = scheduleWakeState();
+  }
+
   async function spawnSession(args, caller, selfHandoff) {
     const actor = caller && sessions.rows().find(row => row.addr === caller || row.pane === caller);
     if (args.role === 'auditor' && actor &&
@@ -762,14 +985,19 @@ ${details}`, {
           !(actor.role === 'leader' && sessions.rowFor(args['handover-from'])?.project === actor.project))) {
       throw new CommandError('invalid-arguments', 'Auditor startup requires Super or a Leader supervising succession');
     }
-    const job = await sessions.newJob(args, caller, checkBarrier, occupied, handoverState, selfHandoff);
+    const job = await sessions.prepareJob(args, caller, checkBarrier, occupied, handoverState, selfHandoff);
+    const decision = job.row.role === 'worker' ? accountDecision(job.row) : undefined;
+    if (decision && decision.kind !== 'select') {
+      job.schedulePlaceholder = randomUUID();
+      sessions.persistJob(job);
+      return { queued: enqueueScheduled(job, job.schedulePlaceholder, decision) };
+    }
+    bindScheduledAccount(job, decision);
+    if (!job.account) delete job.scheduleRequest;
+    sessions.persistJob(job);
     let session;
     try {
-      if (!job.herdr) await sessionOptions?.layout?.ensure(false).catch(error => {
-        if (error.code !== 'herdr-unavailable') throw error;
-        report(`Herdr layout unavailable for ${job.row.addr}: ${error.message}`);
-      });
-      session = await sessions.activate(job, mail);
+      session = await launchSession(job);
       sessions.requireLive(session);
     } catch (error) {
       if (job.row.role === 'worker') failedWorkerLaunches.set(job.row.project, now());
@@ -791,6 +1019,7 @@ ${details}`, {
   async function tick() {
     policy = policyForTick();
     await sessions.refresh(mail);
+    await queueInterruptedWorkers();
     for (const job of sessions.jobs.values()) {
       await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
     }
@@ -892,6 +1121,7 @@ ${details}`, {
     }
     await checkStartupBlockers();
     await observeSessions(policy.delivery?.stallMs ?? uncertainWindow ?? defaultStallMs);
+    await wakeSchedule();
     health = new Map((await watcher.poll()).map(row => [row.addr, row]));
     publishNotifications();
     publishAccountWarnings();
@@ -914,7 +1144,10 @@ ${details}`, {
       }
       return attached;
     },
-    shutdown: sessions.shutdown,
+    async shutdown() {
+      await scheduleQueue.close();
+      await sessions.shutdown();
+    },
     async handle(command, args, caller) {
       if (command === 'accounts-refresh') {
         accountRefresh ??= refreshProjectAccounts().finally(() => { accountRefresh = undefined; });
@@ -935,6 +1168,7 @@ ${details}`, {
         if (!names.size) names.add(project);
         return {
           layout: readLayout(project),
+          scheduleQueue: scheduleQueue.list(),
           accounts: accountStore.formatBoardSummary(),
           sessionHealth: rows.flatMap(row => {
             const health = progress.get(row.addr)?.health;
@@ -1137,7 +1371,7 @@ ${details}`, {
             ...(pathWarnings.length && { pathWarnings }),
             ...(userPrompt && { userPrompt }), ...(snapshot?.hookGap && { hookGap: snapshot.hookGap }) };
         }));
-        if (command === 'status') return { sessions: live, exits: sessions.rows().flatMap(row => {
+        if (command === 'status') return { sessions: live, scheduleQueue: scheduleQueue.list(), exits: sessions.rows().flatMap(row => {
           const exit = sessions.jobs.get(row.addr)?.exit;
           return row.endedAt !== null && exit && !sessions.successorOf(row.addr) ? [{ addr: row.addr, role: row.role, ...exit }] : [];
         }) };
@@ -1182,6 +1416,7 @@ ${details}`, {
       }
       if (command === 'stop') {
         const closed = row.endedAt !== null ? row : await sessions.stop(row);
+        await wakeSchedule();
         return { addr: row.addr, endedAt: closed.endedAt };
       }
       if (command !== 'send') throw new CommandError('invalid-arguments', 'Unknown loomd request');

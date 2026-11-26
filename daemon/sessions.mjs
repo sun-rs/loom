@@ -27,7 +27,7 @@ import { attachCodexHolder, pipeTransport, useCodexHolder } from './codex-holder
 import { managedCliPath, releaseId, releaseRoot, upgradeState } from './release.mjs';
 import { projectMemoryPrompt } from '../memory/project.mjs';
 import { disposeSession } from './session-close.mjs';
-import { workerEnvironment } from './worker-environment.mjs';
+import { accountEnvironment, workerEnvironment } from './worker-environment.mjs';
 import { withClaudeTranscriptStops } from '../relay/sources.mjs';
 import { visibleRoles } from './herdr-layout.mjs';
 
@@ -113,7 +113,8 @@ export function ownedSessions(project, index, report, {
   function accountOptions(row) {
     const job = jobs.get(row.addr);
     if (job?.boundAccount && job.boundAccount.sessionId === row.sessionId) return job.boundAccount.metadata;
-    const { accountRef = job?.accountRef ?? job?.account_ref, secret, ...input } = accountBinding?.(row) ?? {};
+    const binding = job?.account ? { accountRef: job.account.accountRef } : accountBinding?.(row);
+    const { accountRef = job?.accountRef ?? job?.account_ref, secret, ...input } = binding ?? {};
     const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : null;
     const values = accountMetadata(input);
     const ref = typeof accountRef === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(accountRef) ? accountRef :
@@ -476,7 +477,7 @@ export function ownedSessions(project, index, report, {
     return live[0];
   }
 
-  async function newJob(input, caller, checkBarrier, occupies, handoverState, selfHandoff) {
+  async function prepareJob(input, caller, checkBarrier, occupies, handoverState, selfHandoff) {
     if (!roles.includes(input.role) || !hasText(input.cwd) || !validInput(input.prompt) ||
         (input.parent !== undefined && !hasText(input.parent)) ||
         (input['trust-workspace'] !== undefined && typeof input['trust-workspace'] !== 'boolean') ||
@@ -590,9 +591,21 @@ export function ownedSessions(project, index, report, {
       ...(deliver && { deliver, ...(input.barrier && { barrier: input.barrier }) }),
       ...(row.role === 'reviewer' && { reviewDeadline: row.startedAt + maxDurationMs }),
       ...(cli === 'opencode' && mode === 'tui' && { plannedNativeId: `ses_${randomUUID().replaceAll('-', '')}` }) };
-    save(job);
-    jobs.set(addr, job);
+    if (row.role === 'worker') job.scheduleRequest = {
+      role: row.role, cwd, task: row.task, wave: row.wave, cli, model, effort, mode, deliver,
+      prompt: input.prompt, ...(row.parent && { parent: row.parent }),
+      ...(job.fast !== undefined && { fast: job.fast }),
+      ...(job.barrier && { barrier: job.barrier }),
+      ...(job.integration && { integration: true }),
+      ...(job.autoTrustWorkspace !== undefined && { 'trust-workspace': job.autoTrustWorkspace }),
+      ...(job.expectRed !== undefined && { 'expect-red': job.expectRed }),
+    };
     return job;
+  }
+
+  function persistJob(job) {
+    save(job);
+    jobs.set(job.row.addr, job);
   }
 
   function runtimeSelection(row) {
@@ -623,7 +636,7 @@ export function ownedSessions(project, index, report, {
   }
 
   async function refreshAccounts(job, row, { transcript, runtime, hooks } = {}) {
-    if (!collectAccounts || !row.sessionId || !['agy', 'claude', 'codex'].includes(row.cli)) return;
+    if (!collectAccounts || !row.sessionId) return;
     try {
       transcript = transcript && checkedTranscript(transcript, row);
       const generation = job.accountStatusline?.generation ?? job.host?.incarnation ?? row.addr;
@@ -724,7 +737,8 @@ export function ownedSessions(project, index, report, {
   }
 
   async function openFixture(row, job) {
-    const session = await open(job.fast === undefined ? row : { ...row, fast: job.fast }, project, row.sessionId);
+    const session = await open(job.fast === undefined ? row : { ...row, fast: job.fast }, project, row.sessionId,
+      { env: accountEnvironment(row.cli, job.account) });
     try {
       if (row.sessionId && session.id !== row.sessionId) throw new Error('OAR resumed a different native session');
       return trackOar(project, row, session, error => report(error.message), undefined, undefined,
@@ -892,7 +906,7 @@ export function ownedSessions(project, index, report, {
   }
 
   async function getOarTranscript(runtime, row) {
-    return checkedTranscript(runtime.transcriptPath, row) ?? await bindOarTranscript(runtime.session, row) ??
+    return checkedTranscript(runtime.transcriptPath, row) ?? await bindOarTranscript(runtime.session, row, jobs.get(row.addr)?.account) ??
       (row.cli === 'opencode' ? checkedTranscript(eventPath(project, row.addr)) : null);
   }
 
@@ -903,7 +917,8 @@ export function ownedSessions(project, index, report, {
     const proof = { turnId: turn.turnId };
     openCodeProofs.set(row.addr, proof);
     try {
-      const { events } = await openCodeExport(row, row.sessionId, { ...process.env, ...workerEnvironment(row) },
+      const { events } = await openCodeExport(row, row.sessionId, { ...process.env, ...workerEnvironment(row),
+        ...accountEnvironment(row.cli, jobs.get(row.addr)?.account) },
         process.env.OAR_OPENCODE_BIN ?? process.env.LOOM_OPENCODE_BIN);
       proof.events = events;
     } catch (error) { report(`${row.addr}: ${error.message}`); }
@@ -929,6 +944,7 @@ export function ownedSessions(project, index, report, {
   async function refresh(mail) {
     for (const job of jobs.values()) {
       const addr = job.row.addr;
+      if (job.schedulePlaceholder || job.scheduleLaunchPending || job.scheduleStopPending) continue;
       try {
         let row = rowFor(addr);
         if (!row || row.endedAt === null) {
@@ -1116,7 +1132,7 @@ export function ownedSessions(project, index, report, {
     return layout.adopt(entries);
   }
 
-  return { rows, rowFor, events, targetBinding, transport, requestedMode, canInterrupt, resolve, requireLive, newJob,
+  return { rows, rowFor, events, targetBinding, transport, requestedMode, canInterrupt, resolve, requireLive, prepareJob, persistJob,
     activate, failSpawn, runtimeSelection, refresh, stop, shutdown, upgradeSessions, upgradeHolder, jobs, managedHc, sealed, lastActivity,
     routeParent, bindSuccessor, retirePredecessor, successorOf, holdsForHandover, rememberUserPrompt, pathWarnings, rememberLiveness, adoptLayout,
     finishObserved(row, exit, at) { return finish(jobs.get(row.addr), row, at, exit); } };

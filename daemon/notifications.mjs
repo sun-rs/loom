@@ -12,7 +12,7 @@ export const readNotifications = project => JSON.parse(readText(logPath(project)
 const exec = promisify(execFile);
 const desktopTypes = new Set(['needs-decision', 'project-completed', 'audit-escalation', 'leader-exited', 'session-exited',
   'session-liveness', 'consumption-pyramid', 'delivery-stalled', 'target-awaiting-user', 'senior-override-budget', 'senior-tool-output-share',
-  'auditor-rotation-completed', 'super-delivery-receipt', 'super-delivery-reply']);
+  'auditor-rotation-completed', 'super-delivery-receipt', 'super-delivery-reply', 'account-scheduling-unavailable']);
 export const desktopIntervalMs = 5 * 60_000;
 export const desktopEnabled = () => process.platform === 'darwin' &&
   process.env.LOOM_DESKTOP_NOTIFY !== '0' && process.env.NODE_TEST_CONTEXT === undefined;
@@ -106,7 +106,7 @@ export function projectNotifications(project, now = Date.now) {
       }
       // Keep account notices eligible for delivery when a managed Super attaches later.
       const ledgerOnly = unrouted.filter(event =>
-        !['project-completed', 'account-version-unsupported', 'account-quota-warning'].includes(event.type) &&
+        !['project-completed', 'account-version-unsupported', 'account-quota-warning', 'account-scheduling-unavailable'].includes(event.type) &&
         (!desktop || !desktopTypes.has(event.type)));
       if (ledgerOnly.length) mark(ledgerOnly, 'log');
       if (!desktop) return;

@@ -10,17 +10,38 @@ import { pendingWork, stalledDeliveries, stallText, suppressedReplies, suppresse
 import { isStartupBlocker } from '../tui/agent-status.mjs';
 import { auditorWakeFiltered } from '../daemon/routing.mjs';
 import { seniorToolSummary } from '../daemon/senior-tools.mjs';
-import { readAccounts } from '../daemon/accounts.mjs';
+import { readAccounts, redactAccountText } from '../daemon/accounts.mjs';
 import { accountSummaryLines } from './accounts.mjs';
 import { readLayout } from '../daemon/herdr-layout.mjs';
 
-export async function projectStatus(project) {
-  let live;
-  let exits;
+const queueModule = new URL('../lib/cell/queue.mjs', import.meta.url);
+
+export async function offlineScheduleQueue(project) {
+  const queue = await import(queueModule.href).catch(error => {
+    // The queue module ships separately during Wave 3 integration.
+    if (error.code !== 'ERR_MODULE_NOT_FOUND' || error.url !== queueModule.href) throw error;
+  });
+  return queue ? queue.readScheduleQueue(project) : [];
+}
+
+export function scheduleQueueLines(queue = []) {
+  const pad = part => String(part).padStart(2, '0');
+  return queue.map(({ task, reason, resetsAt, detail }) => {
+    const date = new Date(Number.isFinite(resetsAt) ? resetsAt : NaN);
+    const recovery = Number.isNaN(date.getTime()) ? '等待恢复' :
+      `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    return redactAccountText([task, reason, recovery, detail].filter(Boolean).join(' · '));
+  });
+}
+
+export async function projectStatus(project, { rpc = request } = {}) {
+  let remote;
   if (managedProject(project)) {
-    try { ({ sessions: live, exits } = await request(project, 'status')); }
+    try { remote = await rpc(project, 'status'); }
     catch (error) { if (!daemonAbsent(error)) throw error; }
   }
+  const { sessions: live, exits } = remote ?? {};
+  const scheduleQueue = remote ? remote.scheduleQueue ?? [] : await offlineScheduleQueue(project);
   const rotations = projectIndex(project).rotations();
   const rows = projectSessions(project);
   const states = new Map((live ?? []).map(row => [row.addr, row]));
@@ -128,7 +149,7 @@ export async function projectStatus(project) {
   const deliveryAlerts = stalledDeliveries(messages).map(item =>
     ({ ...item, role: byAddress.get(item.target)?.role, since: item.stalledAt }));
   const { accounts, diagnostics } = readAccounts(project);
-  return { ok: true, accounts, ...(diagnostics.length && { accountDiagnostics: diagnostics }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
+  return { ok: true, accounts, scheduleQueue, ...(diagnostics.length && { accountDiagnostics: diagnostics }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
     suppressedReplies: suppressedReplies(messages).sort((a, b) => b.at - a.at),
     sessions: rows.filter(row => row.endedAt == null).map(row => {
       const authMode = row.cli === 'claude' ? artifacts.job(row.addr)?.authMode : undefined;
@@ -172,6 +193,11 @@ export function printStatus(result) {
   console.log('Accounts · ' + accountSummaryLines(accountData, {
     color: process.stdout.isTTY && !Object.hasOwn(process.env, 'NO_COLOR'),
   }).join('  |  '));
+  const queueLines = scheduleQueueLines(result.scheduleQueue);
+  if (queueLines.length) {
+    console.log('Schedule queue');
+    for (const line of queueLines) console.log('  ' + line);
+  }
   section('Quota and authentication', result.sessionHealth.filter(row => ['quota-wait', 'auth-expired'].includes(row.status)), incident, Infinity);
   section('Silent hangs', result.sessionHealth.filter(row => row.status === 'silent-hang'), incident, Infinity);
   section('Exited', result.exits, incident, Infinity);

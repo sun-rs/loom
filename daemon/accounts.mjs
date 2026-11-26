@@ -18,6 +18,10 @@ const metadataFields = ['masked_account', 'active', 'reset_credits', 'expires_at
 const hash = value => createHash('sha256').update(value).digest('hex');
 const key = (...parts) => JSON.stringify(parts);
 const time = value => typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
+function epoch(value) {
+  const at = time(value);
+  return Number.isFinite(at) ? at : null;
+}
 const iso = value => Number.isFinite(time(value)) && Math.abs(time(value)) <= 8.64e15 ? new Date(time(value)).toISOString() : null;
 
 export const redactAccountText = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
@@ -168,14 +172,32 @@ const activeIncident = (row, at) => row.status !== 'recovered' && !row.cleared_a
   !(row.status === 'quota-wait' && time(row.resets_at) <= at);
 const matchesQuota = (row, quota) => (!quota.limit_id || quota.limit_id === row.limit_id) && (!quota.bucket || quota.bucket === row.bucket);
 
-function projectView(state, at, staleMs) {
-  const { metadata, incidents, diagnostics } = state;
+function effectiveSnapshots(state, at, staleMs) {
   const fallbacks = new Map(state.refresh_fallbacks.map(row => [windowKey(row), row]));
-  const snapshots = state.snapshots.map(row => {
+  return state.snapshots.map(row => {
     const backup = fallbacks.get(windowKey(row));
     return backup && isStale(row, at, staleMs) && !isStale(backup, at, staleMs) &&
       sameResetCycle(backup, row) ? backup : row;
   });
+}
+
+function schedulingView(state, at, staleMs) {
+  const rows = effectiveSnapshots(state, at, staleMs).filter(row => row.account_ref);
+  const snapshots = [...Map.groupBy(rows, row => key(row.cli, row.account_ref)).values()].map(group => ({
+    cli: group[0].cli, accountRef: group[0].account_ref,
+    windows: group.map(row => ({ model: row.model, usedPercent: row.used_percent,
+      resetsAt: epoch(row.resets_at), observedAt: epoch(row.observed_at), stale: isStale(row, at, staleMs) })),
+  }));
+  const incidents = state.incidents.filter(row => !row.cleared_at && row.status !== 'recovered').map(row => ({
+    cli: row.cli, accountRef: row.account_ref, status: row.status,
+    observedAt: epoch(row.observed_at), resetsAt: epoch(row.resets_at),
+  }));
+  return { snapshots, incidents };
+}
+
+function projectView(state, at, staleMs) {
+  const { metadata, incidents, diagnostics } = state;
+  const snapshots = effectiveSnapshots(state, at, staleMs);
   const groups = Map.groupBy([...snapshots, ...metadata], identityKey);
   const live = Map.groupBy(incidents.filter(row => activeIncident(row, at)), identityKey);
   const rejected = Map.groupBy(diagnostics, row => key(row.cli, row.accountRef ?? row.sessionId ?? row.generation));
@@ -385,6 +407,7 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
       if (changed) save({ ...before, incidents: [...incidents.values()] });
     },
     read: () => readAccounts(project, { now, staleMs }),
+    readScheduling: () => schedulingView(current(), now(), staleMs),
     pendingWarnings: () => current().pending_warnings.map(event => ({ ...event })),
     ackWarnings(ids) {
       const before = current();

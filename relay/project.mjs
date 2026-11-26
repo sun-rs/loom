@@ -10,7 +10,7 @@ const rowPattern = new RegExp(`^\\s*\\|?\\s*(?<id>${address})\\s*\\|\\s*(?<addr>
 const wavePattern = new RegExp(String.raw`(?:^|[^\\])\|\s*wave=(${address})\s*\|?\s*$`);
 const refusals = new Set(['blocked', 'status_mismatch', 'finished', 'not_found']);
 const firstLine = body => body.trimStart().split(/\r?\n/, 1)[0];
-const sameWorker = ({ id, addr }) => `${id}/${addr}`;
+const sameWorker = ({ id, addr, memberAddr, managed }) => `${id}/${memberAddr ?? managed?.memberAddr ?? addr}`;
 const registration = worker => `${worker.wave ?? ''}/${sameWorker(worker)}`;
 const terminalText = body => body.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 export const managedWaveKey = (parent, project, wave, mode = 'wave') => `${mode}:${parent ?? ''}/${encodeURIComponent(project)}/${wave}`;
@@ -154,6 +154,12 @@ export function relay(project, targets, window, call, report = console.log, inbo
         wave.members = group.map(sameWorker);
         continue;
       }
+      if (wave && managed && !wave.closed) {
+        for (const row of group) {
+          const member = sameWorker(row);
+          if (row.managed.schedulePending && !wave.members.includes(member)) wave.members.push(member);
+        }
+      }
       if (wave && managed && wave.deadline === null && !wave.closed) {
         wave.members = group.map(sameWorker);
         wave.sealDeadline ??= Math.min(...group.map(row => row.managed.startedAt)) + sealWindow;
@@ -180,7 +186,8 @@ export function relay(project, targets, window, call, report = console.log, inbo
           const outcome = resultKind(reply);
           const { managed: _, ...row } = worker;
           const result = { ...row, ...reply, outcome, path: join(archive, `${worker.id}-${hash}.md`),
-            ...(managed ? { waveKey: waveKey(worker) } : { inboxRecipients: inboxRoutes(worker.addr, reply) }) };
+            ...(managed ? { waveKey: waveKey(worker), memberAddr: managed.memberAddr } :
+              { inboxRecipients: inboxRoutes(worker.addr, reply) }) };
           if (withEvidence) {
             try {
               const { captureRelayTurn } = await import('../evidence/relay.mjs');
@@ -227,6 +234,7 @@ export function relay(project, targets, window, call, report = console.log, inbo
           for (const member of wave.members.filter(member => !wave.delivered.includes(member))) {
             const worker = currentByKey.get(member)?.managed;
             const reply = replies.get(member);
+            if (worker?.schedulePending) continue;
             if (worker?.superseded) {
               wave.delivered.push(member);
             } else if (reply) {
@@ -250,9 +258,17 @@ export function relay(project, targets, window, call, report = console.log, inbo
             if (currentResult(reply)) addManaged(key, wave, [reply], `${wave.id}（补投）`, 'late', [], { lateWorker: reply.addr });
             wave.delivered.push(sameWorker(reply));
           }
+        } else if (wave.members.some(member => currentByKey.get(member)?.managed.schedulePending)) {
+          if (wave.deadline !== null) wave.schedulePausedAt ??= now;
+          continue;
         } else if (wave.deadline !== null) {
+          if (wave.schedulePausedAt !== undefined) {
+            wave.deadline = Math.max(now, wave.deadline + now - wave.schedulePausedAt);
+            wave.scheduleResumed = true;
+            delete wave.schedulePausedAt;
+          }
           const settled = new Map(waveReplies.map(reply => [sameWorker(reply), reply]));
-          if (partialWindow !== undefined && settled.size && wave.members.length > 1) {
+          if (!wave.scheduleResumed && partialWindow !== undefined && settled.size && wave.members.length > 1) {
             const earliest = Math.min(...waveReplies.map(reply => reply.at));
             wave.deadline = Math.min(wave.deadline, Math.max(wave.sealedAt ?? wave.deadline - window, earliest) + partialWindow);
           }

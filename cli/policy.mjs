@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readText, writeState } from '../daemon/io.mjs';
 import { CommandError, resolveTarget } from './sessions.mjs';
@@ -55,22 +55,73 @@ function validateProfiles({ preferred = [], deny = [] }) {
   }
 }
 
+const accountRefPattern = /^[a-z0-9][a-z0-9_.:-]{0,127}$/i;
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isPercent = value => Number.isFinite(value) && value >= 0 && value <= 100;
+
+function validateAccountProfiles(profiles) {
+  if (!Array.isArray(profiles)) throw new Error('Invalid accounts.profiles');
+  const refs = new Set();
+  const directories = new Set();
+  for (const [index, profile] of profiles.entries()) {
+    const field = `accounts.profiles[${index}]`;
+    if (!isObject(profile) || Object.keys(profile).some(key => !['cli', 'accountRef', 'configDir', 'models'].includes(key))) {
+      throw new Error(`Invalid ${field}`);
+    }
+    const { cli, accountRef, configDir, models } = profile;
+    if (!providers.includes(cli)) throw new Error(`Invalid ${field}.cli`);
+    if (typeof accountRef !== 'string' || !accountRefPattern.test(accountRef)) throw new Error(`Invalid ${field}.accountRef`);
+    if (typeof configDir !== 'string' || !isAbsolute(configDir) || configDir.includes('\0')) {
+      throw new Error(`Invalid ${field}.configDir`);
+    }
+    if (!Array.isArray(models) || !models.length || !models.every(hasText) || new Set(models).size !== models.length) {
+      throw new Error(`Invalid ${field}.models`);
+    }
+    const refKey = cli + ':' + accountRef;
+    const directoryKey = cli + ':' + resolve(configDir);
+    if (refs.has(refKey)) throw new Error(`Duplicate ${field}.accountRef`);
+    if (directories.has(directoryKey)) throw new Error(`Duplicate ${field}.configDir`);
+    refs.add(refKey);
+    directories.add(directoryKey);
+  }
+}
+
+function validateAccounts(accounts) {
+  if (accounts === undefined) return;
+  if (!isObject(accounts) || Object.keys(accounts).some(key => !['warningPercent', 'profiles', 'scheduling'].includes(key))) {
+    throw new Error('Invalid accounts');
+  }
+  const { warningPercent, profiles, scheduling } = accounts;
+  if (warningPercent !== undefined && !isPercent(warningPercent)) {
+    throw new Error('Expected accounts.warningPercent from 0 to 100');
+  }
+  if (profiles !== undefined) validateAccountProfiles(profiles);
+  if (scheduling === undefined) return;
+  if (!isObject(scheduling) || Object.keys(scheduling).some(key => !['maxUsedPercent', 'nearResetMs'].includes(key))) {
+    throw new Error('Invalid accounts.scheduling');
+  }
+  const { maxUsedPercent, nearResetMs } = scheduling;
+  if (maxUsedPercent !== undefined && !isPercent(maxUsedPercent)) {
+    throw new Error('Expected accounts.scheduling.maxUsedPercent from 0 to 100');
+  }
+  if (nearResetMs !== undefined && (!Number.isSafeInteger(nearResetMs) || nearResetMs < 0)) {
+    throw new Error('Expected accounts.scheduling.nearResetMs to be a nonnegative safe integer');
+  }
+}
+
 export function readPolicy(project, { optional = false } = {}) {
   const path = join(project, '.project', 'policy.json');
   try {
     const source = readText(path, null);
     if (source === null && optional) return {};
     if (source === null) throw new Error(`Required project policy is missing. See ${example}`);
-    const policy = JSON.parse(source);
+    let policy;
+    try { policy = JSON.parse(source); }
+    catch { throw new Error('Invalid policy JSON'); }
     if (!policy || typeof policy !== 'object' || Array.isArray(policy)) throw new Error('Expected a policy object');
     if (Object.hasOwn(policy, 'maxActiveWorkers')) throw new Error('Set maxActiveWorkers under roles.leader');
     validateProfiles(policy);
-    if (policy.accounts !== undefined && (!policy.accounts || typeof policy.accounts !== 'object' ||
-        Array.isArray(policy.accounts) || Object.keys(policy.accounts).some(key => key !== 'warningPercent') ||
-        Object.hasOwn(policy.accounts, 'warningPercent') && (!Number.isFinite(policy.accounts.warningPercent) ||
-          policy.accounts.warningPercent < 0 || policy.accounts.warningPercent > 100))) {
-      throw new Error('Expected accounts.warningPercent from 0 to 100');
-    }
+    validateAccounts(policy.accounts);
     if (policy.cost !== undefined) {
       const prices = policy.cost?.prices;
       if (!prices || typeof prices !== 'object' || Array.isArray(prices) ||
@@ -152,6 +203,13 @@ export function readPolicy(project, { optional = false } = {}) {
 
 export const accountWarningPercent = project =>
   readPolicy(project, { optional: true }).accounts?.warningPercent ?? 85;
+
+export function readAccountScheduling(project) {
+  const { accounts = {} } = readPolicy(project, { optional: true });
+  const { profiles = [], scheduling = {} } = accounts;
+  const { maxUsedPercent = 85, nearResetMs = 300_000 } = scheduling;
+  return { profiles, maxUsedPercent, nearResetMs };
+}
 
 export const allowNativeQuestions = (project, role) =>
   role === 'super' && readPolicy(project, { optional: true }).roles?.super?.allowNativeQuestions !== false;

@@ -10,7 +10,7 @@ import { eventPath, readText, writeState } from './io.mjs';
 import { codexEnvironmentArgs, runtimeDirectory } from '../cli/project.mjs';
 import { allowNativeQuestions, claudeIdleCompaction } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
-import { workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
+import { accountEnvironment, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 
 const exec = promisify(execFile);
@@ -52,7 +52,9 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
   const env = { ...managedEnvironment(project, row.addr),
     ...(runner && { LOOM_HOOK_RELEASE: releaseRoot }),
     ...seniorToolEnvironment(project, row),
-    ...(job.isolatedWorkerHome && { ...workerEnvironment(row), ...workerProviderEnvironment(row) }) };
+    ...(job.isolatedWorkerHome && { ...workerEnvironment(row), ...workerProviderEnvironment(row) }),
+    ...accountEnvironment(row.cli, job.account) };
+  const codexToolsEnv = job.account && job.isolatedWorkerHome ? { ...env, CODEX_HOME: join(env.HOME, '.codex') } : env;
   const name = job.herdr?.hcName ?? paneName(row.addr);
   const guardUnset = env.LOOM_SENIOR_TOOL_LOG ? [] : ['LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT'];
   const accountStatusline = job.accountStatusline && {
@@ -70,7 +72,7 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     stateDir: join(project, '.project', 'pty'),
     ...(row.cli === 'claude' && { command: nativeClaude(), env: { ...env, DISABLE_AUTOUPDATER: '1' },
       authMode: job.authMode, idleCompaction: claudeIdleCompaction(project, row.role), unset: [...guardUnset, 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDECODE'] }),
-    ...(row.cli === 'codex' && { extraArgs: ['--disable', 'memories', ...codexEnvironmentArgs(env), ...codexFastArgs(job.fast)] }),
+    ...(row.cli === 'codex' && { extraArgs: ['--disable', 'memories', ...codexEnvironmentArgs(codexToolsEnv), ...codexFastArgs(job.fast)] }),
   });
   try {
     const terminal = await host.status();
@@ -104,7 +106,8 @@ export async function openCodeExport(row, sessionId, env, command = 'opencode') 
 
 export async function refreshOpenCode(job, row, project) {
   const { events, empty } = await openCodeExport(row, job.plannedNativeId,
-    job.isolatedWorkerHome ? { ...process.env, ...workerEnvironment(row) } : undefined);
+    job.isolatedWorkerHome || job.account ?
+      { ...process.env, ...workerEnvironment(row), ...accountEnvironment(row.cli, job.account) } : undefined);
   const path = eventPath(project, row.addr);
   if (empty && job.paneBinding) {
     events.push({ cwd: row.cwd, session_id: job.plannedNativeId, receivedAt: job.paneBinding.createdAt,

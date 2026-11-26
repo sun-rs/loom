@@ -18,7 +18,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
   if (!/^oar-/.test(addr) || !hostUUID.test(addr.slice(4)) || !hostUUID.test(incarnation)) throw new Error('Invalid host identity');
   const dir = hostDirectory(project, addr, incarnation);
   const directory = lstatSync(dir);
-  const { row } = readJSON(join(dir, 'launch.json'));
+  const { row, account } = readJSON(join(dir, 'launch.json'));
   if (row.addr !== addr || row.backend !== 'headless') throw new Error('Invalid host launch intent');
   const path = hostSocket(project, addr, incarnation);
   const identity = (await processTable([process.pid])).get(process.pid);
@@ -185,7 +185,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
 
   try {
     for (const receipt of jsonRows(prepareJournal(journal))) receipts.set(receipt.key, receipt);
-    session = await withDeadline(openOar(row, project, row.sessionId), 35_000, 'OAR host startup timed out', 'startup-timeout');
+    session = await withDeadline(openOar(row, project, row.sessionId, { account }), 35_000, 'OAR host startup timed out', 'startup-timeout');
     if (row.sessionId && session.id !== row.sessionId) throw new Error('OAR resumed a different native session');
     let nativeExited = false;
     runtime = trackOar(project, row, session, error => console.error(error.message), incarnation, () => {
