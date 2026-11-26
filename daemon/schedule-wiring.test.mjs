@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createAccountStore } from './accounts.mjs';
+import { projectIndex } from '../cli/project.mjs';
+import { deliveryId } from '../inbox/message.mjs';
 import { minute, projectFixture, virtualClock } from '../lib/cell/test-support/scheduling.mjs';
 
 const targetModel = 'target-model';
@@ -43,7 +45,7 @@ async function loadDaemon(root) {
   }
 }
 
-async function fixture(t) {
+async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = false } = {}) {
   const { project, root } = projectFixture(t);
   const home = join(root, 'home');
   const bin = join(root, 'bin');
@@ -68,10 +70,15 @@ async function fixture(t) {
   const reset = clock.now() + 30 * minute;
   const profiles = [];
   const store = createAccountStore(project, { now: clock.now });
-  function addProfile(cli, accountRef, usedPercent, model = targetModel) {
+  const writePolicy = accounts => writeFileSync(join(project, '.project', 'policy.json'),
+    JSON.stringify({ preferred: [], deny: [], delivery: { coalesceMs: 0 }, ...(accounts && { accounts }) }));
+  function makeProfile(cli, accountRef, model = targetModel) {
     const configDir = join(root, accountRef);
     mkdirSync(configDir, { mode: 0o700 });
-    const profile = { cli, accountRef, configDir, models: [model] };
+    return { cli, accountRef, configDir, models: [model] };
+  }
+  function addProfile(cli, accountRef, usedPercent, model = targetModel) {
+    const profile = makeProfile(cli, accountRef, model);
     profiles.push(profile);
     store.observe([{
       cli, account_ref: accountRef, bucket: 'primary', used_percent: usedPercent, resets_at: reset,
@@ -85,43 +92,88 @@ async function fixture(t) {
   const start = () => supervisor ??= createSupervisor(project, {
     report: line => reports.push(line), now: clock.now,
     externalNotification: async () => {},
-    schedulingOptions: {
+    ...(refreshExecutable && { accountOptions: { executables: { claude: refreshExecutable(root) } } }),
+    ...(trackTurns && { window: 2 * minute, sealWindow: 2 * minute, partialWindow: minute }),
+    ...(!policyOnly && { schedulingOptions: {
       readConfig: () => ({ profiles, maxUsedPercent: 85, nearResetMs: 5 * minute }),
       setTimer: clock.setTimer, clearTimer: clock.clearTimer,
-    },
+    } }),
     sessionOptions: {
-      open: async (row, _project, _resume, launch) => {
-        let observer;
-        const id = 'fixture-' + launches.length;
+      open: async (row, _project, resume, launch) => {
+        let observer, rawObserver, active;
+        let seq = 0;
+        const id = resume ?? 'fixture-' + launches.length;
+        const emit = (kind, fields = {}) => observer?.({
+          kind, ...fields, agentPath: [], sessionId: id, seq: seq++, receivedAt: clock.now(),
+        });
+        const end = outcome => {
+          emit('turn_ended', { inputId: active?.inputId, outcome });
+          active = undefined;
+        };
         const record = {
-          row, launch, disposed: false,
+          row, resume, launch, prompts: [], disposed: false,
+          liveAtOpen: projectIndex(project).query().filter(item => item.endedAt === null).map(item => item.addr),
           exhaust() {
             assert.equal(typeof observer, 'function');
-            observer({ kind: 'turn_ended', agentPath: [], sessionId: id, seq: 1, receivedAt: clock.now(),
-              outcome: { kind: 'failed', failure: 'rate_limited', resetsAt: reset, retryAt: reset } });
+            end({ kind: 'failed', failure: 'rate_limited', resetsAt: reset, retryAt: reset });
+          },
+          quota(usedPercent) {
+            assert.equal(typeof rawObserver, 'function');
+            const native = {
+              type: 'rate_limit_event', session_id: id, timestamp: new Date(clock.now()).toISOString(),
+              rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour',
+                utilization: usedPercent / 100, resetsAt: new Date(reset).toISOString() },
+            };
+            rawObserver({ kind: 'frame', sessionId: id, agentPath: [], seq: seq++, receivedAt: clock.now(),
+              body: { type: native.type, native, events: [] } });
+          },
+          finish(body) {
+            assert.ok(active, 'fixture must receive the startup message before finishing');
+            emit('text_delta', { phase: 'final_answer', text: body });
+            end({ kind: 'completed' });
           },
         };
         launches.push(record);
         return {
-          id, cliVersion: '2.1.331', status: () => ({ value: { kind: 'idle' } }), records: () => [],
+          id, cliVersion: '2.1.331', records: () => [],
+          status: () => ({ value: active
+            ? { kind: 'running', sinceSeq: active.sinceSeq, lastEventAt: active.at } : { kind: 'idle' } }),
           nativeSessionFile: async () => undefined,
           events(fn) { observer = fn; return () => { observer = undefined; }; },
-          prompt: async () => ({ kind: 'accepted' }),
+          rawEvents(fn) { rawObserver = fn; return () => { rawObserver = undefined; }; },
+          async prompt(input) {
+            const requestId = randomUUID();
+            if (trackTurns) {
+              record.prompts.push(input);
+              active = { inputId: deliveryId(input), sinceSeq: seq, at: clock.now() };
+              emit('turn_started', { requestId, input });
+              emit('turn_active', { inputId: active.inputId });
+            }
+            return { kind: 'accepted', requestId, seq: seq - 1 };
+          },
           dispose: async () => { record.disposed = true; },
         };
       },
     },
   });
   t.after(() => supervisor?.shutdown());
+  async function shutdown() {
+    await supervisor?.shutdown();
+    supervisor = undefined;
+  }
   const daemon = {
     handle: (...args) => start().handle(...args),
     tick: () => start().tick(),
   };
-  const spawn = (task, cli = 'claude', role = 'worker') => daemon.handle('spawn', {
+  const spawnArgs = (task, cli = 'claude', role = 'worker') => ({
     project, cwd: project, role, task, wave: 'wave-1', model: targetModel, cli, mode: 'headless', effort: 'medium',
     prompt: 'A synthetic offline request',
   });
-  return { addProfile, clock, current, daemon, launches, marker, reports, openOar, project, reset, spawn, store };
+  const spawn = (...args) => daemon.handle('spawn', spawnArgs(...args));
+  const read = path => JSON.parse(readFileSync(join(project, '.project', path), 'utf8'));
+  const write = (path, value) => writeFileSync(join(project, '.project', path), JSON.stringify(value), { mode: 0o600 });
+  return { addProfile, makeProfile, clock, current, daemon, launches, marker, read, reports, openOar, project,
+    reset, shutdown, spawn, spawnArgs, store, write, writePolicy };
 }
 
 for (const [cli, variable] of Object.entries(variables)) {
@@ -201,4 +253,180 @@ test('an exhausted running worker queues on its CLI deadline and resumes exactly
   await clock.advance(reset + minute);
   assert.equal(launches.length, 2);
   assert.equal(clock.pending(), 0);
+});
+
+function recordedRefresh(root) {
+  const executable = join(root, 'recorded-claude');
+  writeFileSync(executable, `#!/bin/sh
+exec "${process.execPath}" "$0.cjs" "$@"
+`, { mode: 0o700 });
+  writeFileSync(executable + '.cjs', `
+    const { appendFileSync, readFileSync } = require('node:fs');
+    const { join } = require('node:path');
+    const args = process.argv.slice(2).join(' ');
+    const configDir = process.env.CLAUDE_CONFIG_DIR;
+    appendFileSync(${JSON.stringify(join(root, 'refresh-calls.jsonl'))}, JSON.stringify({ configDir, args }) + '\\n');
+    if (args === 'auth status --json') {
+      console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }));
+    } else if (args === '--version') {
+      console.log('2.1.331 (Claude Code)');
+    } else if (args === '-p /usage --no-session-persistence --output-format json') {
+      const used = readFileSync(join(configDir, 'fixture-usage.txt'), 'utf8');
+      console.log(JSON.stringify({
+        type: 'result', subtype: 'success', is_error: false, local_command: 'usage', num_turns: 0,
+        duration_api_ms: 0, total_cost_usd: 0, result: 'Current session: ' + used + '% used',
+      }));
+    } else {
+      process.exitCode = 2;
+    }
+  `);
+  return executable;
+}
+
+test('policy profiles reach default account refresh and refreshed usage changes worker selection', async t => {
+  const f = await fixture(t, { policyOnly: true, refreshExecutable: recordedRefresh });
+  const primary = f.makeProfile('claude', 'a-primary');
+  const backup = f.makeProfile('claude', 'b-backup');
+  f.writePolicy({ profiles: [primary, backup] });
+  const setUsage = (profile, used) =>
+    writeFileSync(join(profile.configDir, 'fixture-usage.txt'), String(used));
+  setUsage(primary, 69);
+  setUsage(backup, 23);
+
+  const refreshed = await f.daemon.handle('accounts-refresh', {});
+  const calls = readFileSync(join(f.project, '..', 'refresh-calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(new Set(calls.map(call => call.configDir)), new Set([primary.configDir, backup.configDir]),
+    'default refresh must run separately in each policy directory');
+  assert.deepEqual(Object.values(refreshed.outcomes).map(outcome => outcome.status), ['ok', 'ok']);
+  await f.spawn('after-first-refresh');
+  assert.equal(f.launches.at(-1).launch?.env?.CLAUDE_CONFIG_DIR, backup.configDir);
+
+  await f.clock.advance(f.clock.now() + minute);
+  setUsage(primary, 13);
+  setUsage(backup, 71);
+  await f.daemon.handle('accounts-refresh', {});
+  await f.spawn('after-second-refresh');
+  assert.equal(f.launches.at(-1).launch?.env?.CLAUDE_CONFIG_DIR, primary.configDir);
+  const { snapshots } = f.read('loomd/accounts.json');
+  assert.deepEqual(new Map(snapshots.filter(row => row.source === 'claude-cli')
+    .map(row => [row.account_ref, row.used_percent])), new Map([[primary.accountRef, 13], [backup.accountRef, 71]]));
+});
+
+test('bound passive Claude usage is charged to the selected policy account and changes worker selection', async t => {
+  const f = await fixture(t, { policyOnly: true });
+  const primary = f.makeProfile('claude', 'a-primary');
+  const backup = f.makeProfile('claude', 'b-backup');
+  f.writePolicy({ profiles: [primary, backup] });
+
+  const { session } = await f.spawn('passive-source');
+  const first = f.launches.at(-1);
+  assert.equal(first.launch?.env?.CLAUDE_CONFIG_DIR, primary.configDir);
+  first.quota(91);
+  await f.daemon.tick();
+
+  const { snapshots } = f.read('loomd/accounts.json');
+  const passive = snapshots.filter(row => row.source === 'claude-headless');
+  assert.deepEqual(passive.map(row => [row.session_id, row.account_ref, row.used_percent]),
+    [[session.sessionId, primary.accountRef, 91]]);
+  await f.spawn('after-passive-usage');
+  assert.equal(f.launches.at(-1).launch?.env?.CLAUDE_CONFIG_DIR, backup.configDir);
+});
+
+const queueStatePath = 'loomd/schedule-queue.json';
+
+function pendingCard(f, task, { previousAddr, resetsAt = f.clock.now() } = {}) {
+  const request = f.spawnArgs(task);
+  return {
+    id: 'retry-' + task, task, wave: request.wave, cli: request.cli, model: request.model, reason: 'quota-wait',
+    resetsAt, request, ...(previousAddr && { previousAddr }),
+  };
+}
+
+test('invariant idempotency restart adopts the durable retry job at its original address before acknowledging the queue', async t => {
+  const f = await fixture(t);
+  f.addProfile('claude', 'ready', 12);
+  const entry = pendingCard(f, 'durable-retry');
+  const { session } = await f.spawn(entry.task);
+  const jobPath = 'loomd/sessions/' + session.addr + '.json';
+  const job = f.read(jobPath);
+  await f.shutdown();
+  // Crash image after the retry job and index entry commit, before queue acknowledgement.
+  f.write(jobPath, { ...job, scheduleQueueId: entry.id });
+  f.write(queueStatePath, { version: 1, pending: [entry], completed: [] });
+
+  await f.daemon.tick();
+  await f.clock.advance(entry.resetsAt);
+  await f.daemon.tick();
+  const status = await f.daemon.handle('status', {});
+  assert.deepEqual(status.sessions.map(row => row.addr), [session.addr]);
+  assert.deepEqual([...new Set(f.launches.map(launch => launch.row.addr))], [session.addr]);
+  assert.ok(f.launches.slice(1).every(launch => launch.resume === session.sessionId));
+  assert.deepEqual(f.read(queueStatePath).completed, [entry.id],
+    'restart must acknowledge the pending retry against the durable job');
+  assert.deepEqual(status.scheduleQueue, []);
+});
+
+test('invariant persistence restart stops the original worker before dispatching its persisted retry', async t => {
+  const f = await fixture(t);
+  f.addProfile('claude', 'ready', 12);
+  const { session: original } = await f.spawn('persisted-retry');
+  const entry = pendingCard(f, original.task, { previousAddr: original.addr, resetsAt: f.reset });
+  await f.shutdown();
+  // Crash image after queue persistence and before the original worker stop.
+  assert.equal(projectIndex(f.project).query({ addr: original.addr })[0].endedAt, null);
+  f.write(queueStatePath, { version: 1, pending: [entry], completed: [] });
+
+  await f.daemon.tick();
+  await f.clock.advance(f.reset - 1);
+  assert.ok(f.launches.every(launch => launch.row.addr === original.addr), 'retry must wait for the reset');
+  await f.clock.advance(f.reset);
+  const [retry, duplicate] = f.launches.filter(launch => launch.row.addr !== original.addr);
+  assert.ok(retry, 'restart must dispatch the persisted retry at the deadline');
+  assert.equal(duplicate, undefined);
+  assert.ok(!retry.liveAtOpen.includes(original.addr), 'the original worker must already be stopped at retry launch');
+  assert.notEqual(projectIndex(f.project).query({ addr: original.addr })[0].endedAt, null);
+  assert.equal(retry.row.task, original.task);
+  assert.deepEqual((await f.daemon.handle('status', {})).scheduleQueue, []);
+});
+
+test('invariant idempotency a barrier waits for its queued card and publishes one result including the resumed card', async t => {
+  const f = await fixture(t, { trackTurns: true });
+  f.writePolicy();
+  f.addProfile('claude', 'primary', 12);
+  const { session: leader } = await f.spawn('leader', 'claude', 'leader');
+  await f.daemon.tick();
+  const barrier = task => f.daemon.handle('spawn', {
+    ...f.spawnArgs(task), deliver: 'barrier', barrier: 'schedule-barrier',
+  }, leader.addr);
+  const { session: peer } = await barrier('peer-card');
+  const { session: exhausted } = await barrier('queued-card');
+  const launchFor = addr => f.launches.find(launch => launch.row.addr === addr);
+  const batches = () => f.read('inbox/state.json').messages.filter(message => message.waveBatch);
+  await f.daemon.tick();
+  launchFor(peer.addr).finish('DONE peer-card');
+  launchFor(exhausted.addr).exhaust();
+  await f.daemon.tick();
+  launchFor(leader.addr).finish('dispatch sealed');
+  await f.daemon.tick();
+
+  await f.clock.advance(f.clock.now() + 5 * minute);
+  await f.daemon.tick();
+  assert.deepEqual(batches(), [], 'a queued logical member keeps the sealed barrier open past its ordinary deadline');
+  const pending = (await f.daemon.handle('status', {})).scheduleQueue;
+  assert.deepEqual(pending?.map(entry => entry.task), ['queued-card']);
+
+  await f.clock.advance(f.reset);
+  await f.daemon.tick();
+  const retries = f.launches.filter(({ row }) => row.task === 'queued-card' && row.addr !== exhausted.addr);
+  assert.equal(retries.length, 1);
+  retries[0].finish('DONE queued-card');
+  for (let i = 0; i < 3; i++) await f.daemon.tick();
+  const [batch, duplicate] = batches();
+  assert.ok(batch, 'the barrier must publish after the resumed card completes');
+  assert.equal(duplicate, undefined);
+  assert.equal(batch.target.addr, leader.addr);
+  assert.match(batch.text, /DONE peer-card/);
+  assert.match(batch.text, /DONE queued-card/);
+  assert.doesNotMatch(batch.text, /FAILED queued-card|STUCK queued-card/);
+  assert.equal(launchFor(leader.addr).prompts.filter(prompt => deliveryId(prompt) === batch.id).length, 1);
 });
