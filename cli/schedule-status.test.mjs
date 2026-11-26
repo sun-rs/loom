@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { boardLines } from './status-tui.mjs';
@@ -35,11 +35,30 @@ function localTime(t) {
 }
 
 test('status collects the queue from its normal RPC', async t => {
-  const { project } = projectFixture(t);
+  const { project, root } = projectFixture(t);
   mkdirSync(join(project, '.project', 'loomd'));
   projectIndex(project).initialize();
   const rpc = t.mock.fn(async () => ({ sessions: [], exits: [], scheduleQueue }));
-  const status = await projectStatus(project, { rpc });
+  const home = join(root, 'home');
+  const bin = join(root, 'bin');
+  mkdirSync(home);
+  mkdirSync(bin);
+  symlinkSync('/usr/bin/git', join(bin, 'git'));
+
+  // projectStatus starts Git with the process environment.
+  const previous = { ...process.env };
+  const clearEnv = () => { for (const key of Object.keys(process.env)) delete process.env[key]; };
+  let status;
+  try {
+    clearEnv();
+    Object.assign(process.env, {
+      HOME: home, PATH: bin, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    });
+    status = await projectStatus(project, { rpc });
+  } finally {
+    clearEnv();
+    Object.assign(process.env, previous);
+  }
   assert.equal(rpc.mock.callCount(), 1, 'status must consume scheduleQueue from the normal status RPC');
   assert.deepEqual(rpc.mock.calls[0].arguments.slice(0, 2), [project, 'status']);
   assert.deepEqual(status.scheduleQueue, scheduleQueue);
