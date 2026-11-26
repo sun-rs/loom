@@ -307,3 +307,32 @@ test('formatAccountsText labels window metrics and reset credits with their own 
   assert.match(text, /20%.*codex-rollout.*12:00/);
   assert.match(text, /重置卡\s*2\b.*codex-app-server.*14:53/);
 });
+
+test('formatAccountsText uses the local date for observed evidence and expiry across UTC midnight', async () => {
+  const { formatAccountsText } = await import('./accounts.mjs');
+  const evidence = { source: sampleWindow.source, observedAt: '2026-11-26T16:57:14.000Z' };
+  const text = formatAccountsText({
+    accounts: [{
+      ...activeAccount,
+      expiresAtEvidence: evidence,
+      windows: [{ ...sampleWindow, ...evidence }],
+    }],
+  }, { now: () => Date.parse('2026-11-26T16:57:19.000Z'), timeZone: 'Asia/Shanghai' });
+  assert.match(text, /有效期 2026-12-20 · codex-rollout · 2026-11-27 00:57/);
+  assert.match(text, /58%.*codex-rollout · 2026-11-27 00:57/);
+});
+
+test('formatAccountsText dates cross-day resets and keeps same-day resets short', async () => {
+  const { formatAccountsText } = await import('./accounts.mjs');
+  const text = formatAccountsText({
+    accounts: [{
+      cli: 'codex',
+      windows: [
+        { ...sampleWindow, resetsAt: '2026-12-02T17:00:00.000Z' },
+        { ...activeAccount.windows[1], resetsAt: '2026-11-26T17:00:00.000Z' },
+      ],
+    }],
+  }, { now: () => Date.parse('2026-11-26T16:57:19.000Z'), timeZone: 'Asia/Shanghai' });
+  assert.match(text, /Weekly · .* · 重置 12-03 01:00 · codex-rollout/);
+  assert.match(text, /5h · .* · 重置 01:00 · codex-rollout/);
+});

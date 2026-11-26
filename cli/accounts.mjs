@@ -39,15 +39,29 @@ const label = (...fields) => fields.filter(value => value != null && value !== '
 export function formatAccountsText(data, { now = Date.now, timeZone, color = false, summary = false } = {}) {
   const at = now();
   const stamp = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
+  const calendar = new Intl.DateTimeFormat('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone });
   const localTime = value => stamp.format(value);
+  const localDate = value => {
+    const { year, month, day } = Object.fromEntries(calendar.formatToParts(value).map(({ type, value }) => [type, value]));
+    return year + '-' + month + '-' + day;
+  };
+  const today = localDate(at);
+  const resetTime = value => {
+    const day = localDate(value);
+    const time = localTime(value);
+    return day === today ? time : day.slice(-5) + ' ' + time;
+  };
   const dim = text => color ? '\x1b[90m' + text + '\x1b[0m' : text;
   const expired = (observed, stale) => {
     if (!stale) return null;
     return Number.isFinite(observed) ? '过期 · 数据 ' + ageLabel(at - observed) + '前' : '过期';
   };
   const staleEvidence = observed => at - observed > accountStaleMs;
-  const evidence = sample => sample && label(sample.source,
-    Number.isFinite(date(sample.observedAt)) && sample.observedAt.slice(0, 10) + ' ' + localTime(date(sample.observedAt)));
+  const evidence = sample => {
+    if (!sample) return null;
+    const observed = date(sample.observedAt);
+    return label(sample.source, Number.isFinite(observed) && localDate(observed) + ' ' + localTime(observed));
+  };
   const detail = (text, sample, stale) => {
     const observed = date(sample?.observedAt);
     const rendered = label(text, evidence(sample), expired(observed, stale));
@@ -60,7 +74,7 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
     let refresh = !windows.length;
     const parts = [
       label(account.cli, account.plan, account.accountMasked, account.active === true && '使用中', outcomeText(account)),
-      Number.isFinite(nextReset) && '重置 ' + countdown(nextReset - at) + ' (' + localTime(nextReset) + ')',
+      Number.isFinite(nextReset) && '重置 ' + countdown(nextReset - at) + ' (' + resetTime(nextReset) + ')',
     ];
     if (Number.isSafeInteger(account.resetCredits) && account.resetCredits >= 0) {
       const sample = account.resetCreditsEvidence;
@@ -73,7 +87,7 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
       const sample = account.expiresAtEvidence;
       const stale = staleEvidence(date(sample?.observedAt)) || expiry <= at;
       refresh ||= stale;
-      parts.push(detail('有效期 ' + account.expiresAt.slice(0, 10), sample, stale));
+      parts.push(detail('有效期 ' + localDate(expiry), sample, stale));
     }
     for (const window of windows) {
       const reset = date(window.resetsAt);
@@ -84,7 +98,7 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
       const elapsed = window.windowMinutes > 0 ? 1 - (reset - at) / (window.windowMinutes * minute) : NaN;
       const usage = known && (summary ? used + '%' : label(meter(used, elapsed) + ' ' + used + '%',
         !Number.isFinite(elapsed) && '时间进度未知'));
-      const text = label(window.label, usage, window.status, !summary && Number.isFinite(reset) && '重置 ' + localTime(reset));
+      const text = label(window.label, usage, window.status, !summary && Number.isFinite(reset) && '重置 ' + resetTime(reset));
       refresh ||= stale || !known && !window.status && !account.status;
       parts.push(detail(text, window, stale));
     }

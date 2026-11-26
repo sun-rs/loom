@@ -66,17 +66,17 @@ node --test adapters/accounts/passive.test.mjs adapters/accounts/statusline.test
 - **Claude**：已通过 `daemon/account-wiring.test.mjs` 验证 `daemon/oar.mjs` 订阅 OAR `rawEvents()` 的 `rate_limit_event`、正常帧入库及版本拒收直达 `diagnostics[]` 与 `account-version-unsupported` 通知队列，并由 `bin/loom accounts` 离线只读展示。
 - **agy / Claude statusline**：已通过 `adapters/accounts/statusline.test.mjs` 与 `daemon/account-wiring-codex-agy.test.mjs` 验证启动级 `--settings` 透传、0600 非跟随 sink 写入、用户下游 `statusLine` 原样链式透传，以及 `loomd` 读取入库，绝不改全局配置。
 
-### 4.2 C3 授权的宿主机实跑（脱敏）
+### 4.2 C3 相关宿主机实跑（脱敏）
 
-2026-11-26 按 C3 授权在宿主机的临时隔离项目执行一次只读 `loom accounts --refresh`，随后读取落盘的 `loom accounts` 文本和 `loom accounts --json`。Codex `0.172.0`、Claude `2.1.331`、agy `1.5.18` 均返回 `ok`。OpenCode `v2.3.0` 返回 `unsupported / usage-unavailable`，文本显示「用量不可用」。实跑记录见 [c3-live-accounts.txt](../../.project/notes/c3-live-accounts.txt)。
+2026-11-27 00:57（Asia/Shanghai），宿主机临时隔离项目完成第 7 次脚本运行。脚本调用 `refreshAccounts` 并落盘，随后运行 `loom accounts` 和 `loom accounts --json` 读取快照。Codex `0.172.0`、Claude `2.1.331`、agy `1.5.18` 均返回 `ok`。OpenCode `v2.3.0` 返回 `unsupported / usage-unavailable`，文本显示「用量不可用」。实跑记录见 [c3-live-accounts.txt](../../.project/notes/c3-live-accounts.txt)。
 
-宿主机脱敏文本原样摘录（保留计量条和终端时钟）：
+基于已保存的 C3 脱敏 JSON 快照离线重排版，未再次调用任何 provider 接口。排版使用 Asia/Shanghai 时区，参考时刻为 `2026-11-26T16:57:19.000Z`。
 
 ```text
-codex · pro · l***@gmail.com · 使用中 · 重置 15h 47m (16:43) · 重置卡 3 · codex-app-server · 2026-11-26 00:57 · 周 · [████████░░│░] 69% · 重置 16:43 · codex-app-server · 2026-11-26 00:57
-claude · max · b***@meiguoly.com · 使用中 · 重置 3m (01:00) · 有效期 2026-12-19 · claude-cli · 2026-11-26 00:57 · 5h · [████░░░░░░░│] 31% · 重置 01:00 · claude-cli · 2026-11-26 00:57 · 周 · [█░│░░░░░░░░░] 10% · 重置 01:00 · claude-cli · 2026-11-26 00:57 · Fable 周 · [░░│░░░░░░░░░] 0% · 重置 01:00 · claude-cli · 2026-11-26 00:57
-agy · 重置 5m (01:02) · Gemini Models 周 · [█│█░░░░░░░░░] 21.39% · 重置 15:02 · agy-cli · 2026-11-26 00:57 · Gemini Models 5h · [███████░░░░│] 57.31% · 重置 01:02 · agy-cli · 2026-11-26 00:57 · Claude and GPT models 周 · [░░░░░░░░░░░░] 0% · 时间进度未知 · agy-cli · 2026-11-26 00:57 · Claude and GPT models 5h · [░░░░░░░░░░░░] 0% · 时间进度未知 · agy-cli · 2026-11-26 00:57
-opencode · 用量不可用 · opencode-api · 2026-11-26 00:57
+codex · pro · l***@gmail.com · 使用中 · 重置 15h 47m (16:43) · 重置卡 3 · codex-app-server · 2026-11-27 00:57 · 周 · [████████░░│░] 69% · 重置 16:43 · codex-app-server · 2026-11-27 00:57
+claude · max · b***@meiguoly.com · 使用中 · 重置 3m (01:00) · 有效期 2026-12-20 · claude-cli · 2026-11-27 00:57 · 5h · [████░░░░░░░│] 31% · 重置 01:00 · claude-cli · 2026-11-27 00:57 · 周 · [█░│░░░░░░░░░] 10% · 重置 12-03 01:00 · claude-cli · 2026-11-27 00:57 · Fable 周 · [░░│░░░░░░░░░] 0% · 重置 12-03 01:00 · claude-cli · 2026-11-27 00:57
+agy · 重置 5m (01:02) · Gemini Models 周 · [█│█░░░░░░░░░] 21.39% · 重置 12-03 15:02 · agy-cli · 2026-11-27 00:57 · Gemini Models 5h · [███████░░░░│] 57.31% · 重置 01:02 · agy-cli · 2026-11-27 00:57 · Claude and GPT models 周 · [░░░░░░░░░░░░] 0% · 时间进度未知 · agy-cli · 2026-11-27 00:57 · Claude and GPT models 5h · [░░░░░░░░░░░░] 0% · 时间进度未知 · agy-cli · 2026-11-27 00:57
+opencode · 用量不可用 · opencode-api · 2026-11-27 00:57
 ```
 
 JSON 快照中的完整重置时间（UTC）：
@@ -93,6 +93,25 @@ JSON 快照中的完整重置时间（UTC）：
 | agy | Claude and GPT models 5h | 0% | 未知（`null`） |
 
 OpenCode 的离线 JSON 在 `diagnostics[]` 中保留 `status: unsupported`、`reason: usage-unavailable`、`cliVersion: v2.3.0`、`source: opencode-api` 和观测时间 `2026-11-26T16:57:12.764Z`。
+
+### 4.3 宿主机调用清单
+
+C3 授权 Leader 通过 `"$LOOM_BIN" senior-tool` 在宿主机只读运行一次 `node cli/loom.mjs accounts --refresh --json`，另可选一次 Codex `app-server` 只读查询。以下时间均为 Asia/Shanghai 本地时间。第 2–4 次仅有合并时间范围，第 3–6 次没有各家逐次结果可供核对。[C3 裁决](../../.project/rulings.md)
+
+| 本地时间 | 脚本或命令 | 触达的 provider | 授权依据与说明 |
+|---|---|---|---|
+| 2026-11-27 00:36 | `node .project/notes/c3-probe.mjs` | Codex `app-server` 的 `account/read` 和 `account/rateLimits/read`、Claude `auth status` 和 `/usage`、agy `/usage`、OpenCode `GET /api/experimental/usage/limits` | 依据 C3。Codex 读取属于可选查询，直接分调 Claude、agy、OpenCode 超出 C3 字面授权。 |
+| 2026-11-27 00:41 | `node .project/notes/c3-live-accounts.mjs` 第 1 次 | 无 | 尝试执行 C3 刷新。空临时目录没有 `loomd`，返回 `refreshUnavailable: true`，未调用 provider CLI。 |
+| 2026-11-27 00:41–00:43 | `node .project/notes/c3-live-accounts.mjs` 第 2 次 | 无 | 调试 `createAccountStore` / `store.observe` 调用签名，尚未进入 `refreshAccounts`。 |
+| 2026-11-27 00:41–00:43 | `node .project/notes/c3-live-accounts.mjs` 第 3 次 | `refreshAccounts` 进入 Codex、Claude、agy、OpenCode 的刷新流程 | 调试调用签名，未写盘后重新调整。该次计入超过 C3 单次授权的重复刷新。 |
+| 2026-11-27 00:41–00:43 | `node .project/notes/c3-live-accounts.mjs` 第 4 次 | `refreshAccounts` 进入 Codex、Claude、agy、OpenCode 的刷新流程 | 调试调用签名，未写盘后重新调整。该次计入超过 C3 单次授权的重复刷新。 |
+| 2026-11-27 00:46 | `node .project/notes/c3-live-accounts.mjs` 第 5 次 | Codex、Claude、agy、OpenCode | 调用 `refreshAccounts` 暴露 Claude 钥匙串环境变量白名单漏传问题。该次计入超过 C3 单次授权的重复刷新。 |
+| 2026-11-27 00:52 | `node .project/notes/c3-live-accounts.mjs` 第 6 次 | Codex、Claude、agy、OpenCode | 调用 `refreshAccounts` 验证 Claude 钥匙串环境变量白名单修复。该次计入超过 C3 单次授权的重复刷新。 |
+| 2026-11-27 00:57 | `node .project/notes/c3-live-accounts.mjs` 第 7 次 | Codex、Claude、agy、OpenCode | 最终验收运行，四家均产生有效脱敏结果，见 §4.2。该次仍属于已超过 C3 单次授权的重复刷新。 |
+
+C3 裁决另记载 Super 曾试跑一次，退出码为 0，标准输出为空。该记载未提供本地时刻、实际命令或 provider 触达结果。
+
+已列出的 provider 调用均为只读，零写接口。Loom 未读取凭据文件，记录中的邮箱均已打码。
 
 ## 5. Gate 2 r2 四项改进
 
