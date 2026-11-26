@@ -14,6 +14,10 @@ import { workerEnvironment, workerProviderEnvironment } from './worker-environme
 import { seniorToolEnvironment } from './senior-tools.mjs';
 
 const exec = promisify(execFile);
+export function statuslinePath(project, generation) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(generation)) throw new Error('Invalid statusline generation');
+  return join(runtimeDirectory(project), 'account-statusline', `${generation}.jsonl`);
+}
 export const paneName = addr => `loom-${addr.replace(/^loom-/, '').replaceAll('-', '').slice(0, 22)}`;
 
 export async function ownedPane(job, row) {
@@ -42,7 +46,7 @@ export function hookRunner(project, cli) {
   return path;
 }
 
-export async function openTui(job, row, project, recordTemporary, recordBinding, controller) {
+export async function openTui(job, row, project, recordTemporary, recordBinding, controller, statusline = {}) {
   const hookSink = eventPath(project, row.addr);
   const runner = row.cli !== 'opencode' && hookRunner(project, row.cli);
   const env = { ...managedEnvironment(project, row.addr),
@@ -51,8 +55,14 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     ...(job.isolatedWorkerHome && { ...workerEnvironment(row), ...workerProviderEnvironment(row) }) };
   const name = job.herdr?.hcName ?? paneName(row.addr);
   const guardUnset = env.LOOM_SENIOR_TOOL_LOG ? [] : ['LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT'];
+  const accountStatusline = job.accountStatusline && {
+    sinkPath: statuslinePath(project, job.accountStatusline.generation),
+    generation: job.accountStatusline.generation,
+    sessionId: row.addr,
+    cliVersion: statusline.cliVersion,
+  };
   const host = await openNativeTui({
-    ...row, fast: job.fast, hookSink, ...(runner && { hookRunner: runner }), name, env,
+    ...row, ...(accountStatusline && { accountStatusline, statusLine: statusline.statusLine }), fast: job.fast, hookSink, ...(runner && { hookRunner: runner }), name, env,
     ...(job.herdr && { hcCommand: job.herdr.hcCommand, placementLabels: job.herdr.labels }),
     sessionId: job.plannedNativeId, recordTemporary, recordBinding, previous: job.tui, unset: guardUnset,
     allowNativeQuestions: allowNativeQuestions(project, row.role), toolGuard: Boolean(env.LOOM_SENIOR_TOOL_LOG),
@@ -62,7 +72,16 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
       authMode: job.authMode, idleCompaction: claudeIdleCompaction(project, row.role), unset: [...guardUnset, 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDECODE'] }),
     ...(row.cli === 'codex' && { extraArgs: ['--disable', 'memories', ...codexEnvironmentArgs(env), ...codexFastArgs(job.fast)] }),
   });
-  try { return { terminal: await host.status(), nativeId: host.sessionId }; }
+  try {
+    const terminal = await host.status();
+    const version = terminal.labels?.['loom-tui-version'];
+    if (accountStatusline && terminal.labels?.['loom-tui-provider'] === row.cli &&
+        typeof version === 'string' && /^v?\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(version)) {
+      try { writeState(accountStatusline.sinkPath + '.version', version); }
+      catch { /* Version evidence is optional to the managed pane. */ }
+    }
+    return { terminal, nativeId: host.sessionId };
+  }
   catch (error) { await host.close(); throw error; }
 }
 

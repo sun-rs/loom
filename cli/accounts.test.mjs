@@ -192,12 +192,17 @@ test('accounts JSON groups snapshots by identity and preserves account and model
     assert.equal(agy.accountMasked, null);
     assert.equal(agy.windows.length, 4);
     assert.equal(new Set(agy.windows.map(window => window.id)).size, 4);
-    assert.deepEqual(agy.windows.map(window => [window.kind, window.model, window.windowMinutes]).sort(), [
-      ['model', 'Claude and GPT models', 300],
-      ['model', 'Claude and GPT models', 10080],
-      ['model', 'Gemini Models', 300],
-      ['model', 'Gemini Models', 10080],
-    ]);
+    assert.deepEqual(
+      agy.windows
+        .map(window => [window.kind, window.model, window.windowMinutes])
+        .sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]) || a[2] - b[2]),
+      [
+        ['model', 'Claude and GPT models', 300],
+        ['model', 'Claude and GPT models', 10080],
+        ['model', 'Gemini Models', 300],
+        ['model', 'Gemini Models', 10080],
+      ],
+    );
     assert.ok(agy.windows.every(window => window.resetsAt === null));
     const serialized = JSON.stringify(result);
     assert.doesNotMatch(serialized, /account_ref|fixture-a|fixture-b/);

@@ -104,7 +104,10 @@ export function projectNotifications(project, now = Date.now) {
         if (route) mark(batch, route);
         else unrouted.push(...batch);
       }
-      const ledgerOnly = unrouted.filter(event => event.type !== 'project-completed' && (!desktop || !desktopTypes.has(event.type)));
+      // Keep account notices eligible for delivery when a managed Super attaches later.
+      const ledgerOnly = unrouted.filter(event =>
+        !['project-completed', 'account-version-unsupported', 'account-quota-warning'].includes(event.type) &&
+        (!desktop || !desktopTypes.has(event.type)));
       if (ledgerOnly.length) mark(ledgerOnly, 'log');
       if (!desktop) return;
       const eligible = [...unrouted.filter(event => desktopTypes.has(event.type)), ...events.filter(event =>

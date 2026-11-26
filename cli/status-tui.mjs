@@ -7,15 +7,20 @@ import { managedCliPath, releaseRoot } from '../daemon/release.mjs';
 import { request } from '../daemon/rpc.mjs';
 import { roles } from '../index/index.mjs';
 import { managedProject } from './project.mjs';
+import { accountSummaryLines } from './accounts.mjs';
+import { readAccounts, redactAccountText } from '../daemon/accounts.mjs';
 
 const exec = promisify(execFile);
 const refreshMs = 5_000;
 const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
 
-export function boardLines(project, { board, error } = {}) {
+export function boardLines(project, { board, error, offlineAccounts } = {}) {
   const lines = [`Loom · ${project}${error ? ' · disconnected' : board ? ' · online' : ' · connecting'}`];
   if (error) lines.push(error);
-  if (!board) return lines;
+  if (!board) {
+    if (offlineAccounts) lines.push('', 'Accounts', ...accountSummaryLines(offlineAccounts).map(line => '  ' + line));
+    return lines;
+  }
   const { layout, roles, workers, delivery, gates, notifications, pyramids, release } = board;
   if (layout) {
     lines.push('', `Herdr · ${layout.space.name} · ${layout.space.id}`);
@@ -26,6 +31,13 @@ export function boardLines(project, { board, error } = {}) {
   lines.push('', 'Roles');
   for (const role of roles) lines.push(`  ${role.role} · ${role.cli} · ${role.state} · ${role.addr}${role.awaitingHandover ? ' · awaiting handover' : ''}`);
   if (!roles.length) lines.push('  none');
+  lines.push('', 'Accounts', ...accountSummaryLines(offlineAccounts ?? board.accounts).map(line => '  ' + line));
+  if (board.sessionHealth?.length) {
+    lines.push('', 'Quota and authentication');
+    for (const row of board.sessionHealth) {
+      lines.push('  ' + redactAccountText([row.role, row.addr, row.status, row.reason].filter(Boolean).join(' · ')));
+    }
+  }
   lines.push('', 'Delivery · ' + deliveryText(delivery));
   lines.push('', `Headless workers · ${workers.length}`);
   for (const worker of workers) lines.push(`  ${worker.task} · wave ${worker.wave} · ${worker.state} · ${worker.addr}`);
@@ -126,7 +138,7 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
         snapshots.set(directory, { board });
       } catch (error) {
         const previous = snapshots.get(directory);
-        snapshots.set(directory, { ...previous, error: ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'not-ready'].includes(error.code) ?
+        snapshots.set(directory, { ...previous, offlineAccounts: readAccounts(directory), error: ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'not-ready'].includes(error.code) ?
           'Waiting for loomd to reconnect.' : error.message });
       }
     }));

@@ -1,7 +1,10 @@
+import { accountMetadata, accountTime } from '../adapters/accounts/passive.mjs';
+import { accountTranscript } from '../tui/native.mjs';
+import { jsonlTail } from '../runtimes/tui/read-jsonl.mjs';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { createHmac, randomUUID } from 'node:crypto';
+import { lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { CommandError as ErrorCode, resolveTarget } from '../cli/sessions.mjs';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { roles, rotatingRoles } from '../index/index.mjs';
@@ -12,7 +15,7 @@ import { generateBrief } from '../handover/brief.mjs';
 import { replyForDelivery } from '../inbox/reply-file.mjs';
 import { eventPath, jsonRows, readText, syncDirectory, writeState } from './io.mjs';
 import { bindOarTranscript, checkedTranscript, oarControl, oarDelivery, oarEnd, oarSnapshot, trackOar } from './oar.mjs';
-import { managedHookPath, openCodeExport, openTui, ownedPane, refreshOpenCode } from './tui.mjs';
+import { managedHookPath, openCodeExport, openTui, ownedPane, refreshOpenCode, statuslinePath } from './tui.mjs';
 import { tuiHolders } from './tui-holder.mjs';
 import { recoverCodexEnd, recoverNativeDelivery } from './recovery.mjs';
 import { claudeAuthMode, spawnProfile, enforceDeny } from '../cli/policy.mjs';
@@ -93,6 +96,7 @@ function defaultTrustWorkspace(project, cwd) {
 
 export function ownedSessions(project, index, report, {
   open, openPane = openTui, getPane = ownedPane, callHc = hc, controller, layout,
+  observeAccounts, observeAccountDiagnostics, observeAccountIncidents, accountBinding, accountStatusline,
 } = {}) {
   const path = join(runtimeDirectory(project), 'sessions');
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -104,6 +108,28 @@ export function ownedSessions(project, index, report, {
   const activity = new Map();
   const retryAt = new Map();
   const openCodeProofs = new Map();
+  const accountReaders = new Map();
+  const collectAccounts = Boolean(observeAccounts || observeAccountDiagnostics || observeAccountIncidents);
+  function accountOptions(row) {
+    const job = jobs.get(row.addr);
+    if (job?.boundAccount && job.boundAccount.sessionId === row.sessionId) return job.boundAccount.metadata;
+    const { accountRef = job?.accountRef ?? job?.account_ref, secret, ...input } = accountBinding?.(row) ?? {};
+    const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : null;
+    const values = accountMetadata(input);
+    const ref = typeof accountRef === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(accountRef) ? accountRef :
+      secret && email && values.masked_account ? createHmac('sha256', secret).update(email).digest('hex') : undefined;
+    const metadata = { accountRef: ref, maskedAccount: values.masked_account, plan: values.plan,
+      active: values.active, expiresAt: values.expires_at };
+    // Bind only when the native session is known. A later active login must
+    // not turn evidence from an existing launch into another account's data.
+    if (job && row.sessionId && (accountBinding || ref)) {
+      job.boundAccount = { sessionId: row.sessionId, metadata };
+      try { save(job); }
+      catch { report(`${row.addr}: could not persist passive account binding`); }
+    }
+    return metadata;
+  }
+  const accountCallbacks = { observeAccounts, observeAccountDiagnostics, observeAccountIncidents };
   const rows = addr => index.query(addr ? { addr } : {});
   const rowFor = addr => addr ? rows(addr)[0] : undefined;
   const file = addr => join(path, `${addr}.json`);
@@ -339,6 +365,7 @@ export function ownedSessions(project, index, report, {
       save(job);
     }
     openCodeProofs.delete(row.addr);
+    accountReaders.delete(row.addr);
     holders.detach(job.tui);
     const final = row.endedAt === null ? index.update(row.addr, { endedAt: Math.max(row.startedAt, at) }) : row;
     try { layout?.clear(final); }
@@ -595,6 +622,89 @@ export function ownedSessions(project, index, report, {
     save(job);
   }
 
+  async function refreshAccounts(job, row, { transcript, runtime, hooks } = {}) {
+    if (!collectAccounts || !row.sessionId || !['agy', 'claude', 'codex'].includes(row.cli)) return;
+    try {
+      transcript = transcript && checkedTranscript(transcript, row);
+      const generation = job.accountStatusline?.generation ?? job.host?.incarnation ?? row.addr;
+      const identity = JSON.stringify([row.sessionId, generation, transcript]);
+      let reader = accountReaders.get(row.addr);
+      if (reader?.identity !== identity) {
+        reader = { identity, transcript: accountTranscript(row.cli, row.sessionId), statusline: jsonlTail(), seen: new Set() };
+        accountReaders.set(row.addr, reader);
+      }
+      const binding = accountOptions(row);
+      const { accountRef } = binding;
+      const observe = batch => {
+        if (batch?.length) observeAccounts?.(batch.map(item => ({ ...item,
+          ...accountMetadata({ maskedAccount: item.masked_account, active: item.active, expiresAt: item.expires_at, ...binding }, item.plan),
+          session_id: item.session_id ?? row.sessionId, ...(accountRef && { account_ref: accountRef }),
+        })));
+      };
+      const diagnose = batch => {
+        if (batch?.length) observeAccountDiagnostics?.(batch.map(item => ({ ...item, sessionId: item.sessionId ?? row.sessionId, ...(accountRef && { accountRef }) })));
+      };
+      const rows = runtime?.rows ?? (job.host ? events(row.addr) : []);
+      for (const event of rows) {
+        if (!['account-evidence', 'account-incident'].includes(event.type) || !job.host ||
+            event.addr !== row.addr || event.incarnation !== generation ||
+            event.sessionId && event.sessionId !== row.sessionId || reader.seen.has(event.eventId)) continue;
+        observe(event.observations);
+        diagnose(event.diagnostics);
+        if (accountRef && event.incident) {
+          observeAccountIncidents?.([{ cli: row.cli, account_ref: accountRef, session_id: row.addr, ...event.incident }]);
+        }
+        reader.seen.add(event.eventId);
+      }
+      if (transcript && ['claude', 'codex'].includes(row.cli)) {
+        const stream = rows.findLast(event => event.type === 'stream-opened' && event.sessionId === row.sessionId &&
+          event.incarnation === job.host?.incarnation);
+        observe(await reader.transcript(transcript, { ...binding, cwd: row.cwd, generation, startedAt: row.startedAt,
+          cliVersion: runtime?.session?.cliVersion ?? stream?.cliVersion, observeAccountDiagnostics: diagnose }));
+      }
+      if (job.accountStatusline && hooks) {
+        const launch = job.accountStatusline;
+        const ids = new Set(hooks.filter(event => event.receivedAt >= launch.startedAt && event.cwd === row.cwd && !event.agent_id &&
+          !event.parent_tool_use_id && !event.isSidechain)
+          .map(event => event.session_id ?? event.conversationId).filter(Boolean));
+        if (ids.size > 1 || row.cli === 'agy' && !ids.has(row.sessionId)) return;
+        const sessionId = row.cli === 'claude' ? row.sessionId : row.addr;
+        const sink = statuslinePath(project, generation);
+        const stat = lstatSync(sink, { throwIfNoEntry: false });
+        if (!stat?.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o600 ||
+            realpathSync(dirname(sink)) !== dirname(sink)) return;
+        for (const entry of await reader.statusline(sink)) {
+          if (entry.cli !== row.cli || entry.generation !== generation || entry.sessionId !== sessionId ||
+              entry.nativeSessionId !== row.sessionId || !accountTime(entry.observedAt) || Date.parse(entry.observedAt) < launch.startedAt) continue;
+          const source = `${row.cli}-statusline`;
+          observe(entry.observations?.filter(item => item.cli === row.cli && item.source === source &&
+            item.generation === generation && item.session_id === row.sessionId && item.observed_at === entry.observedAt));
+          diagnose(entry.diagnostics?.filter(item => item.cli === row.cli && item.source === source &&
+            item.generation === generation && item.sessionId === row.sessionId && item.observedAt === entry.observedAt));
+        }
+      }
+    } catch {
+      report(`${row.addr}: could not collect passive account evidence`);
+    }
+  }
+
+  function reserveStatusline(job, row) {
+    if (!collectAccounts || !['agy', 'claude'].includes(row.cli)) return;
+    delete job.accountStatusline;
+    const generation = randomUUID();
+    const sink = statuslinePath(project, generation);
+    try {
+      const parent = dirname(sink);
+      mkdirSync(parent, { recursive: true, mode: 0o700 });
+      if (realpathSync(parent) !== parent || (statSync(parent).mode & 0o777) !== 0o700) return;
+      job.accountStatusline = { generation, startedAt: Date.now() };
+      save(job);
+    } catch {
+      delete job.accountStatusline;
+      report(`${row.addr}: could not reserve statusline account evidence`);
+    }
+  }
+
   async function attachHeadless(row, job, options) {
     const pipe = useCodexHolder(row, job);
     const recovery = job.pipeRecovery;
@@ -617,7 +727,8 @@ export function ownedSessions(project, index, report, {
     const session = await open(job.fast === undefined ? row : { ...row, fast: job.fast }, project, row.sessionId);
     try {
       if (row.sessionId && session.id !== row.sessionId) throw new Error('OAR resumed a different native session');
-      return trackOar(project, row, session, error => report(error.message));
+      return trackOar(project, row, session, error => report(error.message), undefined, undefined,
+        { ...accountCallbacks, binding: accountOptions({ ...row, sessionId: session.id }) });
     } catch (error) {
       await disposeSession(session).catch(failure => report(failure.message));
       throw error;
@@ -643,6 +754,7 @@ export function ownedSessions(project, index, report, {
         if (runtime.endedAt != null) {
           if (runtime.sessionId && row.sessionId !== runtime.sessionId) row = index.update(row.addr, { sessionId: runtime.sessionId });
           const transcriptPath = checkedTranscript(runtime.transcriptPath, row);
+          await refreshAccounts(job, row, { transcript: transcriptPath, runtime });
           if (transcriptPath && row.transcriptPath !== transcriptPath) row = index.update(row.addr, { transcriptPath });
           return finish(job, row, runtime.endedAt);
         }
@@ -652,6 +764,7 @@ export function ownedSessions(project, index, report, {
       const runtime = running.get(row.addr);
       const transcript = await getOarTranscript(runtime, row).catch(error => report(error.message));
       if (transcript && row.transcriptPath !== transcript) row = index.update(row.addr, { transcriptPath: transcript });
+      await refreshAccounts(job, row, { transcript, runtime });
     } else {
       let terminal = await getPane(job, row);
       let nativeId;
@@ -666,13 +779,14 @@ export function ownedSessions(project, index, report, {
           job.authMode = claudeAuthMode(project, row.role);
           save(job);
         }
+        reserveStatusline(job, row);
         const opened = await openPane(job, row, project, temporary => {
           job.temporary = temporary;
           save(job);
         }, binding => {
           job.tui = binding;
           save(job);
-        }, controller);
+        }, controller, job.accountStatusline ? accountStatusline?.(row) : undefined);
         terminal = opened.terminal;
         nativeId = opened.nativeId;
       }
@@ -765,6 +879,7 @@ export function ownedSessions(project, index, report, {
       }
       catch (error) { report(error.message); }
     }
+    await refreshAccounts(job, row, { transcript: row.transcriptPath, hooks });
     if (!terminal || completedPane(terminal)) {
       let exit = terminal;
       if (job.tui?.exitPath) {
@@ -839,6 +954,7 @@ export function ownedSessions(project, index, report, {
             }
             const transcript = await getOarTranscript(runtime, row);
             if (row.transcriptPath !== transcript && transcript) row = index.update(addr, { transcriptPath: transcript });
+            await refreshAccounts(job, row, { transcript, runtime });
             await refreshOpenCodeProof(runtime, row);
             const exit = runtime.rows.findLast(event => ['exited', 'released'].includes(event.type) && event.streamId === runtime.streamId);
             if (exit || runtime.endedAt != null) {
@@ -870,7 +986,10 @@ export function ownedSessions(project, index, report, {
     let endedAt;
     if (row.backend === 'headless') {
       if (!runtime && job.host) runtime = await attachHeadless(row, job, { stop: true });
-      if (runtime?.hosted) endedAt = (await runtime.close()).endedAt;
+      if (runtime?.hosted) {
+        endedAt = (await runtime.close()).endedAt;
+        await refreshAccounts(job, row, { transcript: runtime.transcriptPath, runtime });
+      }
       else if (runtime?.session) await disposeSession(runtime.session);
       else endedAt = runtime?.endedAt;
       runtime?.unsubscribe?.();

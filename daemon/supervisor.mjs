@@ -2,6 +2,7 @@ import { approval, choice } from '../adapters/prompt-state.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { accountVersion, createAccountStore, redactAccountText, refreshAccountSources } from './accounts.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { projectIndex } from '../cli/project.mjs';
 import { defaultStallMs, inbox, pendingWork, receipt, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
@@ -51,14 +52,29 @@ function codexHandoff(row) {
 export function createSupervisor(project, {
   report = console.log, window = 900_000, sealWindow = window, partialWindow = Math.min(window, 120_000),
   uncertainWindow, blockedWindow = 60_000, sessionOptions, now = Date.now, watchOptions,
-  externalNotification = notifyExternal,
+  externalNotification = notifyExternal, accountOptions = {},
 } = {}) {
   if (![window, sealWindow, partialWindow, uncertainWindow ?? defaultStallMs, blockedWindow].every(value => Number.isSafeInteger(value) && value >= 0)) {
     throw new RangeError('Invalid loomd timeout in milliseconds');
   }
   const index = projectIndex(project);
   index.initialize();
-  const sessions = ownedSessions(project, index, report, sessionOptions);
+  const accountStore = createAccountStore(project, { now, ...accountOptions.store });
+  const notifications = projectNotifications(project, now);
+  const lastAccountAttempts = new Map();
+  const sessionAccountIncidents = new Map();
+  let accountRefresh;
+  function accountOperation(operation) {
+    try { return operation(); }
+    catch { report('Could not persist project account evidence'); }
+  }
+  const accountBinding = accountOptions.bindSession ?? sessionOptions?.accountBinding;
+  const sessions = ownedSessions(project, index, report, {
+    ...sessionOptions, accountBinding,
+    observeAccounts: rows => accountOperation(() => accountStore.observe(rows)),
+    observeAccountDiagnostics: rows => accountOperation(() => accountStore.observeDiagnostics(rows)),
+    observeAccountIncidents: rows => accountOperation(() => accountStore.observeIncidents(rows)),
+  });
   const policyForTick = () => {
     try { return readPolicy(project, { optional: true }); }
     catch { return {}; }
@@ -69,7 +85,6 @@ export function createSupervisor(project, {
   const org = organization(project, index, sessions, mail, now, report);
   const watchJournal = join(project, '.project', 'watch', 'events.jsonl');
   const recordedLiveness = new Map(jsonRows(prepareJournal(watchJournal)).filter(event => event.liveness).map(event => [event.addr, event]));
-  const notifications = projectNotifications(project, now);
   const deliveries = addr => mail.messages.filter(message => message.target.addr === addr);
   const receiptFor = message => ({ ...receipt(message, now()), deliveryId: message.id, phase: message.phase,
     ...(message.issue === auditorWakeFiltered && { reason: auditorWakeFiltered, nextWakeDigest: Boolean(message.from) }) });
@@ -96,6 +111,64 @@ export function createSupervisor(project, {
     try { await externalNotification(name, batch); }
     catch (error) { report(`macOS project notification: ${error.message}`); return false; }
   } : undefined;
+
+  function publishAccountWarnings() {
+    accountOperation(() => {
+      const pending = accountStore.pendingWarnings();
+      if (!pending.length) return;
+      const names = new Set(sessions.rows().map(row => row.project));
+      const name = names.size === 1 ? names.values().next().value : project;
+      notifications.add(...pending.map(event => ({ ...event, project: name, batch: 'account-evidence' })));
+      accountStore.ackWarnings(pending.map(event => event.id));
+    });
+  }
+
+  async function refreshProjectAccounts() {
+    const refresh = accountOptions.refresh ?? (await import('./account-refresh.mjs')).refreshAccounts;
+    const configured = typeof accountOptions.profiles === 'function' ? await accountOptions.profiles() : accountOptions.profiles;
+    const result = await refresh({ executables: accountOptions.executables, accounts: configured, now,
+      secret: accountOperation(() => accountStore.identitySecret()),
+      lastAttempts: lastAccountAttempts, minRefreshIntervalMs: 60_000 });
+    const { observations, outcomes } = result;
+    accountOperation(() => accountStore.observe(observations ?? []));
+    const diagnostics = [];
+    const publicOutcomes = {};
+    for (const [name, outcome] of Object.entries(outcomes ?? {})) {
+      const cli = outcome.cli ?? name.split(':', 1)[0];
+      if (!Object.hasOwn(refreshAccountSources, cli) ||
+          !['ok', 'not-signed-in', 'unsupported', 'timeout', 'error', 'cooldown'].includes(outcome.status)) continue;
+      const version = accountVersion(outcome.version);
+      const rejected = outcome.status === 'unsupported' && outcome.reason === 'unsupported-version-shape';
+      if (rejected) {
+        diagnostics.push({ cli, status: 'unsupported', reason: outcome.reason, cliVersion: version,
+          observedAt: result.refreshed_at ?? new Date(now()).toISOString(), source: refreshAccountSources[cli],
+          accountRef: outcome.accountRef ?? outcome.account_ref,
+          generation: 'refresh:' + cli });
+      }
+      let publicKey = cli;
+      for (let n = 2; Object.hasOwn(publicOutcomes, publicKey); n++) publicKey = cli + ':' + n;
+      publicOutcomes[publicKey] = { cli, status: outcome.status, ...(rejected && { reason: outcome.reason }),
+        ...(version !== null && { version }) };
+    }
+    accountOperation(() => accountStore.observeDiagnostics(diagnostics));
+    publishAccountWarnings();
+    const { accounts, diagnostics: rejected, snapshotUnavailable } = accountStore.read();
+    return { accounts, refreshed_at: result.refreshed_at, outcomes: publicOutcomes, ...(rejected.length && { diagnostics: rejected }),
+      ...(snapshotUnavailable && { snapshotUnavailable }) };
+  }
+
+  function observeAccountHealth(row, job, snapshot, health) {
+    const ref = accountBinding?.(row)?.accountRef ?? job.accountRef ?? job.account_ref;
+    const prior = sessionAccountIncidents.get(row.addr);
+    const failed = health && ['quota-wait', 'auth-expired'].includes(health.status);
+    if (!ref || !snapshot || !failed && (!prior || health?.status === 'silent-hang')) return;
+    const next = failed ? { cli: row.cli, account_ref: ref, session_id: row.sessionId ?? row.addr,
+      status: health.status, observed_at: health.since, resets_at: health.retryAt,
+      limit_id: health.limit_id ?? health.limitId, bucket: health.bucket } : undefined;
+    accountStore.observeIncidents([next ?? { ...prior, status: 'recovered', observed_at: now() }]);
+    if (next) sessionAccountIncidents.set(row.addr, next);
+    else sessionAccountIncidents.delete(row.addr);
+  }
 
   async function pushNotifications() {
     await notifications.push(async batch => {
@@ -329,6 +402,7 @@ ${details}`, {
       if (row.endedAt !== null) {
         progress.delete(row.addr);
         observations.delete(row.addr);
+        sessionAccountIncidents.delete(row.addr);
         liveness.remove(row.addr);
         if (job.exit && !sessions.successorOf(row.addr)) {
           const hint = ['super', 'leader', 'auditor'].includes(row.role) ? ` Relaunch with loom spawn ${row.role} --cwd ${JSON.stringify(row.cwd)} --handover-from ${row.addr} and a startup prompt.` : '';
@@ -366,6 +440,7 @@ ${details}`, {
           summary: reason, text: `${row.role} ${row.addr} · ${status} · ${reason}${retry}`, externalOnly: true });
       }
       if (result) {
+        accountOperation(() => observeAccountHealth(row, job, snapshot, incident));
         progress.set(row.addr, result);
         sessions.rememberLiveness(row.addr, { ...result, observedAt: now() });
       }
@@ -822,6 +897,7 @@ ${details}`, {
     await observeSessions(policy.delivery?.stallMs ?? uncertainWindow ?? defaultStallMs);
     health = new Map((await watcher.poll()).map(row => [row.addr, row]));
     publishNotifications();
+    publishAccountWarnings();
     await pushNotifications();
   }
 
@@ -843,6 +919,10 @@ ${details}`, {
     },
     shutdown: sessions.shutdown,
     async handle(command, args, caller) {
+      if (command === 'accounts-refresh') {
+        accountRefresh ??= refreshProjectAccounts().finally(() => { accountRefresh = undefined; });
+        return accountRefresh;
+      }
       if (command === 'spawn') return spawnSession(args, caller);
       if (command === 'rotate') return rotation.request(args, caller);
       if (command === 'layout-up') {
@@ -858,6 +938,12 @@ ${details}`, {
         if (!names.size) names.add(project);
         return {
           layout: readLayout(project),
+          accounts: accountStore.formatBoardSummary(),
+          sessionHealth: rows.flatMap(row => {
+            const health = progress.get(row.addr)?.health;
+            return row.endedAt === null && ['quota-wait', 'auth-expired'].includes(health?.status) ?
+              [{ ...health, reason: redactAccountText(health.reason), role: row.role, addr: row.addr }] : [];
+          }),
           roles: rows.filter(row => row.endedAt === null && ['super', 'leader', 'auditor'].includes(row.role)).map(row => ({
             role: row.role, addr: row.addr, backend: row.backend, cli: row.cli,
             state: observations.get(row.addr)?.state ?? 'starting',
