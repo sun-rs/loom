@@ -59,6 +59,11 @@ node --test adapters/accounts/passive.test.mjs adapters/accounts/statusline.test
   - `agy = 0`
   - `opencode = 0`
 
+### 3.3 `471af1bd` 全量集成验证
+
+- 账号专项测试 **68/68 通过**。
+- `npm test` 共 **784 项，781 pass / 0 fail / 3 skipped**。
+
 ## 4. 被动接线与本机 `loom accounts --refresh` 实跑记录
 
 ### 4.1 A 类被动接线验证
@@ -108,10 +113,227 @@ C3 授权 Leader 通过 `"$LOOM_BIN" senior-tool` 在宿主机只读运行一次
 | 2026-11-27 00:46 | `node .project/notes/c3-live-accounts.mjs` 第 5 次 | Codex、Claude、agy、OpenCode | 调用 `refreshAccounts` 暴露 Claude 钥匙串环境变量白名单漏传问题。该次计入超过 C3 单次授权的重复刷新。 |
 | 2026-11-27 00:52 | `node .project/notes/c3-live-accounts.mjs` 第 6 次 | Codex、Claude、agy、OpenCode | 调用 `refreshAccounts` 验证 Claude 钥匙串环境变量白名单修复。该次计入超过 C3 单次授权的重复刷新。 |
 | 2026-11-27 00:57 | `node .project/notes/c3-live-accounts.mjs` 第 7 次 | Codex、Claude、agy、OpenCode | 最终验收运行，四家均产生有效脱敏结果，见 §4.2。该次仍属于已超过 C3 单次授权的重复刷新。 |
+| 2026-11-27 01:39–01:40 | `node cli/loom.mjs accounts --refresh --json --project <tmp>` | Codex、Claude、agy、OpenCode | C4 单次授权。经临时隔离项目的生产 `loomd` 刷新一次，随后离线读取快照。见 §4.4–4.5。 |
 
 C3 裁决另记载 Super 曾试跑一次，退出码为 0，标准输出为空。该记载未提供本地时刻、实际命令或 provider 触达结果。
 
 已列出的 provider 调用均为只读，零写接口。Loom 未读取凭据文件，记录中的邮箱均已打码。
+
+### 4.4 C4 宿主机预检
+
+预检时间为 `2026-11-26T17:39:13.510Z`，总体结果为 `preflightOk: true`。[C4 预检原始记录](../../.project/notes/c4-preflight.txt)
+
+1. HEAD 为 `471af1bd446d9bc3eef0cc9aab21f3e95a5b1c54`（`471af1bd`）。
+2. 工作树干净（`cleanWorkingTree: true`）。
+3. 继承的二进制覆盖环境变量为空（`inheritedBinEnvVars: []`）。
+4. `HOME=/Users/sun`，`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`CLAUDE_SECURESTORAGE_CONFIG_DIR` 均未设置。
+5. 四家 CLI 的路径均解析成功（`ok: true`），均无 CCP（`hasCcp: false`）。
+
+| CLI | 预检解析路径 |
+|---|---|
+| `codex` | `/opt/homebrew/Caskroom/codex/0.172.0/bin/codex` |
+| `claude` | `/Users/sun/.local/share/claude/versions/2.1.331` |
+| `agy` | `/Users/sun/.local/bin/agy` |
+| `opencode` | `/Users/sun/.opencode/bin/opencode` |
+
+### 4.5 C4 临时隔离项目 loomd 生产实跑（脱敏）
+
+基线为 `471af1bd`，记录时间为 `2026-11-26T17:40:01.018Z`。原始记录中的 daemon start 和 daemon status 均确认临时项目的生产 `loomd` 已运行（`running: true`、`attachmentCheck: true`）。刷新命令仅执行一次（`refreshCount=1`），退出码为 0，二进制路径、超时和环境覆盖均为零。JSON 的 `resolvedExecutables` 包含四家解析路径，均不含 CCP。[C4 单次实跑原始记录](../../.project/notes/c4-live-refresh.txt)
+
+刷新命令 `node cli/loom.mjs accounts --refresh --json --project <tmp>` 的脱敏 JSON 输出如下。
+
+```json
+{
+  "ok": true,
+  "accounts": [
+    {
+      "cli": "codex",
+      "plan": "pro",
+      "accountMasked": "l***@gmail.com",
+      "active": true,
+      "resetCredits": 3,
+      "expiresAt": null,
+      "windows": [
+        {
+          "id": "codex/primary",
+          "label": "周",
+          "kind": "weekly",
+          "model": null,
+          "usedPercent": 74,
+          "windowMinutes": 10080,
+          "resetsAt": "2026-11-27T08:43:22.000Z",
+          "source": "codex-app-server",
+          "observedAt": "2026-11-26T17:39:55.708Z",
+          "stale": false
+        }
+      ],
+      "resetCreditsEvidence": {
+        "source": "codex-app-server",
+        "observedAt": "2026-11-26T17:39:55.708Z"
+      }
+    },
+    {
+      "cli": "claude",
+      "plan": "max",
+      "accountMasked": "b***@meiguoly.com",
+      "active": true,
+      "resetCredits": null,
+      "expiresAt": "2026-12-19T18:28:28.275Z",
+      "windows": [
+        {
+          "id": "claude/five_hour",
+          "label": "5h",
+          "kind": "5h",
+          "model": null,
+          "usedPercent": 8,
+          "windowMinutes": 300,
+          "resetsAt": "2026-11-26T22:00:00.000Z",
+          "source": "claude-cli",
+          "observedAt": "2026-11-26T17:39:56.947Z",
+          "stale": false
+        },
+        {
+          "id": "claude/seven_day",
+          "label": "周",
+          "kind": "weekly",
+          "model": null,
+          "usedPercent": 12,
+          "windowMinutes": 10080,
+          "resetsAt": "2026-12-02T17:00:00.000Z",
+          "source": "claude-cli",
+          "observedAt": "2026-11-26T17:39:56.947Z",
+          "stale": false
+        },
+        {
+          "id": "claude/seven_day_fable",
+          "label": "Fable 周",
+          "kind": "model",
+          "model": "Fable",
+          "usedPercent": 0,
+          "windowMinutes": 10080,
+          "resetsAt": "2026-12-02T17:00:00.000Z",
+          "source": "claude-cli",
+          "observedAt": "2026-11-26T17:39:56.947Z",
+          "stale": false
+        }
+      ],
+      "expiresAtEvidence": {
+        "source": "claude-cli",
+        "observedAt": "2026-11-26T17:39:56.947Z"
+      }
+    },
+    {
+      "cli": "agy",
+      "plan": null,
+      "accountMasked": null,
+      "active": null,
+      "resetCredits": null,
+      "expiresAt": null,
+      "windows": [
+        {
+          "id": "gemini-weekly/weekly",
+          "label": "Gemini Models 周",
+          "kind": "model",
+          "model": "Gemini Models",
+          "usedPercent": 24.57,
+          "windowMinutes": 10080,
+          "resetsAt": "2026-12-03T07:02:03.000Z",
+          "source": "agy-cli",
+          "observedAt": "2026-11-26T17:40:00.839Z",
+          "stale": false
+        },
+        {
+          "id": "gemini-5h/5h",
+          "label": "Gemini Models 5h",
+          "kind": "model",
+          "model": "Gemini Models",
+          "usedPercent": 10.75,
+          "windowMinutes": 300,
+          "resetsAt": "2026-11-26T22:02:03.000Z",
+          "source": "agy-cli",
+          "observedAt": "2026-11-26T17:40:00.839Z",
+          "stale": false
+        },
+        {
+          "id": "3p-weekly/weekly",
+          "label": "Claude and GPT models 周",
+          "kind": "model",
+          "model": "Claude and GPT models",
+          "usedPercent": 0,
+          "windowMinutes": 10080,
+          "resetsAt": null,
+          "source": "agy-cli",
+          "observedAt": "2026-11-26T17:40:00.839Z",
+          "stale": false
+        },
+        {
+          "id": "3p-5h/5h",
+          "label": "Claude and GPT models 5h",
+          "kind": "model",
+          "model": "Claude and GPT models",
+          "usedPercent": 0,
+          "windowMinutes": 300,
+          "resetsAt": null,
+          "source": "agy-cli",
+          "observedAt": "2026-11-26T17:40:00.839Z",
+          "stale": false
+        }
+      ]
+    }
+  ],
+  "refreshed_at": "2026-11-26T17:39:54.193Z",
+  "outcomes": {
+    "codex": {
+      "cli": "codex",
+      "status": "ok",
+      "version": "0.172.0"
+    },
+    "claude": {
+      "cli": "claude",
+      "status": "ok",
+      "version": "2.1.331"
+    },
+    "agy": {
+      "cli": "agy",
+      "status": "ok",
+      "version": "1.5.18"
+    },
+    "opencode": {
+      "cli": "opencode",
+      "status": "unsupported",
+      "reason": "usage-unavailable",
+      "version": "v2.3.0"
+    }
+  },
+  "diagnostics": [
+    {
+      "cli": "opencode",
+      "status": "unsupported",
+      "reason": "usage-unavailable",
+      "cliVersion": "v2.3.0",
+      "source": "opencode-api",
+      "observedAt": "2026-11-26T17:39:54.193Z"
+    }
+  ],
+  "resolvedExecutables": {
+    "codex": "/opt/homebrew/Caskroom/codex/0.172.0/bin/codex",
+    "claude": "/Users/sun/.local/share/claude/versions/2.1.331",
+    "agy": "/Users/sun/.local/bin/agy",
+    "opencode": "/Users/sun/.opencode/bin/opencode"
+  },
+  "project": "/private/var/folders/ln/kr9m4x0d2bg353zcd3mzx_jr0000gn/T/loom-c4-live-rEencs",
+  "projectId": "loom-c4-live-rEencs-1a6c9bdc8509"
+}
+```
+
+随后运行 `node cli/loom.mjs accounts --project <tmp>`，离线读取同一次刷新的快照。终端文本如下。
+
+```text
+codex · pro · l***@gmail.com · 使用中 · 重置 15h 4m (16:43) · 重置卡 3 · codex-app-server · 2026-11-27 01:39 · 周 · [█████████░│░] 74% · 重置 16:43 · codex-app-server · 2026-11-27 01:39
+claude · max · b***@meiguoly.com · 使用中 · 重置 4h 20m (06:00) · 有效期 2026-12-20 · claude-cli · 2026-11-27 01:39 · 5h · [█│░░░░░░░░░░] 8% · 重置 06:00 · claude-cli · 2026-11-27 01:39 · 周 · [█░│░░░░░░░░░] 12% · 重置 12-03 01:00 · claude-cli · 2026-11-27 01:39 · Fable 周 · [░░│░░░░░░░░░] 0% · 重置 12-03 01:00 · claude-cli · 2026-11-27 01:39
+agy · 重置 4h 23m (06:02) · Gemini Models 周 · [█│█░░░░░░░░░] 24.57% · 重置 12-03 15:02 · agy-cli · 2026-11-27 01:40 · Gemini Models 5h · [█│░░░░░░░░░░] 10.75% · 重置 06:02 · agy-cli · 2026-11-27 01:40 · Claude and GPT models 周 · [░░░░░░░░░░░░] 0% · 时间进度未知 · agy-cli · 2026-11-27 01:40 · Claude and GPT models 5h · [░░░░░░░░░░░░] 0% · 时间进度未知 · agy-cli · 2026-11-27 01:40
+opencode · 用量不可用 · opencode-api · 2026-11-27 01:39
+```
 
 ## 5. Gate 2 r2 四项改进
 
