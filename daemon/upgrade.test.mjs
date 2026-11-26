@@ -15,6 +15,7 @@ import { request } from './rpc.mjs';
 import { clientCapability } from './socket-auth.mjs';
 import { projectIndex } from '../cli/project.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
+import { processCommand } from './processes.mjs';
 import { statusTui } from '../cli/status-tui.mjs';
 
 const exec = promisify(execFile);
@@ -89,6 +90,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   const ps = join(dir, 'ps');
   const denyLookup = join(dir, 'deny-holder-lookup');
   const denied = join(dir, 'denied-holder-lookups');
+  const realPs = processCommand();
   writeFileSync(ps, '#!' + process.execPath + '\n' + `
     import { execFileSync } from 'node:child_process';
     import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -99,7 +101,7 @@ test('failed verification restores the old writer and a successful upgrade prese
       console.error('Fixture could not enumerate the existing holder');
       process.exit(1);
     }
-    execFileSync('/bin/ps', process.argv.slice(2), { stdio: 'inherit' });
+    execFileSync(${JSON.stringify(realPs)}, process.argv.slice(2), { stdio: 'inherit' });
   `, { mode: 0o700 });
   const env = { HOME: dir, TMPDIR: dir, CODEX_HOME: dir, XDG_STATE_HOME: join(dir, 'state'), PATH: process.env.PATH, LOOM_CODEX_BIN: codex,
     OAR_CODEX_BIN: codex, LOOM_CLAUDE_BIN: codex, LOOM_AGY_BIN: codex, LOOM_OPENCODE_BIN: codex,
