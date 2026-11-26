@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const claudeFixture = JSON.parse(
+  readFileSync(new URL('./fixtures/claude-passive.json', import.meta.url), 'utf8'),
+).statuslinePayload;
+
+test('launch-scoped statusline settings for Claude and agy never modify global settings.json', async () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'loom-acct-sl-home-'));
+  const workDir = mkdtempSync(join(tmpdir(), 'loom-acct-sl-cwd-'));
+  try {
+    const claudeDir = join(fakeHome, '.claude');
+    mkdirSync(claudeDir, { recursive: true, mode: 0o700 });
+    const globalSettingsPath = join(claudeDir, 'settings.json');
+    const originalGlobal = JSON.stringify({ statusLine: { type: 'command', command: 'echo user-global' } }, null, 2);
+    writeFileSync(globalSettingsPath, originalGlobal, 'utf8');
+
+    const { createStatuslineSettings } = await import('./statusline.mjs');
+    const { launch: claudeLaunch } = await import('../claude/launch.mjs');
+    const { launch: agyLaunch } = await import('../agy/launch.mjs');
+
+    const sinkPath = join(workDir, '.project', 'loomd', 'statusline-claude.jsonl');
+    const claudeStatusLine = createStatuslineSettings({
+      cli: 'claude',
+      sinkPath,
+      sessionId: 'loom-claude-1',
+      generation: 'gen-1',
+      userCommand: 'echo user-global',
+    });
+    assert.equal(claudeStatusLine.statusLine.type, 'command');
+    assert.ok(claudeStatusLine.statusLine.command.includes(sinkPath));
+
+    const launchedClaude = claudeLaunch({
+      cwd: workDir,
+      statusLine: claudeStatusLine.statusLine,
+    });
+    const settingsIdx = launchedClaude.argv.indexOf('--settings');
+    assert.ok(settingsIdx >= 0, 'Claude launch must pass --settings');
+    const parsedClaudeSettings = JSON.parse(launchedClaude.argv[settingsIdx + 1]);
+    assert.deepEqual(parsedClaudeSettings.statusLine, claudeStatusLine.statusLine);
+
+    const agySink = join(workDir, '.project', 'loomd', 'statusline-agy.jsonl');
+    const agyStatusLine = createStatuslineSettings({
+      cli: 'agy',
+      sinkPath: agySink,
+      sessionId: 'loom-agy-1',
+      generation: 'gen-2',
+      userCommand: 'echo agy-user',
+    });
+    const launchedAgy = agyLaunch({
+      cwd: workDir,
+      statusLine: agyStatusLine.statusLine,
+    });
+    const agySettingsIdx = launchedAgy.argv.indexOf('--settings');
+    assert.ok(agySettingsIdx >= 0, 'agy launch must pass --settings');
+    const parsedAgySettings = JSON.parse(launchedAgy.argv[agySettingsIdx + 1]);
+    assert.deepEqual(parsedAgySettings.statusLine, agyStatusLine.statusLine);
+
+    assert.equal(readFileSync(globalSettingsPath, 'utf8'), originalGlobal, 'global ~/.claude/settings.json must stay untouched');
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('runStatuslineWrapper chains user command unchanged, writes 0600 deduped sink, and survives sink failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-sl-wrap-'));
+  try {
+    const { runStatuslineWrapper } = await import('./statusline.mjs');
+    const sinkPath = join(dir, 'sink.jsonl');
+    const rawStdin = JSON.stringify(claudeFixture);
+    const echoCmd = `${JSON.stringify(process.execPath)} -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{process.stdout.write('USER:'+d);process.stderr.write('ERR_OK');process.exit(0);})"`;
+
+    const first = await runStatuslineWrapper({
+      cli: 'claude',
+      sinkPath,
+      sessionId: 'loom-claude-1',
+      generation: 'gen-1',
+      userCommand: echoCmd,
+      stdin: rawStdin,
+      cwd: dir,
+      env: { HOME: dir, PATH: process.env.PATH },
+    });
+    assert.equal(first.exitCode, 0);
+    assert.equal(first.stdout, `USER:${rawStdin}`);
+    assert.equal(first.stderr, 'ERR_OK');
+    assert.equal(statSync(sinkPath).mode & 0o777, 0o600);
+
+    // Identical payload should be deduplicated
+    await runStatuslineWrapper({
+      cli: 'claude',
+      sinkPath,
+      sessionId: 'loom-claude-1',
+      generation: 'gen-1',
+      userCommand: echoCmd,
+      stdin: rawStdin,
+      cwd: dir,
+      env: { HOME: dir, PATH: process.env.PATH },
+    });
+    const lines = readFileSync(sinkPath, 'utf8').trim().split('\n').filter(Boolean);
+    assert.equal(lines.length, 1);
+
+    // Even if sinkPath is unwritable (directory), user command still runs with exact exit code & output
+    const badSink = join(dir, 'sink-is-dir');
+    mkdirSync(badSink);
+    const failingUserCmd = `${JSON.stringify(process.execPath)} -e "process.stdout.write('PASSTHROUGH');process.exit(7)"`;
+    const fallback = await runStatuslineWrapper({
+      cli: 'claude',
+      sinkPath: badSink,
+      sessionId: 'loom-claude-1',
+      generation: 'gen-1',
+      userCommand: failingUserCmd,
+      stdin: rawStdin,
+      cwd: dir,
+      env: { HOME: dir, PATH: process.env.PATH },
+    });
+    assert.equal(fallback.exitCode, 7);
+    assert.equal(fallback.stdout, 'PASSTHROUGH');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
