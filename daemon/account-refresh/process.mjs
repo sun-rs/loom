@@ -15,8 +15,9 @@ export function rejectShape() {
   throw new RefreshFailure('unsupported', 'unsupported-version-shape');
 }
 
-function run(binary, args, { env, deadline }, protocol) {
+function run(binary, args, { env, deadline, signal }, protocol) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) throw new RefreshFailure('error', 'refresh-cancelled');
     const remaining = deadline - performance.now();
     if (remaining <= 0) throw new RefreshFailure('timeout');
 
@@ -32,6 +33,7 @@ function run(binary, args, { env, deadline }, protocol) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
       if (stop && child.pid) {
         try {
           if (group) process.kill(-child.pid, 'SIGKILL');
@@ -47,6 +49,8 @@ function run(binary, args, { env, deadline }, protocol) {
       else resolve(value);
     };
     const timer = setTimeout(() => finish(new RefreshFailure('timeout')), remaining);
+    const cancel = () => finish(new RefreshFailure('error', 'refresh-cancelled'));
+    signal?.addEventListener('abort', cancel, { once: true });
     const failed = () => finish(new RefreshFailure('error', 'cli-process-failed'));
     const count = chunk => {
       if (settled) return false;

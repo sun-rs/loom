@@ -30,7 +30,10 @@ function meter(used, elapsed) {
   return '[' + Array.from({ length: width }, (_, i) => i === marker ? '│' : i < filled ? '█' : '░').join('') + ']';
 }
 
-function outcomeText({ status, reason, version, cliVersion }) {
+function outcomeText({ status, reason, version, cliVersion, versionStatus }) {
+  if (reason === 'unverified-version' || versionStatus === 'unverified') {
+    return ['unverified version', cliVersion ?? version].filter(Boolean).join(' ');
+  }
   if (reason === 'unsupported-version-shape') return ['该版本暂不支持解析', cliVersion ?? version].filter(Boolean).join(' ');
   if (reason === 'usage-unavailable') return '用量不可用';
   return {
@@ -104,7 +107,7 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
       const elapsed = window.windowMinutes > 0 ? 1 - (reset - at) / (window.windowMinutes * minute) : NaN;
       const usage = known && (summary ? used + '%' : label(meter(used, elapsed) + ' ' + used + '%',
         !Number.isFinite(elapsed) && '时间进度未知'));
-      const text = label(window.label, usage, window.status, !summary && Number.isFinite(reset) && '重置 ' + resetTime(reset));
+      const text = label(window.label, usage, window.status, outcomeText(window), !summary && Number.isFinite(reset) && '重置 ' + resetTime(reset));
       refresh ||= stale || !known && !window.status && !account.status;
       parts.push(detail(text, window, stale));
     }

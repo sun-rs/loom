@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, mkdtempSync } from '../fixtures/test-process.mjs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
@@ -148,13 +148,14 @@ test('loomd ingests a Claude headless event, persists it, and loom accounts read
   assert.match(accounts(), /claude[^\r\n]*87%/i);
 });
 
-test('loomd delivers a Claude headless version rejection to the account store without numbers', async t => {
+test('loomd persists valid unverified Claude usage and notifies Super', async t => {
   await withClaudeFrame(t, '999.0.0', async ({ snapshots, diagnostics }, daemon, project) => {
-    assert.deepEqual(snapshots, []);
+    assert.equal(snapshots[0].used_percent, 87);
+    assert.equal(snapshots[0].version_status, 'unverified');
     assert.equal(diagnostics.length, 1);
     const [{ generation, ...diagnostic }] = diagnostics;
     assert.deepEqual(diagnostic, {
-      cli: 'claude', status: 'unsupported', reason: 'unsupported-version-shape',
+      cli: 'claude', status: 'unverified', reason: 'unverified-version',
       cliVersion: '999.0.0', source: 'claude-headless',
       observedAt: headlessEvent.timestamp, sessionId: headlessEvent.session_id,
     });
@@ -165,9 +166,20 @@ test('loomd delivers a Claude headless version rejection to the account store wi
     });
     await daemon.tick();
     const { notifications } = await daemon.handle('notifications', { project }, superSession.addr);
-    const rejection = notifications.find(event => event.type === 'account-version-unsupported');
-    assert.equal(rejection?.reason, 'unsupported-version-shape');
-    assert.equal(rejection.pushRoute, superSession.addr);
+    const notice = notifications.find(event => event.type === 'account-version-unverified');
+    assert.equal(notice?.reason, 'unverified-version');
+    assert.equal(notice.pushRoute, superSession.addr);
+    const board = await daemon.handle('board', {});
+    const { runAccounts } = await import('../cli/accounts.mjs');
+    const cli = await runAccounts({ project });
+    const readings = accounts => accounts.map(account => ({ ...account,
+      windows: account.windows.map(({ stale, ...window }) => window),
+    }));
+    assert.deepEqual(readings(board.accounts.accounts), readings(cli.accounts));
+    assert.equal(board.accounts.accounts[0].windows[0].versionStatus, 'unverified');
+    const { boardLines } = await import('../cli/status-tui.mjs');
+    assert.match(boardLines(project, { board }, { page: 4, width: 100 }).join('\n'), /unverified version/);
+
   });
 });
 
@@ -231,7 +243,7 @@ test('C3 account refresh shows Claude windows and persists OpenCode usage unavai
       refresh: options => refreshAccounts({ ...options, env: { HOME: project, PATH: '' } }),
     },
   });
-  const refreshed = await daemon.handle('accounts-refresh', { project });
+  const refreshed = await daemon.handle('accounts-refresh', { project }, undefined, { external: true });
   assert.equal(refreshed.outcomes.claude.status, 'ok');
   assert.equal(refreshed.outcomes.opencode.status, 'unsupported');
   assert.equal(refreshed.outcomes.opencode.reason, 'usage-unavailable');
@@ -268,7 +280,7 @@ test('C3 account refresh shows Claude windows and persists OpenCode usage unavai
       ] },
     }),
   });
-  const recovered = await daemon.handle('accounts-refresh', { project });
+  const recovered = await daemon.handle('accounts-refresh', { project }, undefined, { external: true });
   assert.equal(recovered.outcomes.opencode.status, 'ok');
   const fresh = await runAccounts({ project });
   assert.equal(fresh.accounts.find(account => account.cli === 'opencode').windows[0].usedPercent, 20);

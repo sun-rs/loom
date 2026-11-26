@@ -1,9 +1,10 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { resolveCliExecutable, validateCliExecutable } from './executables.mjs';
+import { resolveCliExecutable, resolveNativeExecutable } from './executables.mjs';
 import { RefreshFailure } from './account-refresh/process.mjs';
 import { readProvider } from './account-refresh/providers.mjs';
+import { verifiedAccountVersion } from '../adapters/accounts/versions.mjs';
 
 const sources = {
   codex: 'codex-app-server', claude: 'claude-cli', agy: 'agy-cli', opencode: 'opencode-api',
@@ -87,7 +88,7 @@ function commandEnv(cli, env, profile) {
   return childEnv;
 }
 
-function makeObservations(data, profile, observedAt, secret) {
+function makeObservations(data, profile, observedAt, secret, unverified) {
   const { cli } = profile;
   const match = emailParts(data.email);
   const maskedAccount = match ? match[1] + '***@' + match[2] : null;
@@ -96,6 +97,7 @@ function makeObservations(data, profile, observedAt, secret) {
   const accountRef = profile.accountRef ?? (identity && createHmac('sha256', secret).update(identity).digest('hex'));
   const evidence = {
     cli, source: sources[cli], observed_at: observedAt,
+    ...(unverified && { cli_version: unverified.version, version_status: 'unverified' }),
     ...(accountRef && { account_ref: accountRef }),
     ...(!profile.accountRef && { generation: 'refresh:' + cli }),
     masked_account: maskedAccount, plan: data.plan ?? null,
@@ -114,16 +116,16 @@ function makeObservations(data, profile, observedAt, secret) {
 function resolveRefreshExecutable(cli, executables, env) {
   try {
     const binary = executables && Object.hasOwn(executables, cli) ?
-      validateCliExecutable(executables[cli]) : resolveCliExecutable(cli, { env });
+      resolveNativeExecutable(executables[cli]) : resolveCliExecutable(cli, { env });
     return { binary };
   } catch (error) {
-    return { status: ['rejected', 'not-found'].includes(error.code) ? error.code : 'invalid-cli-executable' };
+    return { status: error.code === 'protected-executable' ? 'rejected' : error.code === 'ENOENT' ? 'not-found' : 'invalid-cli-executable' };
   }
 }
 
 export async function refreshAccounts({
   executables, env = process.env, timeoutMs = defaultRefreshTimeoutMs, now = Date.now, providers, accounts,
-  lastAttempts = new Map(), minRefreshIntervalMs = 60_000, secret,
+  lastAttempts = new Map(), minRefreshIntervalMs = 60_000, secret, signal,
 } = {}) {
   const startedAt = Number(now());
   const refreshed_at = new Date(startedAt).toISOString();
@@ -152,7 +154,7 @@ export async function refreshAccounts({
       return { outcome: { ...info, status: 'cooldown' }, observations: [] };
     }
     lastAttempts.set(attemptKey, startedAt);
-    const ctx = { cli, configDir: profile.configDir, startedAt, deadline: performance.now() + timeout, version: null };
+    const ctx = { cli, configDir: profile.configDir, startedAt, deadline: performance.now() + timeout, version: null, signal };
     try {
       if (profile.invalid) throw new RefreshFailure('error', 'invalid-account-directory');
       const { binary } = resolutions.get(cli);
@@ -160,9 +162,10 @@ export async function refreshAccounts({
       ctx.env = commandEnv(cli, env, profile);
       const data = await readProvider[cli](binary, ctx);
       const observedAt = new Date(now()).toISOString();
+      const unverified = verifiedAccountVersion(cli, ctx.version) ? undefined : { version: ctx.version };
       return {
-        outcome: { ...info, status: 'ok', version: ctx.version },
-        observations: makeObservations(data, profile, observedAt, secret),
+        outcome: { ...info, status: 'ok', version: ctx.version, ...(unverified && { versionStatus: 'unverified' }) },
+        observations: makeObservations(data, profile, observedAt, secret, unverified),
       };
     } catch (error) {
       const { status, reason } = error instanceof RefreshFailure ? error : { status: 'error' };

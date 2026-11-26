@@ -10,9 +10,10 @@ import { request } from './rpc.mjs';
 const logPath = project => resolve(runtimeDirectory(project), 'notifications.json');
 export const readNotifications = project => JSON.parse(readText(logPath(project), '[]'));
 const exec = promisify(execFile);
-const desktopTypes = new Set(['needs-decision', 'project-completed', 'audit-escalation', 'leader-exited', 'session-exited',
+const accountNoticeTypes = new Set(['account-version-unverified', 'account-version-unsupported', 'account-quota-warning', 'account-scheduling-unavailable']);
+const desktopTypes = new Set([...accountNoticeTypes, 'host-tier-grant', 'host-tier-used', 'host-tier-expired', 'host-tier-refused', 'needs-decision', 'project-completed', 'audit-escalation', 'leader-exited', 'session-exited',
   'session-liveness', 'consumption-pyramid', 'delivery-stalled', 'target-awaiting-user', 'senior-override-budget', 'senior-tool-output-share',
-  'auditor-rotation-completed', 'super-delivery-receipt', 'super-delivery-reply', 'account-scheduling-unavailable']);
+  'auditor-rotation-completed', 'auditor-budget-exceeded', 'super-delivery-receipt', 'super-delivery-reply']);
 export const desktopIntervalMs = 5 * 60_000;
 export const desktopEnabled = () => process.platform === 'darwin' &&
   process.env.LOOM_DESKTOP_NOTIFY !== '0' && process.env.NODE_TEST_CONTEXT === undefined;
@@ -104,10 +105,7 @@ export function projectNotifications(project, now = Date.now) {
         if (route) mark(batch, route);
         else unrouted.push(...batch);
       }
-      // Keep account notices eligible for delivery when a managed Super attaches later.
-      const ledgerOnly = unrouted.filter(event =>
-        !['project-completed', 'account-version-unsupported', 'account-quota-warning', 'account-scheduling-unavailable'].includes(event.type) &&
-        (!desktop || !desktopTypes.has(event.type)));
+      const ledgerOnly = unrouted.filter(event => event.type !== 'project-completed' && event.type !== 'worker-schedule-resumed' && !accountNoticeTypes.has(event.type) && (!desktop || !desktopTypes.has(event.type)));
       if (ledgerOnly.length) mark(ledgerOnly, 'log');
       if (!desktop) return;
       const eligible = [...unrouted.filter(event => desktopTypes.has(event.type)), ...events.filter(event =>

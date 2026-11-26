@@ -96,7 +96,7 @@ test('Claude resolution rejects a symlink outside the native versions directory'
   assert.equal(result.outcomes.claude.reason, 'invalid-cli-executable');
   assert.equal(existsSync(sentinel), false);
   assert.throws(() => resolveCliExecutable('claude', { home, env: isolatedEnv(home) }),
-    /symlink.*outside.*versions directory/i);
+    { code: 'protected-executable' });
 
   const external = makeStub(home, 'claude-wrapper', 'process.exit(2);');
   unlinkSync(link);
@@ -140,7 +140,7 @@ test('all refresh providers reject protected realpaths before launching', async 
         }
         assert.equal(read.mock.callCount(), 0);
         for (const candidateEnv of [env, override]) {
-          assert.throws(() => resolveCliExecutable(cli, { env: candidateEnv }), /protected CLI executable/i);
+          assert.throws(() => resolveCliExecutable(cli, { env: candidateEnv }), { code: 'protected-executable' });
         }
       });
     }
@@ -420,24 +420,31 @@ test('refreshAccounts reads independent login directories and cools down each ac
   assert.equal(env.CLAUDE_CONFIG_DIR, profiles[0].configDir);
 });
 
-test('refreshAccounts reports unsupported CLI versions and shape mismatches without publishing usage', async t => {
+test('refreshAccounts tags structurally valid newer versions and omits incompatible payloads', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'loom-acct-versions-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { refreshAccounts } = await import('./account-refresh.mjs');
   for (const [version, payload] of [
-    ['999.0.0', fixtures.agy.usageJson],
-    [fixtures.versions.agy, { ...fixtures.agy.usageJson, command: { name: 'usage', data: { groups: {} } } }],
+    ['999.0.0', fixtures.agy.usageJson_1_5_18],
+    ['999.0.0', { ...fixtures.agy.usageJson_1_5_18, command: { name: 'usage', data: { groups: {} } } }],
   ]) {
     const agy = makeStub(dir, 'versioned-agy', `
       if (process.argv.includes('--version')) console.log(${JSON.stringify(version)});
-      else if (process.argv.includes('/usage')) console.log(${JSON.stringify(payload)});
+      else if (process.argv.includes('/usage')) process.stdout.write(${JSON.stringify(JSON.stringify(payload))});
       else process.exit(2);
     `);
     const result = await refreshAccounts({ executables: { agy }, env: isolatedEnv(dir), timeoutMs: 10_000 });
-    assert.equal(result.outcomes.agy.status, 'unsupported');
-    assert.equal(result.outcomes.agy.reason, 'unsupported-version-shape');
     assert.equal(result.outcomes.agy.version, version);
-    assert.deepEqual(result.observations, []);
+    if (payload === fixtures.agy.usageJson_1_5_18) {
+      assert.equal(result.outcomes.agy.status, 'ok');
+      assert.equal(result.outcomes.agy.versionStatus, 'unverified');
+      assert.ok(result.observations.length);
+      assert.ok(result.observations.every(row => row.version_status === 'unverified' && row.cli_version === version));
+    } else {
+      assert.equal(result.outcomes.agy.status, 'unsupported');
+      assert.equal(result.outcomes.agy.reason, 'unsupported-version-shape');
+      assert.deepEqual(result.observations, []);
+    }
   }
 });
 

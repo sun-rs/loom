@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, mkdtempSync } from '../fixtures/test-process.mjs';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -151,13 +151,18 @@ console.log(fs.readFileSync(path, 'utf8'));
     report: () => {}, externalNotification: async () => {},
     sessionOptions: {
       accountStatusline: () => ({ statusLine: { type: 'command', command: userCommand } }),
+      callHc: async command => {
+        if (command === 'get') return JSON.parse(readFileSync(terminalPath, 'utf8'));
+        if (command === 'read') return { text: '' };
+        throw new Error(`Unexpected account fixture hc command ${command}`);
+      },
       getPane: async () => {
         try { return JSON.parse(readFileSync(terminalPath, 'utf8')); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
       },
-      openPane: (job, row, project, recordTemporary, recordBinding, controller, statusline) =>
+      openPane: (job, row, project, recordTemporary, recordBinding, controller, capabilityPath, statusline) =>
         openTui({ ...job, tui: { transport: 'plain-hc' }, herdr: { hcCommand: hc } },
-          row, project, recordTemporary, recordBinding, controller, statusline),
+          row, project, recordTemporary, recordBinding, controller, capabilityPath, statusline),
     },
   });
   const { session } = await spawn(daemon, project, 'agy', 'tui');

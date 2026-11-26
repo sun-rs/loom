@@ -1,13 +1,6 @@
 import { claudeResetTime } from './claude-time.mjs';
 import { parseJson, readCodex, RefreshFailure, rejectShape, runCommand } from './process.mjs';
 
-// Version evidence and recorded payloads are paired in fixtures/b-class-responses.json.
-const versions = {
-  codex: new Set(['0.171.0', '0.172.0']),
-  claude: new Set(['2.1.331']),
-  agy: new Set(['1.5.17', '1.5.18']),
-  opencode: new Set(['2.3.0']),
-};
 const semver = 'v?\\d{1,8}\\.\\d{1,8}\\.\\d{1,8}(?:-[a-z0-9.-]{1,48})?(?:\\+[a-z0-9.-]{1,48})?';
 const agentVersion = new RegExp('^[\\w.-]+/(' + semver + ')(?:\\s|$)', 'i');
 const commandVersion = new RegExp('^(?:(?:claude|agy|opencode)\\s+)?(' + semver + ')(?:\\s+\\(Claude Code\\))?$', 'i');
@@ -29,14 +22,13 @@ function validIsoInput(value) {
   return !!match && isoTime(match[1])?.slice(0, 10) === match[1] && isoTime(value) !== null;
 }
 
-function verifyVersion(ctx, evidence, pattern) {
+function recordVersion(ctx, evidence, pattern) {
   ctx.version = typeof evidence === 'string' ? pattern.exec(evidence.trim())?.[1] ?? null : null;
-  if (!versions[ctx.cli]?.has(ctx.version?.replace(/^v/, ''))) rejectShape();
 }
 
 async function probeVersion(binary, ctx) {
   const { code, stdout } = await runCommand(binary, ['--version'], ctx);
-  verifyVersion(ctx, code === 0 ? stdout : null, commandVersion);
+  recordVersion(ctx, code === 0 ? stdout : null, commandVersion);
 }
 
 function requireSuccess(result) {
@@ -45,7 +37,7 @@ function requireSuccess(result) {
 
 async function codex(binary, ctx) {
   const { account: accountFrame, limits: limitsFrame } = await readCodex(binary, ctx, (agent, home) => {
-    verifyVersion(ctx, agent, agentVersion);
+    recordVersion(ctx, agent, agentVersion);
     if (ctx.configDir && home != null && home !== ctx.configDir) rejectShape();
   });
   if (accountFrame.error) throw new RefreshFailure('error', 'cli-rpc-failed');

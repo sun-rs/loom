@@ -77,10 +77,10 @@ function collectStatusline(stdin, { cli, cliVersion, sinkPath, sessionId, genera
   const binding = { sessionId, generation };
   if (bindNative) {
     appendObservation(sinkPath, { cli, ...binding, nativeSessionId, observedAt, observations, diagnostics });
-  } else if (diagnostics.length) {
+  } else if (!observations.length && diagnostics.length) {
     appendObservation(sinkPath, { ...diagnostics[0], ...binding });
   } else {
-    appendObservation(sinkPath, { cli, ...binding, observedAt, observations });
+    appendObservation(sinkPath, { cli, ...binding, observedAt, observations, ...(diagnostics.length && { diagnostics }) });
   }
 }
 

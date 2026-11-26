@@ -83,7 +83,7 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
   clearEnv();
   Object.assign(process.env, {
     HOME: home, LOOM_WORKER_TMP: root, TMPDIR: root, PATH: bin, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    LOOM_DESKTOP_NOTIFY: '0', LOOM_HERDR_LAYOUT: '0', LOOM_CLAUDE_BIN: stub, ...current,
+    LOOM_DESKTOP_NOTIFY: '0', LOOM_HERDR_LAYOUT: '0', LOOM_CLAUDE_BIN: stub, LOOM_CODEX_BIN: stub, ...current,
   });
   t.after(() => { clearEnv(); Object.assign(process.env, originalEnv); });
   const { createSupervisor, openOar, openTui } = await loadDaemon(root);
@@ -621,6 +621,10 @@ test('invariant idempotency a barrier waits for its queued card and publishes on
   await f.daemon.tick();
   const retries = f.launches.filter(({ row }) => row.task === 'queued-card' && row.addr !== exhausted.addr);
   assert.equal(retries.length, 1);
+  await f.daemon.tick();
+  // The resumption notice now starts its own parent turn. Complete it so the
+  // barrier result can enter the parent's inbox after the replacement reports.
+  launchFor(leader.addr).finish('NOREPLY quota resumption recorded');
   retries[0].finish('DONE queued-card');
   for (let i = 0; i < 3; i++) await f.daemon.tick();
   const [batch, duplicate] = batches();

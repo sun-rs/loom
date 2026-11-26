@@ -43,6 +43,8 @@ test('printStatus displays Accounts short line while preserving live quota-wait 
     notices: [],
     merges: [],
     rotations: [],
+    rotationsToday: {},
+    workerMetrics: [],
     rotationNotices: [],
     seniorTools: [],
     routing: { filtered: [] },
@@ -50,13 +52,9 @@ test('printStatus displays Accounts short line while preserving live quota-wait 
     accounts: [
       {
         cli: 'codex',
-        masked_account: 'a***@example.com',
+        accountMasked: 'a***@example.com',
         plan: 'pro',
-        bucket: 'primary',
-        used_percent: 58,
-        resets_at: '2026-12-03T07:00:00.000Z',
-        stale: true,
-        age_text: 'stale 3h',
+        windows: [{ label: '5h', usedPercent: 58, resetsAt: '2026-12-03T07:00:00.000Z', stale: true }],
       },
     ],
   }));
@@ -88,22 +86,19 @@ test('boardLines renders Accounts section in Status TUI and stays compatible wit
   const withAccounts = boardLines('/tmp/demo', {
     board: {
       ...baseBoard,
-      accounts: [
+      accounts: { accounts: [
         {
           cli: 'claude',
-          masked_account: 'b***@meiguoly.com',
+          accountMasked: 'b***@fixture-mail-2.test',
           plan: 'max_5x',
-          bucket: 'five_hour',
-          used_percent: 87,
-          resets_at: '2026-11-26T17:00:00.000Z',
-          stale: false,
-          age_text: '2m',
+          windows: [{ label: '5h', kind: '5h', usedPercent: 87, resetsAt: '2026-11-26T17:00:00.000Z', versionStatus: 'unverified' }],
         },
-      ],
+      ] },
     },
-  }).join('\n');
+  }, { page: 4 }).join('\n');
 
   assert.ok(withAccounts.includes('Accounts'), 'Status TUI boardLines must render Accounts section');
-  assert.ok(withAccounts.includes('b***@meiguoly.com'));
+  assert.ok(withAccounts.includes('b***@fixture-mail-2.test'));
   assert.ok(withAccounts.includes('87%'));
+  assert.match(withAccounts, /unverified version/);
 });

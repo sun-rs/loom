@@ -9,6 +9,7 @@ import { jsonRows, prepareJournal, syncDirectory, writeState } from './io.mjs';
 import { oarControl, oarSnapshot, openOar, trackOar } from './oar.mjs';
 import { processTable } from './processes.mjs';
 import { closeHostChildren, disposeSession, ownedHostChildren, withDeadline } from './session-close.mjs';
+import { idleForRelease } from './worker-retention.mjs';
 
 const oarVersion = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.resolve('@botiverse/oar')))).version;
 const refused = (message, kind = 'input-refused') => Object.assign(new Error(message), { kind });
@@ -143,7 +144,13 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
     }
     lastOwnerAt = performance.now();
     if (method === 'claim') return state();
-    if (method === 'close') return close();
+    if (method === 'close') {
+      if (params?.idleStream !== undefined && (params.idleStream !== runtime.streamId || stalled || runtime.error() ||
+          !idleForRelease(oarSnapshot(runtime, runtime.rows, endedAt != null)))) {
+        throw refused('Session is no longer idle', 'status_mismatch');
+      }
+      return close();
+    }
     const { action, id, text: input, active } = params ?? {};
     if (!['prompt', 'steer', 'abort'].includes(action) || !hostUUID.test(id)) throw refused('Invalid session host request');
     const key = `${action}:${id}`;
@@ -159,6 +166,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
       // Guard failures prove the provider received nothing. The same
       // delivery can be scheduled again after the daemon rechecks state.
     }
+    if (row.hostGrant && Date.now() >= row.hostGrant.expiresAt) throw refused('Host grant expired', 'status_mismatch');
     if (closing || stalled) throw refused('Session host is not ready for another request', 'status_mismatch');
     const entry = { key, id, action, digest, streamId: runtime.streamId, generation: sender.generation,
       sinceSeq: active?.sinceSeq, turnId: active?.turnId, at: Date.now() };
@@ -185,6 +193,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
 
   try {
     for (const receipt of jsonRows(prepareJournal(journal))) receipts.set(receipt.key, receipt);
+    if (row.hostGrant && Date.now() >= row.hostGrant.expiresAt) throw new Error('Host grant expired before native launch');
     session = await withDeadline(openOar(row, project, row.sessionId, { account }), 35_000, 'OAR host startup timed out', 'startup-timeout');
     if (row.sessionId && session.id !== row.sessionId) throw new Error('OAR resumed a different native session');
     let nativeExited = false;
@@ -217,7 +226,8 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
     lastOwnerAt = performance.now();
     ownerTimer = setInterval(() => {
       try {
-        if (!stateDirectoryPresent() || performance.now() - lastOwnerAt >= ownerGraceMs) retire();
+        if (!stateDirectoryPresent() || performance.now() - lastOwnerAt >= ownerGraceMs ||
+            row.hostGrant && Date.now() >= row.hostGrant.expiresAt) retire();
       } catch (error) {
         console.error(error.message);
         retire();

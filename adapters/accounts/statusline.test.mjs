@@ -136,7 +136,7 @@ for (const { cli, version, payload, quotaKey } of [
   { cli: 'Claude', version: '2.1.331', payload: claudeFixture, quotaKey: 'rate_limits' },
   { cli: 'agy', version: '1.5.17', payload: agyFixture, quotaKey: 'quotas' },
 ]) {
-  test(`${cli} statusline writes only a diagnostic for an unlisted version or mismatched shape`, async t => {
+  test(`${cli} statusline tags valid unlisted versions and writes only a diagnostic for mismatched shapes`, async t => {
     const { runStatuslineWrapper } = await import('./statusline.mjs');
     const dir = mkdtempSync(join(tmpdir(), 'loom-acct-sl-rejected-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -159,10 +159,16 @@ for (const { cli, version, payload, quotaKey } of [
       const [{ observedAt, ...diagnostic }] = lines;
       assert.ok(Date.parse(observedAt) >= start && Date.parse(observedAt) <= Date.now());
       assert.equal(new Date(observedAt).toISOString(), observedAt);
-      assert.deepEqual(diagnostic, {
-        cli: provider, status: 'unsupported', reason: 'unsupported-version-shape',
-        cliVersion, source: `${provider}-statusline`, sessionId, generation,
-      });
+      if (input === payload) {
+        assert.ok(diagnostic.observations.length);
+        assert.ok(diagnostic.observations.every(row => row.version_status === 'unverified'));
+        assert.equal(diagnostic.diagnostics[0].reason, 'unverified-version');
+      } else {
+        assert.deepEqual(diagnostic, {
+          cli: provider, status: 'unsupported', reason: 'unsupported-version-shape',
+          cliVersion, source: `${provider}-statusline`, sessionId, generation,
+        });
+      }
     }
   });
 }

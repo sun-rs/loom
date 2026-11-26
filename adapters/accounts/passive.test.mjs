@@ -158,7 +158,7 @@ test('parseClaudeStatuslinePayload and parseAgyStatuslinePayload normalize windo
   assert.equal(gemini5h.source, 'agy-statusline');
 });
 
-test('parseAgyStatuslinePayload accepts agy 1.5.18 fixture and rejects unlisted versions', async () => {
+test('parseAgyStatuslinePayload accepts agy 1.5.18 fixture and tags valid unlisted versions', async () => {
   const { parseAgyStatuslinePayload } = await import('./passive.mjs');
   const agyObs = parseAgyStatuslinePayload(agyStatusline1518, {
     cliVersion: '1.5.18',
@@ -173,25 +173,30 @@ test('parseAgyStatuslinePayload accepts agy 1.5.18 fixture and rejects unlisted 
   assert.equal(geminiWeekly.used_percent, 19.22);
   assert.equal(geminiWeekly.window_minutes, 10080);
 
-  assertVersionRejection(parseAgyStatuslinePayload, agyStatusline1518, {
+  assertVersionObservation(parseAgyStatuslinePayload, agyStatusline1518, {
     cli: 'agy', cliVersion: '999.0.0', source: 'agy-statusline',
     observedAt: '2026-11-26T16:33:32.000Z', sessionId: 'agy-sess-1518',
-  });
+  }, true);
 });
 
-function assertVersionRejection(parse, input, { cli, cliVersion, source, observedAt, ...identity }) {
+function assertVersionObservation(parse, input, { cli, cliVersion, source, observedAt, ...identity }, unverified = false) {
   const diagnostics = [];
-  assert.deepEqual(parse(input, {
+  const observations = parse(input, {
     cliVersion, observedAt, ...identity,
     observeAccountDiagnostics: batch => diagnostics.push(...batch),
-  }), [], source);
+  });
+  if (unverified) {
+    assert.ok(observations.length, source);
+    assert.ok(observations.every(row => row.version_status === 'unverified' && row.cli_version === (cliVersion ?? null)));
+  } else assert.deepEqual(observations, [], source);
   assert.deepEqual(diagnostics, [{
-    cli, status: 'unsupported', reason: 'unsupported-version-shape',
+    cli, status: unverified ? 'unverified' : 'unsupported',
+    reason: unverified ? 'unverified-version' : 'unsupported-version-shape',
     cliVersion: cliVersion ?? null, source, observedAt, ...identity,
   }]);
 }
 
-test('Codex rollout and push reject unlisted versions and mismatched shapes without numbers', async () => {
+test('Codex rollout and push tag unlisted versions and reject mismatched shapes', async () => {
   const { parseCodexRolloutLine, parseCodexPushNotification } = await import('./passive.mjs');
   const rollout = codexRolloutLines[0];
   const badRollout = { ...rollout, payload: { ...rollout.payload, rate_limits: 'wrong-shape' } };
@@ -202,12 +207,12 @@ test('Codex rollout and push reject unlisted versions and mismatched shapes with
   ];
   for (const [parse, goodShape, badShape, source, observedAt] of cases) {
     for (const [cliVersion, input] of [['999.0.0', goodShape], ['0.171.0', badShape]]) {
-      assertVersionRejection(parse, input, { cli: 'codex', cliVersion, source, observedAt, accountRef: 'fixture-codex' });
+      assertVersionObservation(parse, input, { cli: 'codex', cliVersion, source, observedAt, accountRef: 'fixture-codex' }, input === goodShape);
     }
   }
 });
 
-test('Claude headless and transcript reject unlisted versions and mismatched shapes without numbers', async () => {
+test('Claude headless and transcript tag unlisted versions and reject mismatched shapes', async () => {
   const { parseClaudeRateLimitEvent, parseClaudeTranscriptLine } = await import('./passive.mjs');
   const cases = [
     [parseClaudeRateLimitEvent, claudePassive.headlessEvent, 'claude-headless'],
@@ -218,16 +223,16 @@ test('Claude headless and transcript reject unlisted versions and mismatched sha
       ['999.0.0', row],
       ['2.1.331', { ...row, rate_limit_info: 'wrong-shape' }],
     ]) {
-      assertVersionRejection(parse, input, {
+      assertVersionObservation(parse, input, {
         cli: 'claude', cliVersion, source, observedAt: row.timestamp, sessionId: 'claude-sess-root-1',
-      });
+      }, input === row);
     }
   }
 });
 
-test('a recognized quota event with no verified CLI version reports null and emits no numbers', async () => {
+test('a recognized quota event with no version reports unverified usage', async () => {
   const { parseCodexPushNotification } = await import('./passive.mjs');
-  assertVersionRejection(parseCodexPushNotification, codexPush, {
+  assertVersionObservation(parseCodexPushNotification, codexPush, {
     cli: 'codex', source: 'codex-app-server-push', observedAt: '2026-11-26T10:10:00.000Z', generation: 'gen-1',
-  });
+  }, true);
 });

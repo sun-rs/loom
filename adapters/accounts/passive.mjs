@@ -1,15 +1,9 @@
-const supported = {
-  codex: new Set(['0.171.0', '0.172.0']),
-  claude: new Set(['2.1.331']),
-  agy: new Set(['1.5.17', '1.5.18']),
-};
+import { accountVersion, verifiedAccountVersion } from './versions.mjs';
+
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const percent = (value, max = 100) => Number.isFinite(value) && value >= 0 && value <= max;
 const rounded = value => Math.round(value * 100) / 100;
 const token = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,95}$/i.test(value) ? value : null;
-const version = value => typeof value === 'string' &&
-  /^v?\d{1,8}\.\d{1,8}\.\d{1,8}(?:[-+][a-z0-9.-]{1,48})?$/i.test(value) ? value : null;
-
 export function maskEmail(email) {
   const match = typeof email === 'string' && /^([a-z0-9])[a-z0-9._+%*-]*@([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i.exec(email.trim());
   return match ? `${match[1]}***@${match[2]}` : null;
@@ -47,17 +41,20 @@ function at(ctx, time) {
 
 function collect(cli, source, ctx, observedAt, windows, plan) {
   if (!observedAt) return [];
-  if (!supported[cli]?.has(version(ctx.cliVersion)) || windows === null) {
+  const unverified = !verifiedAccountVersion(cli, ctx.cliVersion);
+  if (windows === null || unverified) {
     const { accountRef, sessionId, generation } = ctx;
     if (accountRef || sessionId || generation) ctx.observeAccountDiagnostics?.([{
-      cli, status: 'unsupported', reason: 'unsupported-version-shape',
-      cliVersion: version(ctx.cliVersion), source, observedAt,
+      cli, status: windows === null ? 'unsupported' : 'unverified',
+      reason: windows === null ? 'unsupported-version-shape' : 'unverified-version',
+      cliVersion: accountVersion(ctx.cliVersion), source, observedAt,
       ...(accountRef && { accountRef }), ...(sessionId && { sessionId }), ...(generation && { generation }),
     }]);
-    return [];
+    if (windows === null) return [];
   }
   return windows.map(window => ({
     cli, source, observed_at: observedAt,
+    ...(unverified && { cli_version: accountVersion(ctx.cliVersion), version_status: 'unverified' }),
     ...accountMetadata(ctx, plan),
     ...(ctx.accountRef && { account_ref: ctx.accountRef }),
     ...(ctx.sessionId && { session_id: ctx.sessionId }),

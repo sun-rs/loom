@@ -5,19 +5,17 @@ import { promisify } from 'node:util';
 import { projectMessages } from '../adapters/opencode/index.mjs';
 import { hc, hcAt } from '../inbox/tui.mjs';
 import { absoluteCommand, openNativeTui } from '../runtimes/tui/transport.mjs';
-import { codexFastArgs, nativeClaude } from './executables.mjs';
+import { codexFastArgs, nativeClaude, nativeWorkerExecutable } from './executables.mjs';
+import { recordWorkerExecutable } from './worker-executables.mjs';
 import { eventPath, readText, writeState } from './io.mjs';
 import { codexEnvironmentArgs, runtimeDirectory } from '../cli/project.mjs';
 import { allowNativeQuestions, claudeIdleCompaction } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
 import { accountEnvironment, claudeSecureStorageConfigDir, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
+import { statuslinePath } from './account-collection.mjs';
 
 const exec = promisify(execFile);
-export function statuslinePath(project, generation) {
-  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(generation)) throw new Error('Invalid statusline generation');
-  return join(runtimeDirectory(project), 'account-statusline', `${generation}.jsonl`);
-}
 export const paneName = addr => `loom-${addr.replace(/^loom-/, '').replaceAll('-', '').slice(0, 22)}`;
 
 export async function ownedPane(job, row) {
@@ -46,7 +44,9 @@ export function hookRunner(project, cli) {
   return path;
 }
 
-export async function openTui(job, row, project, recordTemporary, recordBinding, controller, statusline = {}) {
+export async function openTui(job, row, project, recordTemporary, recordBinding, controller, capabilityPath, statusline = {}) {
+  const worker = row.role === 'worker';
+  const command = worker ? nativeWorkerExecutable(row.cli) : row.cli === 'claude' ? nativeClaude() : undefined;
   const hookSink = eventPath(project, row.addr);
   const runner = row.cli !== 'opencode' && hookRunner(project, row.cli);
   const { [claudeSecureStorageConfigDir]: secureStorage, ...providerEnv } = accountEnvironment(row.cli, job.account);
@@ -57,7 +57,8 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     ...providerEnv };
   const codexToolsEnv = job.account && job.isolatedWorkerHome ? { ...env, CODEX_HOME: join(env.HOME, '.codex') } : env;
   const name = job.herdr?.hcName ?? paneName(row.addr);
-  const guardUnset = env.LOOM_SENIOR_TOOL_LOG ? [] : ['LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT'];
+  const guardUnset = ['LOOM_CAPABILITY', 'LOOM_EXTERNAL_SUPER',
+    ...(env.LOOM_SENIOR_TOOL_LOG ? [] : ['LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT'])];
   if (secureStorage === null) guardUnset.push(claudeSecureStorageConfigDir);
   const accountStatusline = job.accountStatusline && {
     sinkPath: statuslinePath(project, job.accountStatusline.generation),
@@ -66,13 +67,15 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     cliVersion: statusline.cliVersion,
   };
   const host = await openNativeTui({
-    ...row, ...(accountStatusline && { accountStatusline, statusLine: statusline.statusLine }), fast: job.fast, hookSink, ...(runner && { hookRunner: runner }), name, env,
+    ...row, ...(accountStatusline && { accountStatusline, statusLine: statusline.statusLine }), command, fast: job.fast, hookSink,
+    ...(worker && { recordExecutable: path => recordWorkerExecutable(project, row, path, 'launch') }), ...(runner && { hookRunner: runner }), name, env,
     ...(job.herdr && { hcCommand: job.herdr.hcCommand, placementLabels: job.herdr.labels }),
-    sessionId: job.plannedNativeId, recordTemporary, recordBinding, previous: job.tui, unset: guardUnset,
+    sessionId: job.plannedNativeId, recordTemporary, recordBinding, previous: job.tui, unset: guardUnset, capabilityPath,
     allowNativeQuestions: allowNativeQuestions(project, row.role), toolGuard: Boolean(env.LOOM_SENIOR_TOOL_LOG),
     autoTrustWorkspace: job.autoTrustWorkspace, ...(controller && { controllerPath: controllerFile(project) }),
     stateDir: join(project, '.project', 'pty'),
-    ...(row.cli === 'claude' && { command: nativeClaude(), env: { ...env, DISABLE_AUTOUPDATER: '1' },
+    ...(row.cli === 'claude' && { env: { ...env, DISABLE_AUTOUPDATER: '1' },
+      ...(['leader', 'auditor'].includes(row.role) && { contextStatusPath: hookSink.replace(/\.jsonl$/, '.context.json') }),
       authMode: job.authMode, idleCompaction: claudeIdleCompaction(project, row.role), unset: [...guardUnset, 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDECODE'] }),
     ...(row.cli === 'codex' && { extraArgs: ['--disable', 'memories', ...codexEnvironmentArgs(codexToolsEnv), ...codexFastArgs(job.fast)] }),
   });
@@ -89,16 +92,18 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
   catch (error) { await host.close(); throw error; }
 }
 
-export async function openCodeExport(row, sessionId, env, command = 'opencode') {
+export async function openCodeExport(project, row, sessionId, env, command = 'opencode') {
   let data;
   try {
-    const executable = await absoluteCommand(command, 'opencode');
+    const worker = row.role === 'worker';
+    const executable = worker ? nativeWorkerExecutable(row.cli) : await absoluteCommand(command, 'opencode');
+    if (worker) recordWorkerExecutable(project, row, executable, 'export');
     const { stdout } = await exec(executable, ['session', 'export', sessionId, '--standalone'],
       { cwd: row.cwd, env, timeout: 5000, maxBuffer: 32 * 1024 * 1024 });
     data = JSON.parse(stdout);
   } catch (error) {
     const reason = error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'size-limit' : error.killed ? 'timeout' :
-      error.code === 'ENOENT' ? 'executable-unavailable' : error instanceof SyntaxError ? 'invalid-json' : 'command-failed';
+      error.code === 'protected-executable' ? error.code : error.code === 'ENOENT' ? 'executable-unavailable' : error instanceof SyntaxError ? 'invalid-json' : 'command-failed';
     throw Object.assign(new Error(`OpenCode session export failed (${reason})`), { kind: reason });
   }
   const events = data && projectMessages(data, sessionId, row.cwd);
@@ -107,9 +112,8 @@ export async function openCodeExport(row, sessionId, env, command = 'opencode') 
 }
 
 export async function refreshOpenCode(job, row, project) {
-  const { events, empty } = await openCodeExport(row, job.plannedNativeId,
-    job.isolatedWorkerHome || job.account ?
-      { ...process.env, ...workerEnvironment(row), ...accountEnvironment(row.cli, job.account) } : undefined);
+  const { events, empty } = await openCodeExport(project, row, job.plannedNativeId,
+    job.isolatedWorkerHome || job.account ? { ...process.env, ...workerEnvironment(row), ...accountEnvironment(row.cli, job.account) } : undefined);
   const path = eventPath(project, row.addr);
   if (empty && job.paneBinding) {
     events.push({ cwd: row.cwd, session_id: job.plannedNativeId, receivedAt: job.paneBinding.createdAt,

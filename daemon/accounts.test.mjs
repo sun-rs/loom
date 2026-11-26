@@ -33,7 +33,7 @@ test('createAccountStore persists snapshots, disambiguates colliding masked emai
     store.observe([
       {
         cli: 'codex',
-        masked_account: 'c***@gmail.com',
+        masked_account: 'c***@fixture-mail-1.test',
         account_ref: 'ref-acct-1',
         plan: 'pro',
         limit_id: 'codex',
@@ -47,7 +47,7 @@ test('createAccountStore persists snapshots, disambiguates colliding masked emai
       },
       {
         cli: 'codex',
-        masked_account: 'c***@gmail.com',
+        masked_account: 'c***@fixture-mail-1.test',
         account_ref: 'ref-acct-2',
         plan: 'pro',
         limit_id: 'codex',
@@ -96,7 +96,7 @@ test('createAccountStore preserves other buckets on partial update, rejects olde
     store.observe([
       {
         cli: 'claude',
-        masked_account: 'b***@meiguoly.com',
+        masked_account: 'b***@fixture-mail-2.test',
         account_ref: 'ref-claude-1',
         plan: 'max_5x',
         limit_id: 'default',
@@ -110,7 +110,7 @@ test('createAccountStore preserves other buckets on partial update, rejects olde
       },
       {
         cli: 'claude',
-        masked_account: 'b***@meiguoly.com',
+        masked_account: 'b***@fixture-mail-2.test',
         account_ref: 'ref-claude-1',
         plan: 'max_5x',
         limit_id: 'default',
@@ -128,7 +128,7 @@ test('createAccountStore preserves other buckets on partial update, rejects olde
     store.observe([
       {
         cli: 'claude',
-        masked_account: 'b***@meiguoly.com',
+        masked_account: 'b***@fixture-mail-2.test',
         account_ref: 'ref-claude-1',
         plan: 'max_5x',
         limit_id: 'default',
@@ -146,7 +146,7 @@ test('createAccountStore preserves other buckets on partial update, rejects olde
     store.observe([
       {
         cli: 'claude',
-        masked_account: 'b***@meiguoly.com',
+        masked_account: 'b***@fixture-mail-2.test',
         account_ref: 'ref-claude-1',
         plan: 'max_5x',
         limit_id: 'default',

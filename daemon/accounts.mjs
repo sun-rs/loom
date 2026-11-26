@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { accountWarningPercent, providers } from '../cli/policy.mjs';
 import { readText, writeState } from './io.mjs';
+import { accountVersion } from '../adapters/accounts/versions.mjs';
+export { accountVersion } from '../adapters/accounts/versions.mjs';
 
 export const accountsPath = project => join(runtimeDirectory(project), 'accounts.json');
 export const accountStaleMs = 7_200_000;
@@ -18,10 +20,6 @@ const metadataFields = ['masked_account', 'active', 'reset_credits', 'expires_at
 const hash = value => createHash('sha256').update(value).digest('hex');
 const key = (...parts) => JSON.stringify(parts);
 const time = value => typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
-function epoch(value) {
-  const at = time(value);
-  return Number.isFinite(at) ? at : null;
-}
 const iso = value => Number.isFinite(time(value)) && Math.abs(time(value)) <= 8.64e15 ? new Date(time(value)).toISOString() : null;
 
 export const redactAccountText = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
@@ -31,12 +29,12 @@ const masked = value => typeof value === 'string' && /^[^\s@]+@[a-z\d.-]+\.[a-z]
   redactAccountText(value.trim()) : null;
 const internalId = value => typeof value === 'string' && value && value.length <= 512 ?
   (/^[a-z\d_.:-]+$/i.test(value) ? value : hash(value)) : null;
-export const accountVersion = value => typeof value === 'string' && /^v?\d[\w.+ -]{0,79}$/.test(value) ? value : null;
 export function refreshAccountDiagnostic(cli, outcome, observedAt) {
-  if (!Object.hasOwn(refreshAccountSources, cli) || outcome.status !== 'unsupported' ||
-      !['unsupported-version-shape', 'usage-unavailable'].includes(outcome.reason)) return;
+  const unverified = outcome.status === 'ok' && outcome.versionStatus === 'unverified';
+  if (!Object.hasOwn(refreshAccountSources, cli) || !unverified && (outcome.status !== 'unsupported' ||
+      !['unsupported-version-shape', 'usage-unavailable'].includes(outcome.reason))) return;
   return {
-    cli, status: outcome.status, reason: outcome.reason, cliVersion: accountVersion(outcome.version),
+    cli, status: unverified ? 'unverified' : outcome.status, reason: unverified ? 'unverified-version' : outcome.reason, cliVersion: accountVersion(outcome.version),
     source: refreshAccountSources[cli], observedAt, accountRef: outcome.accountRef ?? outcome.account_ref,
     generation: 'refresh:' + cli,
   };
@@ -71,6 +69,7 @@ function observation(row, secret) {
     model: field(row.model), used_percent: percent(row.used_percent), window_minutes: integer(row.window_minutes) || null,
     resets_at: resetsAt === '1970-01-01T00:00:00.000Z' ? null : resetsAt,
     source: row.source, observed_at: iso(row.observed_at),
+    ...(row.version_status === 'unverified' && { version_status: row.version_status, cli_version: accountVersion(row.cli_version) }),
     active: typeof row.active === 'boolean' ? row.active : null,
     reset_credits: row.cli === 'codex' ? integer(row.reset_credits) : null, expires_at: iso(row.expires_at),
     ...(sequence(row) != null && { sequence: sequence(row) }),
@@ -79,9 +78,11 @@ function observation(row, secret) {
 }
 
 function diagnostic(row) {
-  if (!providers.includes(row?.cli) || !sources.has(row.source) || !iso(row.observedAt) ||
-      row.status !== 'unsupported' || !(row.reason === 'unsupported-version-shape' ||
-        row.reason === 'usage-unavailable' && row.source === refreshAccountSources[row.cli])) return;
+  if (!providers.includes(row?.cli) || !sources.has(row.source) || !iso(row.observedAt)) return;
+  const unverified = row.status === 'unverified' && row.reason === 'unverified-version';
+  const rejected = row.status === 'unsupported' && (row.reason === 'unsupported-version-shape' ||
+    row.reason === 'usage-unavailable' && row.source === refreshAccountSources[row.cli]);
+  if (!unverified && !rejected) return;
   const ids = Object.fromEntries(['accountRef', 'sessionId', 'generation'].flatMap(name => {
     const value = internalId(row[name]);
     return value ? [[name, value]] : [];
@@ -163,6 +164,7 @@ function displayWindow(row, at, staleMs, quota, auth) {
     observedAt: quota ? quota.observed_at : row.observed_at,
     stale: quota ? false : isStale(row, at, staleMs),
     ...(quota && { status: quota.status }),
+    ...(!quota && row.version_status === 'unverified' && { versionStatus: 'unverified', cliVersion: row.cli_version }),
   };
 }
 
@@ -179,20 +181,6 @@ function effectiveSnapshots(state, at, staleMs) {
     return backup && isStale(row, at, staleMs) && !isStale(backup, at, staleMs) &&
       sameResetCycle(backup, row) ? backup : row;
   });
-}
-
-function schedulingView(state, at, staleMs) {
-  const rows = effectiveSnapshots(state, at, staleMs).filter(row => row.account_ref);
-  const snapshots = [...Map.groupBy(rows, row => key(row.cli, row.account_ref)).values()].map(group => ({
-    cli: group[0].cli, accountRef: group[0].account_ref,
-    windows: group.map(row => ({ model: row.model, usedPercent: row.used_percent,
-      resetsAt: epoch(row.resets_at), observedAt: epoch(row.observed_at), stale: isStale(row, at, staleMs) })),
-  }));
-  const incidents = state.incidents.filter(row => !row.cleared_at && row.status !== 'recovered').map(row => ({
-    cli: row.cli, accountRef: row.account_ref, status: row.status,
-    observedAt: epoch(row.observed_at), resetsAt: epoch(row.resets_at),
-  }));
-  return { snapshots, incidents };
 }
 
 function projectView(state, at, staleMs) {
@@ -252,6 +240,21 @@ function projectView(state, at, staleMs) {
   return { version: 1, snapshots: snapshots.map(row => ({
     ...publicSnapshot(row), stale: isStale(row, at, staleMs), age_ms: Math.max(0, at - time(row.observed_at)),
   })), accounts, diagnostics: unmatched.map(publicDiagnostic) };
+}
+
+function schedulingView(state, at, staleMs) {
+  const epoch = value => Number.isFinite(time(value)) ? time(value) : null;
+  const rows = effectiveSnapshots(state, at, staleMs).filter(row => row.account_ref);
+  const snapshots = [...Map.groupBy(rows, row => key(row.cli, row.account_ref)).values()].map(group => ({
+    cli: group[0].cli, accountRef: group[0].account_ref,
+    windows: group.map(row => ({ model: row.model, usedPercent: row.used_percent,
+      resetsAt: epoch(row.resets_at), observedAt: epoch(row.observed_at), stale: isStale(row, at, staleMs) })),
+  }));
+  const incidents = state.incidents.filter(row => !row.cleared_at && row.status !== 'recovered').map(row => ({
+    cli: row.cli, accountRef: row.account_ref, status: row.status,
+    observedAt: epoch(row.observed_at), resetsAt: epoch(row.resets_at),
+  }));
+  return { snapshots, incidents };
 }
 
 export function readAccounts(project, { now = Date.now, staleMs = accountStaleMs } = {}) {
@@ -352,6 +355,7 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
 
   return {
     observe, identitySecret,
+    readScheduling: () => schedulingView(current(), now(), staleMs),
     observeDiagnostics(rows) {
       const input = rows.map(diagnostic).filter(Boolean);
       if (!input.length) return;
@@ -365,13 +369,15 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
         if (diagnostics.get(id)?.observedAt >= row.observedAt) continue;
         changed = true;
         diagnostics.set(id, row);
-        if (row.reason !== 'unsupported-version-shape') continue;
-        const eventId = 'account-version-unsupported:' + hash(key(id, row.cliVersion));
+        if (row.reason === 'usage-unavailable') continue;
+        const unverified = row.status === 'unverified';
+        const type = unverified ? 'account-version-unverified' : 'account-version-unsupported';
+        const eventId = type + ':' + hash(key(unverified ? row.cli : id, row.cliVersion));
         if (warned.has(eventId) || pending.some(event => event.id === eventId)) continue;
         warned.add(eventId);
-        pending.push({ id: eventId, project, type: 'account-version-unsupported', at: now(),
+        pending.push({ id: eventId, project, type, at: now(),
           cli: row.cli, cliVersion: row.cliVersion, reason: row.reason,
-          text: [row.cli, row.cliVersion, '该版本暂不支持解析'].filter(Boolean).join(' · ') });
+          text: [row.cli, row.cliVersion, unverified ? 'unverified version' : '结构不匹配，无法解析'].filter(Boolean).join(' · ') });
       }
       if (changed) save({ ...before, diagnostics: [...diagnostics.values()], pending_warnings: pending, warned: [...warned] });
     },
@@ -407,7 +413,6 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
       if (changed) save({ ...before, incidents: [...incidents.values()] });
     },
     read: () => readAccounts(project, { now, staleMs }),
-    readScheduling: () => schedulingView(current(), now(), staleMs),
     pendingWarnings: () => current().pending_warnings.map(event => ({ ...event })),
     ackWarnings(ids) {
       const before = current();

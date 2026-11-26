@@ -43,6 +43,7 @@ export function readArtifacts(project) {
     messages: () => messages ??= json('inbox', 'state.json')?.messages ?? [],
     relay: () => json('relay', 'state.json') ?? {},
     job: addr => safeName.test(addr) ? json('loomd', 'sessions', `${addr}.json`) : null,
+    context: addr => safeName.test(addr) ? json('relay', 'events', `${addr}.context.json`) : null,
     journal: addr => safeName.test(addr) ? jsonRows(projectText(project, 'relay', 'events', `${addr}.jsonl`) ?? '') : [],
     journalSource(addr) {
       if (!safeName.test(addr)) return null;
@@ -50,7 +51,7 @@ export function readArtifacts(project) {
       return text == null ? null : { path: join(project, '.project', 'relay', 'events', `${addr}.jsonl`), text };
     },
     turnHeads: addr => safeName.test(addr) ? json('loomd', 'sessions', `${addr}.turn-heads.json`) ?? [] : [],
-    cards: addr => cards().get(addr) ?? [],
+    cards: addr => addr === undefined ? [...cards().values()].flat() : cards().get(addr) ?? [],
   };
 }
 

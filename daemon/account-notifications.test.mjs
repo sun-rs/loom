@@ -28,7 +28,7 @@ test('policy accounts.warningPercent defaults to 85 and validates range 0..100',
   }
 });
 
-test('passive version rejection enters the project notification queue for Super', async t => {
+test('passive structural rejection enters the project notification queue for Super', async t => {
   const project = makeProject();
   t.after(() => rmSync(project, { recursive: true, force: true }));
   const { createAccountStore } = await import('./accounts.mjs');
@@ -58,7 +58,7 @@ test('passive version rejection enters the project notification queue for Super'
   assert.equal(event.reason, 'unsupported-version-shape');
   assert.equal(event.cli, 'agy');
   assert.equal(event.cliVersion, '999.0.0');
-  assert.match(event.text, /该版本暂不支持解析/);
+  assert.match(event.text, /结构不匹配/);
   assert.doesNotMatch(JSON.stringify(event), /fixture-agy/, 'Super notification must omit internal account identity');
   assert.equal(projectNotifications(project, now).list(project)[0].pushRoute, 'managed-super');
 });
@@ -75,7 +75,7 @@ test('account-quota-warning fires once per window/reset cycle, re-alerts on next
     // 1. Below threshold -> no warning
     store.observe([{
       cli: 'claude',
-      masked_account: 'b***@meiguoly.com',
+      masked_account: 'b***@fixture-mail-2.test',
       account_ref: 'ref-c1',
       plan: 'max_5x',
       limit_id: 'default',
@@ -92,7 +92,7 @@ test('account-quota-warning fires once per window/reset cycle, re-alerts on next
     // 2. Crosses 85% -> emits exactly 1 warning with deterministic ID
     store.observe([{
       cli: 'claude',
-      masked_account: 'b***@meiguoly.com',
+      masked_account: 'b***@fixture-mail-2.test',
       account_ref: 'ref-c1',
       plan: 'max_5x',
       limit_id: 'default',
@@ -107,7 +107,7 @@ test('account-quota-warning fires once per window/reset cycle, re-alerts on next
     const firstWarnings = store.pendingWarnings();
     assert.equal(firstWarnings.length, 1);
     assert.equal(firstWarnings[0].type, 'account-quota-warning');
-    assert.ok(firstWarnings[0].text.includes('b***@meiguoly.com'));
+    assert.ok(firstWarnings[0].text.includes('b***@fixture-mail-2.test'));
     notifications.add(...firstWarnings);
     store.ackWarnings(firstWarnings.map(w => w.id));
     assert.equal(store.pendingWarnings().length, 0);
@@ -115,7 +115,7 @@ test('account-quota-warning fires once per window/reset cycle, re-alerts on next
     // 3. Higher usage in SAME reset cycle -> deduplicated (no second warning)
     store.observe([{
       cli: 'claude',
-      masked_account: 'b***@meiguoly.com',
+      masked_account: 'b***@fixture-mail-2.test',
       account_ref: 'ref-c1',
       plan: 'max_5x',
       limit_id: 'default',
@@ -165,7 +165,7 @@ test('account-quota-warning fires once per window/reset cycle, re-alerts on next
     // 5. New reset cycle -> emits a new warning and survives store reload
     store.observe([{
       cli: 'claude',
-      masked_account: 'b***@meiguoly.com',
+      masked_account: 'b***@fixture-mail-2.test',
       account_ref: 'ref-c1',
       plan: 'max_5x',
       limit_id: 'default',
