@@ -12,19 +12,37 @@ import { minute, projectFixture, virtualClock } from '../lib/cell/test-support/s
 
 const targetModel = 'target-model';
 const variables = { codex: 'CODEX_HOME', claude: 'CLAUDE_CONFIG_DIR' };
+const secureStorageDir = 'CLAUDE_SECURESTORAGE_CONFIG_DIR';
+const resumedHeading = '## Loom quota resumption';
+
+function oarChildEnv(overrides) {
+  const env = { ...process.env, ...overrides };
+  for (const key of Object.keys(env)) if (env[key] === null) delete env[key];
+  return env;
+}
 
 async function loadDaemon(root) {
   const oar = join(root, 'oar.mjs');
   const xterm = join(root, 'xterm.mjs');
+  const tuiTransport = join(root, 'tui-transport.mjs');
   writeFileSync(oar, `
     export const antigravityRuntime = {}, claudeRuntime = {}, codexRuntime = {}, opencodeRuntime = {};
     export const appRequestKind = () => { throw new Error('Unexpected provider application request'); };
     export const createRuntimeRegistry = () => ({ require: () => ({
-      installation: async () => ({ kind: 'available', command: process.env.LOOM_CLAUDE_BIN, version: '2.1.331' }),
-      session: async (_installation, options) => options,
+      installation: async ({ env }) => ({
+        kind: 'available', command: process.env.LOOM_CLAUDE_BIN, version: '2.1.331', probeEnv: env,
+      }),
+      session: async (installation, options) => ({ ...options, probeEnv: installation.probeEnv }),
     }) });
   `);
   writeFileSync(xterm, 'export default { Terminal: class { constructor() { throw new Error("Unexpected TUI"); } } };');
+  writeFileSync(tuiTransport, `
+    export function absoluteCommand() { throw new Error('Unexpected TUI executable lookup'); }
+    export async function openNativeTui({ name, env, unset }) {
+      return { sessionId: 'fixture-tui', status: async () => ({ address: name, state: 'live',
+        created_ms: Date.now(), status_ms: Date.now(), env, unset }) };
+    }
+  `);
   const codex = join(root, 'runtimes', 'codex');
   mkdirSync(codex, { recursive: true });
   writeFileSync(join(root, 'package.json'), '{"type":"module"}');
@@ -33,19 +51,22 @@ async function loadDaemon(root) {
   const modules = { '@botiverse/oar': oar, '@xterm/headless': xterm };
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (specifier === '../runtimes/tui/transport.mjs' && context.parentURL === new URL('./tui.mjs', import.meta.url).href) {
+        return { url: pathToFileURL(tuiTransport).href, shortCircuit: true };
+      }
       return Object.hasOwn(modules, specifier)
         ? { url: pathToFileURL(modules[specifier]).href, shortCircuit: true }
         : nextResolve(specifier, context);
     },
   });
   try {
-    return { ...await import('./supervisor.mjs'), ...await import('./oar.mjs') };
+    return { ...await import('./supervisor.mjs'), ...await import('./oar.mjs'), ...await import('./tui.mjs') };
   } finally {
     hooks.deregister();
   }
 }
 
-async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = false } = {}) {
+async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = false, captureTui = false } = {}) {
   const { project, root } = projectFixture(t);
   const home = join(root, 'home');
   const bin = join(root, 'bin');
@@ -65,7 +86,7 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
     LOOM_DESKTOP_NOTIFY: '0', LOOM_HERDR_LAYOUT: '0', LOOM_CLAUDE_BIN: stub, ...current,
   });
   t.after(() => { clearEnv(); Object.assign(process.env, originalEnv); });
-  const { createSupervisor, openOar } = await loadDaemon(root);
+  const { createSupervisor, openOar, openTui } = await loadDaemon(root);
   const clock = virtualClock(Date.now() + minute);
   const reset = clock.now() + 30 * minute;
   const profiles = [];
@@ -87,6 +108,7 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
     return profile;
   }
   const launches = [];
+  const tuiLaunches = [];
   const reports = [];
   let supervisor;
   const start = () => supervisor ??= createSupervisor(project, {
@@ -99,6 +121,17 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
       setTimer: clock.setTimer, clearTimer: clock.clearTimer,
     } }),
     sessionOptions: {
+      ...(captureTui && {
+        getPane: async () => undefined,
+        async openPane(...args) {
+          const opened = await openTui(...args);
+          const { env, unset } = opened.terminal;
+          const inherited = Object.entries(process.env).filter(([key]) => !unset.includes(key));
+          const overrides = Object.entries(env).map(([key, value]) => [key, String(value)]);
+          tuiLaunches.push(Object.fromEntries([...inherited, ...overrides]));
+          return opened;
+        },
+      }),
       open: async (row, _project, resume, launch) => {
         let observer, rawObserver, active;
         let seq = 0;
@@ -172,9 +205,35 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
   const spawn = (...args) => daemon.handle('spawn', spawnArgs(...args));
   const read = path => JSON.parse(readFileSync(join(project, '.project', path), 'utf8'));
   const write = (path, value) => writeFileSync(join(project, '.project', path), JSON.stringify(value), { mode: 0o600 });
-  return { addProfile, makeProfile, clock, current, daemon, launches, marker, read, reports, openOar, project,
+  return { addProfile, makeProfile, clock, current, daemon, launches, tuiLaunches, marker, read, reports, openOar, project,
     reset, shutdown, spawn, spawnArgs, store, write, writePolicy };
 }
+
+test('bound Claude headless launch clears the inherited secure storage selector in sessions and OAR', async t => {
+  const f = await fixture(t);
+  process.env[secureStorageDir] = f.current.CLAUDE_CONFIG_DIR;
+  const account = f.addProfile('claude', 'isolated', 12);
+  const { session } = await f.spawn('headless-secure-storage');
+  const direct = await f.openOar(session, f.project, undefined, { account });
+  for (const launch of [direct, f.launches[0].launch]) {
+    const env = oarChildEnv(launch.env);
+    assert.equal(env.CLAUDE_CONFIG_DIR, account.configDir);
+    assert.ok(!Object.hasOwn(env, secureStorageDir), 'bound headless child must omit the inherited secure storage selector');
+  }
+  assert.ok(!Object.hasOwn(oarChildEnv(direct.probeEnv), secureStorageDir), 'bound Claude probe must omit the inherited selector');
+  assert.equal(process.env[secureStorageDir], f.current.CLAUDE_CONFIG_DIR);
+});
+
+test('bound Claude TUI launch explicitly unsets the inherited secure storage selector', async t => {
+  const f = await fixture(t, { captureTui: true });
+  process.env[secureStorageDir] = f.current.CLAUDE_CONFIG_DIR;
+  const account = f.addProfile('claude', 'isolated', 12);
+  await f.daemon.handle('spawn', { ...f.spawnArgs('tui-secure-storage'), mode: 'tui' });
+  assert.equal(f.tuiLaunches.length, 1);
+  assert.equal(f.tuiLaunches[0].CLAUDE_CONFIG_DIR, account.configDir);
+  assert.ok(!Object.hasOwn(f.tuiLaunches[0], secureStorageDir), 'bound TUI child must omit the inherited secure storage selector');
+  assert.equal(process.env[secureStorageDir], f.current.CLAUDE_CONFIG_DIR);
+});
 
 for (const [cli, variable] of Object.entries(variables)) {
   test('worker spawn isolates ' + variable + ' for the selected account', async t => {
@@ -253,6 +312,56 @@ test('an exhausted running worker queues on its CLI deadline and resumes exactly
   await clock.advance(reset + minute);
   assert.equal(launches.length, 2);
   assert.equal(clock.pending(), 0);
+});
+
+test('quota resumption prefixes the original startup prompt only for a previously launched worker', async t => {
+  const f = await fixture(t, { trackTurns: true });
+  f.addProfile('claude', 'only-account', 12);
+  const { session: original } = await f.spawn('interrupted-card');
+  await f.daemon.tick();
+  f.launches[0].exhaust();
+  await f.daemon.tick();
+  assert.equal((await f.spawn('first-dispatch')).queued?.task, 'first-dispatch');
+  await f.clock.advance(f.reset);
+  await f.daemon.tick();
+  const retry = f.launches.find(({ row }) => row.task === original.task && row.addr !== original.addr);
+  const first = f.launches.find(({ row }) => row.task === 'first-dispatch');
+  assert.ok(retry?.prompts[0]);
+  assert.ok(first?.prompts[0]);
+  const originalPrompt = f.spawnArgs(original.task).prompt;
+  assert.doesNotMatch(first.prompts[0], /Loom quota resumption|Previous worker address/);
+  assert.ok(first.prompts[0].includes(originalPrompt));
+  const prefixAt = retry.prompts[0].indexOf(resumedHeading);
+  const originalAt = retry.prompts[0].indexOf(originalPrompt);
+  assert.ok(prefixAt >= 0 && originalAt > prefixAt, 'the quota resumption notice must precede the original prompt');
+  const notice = retry.prompts[0].slice(prefixAt, originalAt);
+  assert.match(notice, /resuming after a quota interruption/i);
+  assert.ok(notice.includes('Previous worker address: ' + original.addr));
+  assert.match(notice, /before making any changes, verify the branch, SHA, WIP, and active rulings/i);
+  assert.match(notice, /follow-up messages sent to the previous worker separately from this prompt/i);
+});
+
+test('the parent can read one durable resumption notice with both worker addresses', async t => {
+  const f = await fixture(t, { trackTurns: true });
+  f.addProfile('claude', 'only-account', 12);
+  const { session: parent } = await f.spawn('parent', 'claude', 'leader');
+  await f.daemon.tick();
+  const { session: original } = await f.daemon.handle('spawn', f.spawnArgs('interrupted-child'), parent.addr);
+  await f.daemon.tick();
+  f.launches.find(({ row }) => row.addr === original.addr).exhaust();
+  await f.daemon.tick();
+  await f.clock.advance(f.reset);
+  const replacement = f.launches.find(({ row }) => row.task === original.task && row.addr !== original.addr);
+  assert.ok(replacement);
+  assert.equal(replacement.row.parent, parent.addr);
+  await f.daemon.tick();
+  await f.daemon.tick();
+  const { notifications } = await f.daemon.handle('notifications', { project: f.project }, parent.addr);
+  const notices = notifications.filter(notice => notice.type === 'worker-schedule-resumed' && notice.addr === parent.addr &&
+    notice.text.includes(original.addr) && notice.text.includes(replacement.row.addr));
+  assert.equal(notices.length, 1, 'the parent must be told both addresses before the replacement finishes');
+  assert.equal(notices[0].previousAddr, original.addr);
+  assert.equal(notices[0].workerAddr, replacement.row.addr);
 });
 
 function recordedRefresh(root) {

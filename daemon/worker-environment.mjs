@@ -61,14 +61,17 @@ export function workerProviderEnvironment(row) {
   return nativeHome ? { [nativeHome[0]]: process.env[nativeHome[0]] || join(homedir(), nativeHome[1]) } : {};
 }
 
+export const claudeSecureStorageConfigDir = 'CLAUDE_SECURESTORAGE_CONFIG_DIR';
+
 export function accountEnvironment(cli, account) {
   if (!account) return {};
   const { configDir } = account;
+  if (cli === 'claude') return { CLAUDE_CONFIG_DIR: configDir, [claudeSecureStorageConfigDir]: null };
   if (cli === 'opencode') return {
     XDG_CONFIG_HOME: join(configDir, 'config'), XDG_DATA_HOME: join(configDir, 'data'),
     XDG_CACHE_HOME: join(configDir, 'cache'), XDG_STATE_HOME: join(configDir, 'state'),
   };
-  const key = { codex: 'CODEX_HOME', claude: 'CLAUDE_CONFIG_DIR', agy: 'ANTIGRAVITY_APP_DATA_DIR' }[cli];
+  const key = { codex: 'CODEX_HOME', agy: 'ANTIGRAVITY_APP_DATA_DIR' }[cli];
   return key ? { [key]: configDir } : {};
 }
 

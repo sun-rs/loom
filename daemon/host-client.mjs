@@ -9,6 +9,7 @@ import { processTable, sameProcess } from './processes.mjs';
 import { releaseId, releaseRoot } from './release.mjs';
 import { claudeApiEnvKeys } from '../adapters/claude/launch.mjs';
 import { claudeAuthMode } from '../cli/policy.mjs';
+import { claudeSecureStorageConfigDir } from './worker-environment.mjs';
 
 const lastExit = path => jsonRows(readText(path)).findLast(event => ['stream-opened', 'exited', 'released'].includes(event.type));
 
@@ -96,6 +97,10 @@ export async function attachHost(project, row, job, save, controller, { stop = f
         job.authMode = 'subscription';
         save(job);
       }
+    }
+    if (row.cli === 'claude' && job.account) {
+      env ??= { ...process.env };
+      delete env[claudeSecureStorageConfigDir];
     }
     const log = openSync(join(dir, 'host.log'), constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
     try {

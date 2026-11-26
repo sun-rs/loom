@@ -873,6 +873,7 @@ ${details}`, {
     const placeholder = jobs.find(job => job.schedulePlaceholder === entry.id);
     const original = previous ?? placeholder;
     let job = jobs.find(job => job.scheduleQueueId === entry.id);
+    let needsSave = !job;
     if (!job) {
       if (previous?.scheduleInterruption?.resetsAt === null &&
           accountStore.readScheduling().incidents.some(incident => incident.cli === previous.row.cli &&
@@ -906,12 +907,31 @@ ${details}`, {
       if (!job.account) delete job.scheduleRequest;
       job.scheduleQueueId = entry.id;
       job.scheduleLaunchPending = true;
-      sessions.persistJob(job);
     }
     const indexed = sessions.rowFor(job.row.addr);
     const started = () => mail.messages.some(message => message.id === job.firstId && message.target.addr === job.row.addr);
+    if (entry.previousAddr && !job.scheduleResumeFrom && !started()) {
+      job.scheduleResumeFrom = entry.previousAddr;
+      job.prompt = [
+        '## Loom quota resumption',
+        `This card is resuming after a quota interruption. Previous worker address: ${entry.previousAddr}.`,
+        'Before making any changes, verify the branch, SHA, WIP, and active rulings.',
+        'This prompt carries the original request and Loom instructions. Read any follow-up messages sent to the previous worker separately from this prompt.',
+        '',
+        job.prompt,
+      ].join('\n');
+      needsSave = true;
+    }
+    if (needsSave) sessions.persistJob(job);
     if (!(indexed?.endedAt != null && started())) await launchSession(job);
     if (!started()) throw new CommandError('not-ready', 'Scheduled worker startup has not been accepted');
+    if (entry.previousAddr && job.row.parent) {
+      const { addr: workerAddr, task, project: name } = job.row;
+      const previousAddr = entry.previousAddr;
+      notifications.add({ id: `schedule-resumed:${entry.id}`, project: name,
+        addr: parentFor(job.row.parent), type: 'worker-schedule-resumed', at: now(), logOnly: true,
+        previousAddr, workerAddr, text: `Worker ${task} resumed after a quota interruption (${previousAddr} → ${workerAddr}).` });
+    }
     if (job.scheduleLaunchPending) {
       delete job.scheduleLaunchPending;
       sessions.persistJob(job);

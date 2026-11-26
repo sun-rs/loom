@@ -10,7 +10,7 @@ import { eventPath, readText, writeState } from './io.mjs';
 import { codexEnvironmentArgs, runtimeDirectory } from '../cli/project.mjs';
 import { allowNativeQuestions, claudeIdleCompaction } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
-import { accountEnvironment, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
+import { accountEnvironment, claudeSecureStorageConfigDir, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 
 const exec = promisify(execFile);
@@ -49,14 +49,16 @@ export function hookRunner(project, cli) {
 export async function openTui(job, row, project, recordTemporary, recordBinding, controller, statusline = {}) {
   const hookSink = eventPath(project, row.addr);
   const runner = row.cli !== 'opencode' && hookRunner(project, row.cli);
+  const { [claudeSecureStorageConfigDir]: secureStorage, ...providerEnv } = accountEnvironment(row.cli, job.account);
   const env = { ...managedEnvironment(project, row.addr),
     ...(runner && { LOOM_HOOK_RELEASE: releaseRoot }),
     ...seniorToolEnvironment(project, row),
     ...(job.isolatedWorkerHome && { ...workerEnvironment(row), ...workerProviderEnvironment(row) }),
-    ...accountEnvironment(row.cli, job.account) };
+    ...providerEnv };
   const codexToolsEnv = job.account && job.isolatedWorkerHome ? { ...env, CODEX_HOME: join(env.HOME, '.codex') } : env;
   const name = job.herdr?.hcName ?? paneName(row.addr);
   const guardUnset = env.LOOM_SENIOR_TOOL_LOG ? [] : ['LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT'];
+  if (secureStorage === null) guardUnset.push(claudeSecureStorageConfigDir);
   const accountStatusline = job.accountStatusline && {
     sinkPath: statuslinePath(project, job.accountStatusline.generation),
     generation: job.accountStatusline.generation,

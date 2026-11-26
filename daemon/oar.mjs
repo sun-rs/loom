@@ -20,7 +20,7 @@ import { allowNativeQuestions, claudeAuthMode, claudeIdleCompaction } from '../c
 import { managedEnvironment } from './release.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { integrationPs } from './integration-processes.mjs';
-import { accountEnvironment, sandboxNativeWorker, workerEnvironment, workerNativeLogin,
+import { accountEnvironment, claudeSecureStorageConfigDir, sandboxNativeWorker, workerEnvironment, workerNativeLogin,
   workerProviderEnvironment } from './worker-environment.mjs';
 
 const registry = createRuntimeRegistry([codexRuntime, antigravityRuntime, opencodeRuntime, claudeRuntime]);
@@ -80,6 +80,7 @@ export async function openOar(row, project, resume, { account } = {}) {
     }
   } else if (row.cli === 'claude') {
     Object.assign(env, { OAR_CLAUDE_BIN: nativeClaude(), CLAUDE_CODE_ENTRYPOINT: 'loom', DISABLE_AUTOUPDATER: '1' });
+    if (account) env[claudeSecureStorageConfigDir] = null;
     if (row.authMode === 'subscription' || claudeAuthMode(project, row.role) !== 'api-key') {
       for (const key of claudeApiEnvKeys) env[key] = null;
     }
