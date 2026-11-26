@@ -2,7 +2,7 @@ STATUS: done
 
 # CELL-ACCT-1 交付结果：只读 `loom accounts`（账号套餐、窗口用量与重置时间）
 
-基线分支：`cell-acct-1/tests`（基于 `323a3eb7`，工作树含 Wave 3 A/B/C 全部实现与 Wave 4 收口改动，未执行 `git commit`）。
+Wave 4 初次交付基线：`cell-acct-1/tests`（基于 `323a3eb7`，工作树含 Wave 3 A/B/C 全部实现与 Wave 4 收口改动，未执行 `git commit`）。
 
 ## 1. 先借后造结论与许可证出处
 
@@ -33,10 +33,10 @@ STATUS: done
   - 新增：`daemon/accounts.mjs`、`cli/accounts.mjs`
   - 修改：`daemon/supervisor.mjs`、`daemon/notifications.mjs`、`daemon/rpc.mjs`、`cli/loom.mjs`、`cli/policy.mjs`、`cli/status.mjs`、`cli/status-tui.mjs`
 - **Wave 4 收口（CELL-ACCT-1-POLISH）**：
-  - 修改：`cli/accounts.test.mjs`（仅第 195 行排序比较器修复，详见第 6 节）
+  - 修改：`cli/accounts.test.mjs`（原第 195 行排序比较器修复，详见第 6 节）
   - 新增：`tasks/CELL-ACCT-1/RESULT.md`
 
-## 3. 测试与隔离哨兵验证结果
+## 3. Wave 4 测试与隔离哨兵验证结果
 
 > 说明：本工作树初始无 `node_modules`，测试期间临时软链至主仓 `/Users/sun/Code/repos/loom_new/node_modules`，全量测试完成后已移除该临时软链以保持工作树干净。
 
@@ -66,87 +66,92 @@ node --test adapters/accounts/passive.test.mjs adapters/accounts/statusline.test
 - **Claude**：已通过 `daemon/account-wiring.test.mjs` 验证 `daemon/oar.mjs` 订阅 OAR `rawEvents()` 的 `rate_limit_event`、正常帧入库及版本拒收直达 `diagnostics[]` 与 `account-version-unsupported` 通知队列，并由 `bin/loom accounts` 离线只读展示。
 - **agy / Claude statusline**：已通过 `adapters/accounts/statusline.test.mjs` 与 `daemon/account-wiring-codex-agy.test.mjs` 验证启动级 `--settings` 透传、0600 非跟随 sink 写入、用户下游 `statusLine` 原样链式透传，以及 `loomd` 读取入库，绝不改全局配置。
 
-### 4.2 本机实跑 `loom accounts --refresh` 与 `loom accounts --json`（脱敏）
-2026-11-26 在当前工作树启动临时隔离项目 `loomd`，执行一次 `node bin/loom accounts --project <tmp> --refresh` 及离线只读 `node bin/loom accounts --project <tmp> --json`（零轮询、只读、无凭据文件读取、邮箱打码）。
+### 4.2 C3 授权的宿主机实跑（脱敏）
 
-本机 CLI 实际版本核对：
-- `codex`（`/opt/homebrew/bin/codex`）：`codex-cli 0.172.0`（较 Wave 2 的 `0.171.0` 已升级；当前受管沙箱禁止写入 `~/.codex`，报 `Operation not permitted`）
-- `claude`（`/Users/sun/.local/bin/claude`）：`2.1.331 (Claude Code)`（当前受管沙箱无法访问 macOS Keychain/`~/.claude`，`auth status --json` 报未登录）
-- `agy`（`/Users/sun/.local/bin/agy`）：`1.5.18`（较 Wave 2 实探并列入白名单的 `1.5.17` 已升级）
-- `opencode`（`/opt/homebrew/bin/opencode`）：`opencode v2.3.0`（未登录 OpenCode Go/Console，返回 `data: null`）
+2026-11-26 按 C3 授权在宿主机的临时隔离项目执行一次只读 `loom accounts --refresh`，随后读取落盘的 `loom accounts` 文本和 `loom accounts --json`。Codex `0.172.0`、Claude `2.1.331`、agy `1.5.18` 均返回 `ok`。OpenCode `v2.3.0` 返回 `unsupported / usage-unavailable`，文本显示「用量不可用」。实跑记录见 [c3-live-accounts.txt](../../.project/notes/c3-live-accounts.txt)。
 
-`loom accounts --refresh` 实际脱敏文本输出（exit 0）：
+宿主机脱敏文本原样摘录（保留计量条和终端时钟）：
+
 ```text
-agy · 该版本暂不支持解析 1.5.18 · agy-cli · 2026-11-26 10:37
-codex · 刷新失败
-claude · 未登录
-opencode · 不支持
-暂无快照 · 用 --refresh 刷新
+codex · pro · l***@gmail.com · 使用中 · 重置 15h 47m (16:43) · 重置卡 3 · codex-app-server · 2026-11-26 00:57 · 周 · [████████░░│░] 69% · 重置 16:43 · codex-app-server · 2026-11-26 00:57
+claude · max · b***@meiguoly.com · 使用中 · 重置 3m (01:00) · 有效期 2026-12-19 · claude-cli · 2026-11-26 00:57 · 5h · [████░░░░░░░│] 31% · 重置 01:00 · claude-cli · 2026-11-26 00:57 · 周 · [█░│░░░░░░░░░] 10% · 重置 01:00 · claude-cli · 2026-11-26 00:57 · Fable 周 · [░░│░░░░░░░░░] 0% · 重置 01:00 · claude-cli · 2026-11-26 00:57
+agy · 重置 5m (01:02) · Gemini Models 周 · [█│█░░░░░░░░░] 21.39% · 重置 15:02 · agy-cli · 2026-11-26 00:57 · Gemini Models 5h · [███████░░░░│] 57.31% · 重置 01:02 · agy-cli · 2026-11-26 00:57 · Claude and GPT models 周 · [░░░░░░░░░░░░] 0% · 时间进度未知 · agy-cli · 2026-11-26 00:57 · Claude and GPT models 5h · [░░░░░░░░░░░░] 0% · 时间进度未知 · agy-cli · 2026-11-26 00:57
+opencode · 用量不可用 · opencode-api · 2026-11-26 00:57
 ```
 
-`loom accounts --json` 实际脱敏 JSON 输出（exit 0，离线只读）：
-```json
-{
-  "ok": true,
-  "accounts": [],
-  "diagnostics": [
-    {
-      "cli": "agy",
-      "status": "unsupported",
-      "reason": "unsupported-version-shape",
-      "cliVersion": "1.5.18",
-      "source": "agy-cli",
-      "observedAt": "2026-11-26T15:37:29.091Z"
-    }
-  ],
-  "project": "<tmp>",
-  "projectId": "tmp-live-c5cbe053f178"
-}
-```
-> 实跑结论：在当前受管沙箱内，4 个 provider 的降级、隔离与版本守门均如实生效——`agy 1.5.18`（未在 Wave 2 `1.5.17` 白名单内）被准确拒收并脱敏持久化到 `diagnostics[]`；`codex` 因沙箱禁写 `~/.codex` 安全返回 `error`；`claude` 因沙箱无 Keychain 态安全返回 `not-signed-in` 且不触发 `/usage`；`opencode` 安全返回 `unsupported`。Wave 2 宿主机已登录态的 `claude 2.1.331` 与 `agy 1.5.17` 零模型回合实探样本已完整记录于 [2026-11-26-account-status.md](../../docs/research/2026-11-26-account-status.md)。
+JSON 快照中的完整重置时间（UTC）：
 
-## 5. `docs/ACCOUNTS-SCHEMA.md` 核查与分歧说明
+| CLI | 窗口 | 已用 | 重置时间（UTC） |
+|---|---|---:|---|
+| codex | 周 | 69% | `2026-11-27T08:43:22.000Z` |
+| claude | 5h | 31% | `2026-11-26T17:00:00.000Z` |
+| claude | 周 | 10% | `2026-12-02T17:00:00.000Z` |
+| claude | Fable 周 | 0% | `2026-12-02T17:00:00.000Z` |
+| agy | Gemini Models 周 | 21.39% | `2026-12-03T07:02:03.000Z` |
+| agy | Gemini Models 5h | 57.31% | `2026-11-26T17:02:03.000Z` |
+| agy | Claude and GPT models 周 | 0% | 未知（`null`） |
+| agy | Claude and GPT models 5h | 0% | 未知（`null`） |
 
-当前分支工作树无 `docs/ACCOUNTS-SCHEMA.md`，但 `main` 分支已存在 `docs/ACCOUNTS-SCHEMA.md`（来自 TUI-STATUS-2）。逐项比对发现以下 2 处分歧（按任务卡要求保持当前实现与既有测试不变，明确上报）：
-1. **数据过期阈值（stale threshold）分歧**：
-   - `main:docs/ACCOUNTS-SCHEMA.md` 约定：**2 小时**（`two hours` / `7_200_000` ms）或已过重置时间标记过期；
-   - 当前实现（`DESIGN.md`、`daemon/accounts.mjs::accountStaleMs`、`cli/accounts.mjs` 及对应单测）默认为：**1 小时**（`3_600_000` ms）。
-2. **向后兼容的扩展字段**：
-   - `main:docs/ACCOUNTS-SCHEMA.md` 定义的顶层 `accounts[]` 与每个账号/窗口的核心字段（`cli`、`accountMasked`、`plan`、`active`、`resetCredits`、`expiresAt`、`windows[].{id,label,kind,model,usedPercent,windowMinutes,resetsAt,source,observedAt}`）已 100% 对齐；
-   - 当前实现为满足 5 项可靠性要求额外输出了向后兼容字段：顶层 `ok`、`diagnostics`（及刷新/离线状态字段）、账号级 `resetCreditsEvidence` / `expiresAtEvidence` / `status`、窗口级 `stale` / `status`。
+OpenCode 的离线 JSON 在 `diagnostics[]` 中保留 `status: unsupported`、`reason: usage-unavailable`、`cliVersion: v2.3.0`、`source: opencode-api` 和观测时间 `2026-11-26T16:57:12.764Z`。
 
-## 6. 对 Wave 2 红测的唯一 1 处改动说明（回应 Auditor 门禁）
+## 5. Gate 2 r2 四项改进
 
-- **改动位置**：`cli/accounts.test.mjs:195`（仅此 1 处）。
-- **原断言**：
-  ```js
-  assert.deepEqual(agy.windows.map(window => [window.kind, window.model, window.windowMinutes]).sort(), [
-    ['model', 'Claude and GPT models', 300],
-    ['model', 'Claude and GPT models', 10080],
-    ['model', 'Gemini Models', 300],
-    ['model', 'Gemini Models', 10080],
-  ]);
-  ```
-- **新断言**：
-  ```js
-  assert.deepEqual(
-    agy.windows
-      .map(window => [window.kind, window.model, window.windowMinutes])
-      .sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]) || a[2] - b[2]),
-    [
-      ['model', 'Claude and GPT models', 300],
-      ['model', 'Claude and GPT models', 10080],
-      ['model', 'Gemini Models', 300],
-      ['model', 'Gemini Models', 10080],
-    ],
-  );
-  ```
-- **改动理由**：JavaScript 默认 `Array.prototype.sort()` 将数组元素转为字符串比较，导致 `'model,Claude and GPT models,10080'` 按字典序排在 `'model,Claude and GPT models,300'` 之前，与期望数组中 `300` 在 `10080` 前的顺序矛盾。改为按 `model`、`kind`、再按 `windowMinutes` 数值升序比较后，完整保留原有全部字段与数值断言，未弱化任何检查。
+1. **对齐 2 小时过期阈值。** `daemon/accounts.mjs` 与 `cli/accounts.mjs` 将默认观测年龄阈值对齐 `main:docs/ACCOUNTS-SCHEMA.md` 的 2 小时（`7_200_000` ms）。超过阈值或窗口已过重置时间即标记过期。公开 `accounts[]` 的核心字段沿用 schema，仍可通过诊断和证据扩展字段追溯来源。
+2. **先红后绿补录 Codex 和 agy 样本。** 补录 Codex `0.172.0` 的脱敏 App Server 响应，以及 agy `1.5.18` 的 `/usage` 和 statusline 样本。主动刷新和被动解析各自启用精确双版本白名单：Codex `0.171.0` / `0.172.0`，agy `1.5.17` / `1.5.18`。回归测试先复现新版本被拒，再验证放行后的解析和接线。
+3. **恢复 `cli/loom.mjs` 的直接执行入口。** 直接执行模块时由 `import.meta.main` 调用 `main(process.argv.slice(2))` 并设置退出码。回归测试覆盖 `node cli/loom.mjs accounts --refresh --json` 的退出码和标准输出。
+4. **修复 Claude 钥匙串环境变量白名单与 OpenCode 诊断展示。** Claude 子进程保留 `USER`，默认账号按规则透传 `CLAUDE_SECURESTORAGE_CONFIG_DIR`，显式配置目录使用自己的命名空间。由 Claude CLI 按原生登录态读取用量。OpenCode 返回空用量时，将 `usage-unavailable` 落盘到 `diagnostics[]`，刷新结果与随后离线读取均可显示「用量不可用」。恢复取得用量后清除该诊断。
+
+### 5.1 范围外修复
+
+`daemon/host-client.mjs`（`2da8df7a`，+8/-2）。进程表比对判定原身份已失效时，先通过既有私有 socket 发送 `hostHello`，确认仍可连通便复用握手，避免将已被重新托管的 session-host 误判为离线并清理其 socket。
+
+## 6. 既有红测变更与 Gate 2 r2 新增覆盖
+
+### 6.1 既有红测的两处改动
+
+1. **窗口数值排序**（`cli/accounts.test.mjs:195`，原行号）。
+   原断言：
+   ```js
+   assert.deepEqual(agy.windows.map(window => [window.kind, window.model, window.windowMinutes]).sort(), [
+     ['model', 'Claude and GPT models', 300],
+     ['model', 'Claude and GPT models', 10080],
+     ['model', 'Gemini Models', 300],
+     ['model', 'Gemini Models', 10080],
+   ]);
+   ```
+   新断言：
+   ```js
+   assert.deepEqual(
+     agy.windows
+       .map(window => [window.kind, window.model, window.windowMinutes])
+       .sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]) || a[2] - b[2]),
+     [
+       ['model', 'Claude and GPT models', 300],
+       ['model', 'Claude and GPT models', 10080],
+       ['model', 'Gemini Models', 300],
+       ['model', 'Gemini Models', 10080],
+     ],
+   );
+   ```
+   原因是JavaScript 默认 `Array.prototype.sort()` 将数组元素转为字符串比较，导致 `'model,Claude and GPT models,10080'` 按字典序排在 `'model,Claude and GPT models,300'` 之前，与期望数组中 `300` 在 `10080` 前的顺序矛盾。改为按 `model`、`kind`、再按 `windowMinutes` 数值升序比较后，完整保留原有全部字段与数值断言。
+
+2. **1 小时到 2 小时的过期边界**（`daemon/accounts.test.mjs`）。旧测试只断言时钟前进 2 小时后样本过期，无法区分旧的 1 小时阈值与新契约。新断言固定 `accountStaleMs === 7_200_000`，验证前进 1 小时后样本年龄为 1 小时 5–10 分钟，状态仍为新鲜，再前进 1 小时后样本年龄为 2 小时 5–10 分钟，状态变为过期。原过期断言保留。
+
+### 6.2 Gate 2 r2 新增回归测试与夹具
+
+- `adapters/accounts/passive.test.mjs`、`adapters/accounts/statusline.test.mjs` 和 `daemon/account-refresh.test.mjs` 增加版本回归，覆盖 Codex `0.172.0` 主动刷新、被动推送和 rollout，以及 agy `1.5.18` 主动刷新、被动解析和 statusline 写入 sink。agy 测试同时验证拒收未列入白名单的版本。使用扩充的 `daemon/account-refresh/fixtures/b-class-responses.json` 和新增的 `adapters/accounts/fixtures/agy-statusline-1.5.18.json`。
+- `cli/accounts.test.mjs` 增加直接执行 CLI 的回归，防止入口退出成功却没有 JSON 输出。
+- `daemon/account-refresh.test.mjs` 增加 Claude 默认账号登录选择变量的回归，验证环境透传后可读取三个用量窗口。
+- `daemon/account-wiring.test.mjs` 使用替身回放 C3 脱敏响应，核对 Claude 窗口和重置时间、OpenCode 诊断落盘、文本去重、无版本拒收告警以及恢复用量后清除诊断。
 
 ## 7. 红线自查
 
-- [x] **零凭据/令牌读取**：未打开、读取或打印任何 `~/.codex/auth.json`、`~/.claude.json`、Keychain 或 provider 凭据文件；
+- [x] **零凭据/令牌读取**：Loom 未直接打开、读取或打印任何 `~/.codex/auth.json`、`~/.claude.json`、Keychain 或 provider 凭据文件，C3 使用各 CLI 自己的登录态；
 - [x] **邮箱全打码**：存储、JSON、文本与诊断路径均无明文邮箱与内部 `account_ref` 泄露；
 - [x] **未改 `holder/`**：`holder/` 目录零改动；
 - [x] **未改全局配置**：未触碰 `~/.claude/settings.json` 或任何用户级全局配置；
-- [x] **未改 `main` 与 `pilot-cell` 引用**：未执行 `git commit`、`git checkout` 或分支引用变更，全部改动留在 `cell-acct-1/tests` 工作树。
+- [x] **未改 `main` 与 `pilot-cell` 引用**：本次结果短卡只更新本文件，未执行 `git commit`、`git checkout` 或分支引用变更。
+
+## 8. 给 Super 的版本白名单提醒
+
+按精确版本号守门符合可靠性要求 3。CLI 升级后须补录对应版本的脱敏样本，先复现拒收并验证解析和接线，再将新版本加入白名单。是否放宽精确版本守门由 Super 决定。

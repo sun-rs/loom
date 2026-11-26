@@ -2,7 +2,12 @@ import { claudeResetTime } from './claude-time.mjs';
 import { parseJson, readCodex, RefreshFailure, rejectShape, runCommand } from './process.mjs';
 
 // Version evidence and recorded payloads are paired in fixtures/b-class-responses.json.
-const versions = { codex: '0.171.0', claude: '2.1.331', agy: '1.5.17', opencode: '2.3.0' };
+const versions = {
+  codex: new Set(['0.171.0', '0.172.0']),
+  claude: new Set(['2.1.331']),
+  agy: new Set(['1.5.17', '1.5.18']),
+  opencode: new Set(['2.3.0']),
+};
 const semver = 'v?\\d{1,8}\\.\\d{1,8}\\.\\d{1,8}(?:-[a-z0-9.-]{1,48})?(?:\\+[a-z0-9.-]{1,48})?';
 const agentVersion = new RegExp('^[\\w.-]+/(' + semver + ')(?:\\s|$)', 'i');
 const commandVersion = new RegExp('^(?:(?:claude|agy|opencode)\\s+)?(' + semver + ')(?:\\s+\\(Claude Code\\))?$', 'i');
@@ -26,7 +31,7 @@ function validIsoInput(value) {
 
 function verifyVersion(ctx, evidence, pattern) {
   ctx.version = typeof evidence === 'string' ? pattern.exec(evidence.trim())?.[1] ?? null : null;
-  if (ctx.version?.replace(/^v/, '') !== versions[ctx.cli]) rejectShape();
+  if (!versions[ctx.cli]?.has(ctx.version?.replace(/^v/, ''))) rejectShape();
 }
 
 async function probeVersion(binary, ctx) {

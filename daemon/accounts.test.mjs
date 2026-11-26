@@ -25,7 +25,8 @@ test('readAccounts returns empty snapshots when accounts.json is absent', async 
 test('createAccountStore persists snapshots, disambiguates colliding masked emails, and strips account_ref from public reads', async () => {
   const project = makeProject();
   try {
-    const { createAccountStore, readAccounts, accountsPath } = await import('./accounts.mjs');
+    const { accountStaleMs, createAccountStore, readAccounts, accountsPath } = await import('./accounts.mjs');
+    assert.equal(accountStaleMs, 7_200_000);
     let nowMs = Date.parse('2026-11-26T15:00:00Z');
     const store = createAccountStore(project, { now: () => nowMs });
 
@@ -71,8 +72,13 @@ test('createAccountStore persists snapshots, disambiguates colliding masked emai
       assert.equal(snap.stale, false);
     }
 
-    // Advance 2 hours -> stale becomes true
-    nowMs += 2 * 3_600_000;
+    // Advance 1 hour (age 1h5m-1h10m <= 2h default threshold) -> still fresh
+    nowMs += 3_600_000;
+    const oneHourPub = readAccounts(project, { now: () => nowMs });
+    assert.ok(oneHourPub.snapshots.every(s => s.stale === false));
+
+    // Advance another 1 hour (age 2h5m-2h10m > 2h default threshold) -> stale becomes true
+    nowMs += 3_600_000;
     const stalePub = readAccounts(project, { now: () => nowMs });
     assert.ok(stalePub.snapshots.every(s => s.stale === true));
   } finally {

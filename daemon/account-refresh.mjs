@@ -63,6 +63,17 @@ function commandEnv(cli, env, profile) {
     }
   }
   if (cli === 'claude') {
+    // Claude uses USER for its Keychain account and the storage directory for
+    // its credential namespace. An explicit profile must use its own namespace.
+    if (typeof env.USER === 'string') childEnv.USER = env.USER;
+    const storageDir = env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
+    if (!profile.configDir && typeof storageDir === 'string') {
+      // Claude treats an empty override as selecting its default namespace.
+      if (storageDir && !absolute(storageDir)) {
+        throw new RefreshFailure('error', 'invalid-account-directory');
+      }
+      childEnv.CLAUDE_SECURESTORAGE_CONFIG_DIR = storageDir;
+    }
     childEnv.DISABLE_AUTOUPDATER = '1';
     childEnv.LC_ALL = 'C';
   }
@@ -84,7 +95,8 @@ function makeObservations(data, profile, observedAt, secret) {
   const accountRef = profile.accountRef ?? (identity && createHmac('sha256', secret).update(identity).digest('hex'));
   const evidence = {
     cli, source: sources[cli], observed_at: observedAt,
-    ...(accountRef ? { account_ref: accountRef } : { generation: 'refresh:' + cli }),
+    ...(accountRef && { account_ref: accountRef }),
+    ...(!profile.accountRef && { generation: 'refresh:' + cli }),
     masked_account: maskedAccount, plan: data.plan ?? null,
     active: profile.configDir ? profile.active : data.active ?? null,
     reset_credits: data.resetCredits ?? null, expires_at: data.expiresAt ?? null,

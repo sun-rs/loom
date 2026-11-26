@@ -170,3 +170,107 @@ test('loomd delivers a Claude headless version rejection to the account store wi
     assert.equal(rejection.pushRoute, superSession.addr);
   });
 });
+
+test('C3 account refresh shows Claude windows and persists OpenCode usage unavailability', async t => {
+  const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-c3-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const hooks = stubUnusedRuntimes(project);
+  const { createSupervisor } = await import('./supervisor.mjs').finally(() => hooks.deregister());
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const { formatAccountsText, runAccounts } = await import('../cli/accounts.mjs');
+
+  // Replay the fields consumed from the redacted C3 host probe. Only stubs run.
+  const claudeDir = join(project, '.local/share/claude/versions');
+  mkdirSync(claudeDir, { recursive: true });
+  const claude = join(claudeDir, '2.1.331');
+  const opencode = join(project, 'opencode');
+  const auth = {
+    loggedIn: true, authMethod: 'claude.ai', email: 'b***@example.com',
+    subscriptionType: 'max', planTier: 'max_5x', loginExpiresAt: '2026-12-19T18:28:28.275Z',
+  };
+  const usage = {
+    type: 'result', subtype: 'success', is_error: false, local_command: 'usage',
+    num_turns: 0, duration_api_ms: 0, total_cost_usd: 0,
+    result: [
+      'You are currently using your subscription to power your Claude Code usage',
+      '',
+      'Current session: 26% used · resets Nov 26 at 12pm (America/New_York)',
+      'Current week (all models): 10% used · resets Dec 2 at 12pm (America/New_York)',
+      'Current week (Fable): 0% used · resets Dec 2 at 12pm (America/New_York)',
+      '',
+      "What's contributing to your usage?",
+      '  90%  Review sessions active over many hours',
+    ].join('\n'),
+  };
+  const writeStub = (file, responses) => {
+    writeFileSync(file, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
+    writeFileSync(file + '.cjs', `
+      const response = ${JSON.stringify(responses)}[process.argv.slice(2).join(' ')];
+      if (response === undefined) process.exit(2);
+      console.log(response);
+    `);
+  };
+  writeStub(claude, {
+    '--version': '2.1.331 (Claude Code)',
+    'auth status --json': JSON.stringify(auth),
+    '-p /usage --no-session-persistence --output-format json': JSON.stringify(usage),
+  });
+  const openCodeUsage = '--standalone api GET /api/experimental/usage/limits';
+  const openCodeResponses = {
+    '--version': 'opencode v2.3.0',
+    [openCodeUsage]: JSON.stringify({ location: { directory: project }, data: null }),
+  };
+  writeStub(opencode, openCodeResponses);
+  const observedAt = '2026-11-26T16:37:09.728Z';
+  let at = Date.parse(observedAt);
+  const now = () => at;
+  const daemon = createSupervisor(project, {
+    now,
+    accountOptions: {
+      executables: { claude, opencode },
+      refresh: options => refreshAccounts({ ...options, env: { HOME: project, PATH: '' } }),
+    },
+  });
+  const refreshed = await daemon.handle('accounts-refresh', { project });
+  assert.equal(refreshed.outcomes.claude.status, 'ok');
+  assert.equal(refreshed.outcomes.opencode.status, 'unsupported');
+  assert.equal(refreshed.outcomes.opencode.reason, 'usage-unavailable');
+  const view = await runAccounts({ project });
+  assert.deepEqual(view.accounts.map(account => account.cli), ['claude']);
+  const [account] = view.accounts;
+  assert.equal(account.accountMasked, auth.email);
+  assert.equal(account.expiresAt, auth.loginExpiresAt);
+  assert.deepEqual(account.windows.map(window => [window.model, window.usedPercent, window.resetsAt]), [
+    [null, 26, '2026-11-26T17:00:00.000Z'],
+    [null, 10, '2026-12-02T17:00:00.000Z'],
+    ['Fable', 0, '2026-12-02T17:00:00.000Z'],
+  ]);
+  assert.deepEqual(view.diagnostics, [{
+    cli: 'opencode', status: 'unsupported', reason: 'usage-unavailable', cliVersion: 'v2.3.0',
+    source: 'opencode-api', observedAt,
+  }]);
+  assert.deepEqual(refreshed.diagnostics, view.diagnostics);
+  const text = formatAccountsText(view, { now, timeZone: 'UTC' });
+  assert.match(text, /^claude .*26%/m);
+  assert.match(text, /^opencode · 用量不可用 · opencode-api/m);
+  assert.equal(formatAccountsText(refreshed, { now, timeZone: 'UTC' }).split('\n')
+    .filter(line => line.startsWith('opencode')).length, 1);
+  const { notifications } = await daemon.handle('notifications', { project });
+  assert.ok(!notifications.some(event => event.type === 'account-version-unsupported'));
+
+  at += 60_000;
+  writeStub(opencode, {
+    ...openCodeResponses,
+    [openCodeUsage]: JSON.stringify({
+      location: { directory: project },
+      data: { workspace: { id: 'fixture-workspace' }, budgets: [
+        { id: 'monthly', limit: 10, spent: 2, resetsAt: Date.parse('2026-12-01T00:00:00Z') },
+      ] },
+    }),
+  });
+  const recovered = await daemon.handle('accounts-refresh', { project });
+  assert.equal(recovered.outcomes.opencode.status, 'ok');
+  const fresh = await runAccounts({ project });
+  assert.equal(fresh.accounts.find(account => account.cli === 'opencode').windows[0].usedPercent, 20);
+  assert.equal(fresh.diagnostics, undefined);
+});

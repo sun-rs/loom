@@ -1,4 +1,8 @@
-const supported = { codex: '0.171.0', claude: '2.1.331', agy: '1.5.17' };
+const supported = {
+  codex: new Set(['0.171.0', '0.172.0']),
+  claude: new Set(['2.1.331']),
+  agy: new Set(['1.5.17', '1.5.18']),
+};
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const percent = (value, max = 100) => Number.isFinite(value) && value >= 0 && value <= max;
 const rounded = value => Math.round(value * 100) / 100;
@@ -43,7 +47,7 @@ function at(ctx, time) {
 
 function collect(cli, source, ctx, observedAt, windows, plan) {
   if (!observedAt) return [];
-  if (version(ctx.cliVersion) !== supported[cli] || windows === null) {
+  if (!supported[cli]?.has(version(ctx.cliVersion)) || windows === null) {
     const { accountRef, sessionId, generation } = ctx;
     if (accountRef || sessionId || generation) ctx.observeAccountDiagnostics?.([{
       cli, status: 'unsupported', reason: 'unsupported-version-shape',

@@ -26,6 +26,7 @@ function meter(used, elapsed) {
 
 function outcomeText({ status, reason, version, cliVersion }) {
   if (reason === 'unsupported-version-shape') return ['该版本暂不支持解析', cliVersion ?? version].filter(Boolean).join(' ');
+  if (reason === 'usage-unavailable') return '用量不可用';
   return {
     'not-signed-in': '未登录', unsupported: '不支持', timeout: '刷新超时', error: '刷新失败', cooldown: '刷新冷却中',
     'quota-wait': 'quota-wait', 'auth-expired': 'auth-expired',
@@ -99,9 +100,10 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
   }
   for (const [name, result] of Object.entries(data.outcomes ?? {})) {
     const text = outcomeText(result);
-    if (!text || result.reason === 'unsupported-version-shape' &&
+    if (!text || result.reason &&
         [...(data.diagnostics ?? []), ...accounts.flatMap(account => account.diagnostics ?? [])].some(item =>
-          item.cli === (result.cli ?? name) && item.cliVersion === (result.version ?? null))) continue;
+          item.cli === (result.cli ?? name) && item.status === result.status &&
+          item.reason === result.reason && item.cliVersion === (result.version ?? null))) continue;
     statuses.add(label(result.cli ?? name, text));
   }
   rows.push(...statuses);

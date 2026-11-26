@@ -176,6 +176,45 @@ test('refreshAccounts calls each B-class CLI once with absolute paths, zero poll
   }
 });
 
+test('refreshAccounts accepts the Codex 0.172.0 host response fixture', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-codex-0172-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const version = fixtures.versions.codex0172;
+  const observedAt = '2026-11-26T16:37:09.728Z';
+  const replies = {
+    initialize: { userAgent: 'codex-stub/' + version },
+    'account/read': fixtures.codex0172.accountRead,
+    'account/rateLimits/read': fixtures.codex0172.rateLimitsRead,
+  };
+  const codex = makeStub(dir, 'codex-0172', `
+    const readline = require('node:readline');
+    const replies = ${JSON.stringify(replies)};
+    readline.createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (Object.hasOwn(replies, method)) console.log(JSON.stringify({ id, result: replies[method] }));
+    });
+  `);
+  const result = await refreshAccounts({
+    executables: { codex },
+    env: isolatedEnv(dir),
+    now: () => Date.parse(observedAt),
+  });
+  assert.deepEqual(result.outcomes.codex, { cli: 'codex', status: 'ok', version });
+  assert.equal(result.observations.length, 1);
+  const [weekly] = result.observations;
+  assert.equal(weekly.masked_account, 'c***@example.com');
+  assert.match(weekly.account_ref, /^[a-f0-9]{64}$/);
+  assert.equal(weekly.plan, 'pro');
+  assert.equal(weekly.active, true);
+  assert.equal(weekly.reset_credits, 3);
+  assert.equal(weekly.limit_id, 'codex');
+  assert.equal(weekly.bucket, 'primary');
+  assert.equal(weekly.used_percent, 67);
+  assert.equal(weekly.window_minutes, 10080);
+  assert.equal(weekly.resets_at, '2026-11-27T08:43:22.000Z');
+});
+
 test('refreshAccounts isolates partial provider failures and rejects non-zero model turns', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'loom-acct-partial-'));
   try {
@@ -282,6 +321,54 @@ test('refreshAccounts reports unsupported CLI versions and shape mismatches with
     assert.equal(result.outcomes.agy.version, version);
     assert.deepEqual(result.observations, []);
   }
+});
+
+test('refreshAccounts accepts agy 1.5.18 recorded fixture alongside 1.5.17', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-agy-1518-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const agy = makeStub(dir, 'agy-1518', `
+    if (process.argv.includes('--version')) console.log(${JSON.stringify(fixtures.versions.agy1518)});
+    else if (process.argv.includes('/usage')) process.stdout.write(${JSON.stringify(JSON.stringify(fixtures.agy.usageJson_1_5_18))} + '\\n');
+    else process.exit(2);
+  `);
+  const result = await refreshAccounts({
+    executables: { agy },
+    env: isolatedEnv(dir),
+    now: () => Date.parse('2026-11-26T16:33:32Z'),
+    timeoutMs: 10_000,
+  });
+  assert.equal(result.outcomes.agy.status, 'ok');
+  assert.equal(result.observations.length, 4);
+  const geminiWeekly = result.observations.find(o => o.limit_id === 'gemini-weekly');
+  const gemini5h = result.observations.find(o => o.limit_id === 'gemini-5h');
+  const thirdPartyWeekly = result.observations.find(o => o.limit_id === '3p-weekly');
+  assert.equal(geminiWeekly.used_percent, 19.22);
+  assert.equal(geminiWeekly.window_minutes, 10080);
+  assert.equal(geminiWeekly.resets_at, '2026-12-03T07:02:03.000Z');
+  assert.equal(gemini5h.used_percent, 49.64);
+  assert.equal(gemini5h.window_minutes, 300);
+  assert.equal(gemini5h.resets_at, '2026-11-26T17:02:03.000Z');
+  assert.equal(thirdPartyWeekly.used_percent, 0);
+  assert.equal(thirdPartyWeekly.resets_at, null);
+});
+
+test('refreshAccounts preserves Claude’s native login selectors for the default account', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-claude-env-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { ...isolatedEnv(dir), USER: 'fixture-user', CLAUDE_SECURESTORAGE_CONFIG_DIR: dir };
+  const claude = makeStub(dir, 'claude', `
+    const fx = ${JSON.stringify(fixtures.claude)};
+    if (process.env.USER !== 'fixture-user' || process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR !== ${JSON.stringify(dir)}) {
+      console.log(JSON.stringify(fx.authLoggedOut));
+      process.exit(1);
+    }
+    console.log(JSON.stringify(process.argv[2] === 'auth' ? fx.authStatus : fx.usageJson));
+  `);
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const result = await refreshAccounts({ executables: { claude }, env, now: () => Date.parse(fixtures.recordedAt) });
+  assert.deepEqual(result.outcomes.claude, { cli: 'claude', status: 'ok', version: '2.1.331' });
+  assert.deepEqual(result.observations.map(row => row.used_percent), [10, 8, 0]);
 });
 
 test('refreshAccounts reports a signed-out Claude without attempting usage', async t => {

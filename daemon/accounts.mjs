@@ -6,7 +6,7 @@ import { accountWarningPercent, providers } from '../cli/policy.mjs';
 import { readText, writeState } from './io.mjs';
 
 export const accountsPath = project => join(runtimeDirectory(project), 'accounts.json');
-export const accountStaleMs = 3_600_000;
+export const accountStaleMs = 7_200_000;
 const passive = new Set(['codex-rollout', 'codex-app-server-push', 'claude-headless',
   'claude-transcript', 'claude-statusline', 'agy-statusline']);
 export const refreshAccountSources = Object.freeze({
@@ -28,6 +28,15 @@ const masked = value => typeof value === 'string' && /^[^\s@]+@[a-z\d.-]+\.[a-z]
 const internalId = value => typeof value === 'string' && value && value.length <= 512 ?
   (/^[a-z\d_.:-]+$/i.test(value) ? value : hash(value)) : null;
 export const accountVersion = value => typeof value === 'string' && /^v?\d[\w.+ -]{0,79}$/.test(value) ? value : null;
+export function refreshAccountDiagnostic(cli, outcome, observedAt) {
+  if (!Object.hasOwn(refreshAccountSources, cli) || outcome.status !== 'unsupported' ||
+      !['unsupported-version-shape', 'usage-unavailable'].includes(outcome.reason)) return;
+  return {
+    cli, status: outcome.status, reason: outcome.reason, cliVersion: accountVersion(outcome.version),
+    source: refreshAccountSources[cli], observedAt, accountRef: outcome.accountRef ?? outcome.account_ref,
+    generation: 'refresh:' + cli,
+  };
+}
 const percent = value => Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
 const integer = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const sequence = row => integer(row.sequence ?? row.seq ?? row.source_seq);
@@ -67,7 +76,8 @@ function observation(row, secret) {
 
 function diagnostic(row) {
   if (!providers.includes(row?.cli) || !sources.has(row.source) || !iso(row.observedAt) ||
-      row.status !== 'unsupported' || row.reason !== 'unsupported-version-shape') return;
+      row.status !== 'unsupported' || !(row.reason === 'unsupported-version-shape' ||
+        row.reason === 'usage-unavailable' && row.source === refreshAccountSources[row.cli])) return;
   const ids = Object.fromEntries(['accountRef', 'sessionId', 'generation'].flatMap(name => {
     const value = internalId(row[name]);
     return value ? [[name, value]] : [];
@@ -258,6 +268,7 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
     const windows = new Map(before.snapshots.map(row => [windowKey(row), row]));
     const fallbacks = new Map(before.refresh_fallbacks.map(row => [windowKey(row), row]));
     const values = new Map(before.metadata.map(row => [key(accountKey(row), row.name), row]));
+    const diagnostics = new Map(before.diagnostics.map(row => [diagnosticKey(row), row]));
     const warned = new Set(before.warned);
     const pending = [...before.pending_warnings];
     const at = now();
@@ -265,6 +276,14 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
     let changed = false;
     for (const inputRow of input) {
       const row = { ...inputRow };
+      if (row.source === refreshAccountSources[row.cli]) {
+        const id = key(row.cli, row.generation ?? row.account_ref, row.source);
+        const previous = diagnostics.get(id);
+        if (previous?.reason === 'usage-unavailable' && row.observed_at >= previous.observedAt) {
+          diagnostics.delete(id);
+          changed = true;
+        }
+      }
       const known = new Set([...windows.values(), ...values.values()].filter(previous =>
         identityKey(previous) === identityKey(row) && previous.plan).map(previous => previous.plan));
       if (row.plan == null && known.size === 1) row.plan = known.values().next().value;
@@ -306,7 +325,7 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
           .filter(Boolean).join(' · ') });
     }
     if (changed) save({ ...before, snapshots: [...windows.values()], refresh_fallbacks: [...fallbacks.values()], metadata: [...values.values()],
-      pending_warnings: pending, warned: [...warned] });
+      diagnostics: [...diagnostics.values()], pending_warnings: pending, warned: [...warned] });
   }
 
   return {
@@ -324,6 +343,7 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
         if (diagnostics.get(id)?.observedAt >= row.observedAt) continue;
         changed = true;
         diagnostics.set(id, row);
+        if (row.reason !== 'unsupported-version-shape') continue;
         const eventId = 'account-version-unsupported:' + hash(key(id, row.cliVersion));
         if (warned.has(eventId) || pending.some(event => event.id === eventId)) continue;
         warned.add(eventId);

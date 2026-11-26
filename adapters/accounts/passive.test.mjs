@@ -8,6 +8,7 @@ const codexRolloutLines = readFileSync(new URL('codex-rollout.jsonl', fixturesDi
 const codexPush = JSON.parse(readFileSync(new URL('codex-app-server-push.json', fixturesDir), 'utf8'));
 const claudePassive = JSON.parse(readFileSync(new URL('claude-passive.json', fixturesDir), 'utf8'));
 const agyStatusline = JSON.parse(readFileSync(new URL('agy-statusline.json', fixturesDir), 'utf8'));
+const agyStatusline1518 = JSON.parse(readFileSync(new URL('agy-statusline-1.5.18.json', fixturesDir), 'utf8'));
 
 test('maskEmail masks local part while preserving domain and rejects non-emails', async () => {
   const { maskEmail } = await import('./passive.mjs');
@@ -61,6 +62,36 @@ test('parseCodexPushNotification extracts account/rateLimits/updated with sequen
   assert.equal(primary.source, 'codex-app-server-push');
   assert.equal(primary.sequence, 42);
   assert.equal(primary.observed_at, '2026-11-26T10:10:00.000Z');
+});
+
+test('parseCodexPushNotification accepts a Codex 0.172.0 rate limit snapshot', async () => {
+  const { parseCodexPushNotification } = await import('./passive.mjs');
+  const { codex0172, versions } = JSON.parse(readFileSync(
+    new URL('../../daemon/account-refresh/fixtures/b-class-responses.json', import.meta.url), 'utf8',
+  ));
+  // Use the observed RPC snapshot as the payload of a synthetic push notification.
+  const push = {
+    method: 'account/rateLimits/updated',
+    params: { rateLimits: codex0172.rateLimitsRead.rateLimits },
+  };
+  const observedAt = '2026-11-26T16:37:09.728Z';
+  const observations = parseCodexPushNotification(push, {
+    cliVersion: versions.codex0172,
+    observedAt,
+  });
+  assert.deepEqual(observations, [{
+    cli: 'codex', source: 'codex-app-server-push', observed_at: observedAt,
+    masked_account: null, plan: 'pro', limit_id: 'codex', bucket: 'primary',
+    scope: 'account', used_percent: 67, window_minutes: 10080, resets_at: '2026-11-27T08:43:22.000Z',
+  }]);
+});
+
+test('parseCodexRolloutLine accepts the supported rollout shape for Codex 0.172.0', async () => {
+  const { parseCodexRolloutLine } = await import('./passive.mjs');
+  const observations = parseCodexRolloutLine(codexRolloutLines[0], { cliVersion: '0.172.0', isReplay: true });
+  assert.equal(observations.length, 1);
+  assert.equal(observations[0].source, 'codex-rollout');
+  assert.equal(observations[0].used_percent, 58);
 });
 
 test('parseClaudeRateLimitEvent converts 0..1 utilization ratio to percent and preserves reset on rejection', async () => {
@@ -125,6 +156,27 @@ test('parseClaudeStatuslinePayload and parseAgyStatuslinePayload normalize windo
   assert.equal(gemini5h.window_minutes, 300);
   assert.equal(gemini5h.model, 'Gemini Models');
   assert.equal(gemini5h.source, 'agy-statusline');
+});
+
+test('parseAgyStatuslinePayload accepts agy 1.5.18 fixture and rejects unlisted versions', async () => {
+  const { parseAgyStatuslinePayload } = await import('./passive.mjs');
+  const agyObs = parseAgyStatuslinePayload(agyStatusline1518, {
+    cliVersion: '1.5.18',
+    sessionId: 'agy-sess-1518',
+    observedAt: '2026-11-26T16:33:32.000Z',
+  });
+  assert.equal(agyObs.length, 2);
+  const gemini5h = agyObs.find(o => o.limit_id === 'gemini-5h');
+  const geminiWeekly = agyObs.find(o => o.limit_id === 'gemini-weekly');
+  assert.equal(gemini5h.used_percent, 49.64);
+  assert.equal(gemini5h.window_minutes, 300);
+  assert.equal(geminiWeekly.used_percent, 19.22);
+  assert.equal(geminiWeekly.window_minutes, 10080);
+
+  assertVersionRejection(parseAgyStatuslinePayload, agyStatusline1518, {
+    cli: 'agy', cliVersion: '999.0.0', source: 'agy-statusline',
+    observedAt: '2026-11-26T16:33:32.000Z', sessionId: 'agy-sess-1518',
+  });
 });
 
 function assertVersionRejection(parse, input, { cli, cliVersion, source, observedAt, ...identity }) {

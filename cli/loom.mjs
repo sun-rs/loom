@@ -422,3 +422,5 @@ export async function main(args) {
     return errorExit(code);
   }
 }
+
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

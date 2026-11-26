@@ -2,7 +2,7 @@ import { approval, choice } from '../adapters/prompt-state.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { accountVersion, createAccountStore, redactAccountText, refreshAccountSources } from './accounts.mjs';
+import { accountVersion, createAccountStore, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { projectIndex } from '../cli/project.mjs';
 import { defaultStallMs, inbox, pendingWork, receipt, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
@@ -131,6 +131,7 @@ export function createSupervisor(project, {
       lastAttempts: lastAccountAttempts, minRefreshIntervalMs: 60_000 });
     const { observations, outcomes } = result;
     accountOperation(() => accountStore.observe(observations ?? []));
+    const observedAt = result.refreshed_at ?? new Date(now()).toISOString();
     const diagnostics = [];
     const publicOutcomes = {};
     for (const [name, outcome] of Object.entries(outcomes ?? {})) {
@@ -138,16 +139,11 @@ export function createSupervisor(project, {
       if (!Object.hasOwn(refreshAccountSources, cli) ||
           !['ok', 'not-signed-in', 'unsupported', 'timeout', 'error', 'cooldown'].includes(outcome.status)) continue;
       const version = accountVersion(outcome.version);
-      const rejected = outcome.status === 'unsupported' && outcome.reason === 'unsupported-version-shape';
-      if (rejected) {
-        diagnostics.push({ cli, status: 'unsupported', reason: outcome.reason, cliVersion: version,
-          observedAt: result.refreshed_at ?? new Date(now()).toISOString(), source: refreshAccountSources[cli],
-          accountRef: outcome.accountRef ?? outcome.account_ref,
-          generation: 'refresh:' + cli });
-      }
+      const diagnostic = refreshAccountDiagnostic(cli, outcome, observedAt);
+      if (diagnostic) diagnostics.push(diagnostic);
       let publicKey = cli;
       for (let n = 2; Object.hasOwn(publicOutcomes, publicKey); n++) publicKey = cli + ':' + n;
-      publicOutcomes[publicKey] = { cli, status: outcome.status, ...(rejected && { reason: outcome.reason }),
+      publicOutcomes[publicKey] = { cli, status: outcome.status, ...(diagnostic && { reason: diagnostic.reason }),
         ...(version !== null && { version }) };
     }
     accountOperation(() => accountStore.observeDiagnostics(diagnostics));

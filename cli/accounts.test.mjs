@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 function makeProject() {
   const dir = mkdtempSync(join(tmpdir(), 'loom-acct-cli-'));
@@ -52,6 +54,25 @@ const inactiveAccount = {
   windows: [{ ...sampleWindow, usedPercent: 12 }],
 };
 const sampleData = { version: 1, accounts: [activeAccount, inactiveAccount] };
+
+test('running cli/loom.mjs directly emits accounts refresh JSON', () => {
+  const project = makeProject();
+  try {
+    const entry = fileURLToPath(new URL('./loom.mjs', import.meta.url));
+    const result = spawnSync(process.execPath, [entry, 'accounts', '--refresh', '--json', '--project', project], {
+      encoding: 'utf8',
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout, 'accounts must write JSON to stdout');
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.ok, true);
+    assert.equal(output.refreshUnavailable, true);
+    assert.deepEqual(output.accounts, []);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
 
 test('runAccounts without --refresh reads cached snapshots only and never invokes RPC', async () => {
   const project = makeProject();

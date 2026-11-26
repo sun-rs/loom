@@ -8,6 +8,7 @@ const claudeFixture = JSON.parse(
   readFileSync(new URL('./fixtures/claude-passive.json', import.meta.url), 'utf8'),
 ).statuslinePayload;
 const agyFixture = JSON.parse(readFileSync(new URL('./fixtures/agy-statusline.json', import.meta.url), 'utf8'));
+const agyFixture1518 = JSON.parse(readFileSync(new URL('./fixtures/agy-statusline-1.5.18.json', import.meta.url), 'utf8'));
 
 test('launch-scoped statusline settings for Claude and agy never modify global settings.json', async () => {
   const fakeHome = mkdtempSync(join(tmpdir(), 'loom-acct-sl-home-'));
@@ -165,3 +166,28 @@ for (const { cli, version, payload, quotaKey } of [
     }
   });
 }
+
+test('agy 1.5.18 statusline wrapper writes parsed observations to sink', async t => {
+  const { runStatuslineWrapper } = await import('./statusline.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-sl-agy1518-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sinkPath = join(dir, 'sink-1.5.18.jsonl');
+  await runStatuslineWrapper({
+    cli: 'agy',
+    cliVersion: '1.5.18',
+    sessionId: agyFixture1518.session_id,
+    generation: 'gen-1518',
+    sinkPath,
+    stdin: JSON.stringify(agyFixture1518),
+    cwd: dir,
+    env: { HOME: dir, XDG_CONFIG_HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  const lines = readFileSync(sinkPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].cli, 'agy');
+  assert.equal(lines[0].status, undefined);
+  assert.equal(lines[0].observations.length, 2);
+  assert.ok(lines[0].observations.every(row => row.cli === 'agy' && row.source === 'agy-statusline'));
+  assert.equal(lines[0].observations.find(row => row.limit_id === 'gemini-5h').used_percent, 49.64);
+  assert.equal(lines[0].observations.find(row => row.limit_id === 'gemini-weekly').used_percent, 19.22);
+});
