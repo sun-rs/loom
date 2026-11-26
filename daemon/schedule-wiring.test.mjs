@@ -73,7 +73,7 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
   const marker = join(home, 'current-login.txt');
   const current = Object.fromEntries(Object.entries(variables).map(([cli, key]) => [key, join(home, cli)]));
   for (const path of [home, bin, ...Object.values(current)]) mkdirSync(path, { mode: 0o700 });
-  symlinkSync('/usr/bin/git', join(bin, 'git'));
+  symlinkSync(process.env.LOOM_TEST_GIT ?? '/usr/bin/git', join(bin, 'git'));
   const stub = join(root, 'unused-provider-stub');
   writeFileSync(stub, '#!/bin/sh\nexit 99\n', { mode: 0o700 });
   writeFileSync(marker, 'unchanged fixture');
@@ -286,35 +286,81 @@ test('invariant idempotency repeated unavailable spawns queue their cards with o
   assert.equal(unavailable[0].pushRoute, superSession.addr);
 });
 
-test('an exhausted running worker queues on its CLI deadline and resumes exactly once without a tick at reset', async t => {
+test('C6 queues an exhausted worker only when its CLI and model have no healthy account, notifies Super and retries once', async t => {
   const { addProfile, clock, daemon, launches, reports, reset, spawn } = await fixture(t);
   const first = addProfile('claude', 'primary', 11);
-  addProfile('claude', 'other', 42);
+  addProfile('claude', 'other-model', 0, 'alternative-model');
+  addProfile('codex', 'other-cli', 0);
+  const { session: superSession } = await spawn('super-fixture', 'claude', 'super');
   const launched = await spawn('recover-card');
-  launches[0].exhaust();
+  const worker = launches.find(({ row }) => row.addr === launched.session.addr);
+  worker.exhaust();
   await daemon.tick();
   const status = await daemon.handle('status', {});
   assert.equal(status.scheduleQueue?.length, 1, 'a native rate-limit result must persist the worker card in the queue');
   const item = status.scheduleQueue[0];
   assert.deepEqual([item.task, item.wave, item.reason, item.resetsAt], ['recover-card', 'wave-1', 'quota-wait', reset]);
-  assert.equal(launches[0].disposed, true);
-  assert.equal(launches[0].launch.env.CLAUDE_CONFIG_DIR, first.configDir);
-  assert.equal(launches.length, 1, 'a healthy backup cannot preempt the exhausted card before its timer');
+  assert.equal(worker.disposed, true);
+  assert.equal(worker.launch.env.CLAUDE_CONFIG_DIR, first.configDir);
+  assert.equal(launches.length, 2, 'a different model or CLI must never take over the card');
+  const { notifications } = await daemon.handle('notifications', {}, superSession.addr);
+  const notices = notifications.filter(event => event.type === 'account-scheduling-unavailable');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].pushRoute, superSession.addr);
+  assert.ok(notices[0].text.includes(new Date(reset).toISOString()), 'Super must receive the expected recovery time');
   assert.equal(clock.pending(), 1);
   await clock.advance(reset - 1);
-  assert.equal(launches.length, 1);
+  assert.equal(launches.length, 2);
   await clock.advance(reset);
-  assert.equal(launches.length, 2, reports.join('\n'));
-  assert.notEqual(launches[1].row.addr, launched.session.addr);
-  assert.deepEqual([launches[1].row.task, launches[1].row.cli, launches[1].row.model],
+  assert.equal(launches.length, 3, reports.join('\n'));
+  assert.notEqual(launches[2].row.addr, launched.session.addr);
+  assert.deepEqual([launches[2].row.task, launches[2].row.cli, launches[2].row.model],
     ['recover-card', 'claude', targetModel]);
   assert.deepEqual((await daemon.handle('board', {})).scheduleQueue, []);
   await clock.advance(reset + minute);
-  assert.equal(launches.length, 2);
+  assert.equal(launches.length, 3);
   assert.equal(clock.pending(), 0);
 });
 
-test('quota resumption prefixes the original startup prompt only for a previously launched worker', async t => {
+test('C6 immediately resumes an exhausted worker on a healthy account for the same CLI and model', async t => {
+  const f = await fixture(t, { trackTurns: true });
+  const primary = f.addProfile('claude', 'primary', 11);
+  const backup = f.addProfile('claude', 'backup', 42);
+  f.addProfile('claude', 'other-model', 0, 'alternative-model');
+  f.addProfile('codex', 'other-cli', 0);
+  const { session: original } = await f.spawn('immediate-recovery');
+  await f.daemon.tick();
+  const [worker] = f.launches;
+  assert.equal(worker.launch.env.CLAUDE_CONFIG_DIR, primary.configDir);
+  assert.ok(worker.prompts[0], 'the original worker must be running on the primary account');
+
+  const interruptedAt = f.clock.now();
+  worker.exhaust();
+  await f.daemon.tick();
+  const { scheduleQueue } = await f.daemon.handle('status', {});
+  assert.deepEqual(scheduleQueue, [], 'a healthy matching backup must resume the card without waiting for reset');
+  assert.equal(f.clock.now(), interruptedAt);
+  assert.ok(f.clock.now() < f.reset);
+  assert.equal(worker.disposed, true);
+  assert.equal(f.launches.length, 2);
+  const replacement = f.launches[1];
+  assert.notEqual(replacement.row.addr, original.addr);
+  assert.ok(!replacement.liveAtOpen.includes(original.addr), 'the exhausted worker must stop before the replacement starts');
+  assert.deepEqual([replacement.row.task, replacement.row.cli, replacement.row.model],
+    [original.task, original.cli, original.model]);
+  assert.equal(replacement.launch.env.CLAUDE_CONFIG_DIR, backup.configDir);
+
+  await f.daemon.tick();
+  const prompt = replacement.prompts[0];
+  assert.ok(prompt.includes(resumedHeading));
+  assert.match(prompt, /resuming after a quota interruption/i);
+  assert.match(prompt, /before making any changes, verify the branch, SHA, WIP, and active rulings/i);
+  assert.ok(prompt.includes(f.spawnArgs(original.task).prompt));
+  await f.clock.advance(f.reset);
+  assert.equal(f.launches.length, 2, 'the original deadline must not launch a duplicate');
+});
+
+test('C6 prefixes only a resumed worker prompt with worktree guidance and automatic follow-up forwarding', async t => {
   const f = await fixture(t, { trackTurns: true });
   f.addProfile('claude', 'only-account', 12);
   const { session: original } = await f.spawn('interrupted-card');
@@ -338,21 +384,35 @@ test('quota resumption prefixes the original startup prompt only for a previousl
   assert.match(notice, /resuming after a quota interruption/i);
   assert.ok(notice.includes('Previous worker address: ' + original.addr));
   assert.match(notice, /before making any changes, verify the branch, SHA, WIP, and active rulings/i);
-  assert.match(notice, /follow-up messages sent to the previous worker separately from this prompt/i);
+  assert.match(notice, /(?=[^\n]*\bloomd\b)(?=[^\n]*\bautomatically\b)[^\n]*(?:forward|rerout|redirect|transfer)/i);
+  assert.match(notice, /(?:follow-up|additional|appended) messages[^\n]*(?:previous|old) (?:worker|address)/i);
+  assert.match(notice, /no(?:t)? need to (?:read|check)[^\n]*(?:separat|old|previous)|no separate (?:reading|lookup)/i);
 });
 
-test('the parent can read one durable resumption notice with both worker addresses', async t => {
+async function interruptedChild(t) {
   const f = await fixture(t, { trackTurns: true });
   f.addProfile('claude', 'only-account', 12);
   const { session: parent } = await f.spawn('parent', 'claude', 'leader');
   await f.daemon.tick();
   const { session: original } = await f.daemon.handle('spawn', f.spawnArgs('interrupted-child'), parent.addr);
   await f.daemon.tick();
-  f.launches.find(({ row }) => row.addr === original.addr).exhaust();
-  await f.daemon.tick();
-  await f.clock.advance(f.reset);
-  const replacement = f.launches.find(({ row }) => row.task === original.task && row.addr !== original.addr);
-  assert.ok(replacement);
+  const parentLaunch = f.launches.find(({ row }) => row.addr === parent.addr);
+  const originalLaunch = f.launches.find(({ row }) => row.addr === original.addr);
+  const resume = async () => {
+    originalLaunch.exhaust();
+    await f.daemon.tick();
+    await f.clock.advance(f.reset);
+    const replacement = f.launches.find(({ row }) => row.task === original.task && row.addr !== original.addr);
+    assert.ok(replacement);
+    return replacement;
+  };
+  return { f, parent, parentLaunch, original, originalLaunch, resume };
+}
+
+test('C6 wakes the parent once with a durable resumption notice carrying both worker addresses', async t => {
+  const { f, parent, parentLaunch, original, resume } = await interruptedChild(t);
+  parentLaunch.finish('NOREPLY dispatch recorded');
+  const replacement = await resume();
   assert.equal(replacement.row.parent, parent.addr);
   await f.daemon.tick();
   await f.daemon.tick();
@@ -362,6 +422,39 @@ test('the parent can read one durable resumption notice with both worker address
   assert.equal(notices.length, 1, 'the parent must be told both addresses before the replacement finishes');
   assert.equal(notices[0].previousAddr, original.addr);
   assert.equal(notices[0].workerAddr, replacement.row.addr);
+  assert.ok(!notices[0].logOnly, 'the resumption notice must be eligible to wake the parent');
+  assert.equal(notices[0].pushRoute, parent.addr);
+  const wakes = parentLaunch.prompts.filter(prompt => prompt.includes(original.addr) && prompt.includes(replacement.row.addr));
+  assert.equal(wakes.length, 1, 'the notice must reach the parent without a manual notification read');
+});
+
+test('C6 sends follow-ups addressed to the retired worker to its replacement and marks the receipt', async t => {
+  const { f, parent, original, originalLaunch, resume } = await interruptedChild(t);
+  const replacement = await resume();
+  const text = 'Continue with the isolated regression case';
+  const sent = await f.daemon.handle('send', { target: original.addr, text, mode: 'queue' }, parent.addr);
+  assert.equal(sent.reroutedFrom, original.addr);
+  assert.equal(sent.redirectedTo, replacement.row.addr);
+  await f.daemon.tick();
+  replacement.finish('NOREPLY startup complete');
+  await f.daemon.tick();
+  await f.daemon.tick();
+  assert.equal(replacement.prompts.filter(prompt => deliveryId(prompt) === sent.deliveryId && prompt.includes(text)).length, 1);
+  assert.ok(!originalLaunch.prompts.some(prompt => prompt.includes(text)));
+});
+
+test('C6 carries an undelivered follow-up for the exhausted worker to its replacement', async t => {
+  const { f, parent, original, originalLaunch, resume } = await interruptedChild(t);
+  const text = 'Apply this follow-up after the startup turn';
+  const sent = await f.daemon.handle('send', { target: original.addr, text, mode: 'queue' }, parent.addr);
+  assert.equal(sent.status, 'queued');
+  const replacement = await resume();
+  await f.daemon.tick();
+  replacement.finish('NOREPLY startup complete');
+  await f.daemon.tick();
+  await f.daemon.tick();
+  assert.equal(replacement.prompts.filter(prompt => deliveryId(prompt) === sent.deliveryId && prompt.includes(text)).length, 1);
+  assert.ok(!originalLaunch.prompts.some(prompt => prompt.includes(text)));
 });
 
 function recordedRefresh(root) {
