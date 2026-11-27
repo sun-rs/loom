@@ -1,7 +1,12 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { CODEX_DAEMON_RESTART_CMD, keepCodexDaemonCurrent } from '../lib/accounts/codex-vault/codex-daemon.mjs';
+import { assertNotSharedCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 
 export const DEFAULT_LOOM_CODEX_HOME = join(homedir(), '.loom', 'codex-home');
+// Ported from magpie internal/agent/codex_daemon.go@3b7a657:codexDaemonEvery
+export const CODEX_DAEMON_POLL_EVERY_MS = 15_000;
+const DEFAULT_OTHERS_EVERY_MS = 300_000;
 export const HOTSWAP_PHASES = Object.freeze([
   'checking',
   'draining',
@@ -579,5 +584,167 @@ export function createCodexHotswapCoordinator({
       codexHome: normalizeCodexHome(codexHome),
       phase: 'idle',
     },
+  };
+}
+
+// Ported from magpie internal/agent/codex_daemon.go@3b7a657:codexDaemonNext
+export function nextCodexDaemonPollMs(check, {
+  pollEveryMs = CODEX_DAEMON_POLL_EVERY_MS,
+  othersEveryMs = DEFAULT_OTHERS_EVERY_MS,
+} = {}) {
+  if (check?.behind && !check?.restarted) {
+    return pollEveryMs;
+  }
+  return othersEveryMs;
+}
+
+// Ported from magpie internal/agent/codex_daemon.go@3b7a657:codexDaemonNotice
+// Desktop App phrasing is omitted per C41; only CLI/TUI sessions and the
+// shared app-server are referenced.
+export function formatCodexDaemonNotice(check, { codexRunning = true } = {}) {
+  if (check?.restarted) {
+    return {
+      notice: 'Loom restarted the shared Codex app-server (no sessions were attached), so new codex sessions have the updated configuration.',
+      ok: true,
+    };
+  }
+  if (check?.behind && (check?.attached ?? 0) > 0) {
+    return {
+      notice: `Codex builds its model list at start-up, and the app-server open codex sessions share started before this: restart it (${CODEX_DAEMON_RESTART_CMD}) to apply.`,
+      ok: true,
+    };
+  }
+  if (!codexRunning) {
+    return { notice: '', ok: false };
+  }
+  return {
+    notice: `Codex builds its model list at start-up — restart open codex sessions and the app-server they share (${CODEX_DAEMON_RESTART_CMD}) to see this.`,
+    ok: false,
+  };
+}
+
+// Ported from magpie internal/agent/codex_daemon.go@3b7a657:KeepCodexDaemonCurrent
+// Periodic and write-triggered watcher that keeps the managed Codex app-server
+// current for a dedicated Loom CODEX_HOME.
+export function createCodexDaemonWatcher({
+  codexHome,
+  env = process.env,
+  getChangedAt,
+  keepDaemon = keepCodexDaemonCurrent,
+  now = Date.now,
+  pollEveryMs = CODEX_DAEMON_POLL_EVERY_MS,
+  othersEveryMs = DEFAULT_OTHERS_EVERY_MS,
+  onRestarted,
+  onError,
+} = {}) {
+  const targetHome = assertNotSharedCodexHome(normalizeCodexHome(codexHome), { env });
+  let seenAt = 0;
+  let seenCheck = { behind: false, restarted: false, attached: 0, sinceMs: null, error: null };
+  let running = false;
+  let timer = null;
+  let wakeResolve = null;
+  let pendingWrite = false;
+  let loopPromise = null;
+
+  // Ported from magpie internal/agent/codex_daemon.go@3b7a657:codexDaemonCheck
+  async function checkCodexDaemon() {
+    const changedAt = typeof getChangedAt === 'function' ? await getChangedAt(targetHome) : 0;
+    const check = await keepDaemon(targetHome, { env, changedAt });
+    if (check?.error) {
+      onError?.(check.error);
+    }
+    seenAt = now();
+    seenCheck = check ?? { behind: false, restarted: false, attached: 0, sinceMs: null, error: null };
+    if (seenCheck.restarted) {
+      onRestarted?.(seenCheck);
+    }
+    return seenCheck;
+  }
+
+  // Ported from magpie internal/agent/codex_daemon.go@3b7a657:codexDaemonNotice
+  async function getNotice({ codexRunning = true } = {}) {
+    const check = await checkCodexDaemon();
+    return formatCodexDaemonNotice(check, { codexRunning });
+  }
+
+  // Ported from magpie internal/agent/codex_daemon.go@3b7a657:CodexDaemonRestarted
+  function markRestarted() {
+    seenCheck = { behind: false, restarted: false, attached: 0, sinceMs: null, error: null };
+  }
+
+  // Ported from magpie internal/agent/codex_daemon.go@3b7a657:codexDaemonBehind
+  function getBehindCopies() {
+    if (!seenCheck.behind || seenCheck.restarted || now() - seenAt > 3 * pollEveryMs) {
+      return null;
+    }
+    return [{ kind: 'daemon', sinceMs: seenCheck.sinceMs }];
+  }
+
+  function waitNext(delayMs) {
+    if (pendingWrite) {
+      pendingWrite = false;
+      return Promise.resolve();
+    }
+    return new Promise(resolveWait => {
+      wakeResolve = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        wakeResolve = null;
+        resolveWait();
+      };
+      timer = setTimeout(() => {
+        timer = null;
+        wakeResolve = null;
+        resolveWait();
+      }, Math.max(1, delayMs));
+      timer.unref?.();
+    });
+  }
+
+  function notifyWritten() {
+    if (wakeResolve) {
+      wakeResolve();
+    } else {
+      pendingWrite = true;
+    }
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    loopPromise = (async () => {
+      let every = pollEveryMs;
+      while (running) {
+        await waitNext(every);
+        if (!running) break;
+        const check = await checkCodexDaemon().catch(error => {
+          onError?.(error);
+          return { behind: false, restarted: false, attached: 0, sinceMs: null, error };
+        });
+        every = nextCodexDaemonPollMs(check, { pollEveryMs, othersEveryMs });
+      }
+    })();
+  }
+
+  async function stop() {
+    running = false;
+    if (wakeResolve) wakeResolve();
+    if (loopPromise) {
+      await loopPromise;
+      loopPromise = null;
+    }
+  }
+
+  return {
+    codexHome: targetHome,
+    checkCodexDaemon,
+    getNotice,
+    markRestarted,
+    getBehindCopies,
+    notifyWritten,
+    start,
+    stop,
   };
 }
