@@ -14,6 +14,7 @@ This repository incorporates or adapts pure parsing and read-only client logic f
   - `internal/provider/codex_resets.go:59-224` (`sortResetCards`, `codexResetCreditsWire`, best-effort reset details fallback) → `lib/accounts/codex-direct-usage.mjs` (`deriveResetCards`)
   - `internal/provider/codex_access_only.go:43-47` (`accessTokenRunOut` local JWT `exp` check without token refresh) → `lib/accounts/codex-direct-usage.mjs` (`isAccessTokenExpired`)
   - `internal/provider/codex_expired.go:27-33` (`SignInExpired` 401 expiration detection) → `lib/accounts/codex-direct-usage.mjs` (`isSignInExpiredResponse`)
+  - `internal/provider/codex_store.go:188-243` (Codex `config.toml` `cli_auth_credentials_store = "file"` validation and file-backed auth store guard, ported in `CODEX-SWITCH-2-VAULT`) → `lib/accounts/codex-vault/codex-home.mjs` (`parseCodexConfigToml`, `ensureCodexHomeConfig`)
 - **Explicitly Excluded**: Local HTTP proxy gateway (`internal/gateway/`), `POST /wham/rate-limit-reset-credits/consume` write paths (`codex_resets.go:266-447`), auto-reset consumption (`codex_autoreset.go`), and all Claude credential code.
 
 ## `farion1231/cc-switch`
@@ -25,4 +26,5 @@ This repository incorporates or adapts pure parsing and read-only client logic f
 - **Ported / Adapted Files**:
   - `src-tauri/src/services/subscription.rs:896-946` (`codex_plan_label`, `title_case_words`, `parse_codex_credits_balance`) → `lib/accounts/codex-direct-usage.mjs` (`normalizeCodexPlan`, `parseCodexCreditsBalance`)
   - `src-tauri/src/services/subscription.rs:973-1043` (`parse_codex_reset_credits` client-side `status == "available"` and `expires_at > now` filtering/sorting, `OpenAI-Beta: codex-1` read-only header, non-fatal fallback) → `lib/accounts/codex-direct-usage.mjs` (`deriveResetCards`, `buildCodexDirectHeaders`, `fetchCodexDirectUsage`)
+  - `src-tauri/src/codex_config.rs:1157-1191` (Codex `config.toml` parsing and file-backed credential store verification, ported in `CODEX-SWITCH-2-VAULT`) → `lib/accounts/codex-vault/codex-home.mjs` (`parseCodexConfigToml`, `ensureCodexHomeConfig`)
 - **Explicitly Excluded**: Proxy forwarding, automatic OAuth `refresh_token` refresh (`codex_oauth_auth.rs`), and Claude/Antigravity credential reading paths.

@@ -5,6 +5,7 @@ import {
 } from '../daemon/accounts.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
+import { resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { ageLabel, buildAccountsView, outcomeReasonText } from '../lib/accounts/view.mjs';
 import { readAccountAliases, readAccountScheduling } from './policy.mjs';
 import { CommandError } from './sessions.mjs';
@@ -281,11 +282,23 @@ export function formatCodexVaultText(action, result) {
   if (action === 'switch') {
     const to = result.to;
     const from = result.from;
-    const fromName = from ? (from.alias ?? from.accountMasked ?? from.id) : '无';
-    const toName = to.alias ?? to.accountMasked ?? to.id;
+    const fromName = typeof from === 'string'
+      ? from
+      : from
+        ? (from.alias ?? from.accountMasked ?? from.id)
+        : (result.fromAccount ?? '无');
+    const toName = typeof to === 'string'
+      ? to
+      : to
+        ? (to.alias ?? to.accountMasked ?? to.id)
+        : (result.toAccount ?? '未知');
+    const resumedCount = Array.isArray(result.resumedSessions) ? result.resumedSessions.length : 0;
+    const suffix = result.mode === 'online-rpc'
+      ? `（在线热切换${resumedCount ? `，已恢复 ${resumedCount} 个会话` : ''}）`
+      : '';
     return result.changed === false
       ? `codex · 当前已在使用 ${toName}（已同步最新凭证）`
-      : `codex · 已切换：${fromName} → ${toName}`;
+      : `codex · 已切换：${fromName} → ${toName}${suffix}`;
   }
   if (action === 'remove') {
     const removed = result.removed;
@@ -348,13 +361,38 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
 
   if (subcommand === 'switch') {
     if (rest.length !== 2 || rest[0] !== 'codex') {
-      throw new CommandError('invalid-arguments', 'Usage: loom accounts switch codex <account|next> [--codex-home <dir>] [--json]');
+      throw new CommandError('invalid-arguments', 'Usage: loom accounts switch codex <account|next> [--codex-home <dir>] [--offline] [--json]');
+    }
+    const targetAccount = rest[1];
+    const targetCodexHome = resolveCodexHome({ codexHome: values['codex-home'], env });
+    if (!values.offline && values.project) {
+      try {
+        const response = await (deps.request ?? request)(values.project, 'accounts.codexHotswap', {
+          codexHome: targetCodexHome,
+          targetAccount,
+        });
+        if (response && response.ok === false) {
+          throw new CommandError(
+            response.error?.code ?? 'hotswap-failed',
+            response.error?.message ?? 'Codex 在线热切换失败',
+          );
+        }
+        return {
+          action: 'switch',
+          result: {
+            ...(response && typeof response === 'object' ? response : { ok: true }),
+            mode: 'online-rpc',
+          },
+        };
+      } catch (error) {
+        if (!daemonAbsent(error)) throw error;
+      }
     }
     const vault = makeVault();
-    const result = await vault.switchAccount(rest[1], {
+    const result = await vault.switchAccount(targetAccount, {
       codexHome: values['codex-home'],
     });
-    return { action: 'switch', result };
+    return { action: 'switch', result: { ...result, mode: 'offline-vault' } };
   }
 
   if (subcommand === 'remove') {

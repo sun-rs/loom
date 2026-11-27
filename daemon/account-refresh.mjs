@@ -4,8 +4,10 @@ import { isAbsolute, join } from 'node:path';
 import { resolveCliExecutable, resolveNativeExecutable } from './executables.mjs';
 import { readLastObserved, withCliRefreshLock, writeLastObserved } from './account-refresh/lock.mjs';
 import { RefreshFailure } from './account-refresh/process.mjs';
-import { readProvider } from './account-refresh/providers.mjs';
+import { readProvider, refreshCodexDirectUsage } from './account-refresh/providers.mjs';
 import { verifiedAccountVersion } from '../adapters/accounts/versions.mjs';
+import { assertNotSharedCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
+import { FileVaultStorage } from '../lib/accounts/codex-vault/storage.mjs';
 
 const sources = {
   codex: 'codex-app-server', claude: 'claude-cli', agy: 'agy-cli', opencode: 'opencode-api',
@@ -151,6 +153,7 @@ export async function refreshAccounts({
   executables, env = process.env, timeoutMs = defaultRefreshTimeoutMs, now = Date.now, providers, accounts,
   lastAttempts = new Map(), minRefreshIntervalMs = 60_000, secret, signal,
   lockDir, lockStaleMs, lockPollMs, readLatestObservedAt, force = false,
+  fetchImpl, codexDirectUsage, previousCodexSnapshot,
 } = {}) {
   const startedAt = Number(now());
   const refreshed_at = new Date(startedAt).toISOString();
@@ -200,7 +203,26 @@ export async function refreshAccounts({
     const ctx = { cli, configDir: profile.configDir, startedAt, deadline: performance.now() + timeout, version: null, signal };
     try {
       if (profile.invalid) throw new RefreshFailure('error', 'invalid-account-directory', '账号配置目录无效或不可访问');
-      if (!binary) throw executableResolutionFailure(resolution);
+      // C34 #5 + C37 ② + C33 D2=A: Read-only direct usage for active dedicated Loom CODEX_HOME only.
+      // Never touches ~/.codex/auth.json, never refreshes inactive archives, never calls /oauth/token or /consume.
+      const candidateCodexHome = cli === 'codex'
+        ? (profile.configDir || env.CODEX_HOME || env.LOOM_CODEX_HOME || null)
+        : null;
+      let directCodexHome = null;
+      let directLiveAuth = null;
+      if (cli === 'codex' && profile.active !== false && candidateCodexHome &&
+          codexDirectUsage !== false && (typeof fetchImpl === 'function' || codexDirectUsage === true)) {
+        try {
+          const safeHome = assertNotSharedCodexHome(candidateCodexHome, { env });
+          const storage = new FileVaultStorage({ vaultDir: safeHome });
+          const rawBytes = await storage.readLiveAuth(safeHome);
+          if (rawBytes) {
+            directLiveAuth = JSON.parse(rawBytes.toString('utf8'));
+            directCodexHome = safeHome;
+          }
+        } catch { /* Never touch global ~/.codex or invalid/unreadable paths. */ }
+      }
+      if (!binary && !directCodexHome) throw executableResolutionFailure(resolution);
       ctx.env = commandEnv(cli, env, profile);
       return await withCliRefreshLock(
         cli,
@@ -241,7 +263,66 @@ export async function refreshAccounts({
               }
             }
           }
-          const data = await readProvider[cli](binary, ctx);
+          let expiredDirectFallback = null;
+          if (directCodexHome && directLiveAuth) {
+            const direct = await refreshCodexDirectUsage({
+              auth: directLiveAuth,
+              now,
+              active: true,
+              accountRef: accountRef ?? null,
+              fetchImpl,
+              previousSnapshot: previousCodexSnapshot ?? null,
+            });
+            if (direct.ok) {
+              const observedEpoch = Number(now());
+              await writeLastObserved(lock.lockDir, cli, accountRef ?? null, observedEpoch);
+              return {
+                outcome: { ...info, status: 'ok', source: direct.source, tokenStatus: 'valid' },
+                observations: direct.observations,
+              };
+            }
+            if (direct.reason === 'access-token-expired') {
+              expiredDirectFallback = direct;
+            }
+            if (!binary) {
+              if (expiredDirectFallback) {
+                return {
+                  outcome: {
+                    ...info,
+                    status: 'error',
+                    reason: 'access-token-expired',
+                    tokenStatus: 'access-token-expired',
+                    message: expiredDirectFallback.message ?? 'Codex access_token 已过期，保留上次快照',
+                    ...(expiredDirectFallback.snapshot && { preservedSnapshot: expiredDirectFallback.snapshot }),
+                    executable: binary,
+                  },
+                  observations: [],
+                };
+              }
+              throw executableResolutionFailure(resolution);
+            }
+            // Fall through to B-class codex app-server refresh on direct failure/expiry.
+          }
+          let data;
+          try {
+            data = await readProvider[cli](binary, ctx);
+          } catch (providerError) {
+            if (expiredDirectFallback) {
+              return {
+                outcome: {
+                  ...info,
+                  status: 'error',
+                  reason: 'access-token-expired',
+                  tokenStatus: 'access-token-expired',
+                  message: expiredDirectFallback.message ?? 'Codex access_token 已过期，保留上次快照',
+                  ...(expiredDirectFallback.snapshot && { preservedSnapshot: expiredDirectFallback.snapshot }),
+                  executable: binary,
+                },
+                observations: [],
+              };
+            }
+            throw providerError;
+          }
           const observedEpoch = Number(now());
           const observedAt = new Date(observedEpoch).toISOString();
           await writeLastObserved(lock.lockDir, cli, accountRef ?? null, observedEpoch);

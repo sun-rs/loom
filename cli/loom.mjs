@@ -41,7 +41,7 @@ const help = {
     'loom accounts [--project DIR] [--json] [--refresh] [--cli CLI[,CLI...]]',
     'loom accounts add codex [--alias NAME] [--codex-home DIR] [--json]',
     'loom accounts list [codex] [--json]',
-    'loom accounts switch codex <account|next> [--codex-home DIR] [--json]',
+    'loom accounts switch codex <account|next> [--codex-home DIR] [--offline] [--json]',
     'loom accounts remove codex <account> [--json]',
   ],
   up: ['loom up [--project DIR]'],
@@ -97,7 +97,7 @@ const commands = {
   status: { ...projectArgs, ...flags('json') },
   accounts: {
     ...projectArgs,
-    ...flags('json', 'refresh'),
+    ...flags('json', 'refresh', 'offline'),
     ...strings('alias', 'codex-home'),
     cli: { type: 'string', multiple: true },
   },

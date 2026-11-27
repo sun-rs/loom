@@ -196,3 +196,84 @@ test('D2=A: B-class refreshAccounts skips inactive archived codex accounts with 
   const calledHomes = (await import('node:fs')).readFileSync(callLog, 'utf8').trim().split('\n').filter(Boolean);
   assert.deepEqual(calledHomes, [activeDir], 'inactive archived codex account must receive 0 B-class refresh calls');
 });
+
+test('loom accounts switch codex uses online accounts.codexHotswap RPC when daemon is live and falls back offline', async t => {
+  const { runCodexVaultCommand } = await import('./accounts.mjs');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-codex-switch-rpc-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const codexHome = join(root, 'codex-home');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(codexHome, { recursive: true });
+
+  // 1. Online mode: calls accounts.codexHotswap RPC when project daemon is reachable
+  const rpcCalls = [];
+  const online = await runCodexVaultCommand(
+    ['switch', 'codex', 'beta'],
+    { project: root, 'codex-home': codexHome },
+    {
+      env: { HOME: home },
+      request: async (project, command, args) => {
+        rpcCalls.push({ project, command, args });
+        return {
+          ok: true,
+          switched: true,
+          codexHome,
+          fromAccount: 'alpha',
+          toAccount: 'beta',
+          resumedSessions: [{ addr: 'leader', sessionId: 'thr-1' }],
+        };
+      },
+      codexVault: {
+        switchAccount: async () => { throw new Error('local vault should not be called when online RPC succeeds'); },
+      },
+    },
+  );
+  assert.equal(online.action, 'switch');
+  assert.equal(online.result.ok, true);
+  assert.equal(online.result.mode, 'online-rpc');
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].command, 'accounts.codexHotswap');
+  assert.equal(rpcCalls[0].args.codexHome, codexHome);
+  assert.equal(rpcCalls[0].args.targetAccount, 'beta');
+
+  // 2. Offline fallback when daemon is absent (ENOENT / ECONNREFUSED)
+  let localCalls = 0;
+  const fallback = await runCodexVaultCommand(
+    ['switch', 'codex', 'next'],
+    { project: root, 'codex-home': codexHome },
+    {
+      env: { HOME: home },
+      request: async () => {
+        const err = new Error('connect ENOENT loomd.sock');
+        err.code = 'ENOENT';
+        throw err;
+      },
+      codexVault: {
+        switchAccount: async (selector, opts) => {
+          localCalls += 1;
+          return { ok: true, changed: true, codexHome: opts.codexHome, from: { alias: 'alpha' }, to: { alias: 'beta' }, selector };
+        },
+      },
+    },
+  );
+  assert.equal(fallback.result.ok, true);
+  assert.equal(fallback.result.mode, 'offline-vault');
+  assert.equal(localCalls, 1);
+
+  // 3. Explicit --offline skips RPC and goes straight to local vault
+  let rpcCalledOnOffline = false;
+  const explicitOffline = await runCodexVaultCommand(
+    ['switch', 'codex', 'alpha'],
+    { project: root, 'codex-home': codexHome, offline: true },
+    {
+      env: { HOME: home },
+      request: async () => { rpcCalledOnOffline = true; return { ok: true }; },
+      codexVault: {
+        switchAccount: async () => ({ ok: true, changed: true, codexHome, from: { alias: 'beta' }, to: { alias: 'alpha' } }),
+      },
+    },
+  );
+  assert.equal(rpcCalledOnOffline, false);
+  assert.equal(explicitOffline.result.mode, 'offline-vault');
+});

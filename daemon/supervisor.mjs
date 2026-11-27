@@ -4,7 +4,10 @@ import { appendFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { accountStaleMs, accountVersion, accountsPath, readAccounts, readLatestObservedAt, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
 import { createAccountAutoRefresh } from './account-auto-refresh.mjs';
+import { createCodexAutoSwitch } from './codex-autoswitch.mjs';
 import { createCodexHotswapCoordinator } from './codex-hotswap.mjs';
+import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
+import { guardCodexAppServerDaemon, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { parseAccountClis } from '../cli/accounts.mjs';
 import { buildAccountsView } from '../lib/accounts/view.mjs';
 import { CommandError } from '../cli/sessions.mjs';
@@ -25,7 +28,7 @@ import { desktopEnabled, notifyExternal, projectNotifications } from './notifica
 import { organization } from './org.mjs';
 import { clip } from '../evidence/checks.mjs';
 import { plannedCardPaths } from '../evidence/facts.mjs';
-import { defaultCoalesceMs, readAccountScheduling, readPolicy, setWorkerProfile, workerHandoffLimits,
+import { defaultCoalesceMs, readAccountScheduling, readCodexAutoSwitch, readPolicy, setWorkerProfile, workerHandoffLimits,
   workerLimit, workerReuseLimits, workerWarmMs } from '../cli/policy.mjs';
 import { isStartupBlocker } from '../tui/agent-status.mjs';
 import { recordAuditFinding, requireAuditRegressions } from './audit-findings.mjs';
@@ -96,6 +99,9 @@ export function createSupervisor(project, {
       accounts.collectors.observeAccounts(batch);
       for (const row of batch ?? []) {
         if (row?.cli) accountAutoRefresh.observePassive(row.cli, { observedAt: row.observed_at });
+      }
+      if ((batch ?? []).some(row => row?.cli === 'codex')) {
+        codexAutoSwitch.evaluate({ observations: batch }).catch(() => {});
       }
     },
   });
@@ -168,6 +174,9 @@ export function createSupervisor(project, {
       }
       if (diagnostics.length) accounts.collectors.observeAccountDiagnostics(diagnostics);
       accounts.publishWarnings();
+      if (result?.observations?.some(row => row?.cli === 'codex')) {
+        codexAutoSwitch.evaluate({ observations: result.observations }).catch(() => {});
+      }
     },
     onError: () => report('Could not auto-refresh project account evidence'),
   });
@@ -233,6 +242,40 @@ export function createSupervisor(project, {
   const mail = inbox(project, sessions.transport, report, { replyLimit: () => policy.delivery?.replyBytes,
     isSeniorSender: addr => ['super', 'leader', 'auditor'].includes(sessions.rowFor(addr)?.role) });
   const hotswapPausedAddrs = new Set();
+  const codexVaultEnv = accountOptions.env ?? process.env;
+  const makeDefaultCodexVault = codexHome => createCodexVault({
+    codexHome,
+    env: codexVaultEnv,
+    vaultDir: accountOptions.codexVaultDir,
+    lockDir: accountOptions.lockDir,
+    storage: accountOptions.codexVaultStorage,
+    now,
+  });
+  const defaultCodexSwapAuth = async ({ codexHome, targetAccount }) => {
+    const vault = makeDefaultCodexVault(codexHome);
+    const switched = await vault.switchAccount(targetAccount ?? 'next', {
+      codexHome,
+      // Hotswap coordinator already enforced D3=A TUI guard and drained/stopped all headless sessions.
+      checkActiveSessions: async () => ({ active: false, count: 0 }),
+    });
+    return {
+      ...switched,
+      fromAccount: switched.from?.alias ?? switched.from?.id ?? null,
+      toAccount: switched.to?.alias ?? switched.to?.id ?? targetAccount,
+    };
+  };
+  const defaultCheckResidualDaemon = async ({ codexHome }) => {
+    try {
+      await guardCodexAppServerDaemon(codexHome);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        code: error?.code ?? 'active-codex-daemon',
+        message: error?.message ?? String(error),
+      };
+    }
+  };
   const codexHotswap = createCodexHotswapCoordinator({
     listSessions: async () => sessions.rows()
       .filter(row => row.endedAt === null && row.cli === 'codex')
@@ -272,10 +315,23 @@ export function createSupervisor(project, {
       const resumed = await sessions.resumeFromHotswap(row, mail, { codexHome });
       return { addr: resumed.addr, sessionId: resumed.sessionId, threadId: resumed.sessionId };
     },
-    swapAuth: accountOptions.codexSwapAuth ?? sessionOptions?.codexSwapAuth,
-    checkResidualDaemon: accountOptions.checkResidualDaemon ?? sessionOptions?.checkResidualDaemon,
+    swapAuth: accountOptions.codexSwapAuth ?? sessionOptions?.codexSwapAuth ?? defaultCodexSwapAuth,
+    checkResidualDaemon: accountOptions.checkResidualDaemon ?? sessionOptions?.checkResidualDaemon ?? defaultCheckResidualDaemon,
     now,
     ...(accountOptions.codexHotswapOptions ?? {}),
+  });
+  const codexAutoSwitch = createCodexAutoSwitch({
+    readConfig: () => {
+      try { return readCodexAutoSwitch(project, { env: codexVaultEnv }); }
+      catch { return { enabled: false }; }
+    },
+    listVaultAccounts: async ({ codexHome }) => makeDefaultCodexVault(codexHome).listAccounts(),
+    switchCodexAccount: ({ codexHome, targetAccount }) => codexHotswap.switchCodexAccount({ codexHome, targetAccount }),
+    notifySuper: notice => notifications.add({ ...notice, project }),
+    now,
+    env: codexVaultEnv,
+    report,
+    ...(accountOptions.codexAutoSwitchOptions ?? {}),
   });
   const org = organization(project, index, sessions, mail, now, report);
   const watchJournal = join(project, '.project', 'watch', 'events.jsonl');
@@ -776,6 +832,18 @@ ${details}`, {
             observedAt: incident.since ?? now(),
             resetsAt: incident.retryAt,
           });
+          if (row.cli === 'codex' && incident.status === 'quota-wait') {
+            codexAutoSwitch.evaluate({
+              codexHome: sessions.sessionCodexHome(row),
+              model: row.model,
+              incidents: [{
+                cli: 'codex',
+                account_ref: job?.account?.accountRef ?? null,
+                status: 'quota-wait',
+                resetsAt: incident.retryAt ?? null,
+              }],
+            }).catch(() => {});
+          }
         } else if (healthOutcome === 'recovered') {
           accountAutoRefresh.clearLiveIncident(row.cli, { observedAt: now() });
         }
@@ -1721,7 +1789,7 @@ ${details}`, {
           throw new CommandError('forbidden', 'Codex hotswap requires authenticated Super or a Worker with an active host grant');
         }
         return codexHotswap.switchCodexAccount({
-          codexHome: args?.codexHome,
+          codexHome: args?.codexHome ?? resolveCodexHome({ env: codexVaultEnv }),
           targetAccount: args?.targetAccount ?? args?.account ?? null,
           drainTimeoutMs: args?.drainTimeoutMs,
         });

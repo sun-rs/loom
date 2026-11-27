@@ -1,11 +1,12 @@
 import { validateRotation } from '../lib/rotation-settings.mjs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readText, writeState } from '../daemon/io.mjs';
 import { CommandError, resolveTarget } from './sessions.mjs';
 import { roles } from '../index/index.mjs';
 import { tierTarget, workerTiers } from '../lib/worker-tiers.mjs';
 import { projectIndex, runtimeDirectory } from './project.mjs';
+import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 
 export const providers = ['codex', 'agy', 'claude', 'opencode'];
 const keys = ['cli', 'model', 'effort'];
@@ -105,12 +106,45 @@ function validateAccountProfiles(profiles) {
   }
 }
 
+function validateCodexAutoSwitch(codexAutoSwitch) {
+  if (codexAutoSwitch === undefined) return;
+  if (!isObject(codexAutoSwitch) || Object.keys(codexAutoSwitch).some(
+    key => !['enabled', 'thresholdPercent', 'cooldownMs', 'codexHome'].includes(key),
+  )) {
+    throw new Error('Invalid accounts.codexAutoSwitch');
+  }
+  const { enabled, thresholdPercent, cooldownMs, codexHome } = codexAutoSwitch;
+  if (enabled !== undefined && typeof enabled !== 'boolean') {
+    throw new Error('Expected accounts.codexAutoSwitch.enabled to be a boolean');
+  }
+  if (thresholdPercent !== undefined && !isPercent(thresholdPercent)) {
+    throw new Error('Expected accounts.codexAutoSwitch.thresholdPercent from 0 to 100');
+  }
+  if (cooldownMs !== undefined && (!Number.isSafeInteger(cooldownMs) || cooldownMs < 0)) {
+    throw new Error('Expected accounts.codexAutoSwitch.cooldownMs to be a nonnegative safe integer');
+  }
+  if (codexHome !== undefined) {
+    if (typeof codexHome !== 'string' || !isAbsolute(codexHome) || codexHome.includes('\0')) {
+      throw new Error('Invalid accounts.codexAutoSwitch.codexHome');
+    }
+    const resolved = resolve(codexHome);
+    if (basename(resolved) === '.codex') {
+      throw new Error('accounts.codexAutoSwitch.codexHome must not point to ~/.codex');
+    }
+    try {
+      assertNotSharedCodexHome(resolved);
+    } catch {
+      throw new Error('accounts.codexAutoSwitch.codexHome must not point to ~/.codex');
+    }
+  }
+}
+
 function validateAccounts(accounts) {
   if (accounts === undefined) return;
-  if (!isObject(accounts) || Object.keys(accounts).some(key => !['warningPercent', 'profiles', 'scheduling', 'aliases'].includes(key))) {
+  if (!isObject(accounts) || Object.keys(accounts).some(key => !['warningPercent', 'profiles', 'scheduling', 'aliases', 'codexAutoSwitch'].includes(key))) {
     throw new Error('Invalid accounts');
   }
-  const { warningPercent, profiles, scheduling, aliases } = accounts;
+  const { warningPercent, profiles, scheduling, aliases, codexAutoSwitch } = accounts;
   if (warningPercent !== undefined && !isPercent(warningPercent)) {
     throw new Error('Expected accounts.warningPercent from 0 to 100');
   }
@@ -119,6 +153,7 @@ function validateAccounts(accounts) {
     throw new Error('Invalid accounts.aliases');
   }
   if (profiles !== undefined) validateAccountProfiles(profiles);
+  if (codexAutoSwitch !== undefined) validateCodexAutoSwitch(codexAutoSwitch);
   if (scheduling === undefined) return;
   if (!isObject(scheduling) || Object.keys(scheduling).some(key => !['maxUsedPercent', 'nearResetMs'].includes(key))) {
     throw new Error('Invalid accounts.scheduling');
@@ -260,6 +295,21 @@ export function readAccountScheduling(project) {
   const { profiles = [], scheduling = {} } = accounts;
   const { maxUsedPercent = 85, nearResetMs = 300_000 } = scheduling;
   return { enabled: accountScheduling.enabled === true, profiles, maxUsedPercent, nearResetMs };
+}
+
+export function readCodexAutoSwitch(project, { env = process.env } = {}) {
+  const { accounts = {} } = readPolicy(project, { optional: true });
+  const cfg = accounts.codexAutoSwitch ?? {};
+  const codexHome = assertNotSharedCodexHome(
+    resolveCodexHome({ codexHome: cfg.codexHome, env }),
+    { env },
+  );
+  return {
+    enabled: cfg.enabled === true,
+    thresholdPercent: cfg.thresholdPercent ?? 85,
+    cooldownMs: cfg.cooldownMs ?? 300_000,
+    codexHome,
+  };
 }
 
 export function readAccountAliases(project, { includeProfiles = true } = {}) {
