@@ -1,0 +1,28 @@
+# Third-Party Source Attributions
+
+This repository incorporates or adapts pure parsing and read-only client logic from the following MIT-licensed open-source projects, in accordance with their license terms and Loom rulings C34 #2 and C36.
+
+## `yetone/magpie`
+
+- **Repository**: `https://github.com/yetone/magpie`
+- **Commit SHA**: `3b7a657e73025373ab5d6e85a2ea4a6fbc178458`
+- **License**: MIT
+- **Copyright**: `Copyright (c) 2026 yetone` (`LICENSE:1-3`)
+- **Ported / Adapted Files**:
+  - `internal/provider/codex_request.go:68-153` (`codexClientHeaders`, `codexAccountHeaders`, `codexUserAgent`) → `lib/accounts/codex-direct-usage.mjs` (`codexUserAgent`, `buildCodexDirectHeaders`)
+  - `internal/provider/subscription_usage.go:1250-1410` (`codexUsage`, `codexWindow`, `codexHeld`, `codexAtLimit`, workspace/reserve plan sets, credits balance parsing) → `lib/accounts/codex-direct-usage.mjs` (`parseCodexCreditsBalance`, `parseCodexWindow`, `isCodexHeld`)
+  - `internal/provider/codex_resets.go:59-224` (`sortResetCards`, `codexResetCreditsWire`, best-effort reset details fallback) → `lib/accounts/codex-direct-usage.mjs` (`deriveResetCards`)
+  - `internal/provider/codex_access_only.go:43-47` (`accessTokenRunOut` local JWT `exp` check without token refresh) → `lib/accounts/codex-direct-usage.mjs` (`isAccessTokenExpired`)
+  - `internal/provider/codex_expired.go:27-33` (`SignInExpired` 401 expiration detection) → `lib/accounts/codex-direct-usage.mjs` (`isSignInExpiredResponse`)
+- **Explicitly Excluded**: Local HTTP proxy gateway (`internal/gateway/`), `POST /wham/rate-limit-reset-credits/consume` write paths (`codex_resets.go:266-447`), auto-reset consumption (`codex_autoreset.go`), and all Claude credential code.
+
+## `farion1231/cc-switch`
+
+- **Repository**: `https://github.com/farion1231/cc-switch`
+- **Commit SHA**: `3a400d533c06d0de9f53e1104e810ab4c26d58a3`
+- **License**: MIT
+- **Copyright**: `Copyright (c) 2025 Jason Young` (`LICENSE:1-3`)
+- **Ported / Adapted Files**:
+  - `src-tauri/src/services/subscription.rs:896-946` (`codex_plan_label`, `title_case_words`, `parse_codex_credits_balance`) → `lib/accounts/codex-direct-usage.mjs` (`normalizeCodexPlan`, `parseCodexCreditsBalance`)
+  - `src-tauri/src/services/subscription.rs:973-1043` (`parse_codex_reset_credits` client-side `status == "available"` and `expires_at > now` filtering/sorting, `OpenAI-Beta: codex-1` read-only header, non-fatal fallback) → `lib/accounts/codex-direct-usage.mjs` (`deriveResetCards`, `buildCodexDirectHeaders`, `fetchCodexDirectUsage`)
+- **Explicitly Excluded**: Proxy forwarding, automatic OAuth `refresh_token` refresh (`codex_oauth_auth.rs`), and Claude/Antigravity credential reading paths.

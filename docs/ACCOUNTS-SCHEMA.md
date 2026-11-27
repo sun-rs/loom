@@ -34,8 +34,11 @@
 | `plan` | string 或 null | 套餐原始展示标签（如 `Pro`、`max_5x`、`google_ai_ultra`、`go`） |
 | `planDisplay` | string | 套餐展示值：有 `plan` 取 `plan`，否则有 `unknownReason` 时 `"未知（<unknownReason>）"`，已有额度窗口但 CLI 未暴露套餐时 `"CLI 未提供套餐"` |
 | `active` | boolean 或 null | 该账号当前是否正在被 CLI 使用 |
-| `resetCredits` | nonnegative integer 或 null | 可用重置卡数量（Codex） |
+| `resetCredits` | nonnegative integer 或 null | 可用重置卡数量（Codex，向后兼容标量） |
 | `resetCreditsEvidence` | object 或省略 | `resetCredits` 的观测来源 `{ source, observedAt }` |
+| `resetCards` | object 或省略 | 重置卡只读明细与可用性推导（Codex）：`{ availableCount, canUse, reason, nextExpiresAt, detailsAvailable?, cards: [{ id, resetType, status, grantedAt, expiresAt }] }`；`reason` 为 `available` / `no-cards` / `nothing-to-reset`（严禁自动消耗） |
+| `creditsBalance` | object 或省略 | 付费附加 credits 余额（区分于重置卡）：`{ hasCredits, unlimited, balance, overageLimitReached }` |
+| `tokenStatus` | string 或省略 | 令牌只读状态（`valid` / `access-token-expired`）；遇本地 JWT 过期或 401/403 时保留上次好快照并标注 `access-token-expired`，绝不调用 `/oauth/token` |
 | `expiresAt` | timestamp 或 null | 账号或套餐到期时间（ISO 8601） |
 | `expiresAtEvidence` | object 或省略 | `expiresAt` 的观测来源 `{ source, observedAt }` |
 | `status` | string 或省略 | 实时故障或刷新状态（`auth-expired`、`quota-wait`、`not-signed-in`、`unsupported`、`timeout`、`error`、`cooldown`） |
@@ -76,7 +79,7 @@
 
 观测来源（`source`）包括：
 - **被动采集**：`codex-rollout`、`codex-app-server-push`、`claude-headless`、`claude-transcript`、`claude-statusline`、`agy-statusline`
-- **主动只读刷新**：`codex-app-server`、`claude-cli`、`agy-cli`、`opencode-api`
+- **主动只读刷新**：`codex-app-server`、`codex-wham-direct`（持证只读直取 `/backend-api/wham/usage` 与 `/wham/rate-limit-reset-credits`，零刷新、零消耗）、`claude-cli`、`agy-cli`、`opencode-api`
 - **运行时实时事件**：`runtime-error`（用于 `quota-wait` 实时拦截窗口）
 
 所有时间戳采用带显式时区偏移的 ISO 8601 格式；零值（如 `usedPercent: 0`、`resetCredits: 0`）必须保留；严禁将任何凭据、Token 或原始 `account_ref` 写入公开输出。

@@ -201,6 +201,31 @@ test('parseAgyStatuslinePayload projects nested account identity and tier metada
   assert.equal(fallbackObs.plan, 'Google AI Ultra');
 });
 
+test('CODEX-SWITCH-4: parseAgyStatuslinePayload normalizes plan_tier labels and never leaks credential fields', async () => {
+  const { parseAgyStatuslinePayload, formatAgyPlanTier } = await import('./passive.mjs');
+  assert.equal(formatAgyPlanTier('google_ai_ultra'), 'Google AI Ultra');
+  assert.equal(formatAgyPlanTier('google_ai_pro'), 'Google AI Pro');
+  assert.equal(formatAgyPlanTier('unknown'), null);
+
+  const observations = parseAgyStatuslinePayload({
+    session_id: 'agy-pro-1',
+    plan_tier: 'google_ai_pro',
+    access_token: 'ya29.secret_should_never_leak',
+    refresh_token: '1//secret_refresh_should_never_leak',
+    quotas: [
+      { id: 'gemini-5h', display_name: 'Gemini 5h', window: '5h', used_percentage: 15, reset_time: '2026-12-03T07:02:03Z' },
+      { id: '3p-weekly', display_name: 'Claude/GPT Weekly', window: 'weekly', used_percentage: 40, reset_time: '2026-12-09T07:02:03Z' },
+    ],
+  }, { cliVersion: '1.5.18', sessionId: 'agy-pro-1', observedAt: '2026-11-27T12:00:00.000Z' });
+
+  assert.equal(observations.length, 2);
+  assert.equal(observations[0].plan, 'google_ai_pro');
+  assert.equal(observations[0].plan_label, 'Google AI Pro');
+  const serialized = JSON.stringify(observations);
+  assert.equal(serialized.includes('ya29.secret_should_never_leak'), false);
+  assert.equal(serialized.includes('1//secret_refresh_should_never_leak'), false);
+});
+
 function assertVersionObservation(parse, input, { cli, cliVersion, source, observedAt, ...identity }, unverified = false) {
   const diagnostics = [];
   const observations = parse(input, {

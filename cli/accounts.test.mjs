@@ -681,3 +681,66 @@ test('ACCT-4K: runAccounts forwards deduplicated --cli providers to online accou
     rmSync(project, { recursive: true, force: true });
   }
 });
+
+test('CODEX-SWITCH-4: resetCards, creditsBalance, and agy plan_tier render consistently across accounts text, status summary, and TUI', async () => {
+  const { formatAccountsText, accountSummaryLines } = await import('./accounts.mjs');
+  const { accountRows } = await import('./status-accounts.mjs');
+  const { theme } = await import('./status-layout.mjs');
+
+  const doc = {
+    version: 1,
+    accounts: [
+      {
+        cli: 'codex',
+        accountMasked: 's***@example.com',
+        plan: 'Pro',
+        active: true,
+        resetCredits: 2,
+        resetCards: {
+          availableCount: 2,
+          canUse: true,
+          reason: 'available',
+          nextExpiresAt: '2026-12-01T00:00:00.000Z',
+          detailsAvailable: true,
+          cards: [],
+        },
+        creditsBalance: { hasCredits: true, unlimited: false, balance: 88.5, overageLimitReached: false },
+        windows: [{
+          id: 'codex/primary', label: '5h', kind: '5h', usedPercent: 30,
+          windowMinutes: 300, resetsAt: '2026-11-26T17:30:00.000Z',
+          source: 'codex-wham-direct', observedAt: '2026-11-26T14:55:00.000Z',
+        }],
+      },
+      {
+        cli: 'agy',
+        plan: 'google_ai_pro',
+        windows: [{
+          id: 'gemini-5h/5h', label: 'Gemini Models 5h', kind: 'model', model: 'Gemini Models',
+          usedPercent: 12, windowMinutes: 300, resetsAt: '2026-11-26T17:30:00.000Z',
+          source: 'agy-statusline', observedAt: '2026-11-26T14:55:00.000Z',
+        }],
+      },
+    ],
+  };
+
+  const fullText = formatAccountsText(doc, { now, timeZone: 'UTC' });
+  const summaryText = accountSummaryLines(doc, { now, timeZone: 'UTC' }).join('\n');
+  const tuiText = accountRows(doc, 120, now(), theme(), { timeZone: 'UTC' }).map(r => r.text).join('\n');
+
+  for (const output of [fullText, summaryText, tuiText]) {
+    assert.match(output, /重置卡 2 张（可用）/);
+    assert.match(output, /Google AI Pro/);
+    assert.doesNotMatch(output, /CLI 未提供套餐/);
+  }
+  assert.match(fullText, /附加额度 88\.5/);
+
+  const idleDoc = {
+    version: 1,
+    accounts: [{
+      ...doc.accounts[0],
+      resetCards: { availableCount: 2, canUse: false, reason: 'nothing-to-reset', nextExpiresAt: null, detailsAvailable: true, cards: [] },
+      windows: [{ ...doc.accounts[0].windows[0], usedPercent: 0 }],
+    }],
+  };
+  assert.match(formatAccountsText(idleDoc, { now, timeZone: 'UTC' }), /重置卡 2 张（当前无需重置）/);
+});

@@ -81,18 +81,36 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
     const windows = account.windows ?? [];
     let refresh = !windows.length;
     const identityDisplay = account.displayName;
-    const planText = account.plan ?? `套餐 ${account.planDisplay}`;
+    const planText = account.plan ? account.planDisplay : `套餐 ${account.planDisplay}`;
     const parts = [
       label(account.cli, planText, identityDisplay, account.active === true && '使用中',
+        account.tokenStatus === 'access-token-expired' && '令牌已过期（保留上次快照）',
         !windows.length && account.unknownReason && !identityDisplay.includes(account.unknownReason) && account.unknownReason,
         windows.length > 0 && outcomeReasonText(account)),
       account.nextResetCountdown && account.nextResetAbsolute && `重置 ${account.nextResetCountdown} (${account.nextResetAbsolute})`,
     ];
-    if (Number.isSafeInteger(account.resetCredits) && account.resetCredits >= 0) {
+    if (account.tokenStatus === 'access-token-expired') refresh = true;
+    if (account.resetCards && Number.isSafeInteger(account.resetCards.availableCount) && account.resetCards.availableCount >= 0) {
+      const sample = account.resetCreditsEvidence;
+      const stale = staleEvidence(date(sample?.observedAt));
+      refresh ||= stale;
+      const { availableCount, canUse, reason } = account.resetCards;
+      const cardText = availableCount > 0
+        ? `重置卡 ${availableCount} 张（${canUse ? '可用' : reason === 'nothing-to-reset' ? '当前无需重置' : '不可用'}）`
+        : '重置卡 0 张';
+      parts.push(detail(cardText, sample, stale));
+    } else if (Number.isSafeInteger(account.resetCredits) && account.resetCredits >= 0) {
       const sample = account.resetCreditsEvidence;
       const stale = staleEvidence(date(sample?.observedAt));
       refresh ||= stale;
       parts.push(detail('重置卡 ' + account.resetCredits, sample, stale));
+    }
+    if (account.creditsBalance) {
+      if (account.creditsBalance.unlimited) {
+        parts.push('附加额度 无限');
+      } else if (account.creditsBalance.hasCredits && account.creditsBalance.balance != null) {
+        parts.push(`附加额度 ${account.creditsBalance.balance}${account.creditsBalance.overageLimitReached ? '（已达上限）' : ''}`);
+      }
     }
     const expiry = date(account.expiresAt);
     if (Number.isFinite(expiry)) {

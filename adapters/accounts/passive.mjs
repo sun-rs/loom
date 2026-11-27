@@ -1,4 +1,6 @@
+import { formatAgyPlanTier } from '../../lib/accounts/view.mjs';
 import { accountVersion, verifiedAccountVersion } from './versions.mjs';
+export { formatAgyPlanTier };
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const percent = (value, max = 100) => Number.isFinite(value) && value >= 0 && value <= max;
@@ -193,7 +195,11 @@ export function parseAgyStatuslinePayload(payload, ctx) {
       payload.account?.plan, ctx.plan,
     ].map(planLabel).find(Boolean) ?? null,
   };
-  return collect('agy', 'agy-statusline', metadata, at(ctx),
+  const planLabelText = formatAgyPlanTier(metadata.plan);
+  const observations = collect('agy', 'agy-statusline', metadata, at(ctx),
     agyWindows(Object.hasOwn(payload, 'quotas') ? payload.quotas :
       Array.isArray(payload.quota) ? payload.quota : [payload.quota]), metadata.plan);
+  return planLabelText
+    ? observations.map(row => ({ ...row, plan_label: planLabelText }))
+    : observations;
 }

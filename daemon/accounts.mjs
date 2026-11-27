@@ -15,7 +15,7 @@ const passive = new Set(['codex-rollout', 'codex-app-server-push', 'claude-headl
 export const refreshAccountSources = Object.freeze({
   codex: 'codex-app-server', claude: 'claude-cli', agy: 'agy-cli', opencode: 'opencode-api',
 });
-const sources = new Set([...passive, ...Object.values(refreshAccountSources)]);
+const sources = new Set([...passive, ...Object.values(refreshAccountSources), 'codex-wham-direct']);
 const identityFields = ['account_ref', 'session_id', 'generation'];
 const metadataFields = ['masked_account', 'active', 'reset_credits', 'expires_at'];
 const hash = value => createHash('sha256').update(value).digest('hex');
