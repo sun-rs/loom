@@ -107,10 +107,14 @@ function makeObservations(data, profile, observedAt, secret, unverified) {
   // An account read can establish metadata even when no quota windows exist.
   const windows = data.windows.length || ![evidence.masked_account, evidence.active, evidence.expires_at,
     evidence.reset_credits].some(value => value != null) ? data.windows : [{}];
-  return windows.map(window => ({
-    ...evidence, limit_id: null, bucket: null, scope: null, model: null,
-    used_percent: null, window_minutes: null, resets_at: null, ...window,
-  }));
+  return windows.map(window => {
+    const used = Number.isFinite(window.used_percent) ? window.used_percent : null;
+    const remaining = used == null ? null : Math.round((100 - used) * 100) / 100;
+    return {
+      ...evidence, limit_id: null, bucket: null, scope: null, model: null,
+      used_percent: null, remaining_percent: remaining, window_minutes: null, resets_at: null, ...window,
+    };
+  });
 }
 
 function resolveRefreshExecutable(cli, executables, env) {
@@ -168,8 +172,11 @@ export async function refreshAccounts({
         observations: makeObservations(data, profile, observedAt, secret, unverified),
       };
     } catch (error) {
-      const { status, reason } = error instanceof RefreshFailure ? error : { status: 'error' };
-      return { outcome: { ...info, status, ...(reason && { reason }), version: ctx.version }, observations: [] };
+      const { status, reason, detail } = error instanceof RefreshFailure ? error : { status: 'error' };
+      return {
+        outcome: { ...info, status, ...(reason && { reason }), ...(detail && { message: detail }), version: ctx.version },
+        observations: [],
+      };
     }
   }));
 

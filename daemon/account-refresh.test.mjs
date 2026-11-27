@@ -513,3 +513,218 @@ test('refreshAccounts reports a signed-out Claude without attempting usage', asy
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)),
     [['auth', 'status', '--json']]);
 });
+
+test('refreshAccounts reports remaining_percent and Codex dual 5h/weekly windows', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-codex-dual-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const replies = {
+    initialize: { userAgent: 'codex-stub/' + fixtures.versions.codex0172 },
+    'account/read': {
+      ...fixtures.codex.accountRead,
+      account: { ...fixtures.codex.accountRead.account, email: codexEmail },
+    },
+    'account/rateLimits/read': fixtures.codex.dualWindowRateLimitsRead,
+  };
+  const codex = makeStub(dir, 'codex-dual', `
+    const readline = require('node:readline');
+    const replies = ${JSON.stringify(replies)};
+    readline.createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (Object.hasOwn(replies, method)) console.log(JSON.stringify({ id, result: replies[method] }));
+    });
+  `);
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const result = await refreshAccounts({
+    executables: { codex },
+    env: isolatedEnv(dir),
+    now: () => Date.parse(fixtures.recordedAt),
+  });
+  assert.equal(result.outcomes.codex.status, 'ok');
+  assert.equal(result.resolvedExecutables.codex, realpathSync(codex));
+  assert.equal(result.observations.length, 2);
+  const fiveHour = result.observations.find(row => row.window_minutes === 300);
+  const weekly = result.observations.find(row => row.window_minutes === 10080);
+  assert.equal(fiveHour.masked_account, 'a***@example.com');
+  assert.equal(fiveHour.used_percent, 22);
+  assert.equal(fiveHour.remaining_percent, 78);
+  assert.equal(weekly.used_percent, 61.5);
+  assert.equal(weekly.remaining_percent, 38.5);
+});
+
+test('refreshAccounts reports not-signed-in for Codex, agy, and OpenCode', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-unsigned-all-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const codex = makeStub(dir, 'codex-unsigned', `
+    const readline = require('node:readline');
+    const fx = ${JSON.stringify(fixtures.codex)};
+    readline.createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (method === 'initialize') console.log(JSON.stringify({ id, result: { userAgent: 'codex-stub/${fixtures.versions.codex}' } }));
+      if (method === 'account/rateLimits/read') console.log(JSON.stringify({ id, error: fx.unauthenticatedRateLimitsError }));
+      if (method === 'account/read') console.log(JSON.stringify({ id, result: fx.unauthenticatedAccountRead }));
+    });
+  `);
+  const agy = makeStub(dir, 'agy', `
+    console.log(${JSON.stringify(JSON.stringify(fixtures.agy.unauthenticated))});
+    process.exit(1);
+  `);
+  const opencode = makeStub(dir, 'opencode', `
+    console.log(${JSON.stringify(JSON.stringify(fixtures.opencode.unauthenticated))});
+    process.exit(1);
+  `);
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const result = await refreshAccounts({
+    executables: { codex, agy, opencode },
+    env: isolatedEnv(dir),
+    now: () => Date.parse(fixtures.recordedAt),
+    timeoutMs: 10_000,
+  });
+  assert.equal(result.outcomes.codex.status, 'not-signed-in');
+  assert.equal(result.outcomes.agy.status, 'not-signed-in');
+  assert.equal(result.outcomes.opencode.status, 'not-signed-in');
+  assert.deepEqual(result.observations, []);
+});
+
+test('refreshAccounts returns structured Chinese reason for OpenCode unsupported and parses Go/budgets', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-opencode-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const opencodeUnsupported = makeStub(dir, 'opencode', `
+    console.log(${JSON.stringify(JSON.stringify(fixtures.opencode.noGoData))});
+  `);
+  const opencodeGo = makeStub(dir, 'opencode-go', `
+    if (process.argv.includes('--version')) console.log(${JSON.stringify(fixtures.versions.opencode)});
+    else console.log(${JSON.stringify(JSON.stringify(fixtures.opencode.goAndBudgets))});
+  `);
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const unsupported = await refreshAccounts({
+    executables: { opencode: opencodeUnsupported },
+    env: isolatedEnv(dir),
+    now: () => Date.parse(fixtures.recordedAt),
+  });
+  assert.equal(unsupported.outcomes.opencode.status, 'unsupported');
+  assert.equal(unsupported.outcomes.opencode.reason, 'usage-unavailable');
+  assert.match(unsupported.outcomes.opencode.message ?? '', /OpenCode.*只读额度/);
+
+  const ok = await refreshAccounts({
+    executables: { opencode: opencodeGo },
+    env: isolatedEnv(dir),
+    now: () => Date.parse(fixtures.recordedAt),
+  });
+  assert.equal(ok.outcomes.opencode.status, 'ok');
+  assert.equal(ok.observations.length, 4);
+  const rolling = ok.observations.find(row => row.bucket === 'rolling');
+  const budget = ok.observations.find(row => row.limit_id === 'opencode-budget-team-cap');
+  assert.equal(rolling.used_percent, 35);
+  assert.equal(rolling.remaining_percent, 65);
+  assert.equal(budget.used_percent, 25);
+  assert.equal(budget.remaining_percent, 75);
+});
+
+test('refreshAccounts enforces zero-token model guard on Claude and agy and parses optional agy account metadata', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-zero-model-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const claudeTokenLeak = makeStub(dir, 'claude', `
+    const fx = ${JSON.stringify(fixtures.claude)};
+    if (process.argv[2] === 'auth') console.log(JSON.stringify(fx.authStatus));
+    else console.log(JSON.stringify({ ...fx.usageJson, usage: { ...fx.usageJson.usage, input_tokens: 12 } }));
+  `);
+  const agyTokenLeak = makeStub(dir, 'agy', `
+    const fx = ${JSON.stringify(fixtures.agy.usageJson)};
+    console.log(JSON.stringify({ ...fx, usage: { ...fx.usage, input_tokens: 5, total_tokens: 0 } }));
+  `);
+  const agyWithAccount = makeStub(dir, 'agy-acct', `
+    if (process.argv.includes('--version')) console.log(${JSON.stringify(fixtures.versions.agy1518)});
+    else console.log(${JSON.stringify(JSON.stringify(fixtures.agy.usageWithAccount))});
+  `);
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+  const leaked = await refreshAccounts({
+    executables: { claude: claudeTokenLeak, agy: agyTokenLeak },
+    env: isolatedEnv(dir),
+    now: () => Date.parse(fixtures.recordedAt),
+  });
+  assert.equal(leaked.outcomes.claude.status, 'unsupported');
+  assert.equal(leaked.outcomes.claude.reason, 'unsupported-version-shape');
+  assert.equal(leaked.outcomes.agy.status, 'unsupported');
+  assert.equal(leaked.outcomes.agy.reason, 'unsupported-version-shape');
+  assert.deepEqual(leaked.observations, []);
+
+  const enriched = await refreshAccounts({
+    executables: { agy: agyWithAccount },
+    env: isolatedEnv(dir),
+    now: () => Date.parse(fixtures.recordedAt),
+  });
+  assert.equal(enriched.outcomes.agy.status, 'ok');
+  assert.equal(enriched.observations.length, 1);
+  assert.equal(enriched.observations[0].masked_account, 'd***@example.com');
+  assert.equal(enriched.observations[0].plan, 'google_ai_ultra');
+  assert.equal(enriched.observations[0].used_percent, 25);
+  assert.equal(enriched.observations[0].remaining_percent, 75);
+});
+
+test('refreshAccounts handles version mismatch (unverified vs incompatible shape) for Codex, Claude, and OpenCode', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-ver-all-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const codexNew = makeStub(dir, 'codex-new', `
+    const readline = require('node:readline');
+    const fx = ${JSON.stringify(fixtures.codex)};
+    readline.createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (method === 'initialize') console.log(JSON.stringify({ id, result: { userAgent: 'codex-stub/9.9.9' } }));
+      if (method === 'account/read') console.log(JSON.stringify({ id, result: fx.accountRead }));
+      if (method === 'account/rateLimits/read') console.log(JSON.stringify({ id, result: fx.rateLimitsRead }));
+    });
+  `);
+  const codexBad = makeStub(dir, 'codex-bad', `
+    const readline = require('node:readline');
+    const fx = ${JSON.stringify(fixtures.codex)};
+    readline.createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (method === 'initialize') console.log(JSON.stringify({ id, result: { userAgent: 'codex-stub/9.9.9' } }));
+      if (method === 'account/read') console.log(JSON.stringify({ id, result: fx.accountRead }));
+      if (method === 'account/rateLimits/read') console.log(JSON.stringify({ id, result: { rateLimits: {} } }));
+    });
+  `);
+  const claudeNew = makeStub(dir, 'claude-new', `
+    const fx = ${JSON.stringify(fixtures.claude)};
+    if (process.argv.includes('--version')) console.log('9.9.9 (Claude Code)');
+    else if (process.argv[2] === 'auth') console.log(JSON.stringify(fx.authStatus));
+    else console.log(JSON.stringify(fx.usageJson));
+  `);
+  const claudeBad = makeStub(dir, 'claude-bad', `
+    const fx = ${JSON.stringify(fixtures.claude)};
+    if (process.argv.includes('--version')) console.log('9.9.9 (Claude Code)');
+    else if (process.argv[2] === 'auth') console.log(JSON.stringify(fx.authStatus));
+    else console.log(JSON.stringify({ ...fx.usageJson, result: 'Usage temporarily unavailable' }));
+  `);
+  const opencodeNew = makeStub(dir, 'opencode-new', `
+    if (process.argv.includes('--version')) console.log('opencode v9.9.9');
+    else console.log(${JSON.stringify(JSON.stringify(fixtures.opencode.goAndBudgets))});
+  `);
+  const opencodeBad = makeStub(dir, 'opencode-bad', `
+    if (process.argv.includes('--version')) console.log('opencode v9.9.9');
+    else console.log(JSON.stringify({ data: { workspace: {}, budgets: 'invalid' } }));
+  `);
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+
+  const unverified = await refreshAccounts({
+    executables: { codex: codexNew, claude: claudeNew, opencode: opencodeNew },
+    env: isolatedEnv(dir),
+    now: () => Date.parse(fixtures.recordedAt),
+  });
+  for (const cli of ['codex', 'claude', 'opencode']) {
+    assert.equal(unverified.outcomes[cli].status, 'ok');
+    assert.equal(unverified.outcomes[cli].versionStatus, 'unverified');
+    assert.ok(unverified.observations.some(row => row.cli === cli && row.version_status === 'unverified'));
+  }
+
+  const bad = await refreshAccounts({
+    executables: { codex: codexBad, claude: claudeBad, opencode: opencodeBad },
+    env: isolatedEnv(dir),
+    now: () => Date.parse(fixtures.recordedAt),
+  });
+  for (const cli of ['codex', 'claude', 'opencode']) {
+    assert.equal(bad.outcomes[cli].status, 'unsupported');
+    assert.equal(bad.outcomes[cli].reason, 'unsupported-version-shape');
+  }
+  assert.deepEqual(bad.observations, []);
+});
