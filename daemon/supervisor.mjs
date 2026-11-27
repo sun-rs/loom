@@ -7,7 +7,8 @@ import { createAccountAutoRefresh } from './account-auto-refresh.mjs';
 import { createCodexAutoSwitch } from './codex-autoswitch.mjs';
 import { createCodexHotswapCoordinator } from './codex-hotswap.mjs';
 import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
-import { guardCodexAppServerDaemon, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
+import { ensureCodexHomeConfig, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
+import { cleanStaleCodexDaemonFiles, restartCodexDaemon, stopCodexDaemon } from '../lib/accounts/codex-vault/codex-daemon.mjs';
 import { parseAccountClis } from '../cli/accounts.mjs';
 import { buildAccountsView } from '../lib/accounts/view.mjs';
 import { CommandError } from '../cli/sessions.mjs';
@@ -66,7 +67,7 @@ const handoverWorkWait = 3 * 60_000;
 
 function codexHandoff(row) {
   if (row.cli !== 'codex' || !row.sessionId) return;
-  return { cwd: row.cwd, argv: ['codex', '--no-daemon', '--disable', 'memories', '-c',
+  return { cwd: row.cwd, argv: ['codex', '--disable', 'memories', '-c',
     'check_for_update_on_startup=false', '-c', `projects.${JSON.stringify(row.cwd)}.trust_level="trusted"`, 'resume', row.sessionId] };
 }
 
@@ -264,17 +265,40 @@ export function createSupervisor(project, {
       toAccount: switched.to?.alias ?? switched.to?.id ?? targetAccount,
     };
   };
-  const defaultCheckResidualDaemon = async ({ codexHome }) => {
+  const defaultCheckConfig = async ({ codexHome }) => {
     try {
-      await guardCodexAppServerDaemon(codexHome);
+      await ensureCodexHomeConfig(codexHome);
       return { ok: true };
     } catch (error) {
       return {
         ok: false,
-        code: error?.code ?? 'active-codex-daemon',
+        code: error?.code ?? 'invalid-config',
         message: error?.message ?? String(error),
       };
     }
+  };
+  const defaultStopDaemon = async ({ codexHome }) => stopCodexDaemon(codexHome, {
+    env: codexVaultEnv,
+    ...(accountOptions.codexDaemonOptions ?? {}),
+  });
+  const defaultRestartDaemon = async ({ codexHome, expectedAccount, daemonWasStopped, tuiSessions }) => {
+    const shouldSpawn = Boolean(daemonWasStopped || (tuiSessions?.length ?? 0) > 0 || accountOptions.codexDaemonSpawn);
+    if (!shouldSpawn) {
+      return { restarted: true, codexHome, pid: null, verifiedAccount: null };
+    }
+    return restartCodexDaemon(codexHome, {
+      env: codexVaultEnv,
+      expectedAccount,
+      ...(accountOptions.codexDaemonSpawn && { spawnDaemon: accountOptions.codexDaemonSpawn }),
+      ...(accountOptions.codexDaemonOptions ?? {}),
+    });
+  };
+  const defaultCheckResidualDaemon = async ({ codexHome }) => {
+    await cleanStaleCodexDaemonFiles(codexHome, {
+      env: codexVaultEnv,
+      ...(accountOptions.codexDaemonOptions ?? {}),
+    });
+    return { ok: true };
   };
   const codexHotswap = createCodexHotswapCoordinator({
     listSessions: async () => sessions.rows()
@@ -316,6 +340,9 @@ export function createSupervisor(project, {
       return { addr: resumed.addr, sessionId: resumed.sessionId, threadId: resumed.sessionId };
     },
     swapAuth: accountOptions.codexSwapAuth ?? sessionOptions?.codexSwapAuth ?? defaultCodexSwapAuth,
+    checkConfig: accountOptions.codexCheckConfig ?? defaultCheckConfig,
+    stopDaemon: accountOptions.codexStopDaemon ?? defaultStopDaemon,
+    restartDaemon: accountOptions.codexRestartDaemon ?? defaultRestartDaemon,
     checkResidualDaemon: accountOptions.checkResidualDaemon ?? sessionOptions?.checkResidualDaemon ?? defaultCheckResidualDaemon,
     now,
     ...(accountOptions.codexHotswapOptions ?? {}),

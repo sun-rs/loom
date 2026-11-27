@@ -39,7 +39,7 @@ test('launch configures an isolated native TUI invocation and quotes the hook si
     extraArgs: ['-c', 'web_search="disabled"'],
   });
   assert.equal(argv[0], 'codex');
-  assert.ok(argv.includes('--no-daemon'));
+  assert.equal(argv.includes('--no-daemon'), false);
   assert.ok(argv.includes('--no-alt-screen'));
   assert.equal(argv[argv.indexOf('--ask-for-approval') + 1], 'never');
   assert.equal(argv[argv.indexOf('--sandbox') + 1], 'workspace-write');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -112,7 +112,7 @@ test('multi-worker drain enforces exact event order, resumes same threadIds, and
   assert.equal(result.switched, true);
   assert.equal(result.fromAccount, 'acct-a');
   assert.equal(result.toAccount, 'acct-b');
-  assert.equal(result.sessionsUntouched, false);
+  assert.equal(result.sessionsUntouched, true);
   assert.deepEqual(result.drainedSessions.map(s => s.addr), ['oar-w1', 'oar-w2']);
   assert.deepEqual(result.resumedSessions.map(s => s.threadId), ['thread-1', 'thread-2']);
   assert.deepEqual(result.failedSessions, []);
@@ -127,7 +127,7 @@ test('multi-worker drain enforces exact event order, resumes same threadIds, and
   assert.ok(idx('swapAuth') < idx('resumed:oar-w2:thread-2'));
   assert.ok(idx('resumed:oar-w2:thread-2') < idx('resume-deliveries'));
 
-  assert.deepEqual(phases, ['checking', 'draining', 'stopping', 'swapping', 'resuming', 'completed']);
+  assert.deepEqual(phases, ['checking', 'draining', 'stopping-daemon', 'swapping', 'restarting-daemon', 'reconnecting', 'completed']);
   assert.deepEqual(deliveredAfterResume, [
     { addr: 'oar-w1', text: 'msg-1' },
     { addr: 'oar-w2', text: 'msg-2' },
@@ -139,33 +139,97 @@ test('multi-worker drain enforces exact event order, resumes same threadIds, and
   assert.equal(sha256File(sqlitePath), beforeHashes.sqlite);
 });
 
-test('active interactive Codex TUI on target CODEX_HOME is refused immediately (D3=A)', async t => {
-  const { dir: codexHome } = makeTempCodexHome(t);
-  let pauseCalls = 0;
-  let stopCalls = 0;
-  let swapCalls = 0;
+test('C38 daemon-restart: live TUI + busy Headless keeps TUI alive, enforces strict order, preserves sessions/ SHA-256 and A->B->A refresh_token', async t => {
+  const { dir: codexHome, rolloutPath } = makeTempCodexHome(t, 'acct-a');
+  const sessionHashBefore = sha256File(rolloutPath);
+  const modelsCachePath = join(codexHome, 'models_cache.json');
+  writeFileSync(modelsCachePath, JSON.stringify({ models: ['gpt-5'] }));
+
+  const events = [];
+  const stoppedAddrs = [];
+  const vaultTokens = new Map([
+    ['acct-a', 'rt_a_v1'],
+    ['acct-b', 'rt_b_v1'],
+  ]);
+  let liveAccount = 'acct-a';
+  let liveRefreshToken = 'rt_a_rotated_by_live_daemon';
+  let headlessBusy = true;
+
+  setTimeout(() => {
+    headlessBusy = false;
+    events.push('turn-finished');
+  }, 20);
 
   const coordinator = createCodexHotswapCoordinator({
     listSessions: async () => [
-      { addr: 'oar-w1', cli: 'codex', backend: 'headless', codexHome, sessionId: 'thread-1' },
       { addr: 'hc-tui-1', cli: 'codex', backend: 'tui', tui: true, codexHome, sessionId: 'thread-tui' },
+      { addr: 'oar-w1', cli: 'codex', backend: 'headless', codexHome, sessionId: 'thread-1' },
     ],
-    isSessionBusy: async () => false,
-    pauseDeliveries: async () => { pauseCalls += 1; },
-    resumeDeliveries: async () => {},
-    stopSessionProcess: async () => { stopCalls += 1; },
-    restartSessionWithResume: async () => {},
-    swapAuth: async () => { swapCalls += 1; return { ok: true }; },
+    isSessionBusy: async session => (session.addr === 'oar-w1' ? headlessBusy : false),
+    pauseDeliveries: async () => { events.push('deliveries-paused'); },
+    resumeDeliveries: async () => { events.push('deliveries-resumed'); },
+    stopDaemon: async () => {
+      events.push('daemon-stopped');
+      return { stopped: true, pid: 10001 };
+    },
+    stopSessionProcess: async session => {
+      stoppedAddrs.push(session.addr);
+      events.push(`session-stopped:${session.addr}`);
+    },
+    swapAuth: async ({ targetAccount }) => {
+      // C32 write-back old token -> swap in new -> clear models_cache.json
+      vaultTokens.set(liveAccount, liveRefreshToken);
+      const fromAccount = liveAccount;
+      liveAccount = targetAccount;
+      liveRefreshToken = vaultTokens.get(targetAccount);
+      writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ account: liveAccount, refresh_token: liveRefreshToken }), { mode: 0o600 });
+      rmSync(modelsCachePath, { force: true });
+      events.push('swap-auth');
+      return { ok: true, fromAccount, toAccount: targetAccount };
+    },
+    restartDaemon: async ({ targetAccount }) => {
+      events.push('daemon-restarted');
+      return { restarted: true, pid: 10002, verifiedAccount: { accountId: targetAccount, verified: true } };
+    },
+    verifyAccount: async ({ targetAccount }) => {
+      events.push('account-verified');
+      return { ok: true, accountId: targetAccount, verified: true };
+    },
+    restartSessionWithResume: async session => {
+      events.push(`session-resumed:${session.addr}`);
+      return { addr: session.addr, sessionId: session.sessionId, threadId: session.threadId };
+    },
+    pollIntervalMs: 5,
   });
 
-  const result = await coordinator.switchCodexAccount({ codexHome, targetAccount: 'acct-b' });
-  assert.equal(result.ok, false);
-  assert.equal(result.switched, false);
-  assert.equal(result.sessionsUntouched, true);
-  assert.equal(result.error?.code, 'active-codex-tui');
-  assert.equal(pauseCalls, 0);
-  assert.equal(stopCalls, 0);
-  assert.equal(swapCalls, 0);
+  const resAB = await coordinator.switchCodexAccount({ codexHome, targetAccount: 'acct-b' });
+  assert.equal(resAB.ok, true);
+  assert.equal(resAB.switched, true);
+  assert.equal(resAB.mode, 'daemon-restart');
+  assert.equal(resAB.tuiKeptAlive, true);
+  assert.equal(resAB.daemonRestarted, true);
+  assert.equal(resAB.sessionsUntouched, true);
+  assert.equal(resAB.verifiedAccount?.accountId, 'acct-b');
+  assert.deepEqual(resAB.reconnectedTuiSessions.map(s => s.addr), ['hc-tui-1']);
+  // TUI must NEVER be stopped/killed
+  assert.equal(stoppedAddrs.includes('hc-tui-1'), false);
+  // models_cache.json cleared
+  assert.equal(existsSync(modelsCachePath), false);
+
+  // Strict ordering invariant: turn-finished < daemon-stopped < swap-auth < daemon-restarted < account-verified < deliveries-resumed
+  const idx = name => events.indexOf(name);
+  assert.ok(idx('turn-finished') >= 0);
+  assert.ok(idx('turn-finished') < idx('daemon-stopped'), `events: ${events.join(' -> ')}`);
+  assert.ok(idx('daemon-stopped') < idx('swap-auth'), `events: ${events.join(' -> ')}`);
+  assert.ok(idx('swap-auth') < idx('daemon-restarted'), `events: ${events.join(' -> ')}`);
+  assert.ok(idx('daemon-restarted') < idx('account-verified'), `events: ${events.join(' -> ')}`);
+  assert.ok(idx('account-verified') < idx('deliveries-resumed'), `events: ${events.join(' -> ')}`);
+
+  // Switch back B -> A and confirm rotated refresh_token for A was preserved (zero refresh_token_reused)
+  const resBA = await coordinator.switchCodexAccount({ codexHome, targetAccount: 'acct-a' });
+  assert.equal(resBA.ok, true);
+  assert.equal(liveRefreshToken, 'rt_a_rotated_by_live_daemon');
+  assert.equal(sha256File(rolloutPath), sessionHashBefore);
 });
 
 test('drain timeout aborts without stopping processes or swapping auth, and resumes deliveries', async t => {
@@ -200,18 +264,25 @@ test('drain timeout aborts without stopping processes or swapping auth, and resu
   assert.equal(swapCalls, 0);
 });
 
-test('swapAuth failure rolls back stopped sessions and releases delivery gate', async t => {
+test('swapAuth failure rolls back stopped sessions, restarts daemon for TUI recovery, and releases delivery gate', async t => {
   const { dir: codexHome } = makeTempCodexHome(t);
   let paused = false;
   const restarted = [];
+  let daemonRollbackCalled = false;
 
   const coordinator = createCodexHotswapCoordinator({
     listSessions: async () => [
+      { addr: 'hc-tui-1', cli: 'codex', backend: 'tui', tui: true, codexHome, sessionId: 'thread-tui' },
       { addr: 'oar-w1', cli: 'codex', backend: 'headless', codexHome, sessionId: 'thread-1' },
     ],
     isSessionBusy: async () => false,
     pauseDeliveries: async () => { paused = true; },
     resumeDeliveries: async () => { paused = false; },
+    stopDaemon: async () => ({ stopped: true, pid: 1234 }),
+    restartDaemon: async ({ rollback }) => {
+      if (rollback) daemonRollbackCalled = true;
+      return { restarted: true, pid: 1235 };
+    },
     stopSessionProcess: async () => {},
     swapAuth: async () => {
       throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
@@ -225,6 +296,9 @@ test('swapAuth failure rolls back stopped sessions and releases delivery gate', 
   const result = await coordinator.switchCodexAccount({ codexHome, targetAccount: 'acct-b' });
   assert.equal(result.ok, false);
   assert.equal(result.switched, false);
+  assert.equal(result.tuiKeptAlive, true);
+  assert.equal(result.daemonRestarted, true);
+  assert.equal(daemonRollbackCalled, true);
   assert.equal(result.error?.code, 'ENOSPC');
   assert.equal(paused, false);
   assert.deepEqual(restarted, [{ addr: 'oar-w1', rollback: true }]);
@@ -494,11 +568,11 @@ rl.on('line', line => {
   assert.equal(sha256File(sqlitePath), beforeSqliteHash);
 });
 
-test('codexConfiguration passes --no-daemon and features.memories=false when dedicated codexHome is set', () => {
+test('codexConfiguration revokes --no-daemon and preserves features.memories=false when dedicated codexHome is set', () => {
   const args = codexConfiguration('/tmp/proj', {
     addr: 'oar-' + randomUUID(), role: 'leader', cwd: '/tmp/proj', codexHome: '/tmp/loom-codex-home',
   }, { PATH: '/usr/bin' }, {});
-  assert.ok(args.includes('--no-daemon'));
+  assert.equal(args.includes('--no-daemon'), false);
   const memIdx = args.indexOf('features.memories=false');
   assert.ok(memIdx > 0 && args[memIdx - 1] === '-c');
 });

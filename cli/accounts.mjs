@@ -293,9 +293,12 @@ export function formatCodexVaultText(action, result) {
         ? (to.alias ?? to.accountMasked ?? to.id)
         : (result.toAccount ?? '未知');
     const resumedCount = Array.isArray(result.resumedSessions) ? result.resumedSessions.length : 0;
-    const suffix = result.mode === 'online-rpc'
-      ? `（在线热切换${resumedCount ? `，已恢复 ${resumedCount} 个会话` : ''}）`
-      : '';
+    const reconnectedTuiCount = Array.isArray(result.reconnectedTuiSessions) ? result.reconnectedTuiSessions.length : 0;
+    const suffix = result.mode === 'daemon-restart'
+      ? `（守护进程重启热切换${reconnectedTuiCount ? `，已重连 ${reconnectedTuiCount} 个 TUI` : ''}${resumedCount ? `，已恢复 ${resumedCount} 个会话` : ''}）`
+      : result.mode === 'online-rpc'
+        ? `（在线热切换${resumedCount ? `，已恢复 ${resumedCount} 个会话` : ''}）`
+        : '';
     return result.changed === false
       ? `codex · 当前已在使用 ${toName}（已同步最新凭证）`
       : `codex · 已切换：${fromName} → ${toName}${suffix}`;
@@ -381,7 +384,7 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
           action: 'switch',
           result: {
             ...(response && typeof response === 'object' ? response : { ok: true }),
-            mode: 'online-rpc',
+            mode: response?.mode ?? 'online-rpc',
           },
         };
       } catch (error) {

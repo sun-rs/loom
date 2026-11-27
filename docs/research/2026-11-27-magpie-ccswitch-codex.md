@@ -73,6 +73,19 @@ Loom 现有启动方式：
 | 原地恢复 | Holder 在同一 PTY 内自动拉起 `codex --no-daemon --no-alt-screen ... resume <session_id>`，续接同一会话上下文 | Holder 重启 `codex app-server --listen stdio://`，对原线程调用 `thread/resume` 续接 |
 | 跨账号 `resume` 兼容性 | 已核查 `codex 0.172.0` 的 `state_5.sqlite` `threads` 表：`model_provider` 均为 `"openai"`，`creator_account_id` 仅为记录列（`COALESCE` 写入），不阻断同 provider 跨 ChatGPT 账号的本地 rollout 续接 | 同左；若目标账号套餐模型不可用，需在 `thread/resume` 时按目标账号允许模型降级或提示 |
 
+### 2.5 裁决落地（C38：守护进程重启路线取代 `--no-daemon`）
+
+> **C38 裁决（2026-11-27，覆盖 C37/C35 的“禁用 daemon”建议与 C33 D3=A 的“见 TUI 拒绝切号”）**：用户实测并核对 Magpie `internal/provider/codex_daemon.go`（`CodexDaemonRestart` / `KeepCodexDaemonCurrent`）后确认，新版 Codex 会话均附着在 `CODEX_HOME` 下的后台 `app-server` 守护进程（`app-server-daemon/`、`app-server-control/`）上；重启该守护进程后，所有已打开的 Codex TUI 会自动重连（`reconnecting`）并完整保留对话与线程，无需退出 TUI、无需改 `holder/`、也无需本地代理网关。
+
+落地变更：
+1. **撤销 `--no-daemon` 与 `active-codex-daemon` 拒绝**：
+   - `adapters/codex/launch.mjs`、`daemon/codex-launch.mjs`、`daemon/supervisor.mjs`（`codexHandoff`）移除默认 `--no-daemon`，使 Loom 托管的 Codex TUI 与 Headless 会话统一连接至 Loom 专用 `CODEX_HOME`（默认 `~/.loom/codex-home`，严禁触碰 `~/.codex`）的后台 `app-server` 守护进程；同时继续保留 `-c features.memories=false` 与 `-c check_for_update_on_startup=false`。
+   - `lib/accounts/codex-vault/codex-home.mjs` 撤销 `active-codex-daemon` 报错，改为仅清理死亡残留 PID/socket；`config.toml` 继续强制 `cli_auth_credentials_store = "file"` 与 `features.secret_auth_storage = false`。
+2. **移植 Magpie `codex_daemon.go` 至 `lib/accounts/codex-vault/codex-daemon.mjs`**：
+   - 移植 `parsePidFile`（兼容裸整数与 JSON `PidRecord`）、`isManagedDaemon`、`isCodexClient`、`splitExe`、`findCodexDaemon`（严格隔离目标 `CODEX_HOME`，绝不误杀全局 `~/.codex` 或其他目录守护进程）、`stopCodexDaemon`（`SIGTERM` 等待退出 + 清理残留 PID/socket/lock）、`restartCodexDaemon`（`codex app-server daemon restart` + 就绪等待 + 新账号核验）与 `keepCodexDaemonCurrent`，并在 `SOURCES.md` 登记精确源码行号与 MIT 归属。
+3. **C38 + C32 原子切号状态机（`daemon/codex-hotswap.mjs` + `daemon/supervisor.mjs`）**：
+   - 阶段顺序：`checking` → `draining`（暂停投递，等待 TUI + Headless 进行中回合自然空闲）→ `stopping-daemon`（仅停止目标 `CODEX_HOME` 后台守护进程及旧独立非 daemon headless 进程，**全程不杀任何 TUI 进程**）→ `swapping`（确认守护进程彻底退出后执行 C32 写回旧 `auth.json` + `0600` 原子换入新 `auth.json` + 清理 `models_cache.json` + 保留 `sessions/`）→ `restarting-daemon`（重启守护进程并核对新账号生效；若 `swapping` 失败仍尝试重启守护进程以恢复原账号连接）→ `reconnecting`（核实 TUI 存活重连 `reconnectedTuiSessions`、恢复投递队列，返回 `mode: 'daemon-restart'`、`tuiKeptAlive: true`、`daemonRestarted: true`、`sessionsUntouched: true`）。
+
 ---
 
 ## 3. 持证直取 Codex 官方只读额度与重置卡（C34 #5 核心）

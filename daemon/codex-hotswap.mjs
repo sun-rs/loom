@@ -5,9 +5,10 @@ export const DEFAULT_LOOM_CODEX_HOME = join(homedir(), '.loom', 'codex-home');
 export const HOTSWAP_PHASES = Object.freeze([
   'checking',
   'draining',
-  'stopping',
+  'stopping-daemon',
   'swapping',
-  'resuming',
+  'restarting-daemon',
+  'reconnecting',
   'completed',
   'aborted',
 ]);
@@ -28,6 +29,8 @@ function snapshotSession(session, codexHome) {
     addr: session.addr,
     ...(session.cli && { cli: session.cli }),
     ...(session.backend && { backend: session.backend }),
+    ...(session.tui !== undefined && { tui: Boolean(session.tui) }),
+    ...(session.daemonAttached !== undefined && { daemonAttached: Boolean(session.daemonAttached) }),
     codexHome: session.codexHome ? normalizeCodexHome(session.codexHome) : codexHome,
     sessionId,
     threadId,
@@ -67,6 +70,11 @@ export function createCodexHotswapCoordinator({
   stopSessionProcess,
   restartSessionWithResume,
   swapAuth,
+  stopDaemon,
+  restartDaemon,
+  verifyAccount,
+  checkConfig,
+  checkTuiAlive,
   checkResidualDaemon,
   now = Date.now,
   sleep = ms => new Promise(resolveSleep => setTimeout(resolveSleep, ms)),
@@ -111,6 +119,16 @@ export function createCodexHotswapCoordinator({
     return { resumedSessions, failedSessions };
   }
 
+  async function attemptDaemonRollback(codexHome, context) {
+    if (typeof restartDaemon !== 'function') return false;
+    try {
+      const res = await restartDaemon({ codexHome, rollback: true, ...context });
+      return res?.restarted !== false;
+    } catch {
+      return false;
+    }
+  }
+
   async function switchCodexAccount({
     codexHome: rawCodexHome,
     targetAccount = null,
@@ -125,9 +143,14 @@ export function createCodexHotswapCoordinator({
       return {
         ok: false,
         switched: false,
+        mode: 'daemon-restart',
         codexHome,
         fromAccount: null,
         toAccount: targetAccount,
+        tuiKeptAlive: true,
+        daemonRestarted: false,
+        verifiedAccount: null,
+        reconnectedTuiSessions: [],
         drainedSessions: [],
         resumedSessions: [],
         failedSessions: [],
@@ -143,9 +166,14 @@ export function createCodexHotswapCoordinator({
       return {
         ok: false,
         switched: false,
+        mode: 'daemon-restart',
         codexHome,
         fromAccount: null,
         toAccount: targetAccount,
+        tuiKeptAlive: true,
+        daemonRestarted: false,
+        verifiedAccount: null,
+        reconnectedTuiSessions: [],
         drainedSessions: [],
         resumedSessions: [],
         failedSessions: [],
@@ -161,6 +189,7 @@ export function createCodexHotswapCoordinator({
     let deliveriesPaused = false;
     let drainedSessions = [];
     const stoppedSessions = [];
+    let daemonWasStopped = false;
 
     async function releaseDeliveries(payload) {
       if (!deliveriesPaused) return;
@@ -169,56 +198,44 @@ export function createCodexHotswapCoordinator({
     }
 
     try {
+      // Phase 1: checking — validate config.toml and discover managed TUI + Headless sessions.
+      // C38: TUI sessions on dedicated CODEX_HOME are NO LONGER refused or killed.
       emitPhase(codexHome, 'checking');
-      const allSessions = (await listSessions({ codexHome })) ?? [];
-      const matching = allSessions.filter(session => matchesCodexHome(session, codexHome));
 
-      // C33 D3=A: refuse immediately if any interactive Codex TUI shares this CODEX_HOME.
-      const tuiSessions = matching.filter(isInteractiveTui);
-      if (tuiSessions.length > 0) {
-        emitPhase(codexHome, 'aborted', { reason: 'active-codex-tui' });
-        return {
-          ok: false,
-          switched: false,
-          codexHome,
-          fromAccount: null,
-          toAccount: targetAccount,
-          drainedSessions: [],
-          resumedSessions: [],
-          failedSessions: [],
-          sessionsUntouched: true,
-          error: {
-            code: 'active-codex-tui',
-            message: 'Active interactive Codex TUI detected on target CODEX_HOME; refusing to interrupt',
-            tuiSessions: tuiSessions.map(s => s.addr ?? s.pid ?? 'unknown'),
-          },
-        };
-      }
-
-      const targets = matching.map(session => snapshotSession(session, codexHome));
-
-      if (typeof checkResidualDaemon === 'function') {
-        const preCheck = await checkResidualDaemon({ codexHome, stage: 'checking', sessions: targets });
-        if (preCheck && preCheck.ok === false) {
-          emitPhase(codexHome, 'aborted', { reason: preCheck.code ?? 'residual-daemon' });
+      if (typeof checkConfig === 'function') {
+        const cfgCheck = await checkConfig({ codexHome });
+        if (cfgCheck && cfgCheck.ok === false) {
+          emitPhase(codexHome, 'aborted', { reason: cfgCheck.code ?? 'invalid-config' });
           return {
             ok: false,
             switched: false,
+            mode: 'daemon-restart',
             codexHome,
             fromAccount: null,
             toAccount: targetAccount,
+            tuiKeptAlive: true,
+            daemonRestarted: false,
+            verifiedAccount: null,
+            reconnectedTuiSessions: [],
             drainedSessions: [],
             resumedSessions: [],
             failedSessions: [],
             sessionsUntouched: true,
-            error: toErrorObject(preCheck, 'residual-daemon'),
+            error: toErrorObject(cfgCheck, 'invalid-config'),
           };
         }
       }
 
-      // Phase 2: Drain gate — pause new deliveries and wait for active turns to finish.
-      emitPhase(codexHome, 'draining', { count: targets.length });
-      await pauseDeliveries({ codexHome, sessions: targets });
+      const allSessions = (await listSessions({ codexHome })) ?? [];
+      const matching = allSessions.filter(session => matchesCodexHome(session, codexHome));
+
+      const tuiSessions = matching.filter(isInteractiveTui).map(session => snapshotSession(session, codexHome));
+      const headlessSessions = matching.filter(session => !isInteractiveTui(session)).map(session => snapshotSession(session, codexHome));
+      const targets = [...tuiSessions, ...headlessSessions];
+
+      // Phase 2: draining — pause new deliveries and wait for active turns (TUI + Headless) to finish.
+      emitPhase(codexHome, 'draining', { count: targets.length, tuiCount: tuiSessions.length, headlessCount: headlessSessions.length });
+      await pauseDeliveries({ codexHome, sessions: targets, tuiSessions, headlessSessions });
       deliveriesPaused = true;
 
       const deadline = now() + Math.max(0, effectiveDrainTimeoutMs);
@@ -235,16 +252,21 @@ export function createCodexHotswapCoordinator({
           return {
             ok: false,
             switched: false,
+            mode: 'daemon-restart',
             codexHome,
             fromAccount: null,
             toAccount: targetAccount,
+            tuiKeptAlive: true,
+            daemonRestarted: false,
+            verifiedAccount: null,
+            reconnectedTuiSessions: [],
             drainedSessions: [],
             resumedSessions: [],
             failedSessions: [],
             sessionsUntouched: true,
             error: {
               code: 'drain-timeout',
-              message: `Timed out waiting for ${busySessions.length} headless Codex session(s) to finish active turns`,
+              message: `Timed out waiting for ${busySessions.length} Codex session(s) to finish active turns`,
               busySessions,
             },
           };
@@ -253,14 +275,26 @@ export function createCodexHotswapCoordinator({
       }
       drainedSessions = targets;
 
-      // Phase 3: Stop all managed headless processes cleanly BEFORE swapAuth.
-      emitPhase(codexHome, 'stopping', { count: drainedSessions.length });
+      // Phase 3: stopping-daemon — gracefully stop target CODEX_HOME's background app-server daemon
+      // (and any legacy standalone non-daemon headless processes) BEFORE swapAuth.
+      // All TUI processes remain alive and untouched!
+      emitPhase(codexHome, 'stopping-daemon', { tuiCount: tuiSessions.length, headlessCount: headlessSessions.length });
       try {
-        for (const session of drainedSessions) {
+        if (typeof stopDaemon === 'function') {
+          const stopRes = await stopDaemon({ codexHome, sessions: drainedSessions, tuiSessions, headlessSessions });
+          daemonWasStopped = Boolean(stopRes?.stopped);
+        }
+        // Fallback compatibility: stop legacy standalone (non-daemon-attached) headless processes.
+        // NEVER stop any TUI session!
+        for (const session of headlessSessions) {
+          if (session.daemonAttached) continue;
           await stopSessionProcess(session);
           stoppedSessions.push(session);
         }
       } catch (stopError) {
+        const daemonRecovered = daemonWasStopped
+          ? await attemptDaemonRollback(codexHome, { tuiSessions, headlessSessions, reason: 'stop-failed' })
+          : false;
         const rollback = await restartBatch(stoppedSessions, { codexHome, rollback: true });
         await releaseDeliveries({
           sessions: drainedSessions,
@@ -272,13 +306,18 @@ export function createCodexHotswapCoordinator({
         return {
           ok: false,
           switched: false,
+          mode: 'daemon-restart',
           codexHome,
           fromAccount: null,
           toAccount: targetAccount,
+          tuiKeptAlive: true,
+          daemonRestarted: daemonRecovered,
+          verifiedAccount: null,
+          reconnectedTuiSessions: [],
           drainedSessions,
           resumedSessions: rollback.resumedSessions,
           failedSessions: rollback.failedSessions,
-          sessionsUntouched: stoppedSessions.length === 0,
+          sessionsUntouched: true,
           error: toErrorObject(stopError, 'stop-failed'),
         };
       }
@@ -291,6 +330,9 @@ export function createCodexHotswapCoordinator({
           residual = { ok: false, code: residualError.code ?? 'residual-daemon', message: residualError.message };
         }
         if (residual && residual.ok === false) {
+          const daemonRecovered = daemonWasStopped
+            ? await attemptDaemonRollback(codexHome, { tuiSessions, headlessSessions, reason: residual.code ?? 'residual-daemon' })
+            : false;
           const rollback = await restartBatch(stoppedSessions, { codexHome, rollback: true });
           await releaseDeliveries({
             sessions: drainedSessions,
@@ -302,21 +344,28 @@ export function createCodexHotswapCoordinator({
           return {
             ok: false,
             switched: false,
+            mode: 'daemon-restart',
             codexHome,
             fromAccount: null,
             toAccount: targetAccount,
+            tuiKeptAlive: true,
+            daemonRestarted: daemonRecovered,
+            verifiedAccount: null,
+            reconnectedTuiSessions: [],
             drainedSessions,
             resumedSessions: rollback.resumedSessions,
             failedSessions: rollback.failedSessions,
-            sessionsUntouched: stoppedSessions.length === 0,
+            sessionsUntouched: true,
             error: toErrorObject(residual, 'residual-daemon'),
           };
         }
       }
 
-      // Phase 4: Swap auth.json only after ALL target processes have exited.
+      // Phase 4: swapping — C32 write-back old auth.json + 0600 atomic swap-in + clear models_cache.json.
+      // Runs strictly AFTER daemon and standalone headless processes have exited.
       emitPhase(codexHome, 'swapping');
       if (typeof effectiveSwapAuth !== 'function') {
+        const daemonRecovered = await attemptDaemonRollback(codexHome, { tuiSessions, headlessSessions, reason: 'swap-auth-unconfigured' });
         const rollback = await restartBatch(stoppedSessions, { codexHome, rollback: true });
         await releaseDeliveries({
           sessions: drainedSessions,
@@ -328,13 +377,18 @@ export function createCodexHotswapCoordinator({
         return {
           ok: false,
           switched: false,
+          mode: 'daemon-restart',
           codexHome,
           fromAccount: null,
           toAccount: targetAccount,
+          tuiKeptAlive: true,
+          daemonRestarted: daemonRecovered,
+          verifiedAccount: null,
+          reconnectedTuiSessions: [],
           drainedSessions,
           resumedSessions: rollback.resumedSessions,
           failedSessions: rollback.failedSessions,
-          sessionsUntouched: stoppedSessions.length === 0,
+          sessionsUntouched: true,
           error: {
             code: 'swap-auth-unconfigured',
             message: 'No swapAuth adapter is configured for Codex hotswap',
@@ -351,6 +405,12 @@ export function createCodexHotswapCoordinator({
           });
         }
       } catch (swapError) {
+        // C38 failure recovery: ALWAYS attempt to restart daemon so TUI reconnects to original account!
+        const daemonRecovered = await attemptDaemonRollback(codexHome, {
+          tuiSessions,
+          headlessSessions,
+          reason: 'swap-failed',
+        });
         const rollback = await restartBatch(stoppedSessions, { codexHome, rollback: true });
         await releaseDeliveries({
           sessions: drainedSessions,
@@ -362,13 +422,18 @@ export function createCodexHotswapCoordinator({
         return {
           ok: false,
           switched: false,
+          mode: 'daemon-restart',
           codexHome,
           fromAccount: swapResult?.fromAccount ?? swapResult?.from ?? null,
           toAccount: targetAccount,
+          tuiKeptAlive: true,
+          daemonRestarted: daemonRecovered,
+          verifiedAccount: null,
+          reconnectedTuiSessions: [],
           drainedSessions,
           resumedSessions: rollback.resumedSessions,
           failedSessions: rollback.failedSessions,
-          sessionsUntouched: stoppedSessions.length === 0,
+          sessionsUntouched: true,
           error: toErrorObject(swapError, 'swap-auth-failed'),
         };
       }
@@ -376,8 +441,77 @@ export function createCodexHotswapCoordinator({
       const fromAccount = swapResult?.fromAccount ?? swapResult?.from ?? null;
       const toAccount = swapResult?.toAccount ?? swapResult?.to ?? targetAccount;
 
-      // Phase 5: Restart app-server / OAR and thread/resume original sessions.
-      emitPhase(codexHome, 'resuming', { count: stoppedSessions.length });
+      // Phase 5: restarting-daemon — restart target CODEX_HOME's app-server daemon and verify new account.
+      emitPhase(codexHome, 'restarting-daemon', { toAccount });
+      let daemonRestarted = false;
+      let daemonInfo = null;
+      let verifiedAccount = null;
+      try {
+        if (typeof restartDaemon === 'function') {
+          daemonInfo = await restartDaemon({
+            codexHome,
+            fromAccount,
+            targetAccount: toAccount,
+            expectedAccount: toAccount,
+            daemonWasStopped,
+            tuiSessions,
+            headlessSessions,
+            rollback: false,
+          });
+          daemonRestarted = daemonInfo?.restarted !== false;
+          verifiedAccount = daemonInfo?.verifiedAccount ?? null;
+        } else {
+          daemonRestarted = true;
+        }
+        if (typeof verifyAccount === 'function') {
+          verifiedAccount = await verifyAccount({
+            codexHome,
+            fromAccount,
+            targetAccount: toAccount,
+            expectedAccount: toAccount,
+            daemon: daemonInfo,
+          });
+        }
+      } catch (restartError) {
+        await releaseDeliveries({
+          sessions: drainedSessions,
+          resumedSessions: [],
+          failedSessions: [],
+          reason: 'daemon-restart-failed',
+        });
+        emitPhase(codexHome, 'aborted', { reason: 'daemon-restart-failed' });
+        return {
+          ok: false,
+          switched: true,
+          mode: 'daemon-restart',
+          codexHome,
+          fromAccount,
+          toAccount,
+          tuiKeptAlive: true,
+          daemonRestarted: false,
+          verifiedAccount: null,
+          reconnectedTuiSessions: [],
+          drainedSessions,
+          resumedSessions: [],
+          failedSessions: [],
+          sessionsUntouched: true,
+          error: toErrorObject(restartError, 'daemon-restart-failed'),
+        };
+      }
+
+      // Phase 6: reconnecting — confirm TUI sessions stayed alive & reconnected; resume standalone headless.
+      emitPhase(codexHome, 'reconnecting', { tuiCount: tuiSessions.length, headlessCount: stoppedSessions.length });
+      const reconnectedTuiSessions = [];
+      let tuiKeptAlive = true;
+      for (const tui of tuiSessions) {
+        const alive = typeof checkTuiAlive === 'function' ? await checkTuiAlive(tui) : true;
+        if (!alive) {
+          tuiKeptAlive = false;
+        } else {
+          reconnectedTuiSessions.push({ ...tui, reconnected: true });
+        }
+      }
+
       const { resumedSessions, failedSessions } = await restartBatch(stoppedSessions, {
         codexHome,
         fromAccount,
@@ -385,28 +519,48 @@ export function createCodexHotswapCoordinator({
         rollback: false,
       });
 
+      // Include daemon-attached headless sessions that reconnected automatically without stopping.
+      for (const session of headlessSessions) {
+        if (session.daemonAttached) {
+          resumedSessions.push({ ...session, reconnected: true });
+        }
+      }
+
       await releaseDeliveries({
         sessions: drainedSessions,
+        reconnectedTuiSessions,
         resumedSessions,
         failedSessions,
         reason: 'completed',
       });
 
-      const ok = failedSessions.length === 0;
-      emitPhase(codexHome, 'completed', { ok, resumed: resumedSessions.length, failed: failedSessions.length });
+      const ok = failedSessions.length === 0 && tuiKeptAlive;
+      emitPhase(codexHome, 'completed', {
+        ok,
+        reconnectedTui: reconnectedTuiSessions.length,
+        resumed: resumedSessions.length,
+        failed: failedSessions.length,
+      });
       return {
         ok,
         switched: true,
+        mode: 'daemon-restart',
         codexHome,
         fromAccount,
         toAccount,
+        tuiKeptAlive,
+        daemonRestarted,
+        verifiedAccount,
+        reconnectedTuiSessions,
         drainedSessions,
         resumedSessions,
         failedSessions,
-        sessionsUntouched: stoppedSessions.length === 0,
+        sessionsUntouched: true,
         error: ok ? null : {
-          code: 'partial-resume-failure',
-          message: `${failedSessions.length} headless Codex session(s) failed to resume after account switch`,
+          code: !tuiKeptAlive ? 'tui-exited-unexpectedly' : 'partial-resume-failure',
+          message: !tuiKeptAlive
+            ? 'One or more Codex TUI sessions did not remain alive during daemon restart'
+            : `${failedSessions.length} headless Codex session(s) failed to resume after account switch`,
         },
       };
     } finally {

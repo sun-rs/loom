@@ -58,7 +58,7 @@ export function launch({ model, effort, cwd, prompt, hookSink, hookRunner = capt
 
   // Orca b7fd7caa3 src/shared/agent-launch/startup/tui-agent-launch-command.ts,
   // STARTUP_UPDATE_PROMPT_SUPPRESSION_ARGS and agentTerminalInputArgs.
-  const argv = ['codex', '--no-daemon', '--no-alt-screen', ...extraArgs,
+  const argv = ['codex', '--no-alt-screen', ...extraArgs,
     '--cd', directory, '--ask-for-approval', 'never', '--sandbox', 'workspace-write',
     '-c', 'check_for_update_on_startup=false'];
   if (allowNativeQuestions !== undefined) argv.push('-c',

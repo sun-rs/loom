@@ -276,4 +276,28 @@ test('loom accounts switch codex uses online accounts.codexHotswap RPC when daem
   );
   assert.equal(rpcCalledOnOffline, false);
   assert.equal(explicitOffline.result.mode, 'offline-vault');
+
+  // 4. Online daemon-restart mode preserves C38 metadata and formats cleanly
+  const daemonRestart = await runCodexVaultCommand(
+    ['switch', 'codex', 'beta'],
+    { project: root, 'codex-home': codexHome },
+    {
+      env: { HOME: home },
+      request: async () => ({
+        ok: true,
+        switched: true,
+        mode: 'daemon-restart',
+        codexHome,
+        fromAccount: 'alpha',
+        toAccount: 'beta',
+        tuiKeptAlive: true,
+        daemonRestarted: true,
+        reconnectedTuiSessions: [{ addr: 'hc-tui-1' }],
+        resumedSessions: [],
+      }),
+    },
+  );
+  assert.equal(daemonRestart.result.mode, 'daemon-restart');
+  assert.equal(daemonRestart.result.tuiKeptAlive, true);
+  assert.equal(daemonRestart.result.daemonRestarted, true);
 });

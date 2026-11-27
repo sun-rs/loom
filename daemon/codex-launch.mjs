@@ -20,7 +20,6 @@ export function codexConfiguration(project, row, managed, isolated) {
     throw new Error('Unsupported CODEX_HOME for loom');
   }
   return [
-    ...(codexHome ? ['--no-daemon'] : []),
     '-c', 'features.memories=false', '-c',
     `features.default_mode_request_user_input=${allowNativeQuestions(project, row.role)}`, ...codexFastArgs(row.fast),
     ...(host ? ['-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"', '-c',

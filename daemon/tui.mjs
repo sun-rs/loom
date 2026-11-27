@@ -9,6 +9,7 @@ import { codexFastArgs, nativeClaude, nativeWorkerExecutable } from './executabl
 import { recordWorkerExecutable } from './worker-executables.mjs';
 import { eventPath, readText, writeState } from './io.mjs';
 import { codexEnvironmentArgs, runtimeDirectory } from '../cli/project.mjs';
+import { codexHomeEnvironment } from './codex-launch.mjs';
 import { allowNativeQuestions, claudeIdleCompaction } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
 import { accountEnvironment, claudeSecureStorageConfigDir, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
@@ -54,6 +55,7 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     ...(runner && { LOOM_HOOK_RELEASE: releaseRoot }),
     ...seniorToolEnvironment(project, row),
     ...(job.isolatedWorkerHome && { ...workerEnvironment(row), ...workerProviderEnvironment(row) }),
+    ...codexHomeEnvironment(row, job),
     ...providerEnv };
   const codexToolsEnv = job.account && job.isolatedWorkerHome ? { ...env, CODEX_HOME: join(env.HOME, '.codex') } : env;
   const name = job.herdr?.hcName ?? paneName(row.addr);
