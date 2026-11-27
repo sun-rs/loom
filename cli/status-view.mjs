@@ -60,7 +60,7 @@ export function overlayRows(view, width, height, paint) {
 }
 
 export function boardView(project, { board, error, offlineAccounts, offlineQueue } = {}, { width = 80, now = Date.now(),
-  page = 0, selected, showEnded = false, interactive = false, depth = 1 } = {}) {
+  page = 0, selected, showEnded = false, interactive = false, depth = 1, timeZone, aliases } = {}) {
   const paint = theme(depth);
   const marker = (item, text) => interactive && selected === item.id ? paint('selected', '› ' + text) : text;
   const tableLabel = (item, text) => interactive && selected !== item.id ? '  ' + text : marker(item, text);
@@ -86,7 +86,7 @@ export function boardView(project, { board, error, offlineAccounts, offlineQueue
   header.push({ ...row(truncate(tabs.join('  '), width)), hits: tabHits }, row());
   const tail = (error ? [row(paint('warn', truncate(safe(error), width))), row()] : []);
   const frame = body => ({ header, body: [...tail, ...body], footer: truncate(footer, width) });
-  const accounts = () => panel(width, 'Accounts', accountRows(offlineAccounts ?? board?.accounts, width, now, paint));
+  const accounts = () => panel(width, 'Accounts', accountRows(offlineAccounts ?? board?.accounts, width, now, paint, { timeZone, aliases }));
   const queue = scheduleQueueLines(offlineQueue ?? board?.scheduleQueue);
   const schedule = queue.length ? panel(width, 'Schedule queue', queue.flatMap(line => wrap(line, inside(width))).map(row)) : [];
   if (!board) return frame(pages[page] === 'Cost' ? [...accounts(), ...schedule] : schedule);

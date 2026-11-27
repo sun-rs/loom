@@ -12,6 +12,7 @@ const percent = value => Number.isFinite(value) && value >= 0 && value <= 100;
 const nonnegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const concretePlan = value => value && value !== 'unknown' ? value : null;
+const zeroTokens = (usage, keys) => usage == null || object(usage) && keys.every(key => usage[key] == null || usage[key] === 0);
 const isoTime = value => {
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
@@ -105,7 +106,7 @@ async function claude(binary, ctx) {
       account.planTier != null && !token(account.planTier) ||
       account.loginExpiresAt != null && !validIsoInput(account.loginExpiresAt)) rejectShape();
   if (account.authMethod != null && account.authMethod !== 'claude.ai') {
-    throw new RefreshFailure('unsupported', 'usage-unavailable');
+    throw new RefreshFailure('unsupported', 'usage-unavailable', '当前 Claude 认证方式不支持订阅额度查询');
   }
 
   const result = await runCommand(binary, ['-p', '/usage', '--no-session-persistence', '--output-format', 'json'], ctx);
@@ -113,7 +114,9 @@ async function claude(binary, ctx) {
   const usage = parseJson(result.stdout);
   if (usage?.type !== 'result' || usage.subtype !== 'success' || usage.is_error !== false ||
       usage.local_command !== 'usage' || usage.num_turns !== 0 ||
-      usage.duration_api_ms !== 0 || usage.total_cost_usd !== 0 || typeof usage.result !== 'string') rejectShape();
+      usage.duration_api_ms !== 0 || usage.total_cost_usd !== 0 ||
+      !zeroTokens(usage.usage, ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens']) ||
+      typeof usage.result !== 'string') rejectShape();
   const windows = new Map();
   for (const line of usage.result.split('\n').map(line => line.trim())) {
     if (!/^Current\b|% used\b/.test(line)) continue;
@@ -144,9 +147,14 @@ async function agy(binary, ctx) {
   const usage = parseJson(result.stdout);
   if (usage?.status === 'UNAUTHENTICATED' || usage?.status === 'NOT_SIGNED_IN') throw new RefreshFailure('not-signed-in');
   requireSuccess(result);
-  const groups = usage?.command?.data?.groups;
+  const data = usage?.command?.data;
+  const groups = data?.groups;
   if (usage?.status !== 'SUCCESS' || usage.num_turns !== 0 || usage.usage?.total_tokens !== 0 ||
+      !zeroTokens(usage.usage, ['input_tokens', 'output_tokens', 'thinking_tokens', 'cache_read_tokens', 'total_tokens']) ||
       usage.command?.name !== 'usage' || !Array.isArray(groups)) rejectShape();
+  const email = data.email ?? data.account?.email ?? null;
+  const rawPlan = data.plan_tier ?? data.plan ?? data.account?.plan_tier ?? data.account?.plan ?? null;
+  if (email != null && typeof email !== 'string' || rawPlan != null && !token(rawPlan) && !label(rawPlan)) rejectShape();
   const windows = [];
   const ids = new Set();
   for (const group of groups) {
@@ -167,7 +175,7 @@ async function agy(binary, ctx) {
       });
     }
   }
-  return { windows };
+  return { windows, ...(email && { email }), ...(concretePlan(rawPlan) && { plan: concretePlan(rawPlan) }) };
 }
 
 async function opencode(binary, ctx) {
@@ -177,7 +185,9 @@ async function opencode(binary, ctx) {
   if (response?.status === 401 || response?.error?.status === 401) throw new RefreshFailure('not-signed-in');
   requireSuccess(result);
   const data = response?.data;
-  if (data === null) throw new RefreshFailure('unsupported', 'usage-unavailable');
+  if (data === null) {
+    throw new RefreshFailure('unsupported', 'usage-unavailable', 'OpenCode 暂无官方只读额度接口（未启用 OpenCode Go/Console 额度）');
+  }
   // OpenCode v2.3.0, packages/schema/src/usage-limits.ts.
   if (!object(data) || !token(data.workspace?.id) || !Array.isArray(data.budgets)) rejectShape();
   const windows = [];
@@ -205,7 +215,9 @@ async function opencode(binary, ctx) {
       window_minutes: null, resets_at: isoTime(budget.resetsAt), plan: data.go ? 'go' : 'console',
     });
   }
-  if (!windows.length) throw new RefreshFailure('unsupported', 'usage-unavailable');
+  if (!windows.length) {
+    throw new RefreshFailure('unsupported', 'usage-unavailable', 'OpenCode 暂无官方只读额度接口（未启用 OpenCode Go/Console 额度）');
+  }
   return { windows, identity: data.workspace.id, plan: data.go ? 'go' : 'console' };
 }
 

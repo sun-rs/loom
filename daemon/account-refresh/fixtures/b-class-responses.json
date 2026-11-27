@@ -49,6 +49,39 @@
     "unauthenticatedRateLimitsError": {
       "code": -32600,
       "message": "codex account authentication required to read rate limits"
+    },
+    "dualWindowRateLimitsRead": {
+      "rateLimitResetCredits": { "availableCount": 1, "credits": null },
+      "rateLimits": {
+        "limitId": "codex",
+        "planType": "pro",
+        "primary": {
+          "usedPercent": 22,
+          "windowDurationMins": 300,
+          "resetsAt": 1795708800
+        },
+        "secondary": {
+          "usedPercent": 61.5,
+          "windowDurationMins": 10080,
+          "resetsAt": 1796281200
+        }
+      },
+      "rateLimitsByLimitId": {
+        "codex": {
+          "limitId": "codex",
+          "planType": "pro",
+          "primary": {
+            "usedPercent": 22,
+            "windowDurationMins": 300,
+            "resetsAt": 1795708800
+          },
+          "secondary": {
+            "usedPercent": 61.5,
+            "windowDurationMins": 10080,
+            "resetsAt": 1796281200
+          }
+        }
+      }
     }
   },
   "codex0172": {
@@ -178,6 +211,11 @@
       "loggedIn": false,
       "authMethod": "none",
       "apiProvider": "firstParty"
+    },
+    "authApiKey": {
+      "loggedIn": true,
+      "authMethod": "apiKey",
+      "apiProvider": "firstParty"
     }
   },
   "agy": {
@@ -297,6 +335,47 @@
           ]
         }
       }
+    },
+    "unauthenticated": {
+      "conversation_id": "",
+      "status": "UNAUTHENTICATED",
+      "duration_seconds": 0,
+      "num_turns": 0,
+      "usage": { "total_tokens": 0 }
+    },
+    "usageWithAccount": {
+      "conversation_id": "",
+      "status": "SUCCESS",
+      "duration_seconds": 0,
+      "num_turns": 0,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": 0
+      },
+      "command": {
+        "name": "usage",
+        "data": {
+          "email": "d***@example.com",
+          "plan_tier": "google_ai_ultra",
+          "groups": [
+            {
+              "name": "Gemini Models",
+              "buckets": [
+                {
+                  "id": "gemini-5h",
+                  "name": "Five Hour Limit Remaining",
+                  "window": "5h",
+                  "remaining_fraction": 0.75,
+                  "reset_time": "2026-11-26T17:02:03Z"
+                }
+              ]
+            }
+          ]
+        }
+      }
     }
   },
   "opencode": {
@@ -305,6 +384,29 @@
         "directory": "/tmp/isolated-project"
       },
       "data": null
+    },
+    "unauthenticated": {
+      "status": 401,
+      "error": {
+        "status": 401,
+        "message": "Unauthorized"
+      }
+    },
+    "goAndBudgets": {
+      "location": {
+        "directory": "/tmp/isolated-project"
+      },
+      "data": {
+        "workspace": { "id": "ws-fixture-01" },
+        "go": {
+          "rolling": { "percent": 35, "limited": false, "resetsAt": 1795708800000 },
+          "weekly": { "percent": 12.5, "limited": false, "resetsAt": 1796281200000 },
+          "monthly": { "percent": 40, "limited": false, "resetsAt": 1797206400000 }
+        },
+        "budgets": [
+          { "id": "team-cap", "limit": 100, "spent": 25, "resetsAt": 1797206400000 }
+        ]
+      }
     }
   }
 }

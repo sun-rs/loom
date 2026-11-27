@@ -82,26 +82,38 @@ Release · loomd cafe1234
 │ worker  ▕███████████░░░░░░░░░▏  2600 tokens · 1 calls                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Accounts ───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Usage shown as used % · │ elapsed window time                                                                        │
-│ codex·Pro · c***@example.test · [in use] · next reset 2h22m · ⟲3 reset credits · expires 2026-11-28                  │
-│   5h             ▕████████│░░░░░░░▏  59% used · ~ on pace · resets in 2h22m · 5h                                     │
-│   周             ▕███████░░░░░░░│░▏  41% used · ↓ behind · resets in 18h05m · 7d                                     │
+│ Usage shown as used % / left % · │ elapsed window time                                                               │
+│ codex·Pro · c***@example.test · [in use] · next reset 2h22m (16:22) · ⟲3 reset credits · expires 2026-11-28          │
+│   5h             ▕████████│░░░░░░░▏  59% used (41% left) · ~ on pace · resets in 2h22m (16:22) · 5h                  │
+│     fixture · 2026-11-26 13:56                                                                                       │
+│   周             ▕███████░░░░░░░│░▏  41% used (59% left) · ↓ behind · resets in 18h05m (11-27 08:05) · 7d            │
+│     fixture · 2026-11-26 13:56                                                                                       │
 │                                                                                                                      │
-│ codex·Pro · d***@example.test · next reset 4d 4h · ⟲1 reset credits                                                  │
-│   周             ▕██░░░░│░░░░░░░░░▏  12% used · ↓ behind · resets in 4d 4h · 7d                                      │
+│ codex·Pro · d***@example.test · next reset 4d 4h (11-30 18:00) · ⟲1 reset credits                                    │
+│   周             ▕██░░░░│░░░░░░░░░▏  12% used (88% left) · ↓ behind · resets in 4d 4h (11-30 18:00) · 7d             │
+│     fixture · 2026-11-26 13:56                                                                                       │
 │                                                                                                                      │
-│ claude·Max 5x · m***@example.test · [in use] · next reset 2h59m                                                      │
-│   5h             ▕████░░│░░░░░░░░░▏  22% used · ↓ behind · resets in 2h59m · 5h                                      │
-│   Fable 周       ▕█████████│█████░▏  96% used · ↑ ahead · resets in 2d 21h · 7d                                      │
+│ claude·Max 5x · m***@example.test · [in use] · next reset 2h59m (16:59)                                              │
+│   5h             ▕████░░│░░░░░░░░░▏  22% used (78% left) · ↓ behind · resets in 2h59m (16:59) · 5h                   │
+│     fixture · 2026-11-26 13:56                                                                                       │
+│   Fable 周       ▕█████████│█████░▏  96% used (4% left) · ↑ ahead · resets in 2d 21h (11-29 11:45) · 7d              │
+│     fixture · 2026-11-26 13:56                                                                                       │
 │                                                                                                                      │
-│ agy·Google AI Ultra · a***@example.test · [in use] · next reset 3h32m                                                │
-│   Gemini 周      ▕█████░░░░│░░░░░░▏  32% used · ↓ behind · resets in 2d 23h · 7d                                     │
-│   Gemini 5h      ▕█████│█████░░░░░▏  66% used · ↑ ahead · resets in 3h32m · 5h                                       │
-│   Claude/GPT 周  ▕████████████│░░░▏  79% used · ~ on pace · resets in 1d 15h · 7d                                    │
-│   Claude/GPT 5h  ▕████████░░░░░░░░▏  52% used · reset due · 5h · stale · data 3h03m old                              │
+│ agy·Google AI Ultra · a***@example.test · [in use] · next reset 3h32m (17:32)                                        │
+│   Gemini 周      ▕█████░░░░│░░░░░░▏  32% used (68% left) · ↓ behind · resets in 2d 23h (11-29 13:00) · 7d            │
+│     fixture · 2026-11-26 13:56                                                                                       │
+│   Gemini 5h      ▕█████│█████░░░░░▏  66% used (34% left) · ↑ ahead · resets in 3h32m (17:32) · 5h                    │
+│     fixture · 2026-11-26 13:56                                                                                       │
+│   Claude/GPT 周  ▕████████████│░░░▏  79% used (21% left) · ~ on pace · resets in 1d 15h (11-28 05:30) · 7d           │
+│     fixture · 2026-11-26 13:56                                                                                       │
+│   Claude/GPT 5h  ▕████████░░░░░░░░▏  52% used (48% left) · reset due (13:50) · 5h                                    │
+│     fixture · 2026-11-26 10:57 · stale · data 3h03m old                                                              │
 │                                                                                                                      │
-│ kimi·Pro                                                                                                             │
-│   No snapshot · R refresh                                                                                            │
+│ opencode · 未知（无快照）                                                                                            │
+│   未知（无快照） · R refresh                                                                                         │
+│                                                                                                                      │
+│ kimi·Pro · 未知（无快照）                                                                                            │
+│   未知（无快照） · R refresh                                                                                         │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ↑↓ select  Enter detail  h hist  g grep  m mem  r refresh  q quit  ? help
 `;
@@ -190,26 +202,29 @@ Release · loomd cafe1234
 │ worker  ▕███████████░░░░░░░░░▏  2600 tokens · 1 calls                                                                                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Accounts ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Usage shown as used % · │ elapsed window time                                                                                                                                                        │
-│ codex·Pro · c***@example.test · [in use] · next reset 2h22m · ⟲3 reset credits · expires 2026-11-28                                                                                                  │
-│   5h             ▕████████│░░░░░░░▏  59% used · ~ on pace · resets in 2h22m · 5h                                                                                                                     │
-│   周             ▕███████░░░░░░░│░▏  41% used · ↓ behind · resets in 18h05m · 7d                                                                                                                     │
+│ Usage shown as used % / left % · │ elapsed window time                                                                                                                                               │
+│ codex·Pro · c***@example.test · [in use] · next reset 2h22m (16:22) · ⟲3 reset credits · expires 2026-11-28                                                                                          │
+│   5h             ▕████████│░░░░░░░▏  59% used (41% left) · ~ on pace · resets in 2h22m (16:22) · 5h · fixture · 2026-11-26 13:56                                                                     │
+│   周             ▕███████░░░░░░░│░▏  41% used (59% left) · ↓ behind · resets in 18h05m (11-27 08:05) · 7d · fixture · 2026-11-26 13:56                                                               │
 │                                                                                                                                                                                                      │
-│ codex·Pro · d***@example.test · next reset 4d 4h · ⟲1 reset credits                                                                                                                                  │
-│   周             ▕██░░░░│░░░░░░░░░▏  12% used · ↓ behind · resets in 4d 4h · 7d                                                                                                                      │
+│ codex·Pro · d***@example.test · next reset 4d 4h (11-30 18:00) · ⟲1 reset credits                                                                                                                    │
+│   周             ▕██░░░░│░░░░░░░░░▏  12% used (88% left) · ↓ behind · resets in 4d 4h (11-30 18:00) · 7d · fixture · 2026-11-26 13:56                                                                │
 │                                                                                                                                                                                                      │
-│ claude·Max 5x · m***@example.test · [in use] · next reset 2h59m                                                                                                                                      │
-│   5h             ▕████░░│░░░░░░░░░▏  22% used · ↓ behind · resets in 2h59m · 5h                                                                                                                      │
-│   Fable 周       ▕█████████│█████░▏  96% used · ↑ ahead · resets in 2d 21h · 7d                                                                                                                      │
+│ claude·Max 5x · m***@example.test · [in use] · next reset 2h59m (16:59)                                                                                                                              │
+│   5h             ▕████░░│░░░░░░░░░▏  22% used (78% left) · ↓ behind · resets in 2h59m (16:59) · 5h · fixture · 2026-11-26 13:56                                                                      │
+│   Fable 周       ▕█████████│█████░▏  96% used (4% left) · ↑ ahead · resets in 2d 21h (11-29 11:45) · 7d · fixture · 2026-11-26 13:56                                                                 │
 │                                                                                                                                                                                                      │
-│ agy·Google AI Ultra · a***@example.test · [in use] · next reset 3h32m                                                                                                                                │
-│   Gemini 周      ▕█████░░░░│░░░░░░▏  32% used · ↓ behind · resets in 2d 23h · 7d                                                                                                                     │
-│   Gemini 5h      ▕█████│█████░░░░░▏  66% used · ↑ ahead · resets in 3h32m · 5h                                                                                                                       │
-│   Claude/GPT 周  ▕████████████│░░░▏  79% used · ~ on pace · resets in 1d 15h · 7d                                                                                                                    │
-│   Claude/GPT 5h  ▕████████░░░░░░░░▏  52% used · reset due · 5h · stale · data 3h03m old                                                                                                              │
+│ agy·Google AI Ultra · a***@example.test · [in use] · next reset 3h32m (17:32)                                                                                                                        │
+│   Gemini 周      ▕█████░░░░│░░░░░░▏  32% used (68% left) · ↓ behind · resets in 2d 23h (11-29 13:00) · 7d · fixture · 2026-11-26 13:56                                                               │
+│   Gemini 5h      ▕█████│█████░░░░░▏  66% used (34% left) · ↑ ahead · resets in 3h32m (17:32) · 5h · fixture · 2026-11-26 13:56                                                                       │
+│   Claude/GPT 周  ▕████████████│░░░▏  79% used (21% left) · ~ on pace · resets in 1d 15h (11-28 05:30) · 7d · fixture · 2026-11-26 13:56                                                              │
+│   Claude/GPT 5h  ▕████████░░░░░░░░▏  52% used (48% left) · reset due (13:50) · 5h · fixture · 2026-11-26 10:57 · stale · data 3h03m old                                                              │
 │                                                                                                                                                                                                      │
-│ kimi·Pro                                                                                                                                                                                             │
-│   No snapshot · R refresh                                                                                                                                                                            │
+│ opencode · 未知（无快照）                                                                                                                                                                            │
+│   未知（无快照） · R refresh                                                                                                                                                                         │
+│                                                                                                                                                                                                      │
+│ kimi·Pro · 未知（无快照）                                                                                                                                                                            │
+│   未知（无快照） · R refresh                                                                                                                                                                         │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ↑↓ select  Enter detail  h hist  g grep  m mem  r refresh  q quit  ? help
 `;
@@ -302,29 +317,41 @@ Release · loomd cafe1234
 │ worker  ▕███████████░░░░░░░░░▏  2600 tokens · 1 calls                        │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭─ Accounts ───────────────────────────────────────────────────────────────────╮
-│ Usage shown as used % · │ elapsed window time                                │
-│ codex·Pro · c***@example.test · [in use] · next reset 2h22m                  │
+│ Usage shown as used % / left % · │ elapsed window time                       │
+│ codex·Pro · c***@example.test · [in use] · next reset 2h22m (16:22)          │
 │ ⟲3 reset credits · expires 2026-11-28                                        │
-│   5h             ▕██████│░░░░░▏  59% used · ~ on pace · resets in 2h22m · 5h │
-│   周             ▕█████░░░░░░│▏  41% used · ↓ behind · resets in 18h05m · 7d │
+│   5h             ▕██████│░░░░░▏  59% used (41% left) · ~ on pace             │
+│     resets in 2h22m (16:22) · 5h · fixture · 2026-11-26 13:56                │
+│   周             ▕█████░░░░░░│▏  41% used (59% left) · ↓ behind              │
+│     resets in 18h05m (11-27 08:05) · 7d · fixture · 2026-11-26 13:56         │
 │                                                                              │
-│ codex·Pro · d***@example.test · next reset 4d 4h · ⟲1 reset credits          │
-│   周             ▕█░░░░│░░░░░░▏  12% used · ↓ behind · resets in 4d 4h · 7d  │
+│ codex·Pro · d***@example.test · next reset 4d 4h (11-30 18:00)               │
+│ ⟲1 reset credits                                                             │
+│   周             ▕█░░░░│░░░░░░▏  12% used (88% left) · ↓ behind              │
+│     resets in 4d 4h (11-30 18:00) · 7d · fixture · 2026-11-26 13:56          │
 │                                                                              │
-│ claude·Max 5x · m***@example.test · [in use] · next reset 2h59m              │
-│   5h             ▕███░░│░░░░░░▏  22% used · ↓ behind · resets in 2h59m · 5h  │
-│   Fable 周       ▕███████│████▏  96% used · ↑ ahead · resets in 2d 21h · 7d  │
+│ claude·Max 5x · m***@example.test · [in use] · next reset 2h59m (16:59)      │
+│   5h             ▕███░░│░░░░░░▏  22% used (78% left) · ↓ behind              │
+│     resets in 2h59m (16:59) · 5h · fixture · 2026-11-26 13:56                │
+│   Fable 周       ▕███████│████▏  96% used (4% left) · ↑ ahead                │
+│     resets in 2d 21h (11-29 11:45) · 7d · fixture · 2026-11-26 13:56         │
 │                                                                              │
-│ agy·Google AI Ultra · a***@example.test · [in use] · next reset 3h32m        │
-│   Gemini 周      ▕████░░░│░░░░▏  32% used · ↓ behind · resets in 2d 23h · 7d │
-│   Gemini 5h      ▕████│███░░░░▏  66% used · ↑ ahead · resets in 3h32m · 5h   │
-│   Claude/GPT 周  ▕█████████│░░▏                                              │
-│     79% used · ~ on pace · resets in 1d 15h · 7d                             │
-│   Claude/GPT 5h  ▕██████░░░░░░▏                                              │
-│     52% used · reset due · 5h · stale · data 3h03m old                       │
+│ agy·Google AI Ultra · a***@example.test · [in use]                           │
+│ next reset 3h32m (17:32)                                                     │
+│   Gemini 周      ▕████░░░│░░░░▏  32% used (68% left) · ↓ behind              │
+│     resets in 2d 23h (11-29 13:00) · 7d · fixture · 2026-11-26 13:56         │
+│   Gemini 5h      ▕████│███░░░░▏  66% used (34% left) · ↑ ahead               │
+│     resets in 3h32m (17:32) · 5h · fixture · 2026-11-26 13:56                │
+│   Claude/GPT 周  ▕█████████│░░▏  79% used (21% left) · ~ on pace             │
+│     resets in 1d 15h (11-28 05:30) · 7d · fixture · 2026-11-26 13:56         │
+│   Claude/GPT 5h  ▕██████░░░░░░▏  52% used (48% left) · reset due (13:50)     │
+│     5h · fixture · 2026-11-26 10:57 · stale · data 3h03m old                 │
 │                                                                              │
-│ kimi·Pro                                                                     │
-│   No snapshot · R refresh                                                    │
+│ opencode · 未知（无快照）                                                    │
+│   未知（无快照） · R refresh                                                 │
+│                                                                              │
+│ kimi·Pro · 未知（无快照）                                                    │
+│   未知（无快照） · R refresh                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ↑↓ select  Enter detail  h hist  g grep  m mem  r refresh  q quit  ? help
 `;

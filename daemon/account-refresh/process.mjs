@@ -4,10 +4,11 @@ import { StringDecoder } from 'node:string_decoder';
 const outputLimit = 1024 * 1024;
 
 export class RefreshFailure extends Error {
-  constructor(status, reason) {
-    super(reason ?? status);
+  constructor(status, reason, detail) {
+    super(detail ?? reason ?? status);
     this.status = status;
     this.reason = reason;
+    this.detail = detail;
   }
 }
 

@@ -1,0 +1,378 @@
+export const DEFAULT_PROVIDERS = Object.freeze(['codex', 'claude', 'agy', 'opencode']);
+export const DEFAULT_STALE_THRESHOLD_MS = 15 * 60_000;
+export const DEFAULT_POLL_INTERVAL_MS = 60_000;
+export const DEFAULT_BACKOFF_BASE_MS = 60_000;
+export const DEFAULT_BACKOFF_MAX_MS = 15 * 60_000;
+export const LIVE_INCIDENT_STATUSES = Object.freeze(['quota-wait', 'auth-expired']);
+
+const liveStatuses = new Set(LIVE_INCIDENT_STATUSES);
+
+function toEpoch(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function defaultSetTimer(callback, delay) {
+  const handle = setTimeout(callback, delay);
+  handle?.unref?.();
+  return handle;
+}
+
+function isActiveLiveStatus(entry, at) {
+  if (!entry || !liveStatuses.has(entry.status)) return false;
+  if (entry.status === 'auth-expired') return true;
+  const resetsAt = toEpoch(entry.resetsAt ?? entry.resets_at);
+  return resetsAt == null || at < resetsAt;
+}
+
+export function mergeAccountStatus(current, incoming, at = Date.now()) {
+  if (!incoming) return current ?? null;
+  const currentTime = toEpoch(current?.observedAt ?? current?.observed_at);
+  const incomingTime = toEpoch(incoming.observedAt ?? incoming.observed_at);
+
+  if (isActiveLiveStatus(current, at)) {
+    if (incoming.status === 'recovered' && (currentTime == null || incomingTime == null || incomingTime >= currentTime)) {
+      return { ...incoming };
+    }
+    if (incoming.status === 'auth-expired' && current.status !== 'auth-expired') {
+      return { ...incoming };
+    }
+    return { ...current };
+  }
+
+  if (current && currentTime != null && incomingTime != null && incomingTime < currentTime) {
+    return { ...current };
+  }
+  return { ...incoming };
+}
+
+function extractSnapshotInfo(snapshot, cli, at) {
+  if (!snapshot || typeof snapshot !== 'object') return { latestObservedAt: null, liveStatus: null };
+  let latestObservedAt = null;
+  const recordTime = value => {
+    const epoch = toEpoch(value);
+    if (epoch != null && (latestObservedAt == null || epoch > latestObservedAt)) latestObservedAt = epoch;
+  };
+
+  if (Array.isArray(snapshot.snapshots)) {
+    for (const row of snapshot.snapshots) {
+      if (row?.cli !== cli) continue;
+      recordTime(row.observed_at ?? row.observedAt);
+    }
+  }
+
+  let liveStatus = null;
+  if (Array.isArray(snapshot.accounts)) {
+    for (const account of snapshot.accounts) {
+      if (account?.cli !== cli) continue;
+      if (account.status === 'auth-expired') liveStatus = 'auth-expired';
+      else if (account.status === 'quota-wait' && liveStatus !== 'auth-expired') liveStatus = 'quota-wait';
+      for (const window of account.windows ?? []) {
+        if (window?.status === 'quota-wait' && liveStatus !== 'auth-expired') {
+          const resetsAt = toEpoch(window.resetsAt ?? window.resets_at);
+          if (resetsAt == null || at < resetsAt) liveStatus = 'quota-wait';
+        }
+        if (!window?.status) recordTime(window?.observedAt ?? window?.observed_at);
+      }
+    }
+  }
+
+  return { latestObservedAt, liveStatus };
+}
+
+function resultObservedAt(result, cli) {
+  let latest = toEpoch(result?.observedAt ?? result?.refreshed_at);
+  for (const row of result?.observations ?? []) {
+    if (row?.cli && row.cli !== cli) continue;
+    const epoch = toEpoch(row?.observed_at ?? row?.observedAt);
+    if (epoch != null && (latest == null || epoch > latest)) latest = epoch;
+  }
+  return latest;
+}
+
+export function createAccountAutoRefresh({
+  providers = DEFAULT_PROVIDERS,
+  staleThresholdMs = DEFAULT_STALE_THRESHOLD_MS,
+  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+  backoffBaseMs = DEFAULT_BACKOFF_BASE_MS,
+  backoffMaxMs = DEFAULT_BACKOFF_MAX_MS,
+  now = Date.now,
+  setTimer = defaultSetTimer,
+  clearTimer = clearTimeout,
+  readSnapshot,
+  refreshProvider,
+  onObservations,
+  onError = () => {},
+  autoStart = false,
+} = {}) {
+  const configuredProviders = [...new Set(providers)].filter(Boolean);
+  const threshold = Number.isFinite(staleThresholdMs) && staleThresholdMs > 0 ? staleThresholdMs : DEFAULT_STALE_THRESHOLD_MS;
+  const pollMs = Number.isFinite(pollIntervalMs) && pollIntervalMs > 0 ? pollIntervalMs : 0;
+  const backoffBase = Number.isFinite(backoffBaseMs) && backoffBaseMs > 0 ? backoffBaseMs : DEFAULT_BACKOFF_BASE_MS;
+  const backoffMax = Number.isFinite(backoffMaxMs) && backoffMaxMs >= backoffBase ? backoffMaxMs : Math.max(backoffBase, DEFAULT_BACKOFF_MAX_MS);
+
+  const states = new Map();
+  const inFlight = new Map();
+  let timer;
+  let running = false;
+  let closed = false;
+
+  function stateFor(cli) {
+    let entry = states.get(cli);
+    if (!entry) {
+      entry = {
+        lastObservedAt: null,
+        consecutiveFailures: 0,
+        backoffUntil: null,
+        lastFailureAt: null,
+        lastError: null,
+        liveIncident: null,
+      };
+      states.set(cli, entry);
+    }
+    return entry;
+  }
+
+  function snapshotInfo(cli, at) {
+    try {
+      return extractSnapshotInfo(readSnapshot?.(), cli, at);
+    } catch {
+      return { latestObservedAt: null, liveStatus: null };
+    }
+  }
+
+  function effectiveObservedAt(cli, at) {
+    const state = stateFor(cli);
+    const { latestObservedAt } = snapshotInfo(cli, at);
+    if (state.lastObservedAt == null) return latestObservedAt;
+    if (latestObservedAt == null) return state.lastObservedAt;
+    return Math.max(state.lastObservedAt, latestObservedAt);
+  }
+
+  function activeLiveStatus(cli, at) {
+    const state = stateFor(cli);
+    const memoryActive = isActiveLiveStatus(state.liveIncident, at) ? state.liveIncident.status : null;
+    if (!memoryActive && state.liveIncident) state.liveIncident = null;
+    const { liveStatus } = snapshotInfo(cli, at);
+    if (memoryActive === 'auth-expired' || liveStatus === 'auth-expired') return 'auth-expired';
+    return memoryActive ?? liveStatus ?? null;
+  }
+
+  function observePassive(cli, { observedAt, status, resetsAt } = {}) {
+    if (!cli) return;
+    const state = stateFor(cli);
+    const epoch = toEpoch(observedAt ?? now());
+    if (epoch != null && (state.lastObservedAt == null || epoch > state.lastObservedAt)) {
+      state.lastObservedAt = epoch;
+    }
+    if (liveStatuses.has(status)) {
+      observeLiveIncident(cli, { status, observedAt: epoch ?? now(), resetsAt });
+    }
+  }
+
+  function observeLiveIncident(cli, { status, observedAt, resetsAt, accountRef } = {}) {
+    if (!cli || !liveStatuses.has(status)) return;
+    const state = stateFor(cli);
+    const at = now();
+    const incoming = {
+      status,
+      observedAt: toEpoch(observedAt) ?? at,
+      resetsAt: toEpoch(resetsAt),
+      ...(accountRef && { accountRef }),
+    };
+    state.liveIncident = mergeAccountStatus(state.liveIncident, incoming, at);
+  }
+
+  function clearLiveIncident(cli, { observedAt } = {}) {
+    if (!cli) return;
+    const state = stateFor(cli);
+    if (!state.liveIncident) return;
+    const at = now();
+    const merged = mergeAccountStatus(
+      state.liveIncident,
+      { status: 'recovered', observedAt: toEpoch(observedAt) ?? at },
+      at,
+    );
+    if (merged?.status === 'recovered') state.liveIncident = null;
+  }
+
+  function needsRefresh(cli, at = now()) {
+    const latest = effectiveObservedAt(cli, at);
+    return latest == null || at - latest >= threshold;
+  }
+
+  function recordFailure(state, at, reason) {
+    state.consecutiveFailures += 1;
+    const delay = Math.min(backoffMax, backoffBase * (2 ** (state.consecutiveFailures - 1)));
+    state.backoffUntil = at + delay;
+    state.lastFailureAt = at;
+    state.lastError = reason ?? 'error';
+  }
+
+  function refreshCli(cli, { force = false, reason = 'auto' } = {}) {
+    if (closed) return Promise.resolve({ cli, status: 'closed' });
+    const existing = inFlight.get(cli);
+    if (existing) return existing.promise;
+
+    const state = stateFor(cli);
+    const at = now();
+    if (!force && state.backoffUntil != null && at < state.backoffUntil) {
+      return Promise.resolve({
+        cli,
+        status: 'backoff',
+        retryAt: state.backoffUntil,
+        consecutiveFailures: state.consecutiveFailures,
+      });
+    }
+    if (!force && !needsRefresh(cli, at)) {
+      return Promise.resolve({
+        cli,
+        status: 'fresh',
+        lastObservedAt: effectiveObservedAt(cli, at),
+      });
+    }
+    if (typeof refreshProvider !== 'function') {
+      return Promise.resolve({ cli, status: 'error', reason: 'no-refresher' });
+    }
+
+    const controller = new AbortController();
+    const promise = (async () => {
+      try {
+        const result = await refreshProvider(cli, { signal: controller.signal, force, reason });
+        if (closed || controller.signal.aborted) {
+          return { cli, status: 'aborted' };
+        }
+        const doneAt = now();
+        const providerOutcome = result?.outcomes?.[cli] ?? result;
+        const status = providerOutcome?.status ?? (result?.ok === false ? 'error' : 'ok');
+        const preservedStatus = activeLiveStatus(cli, doneAt);
+
+        if (status === 'ok') {
+          state.consecutiveFailures = 0;
+          state.backoffUntil = null;
+          state.lastError = null;
+          const observed = resultObservedAt(result, cli) ?? doneAt;
+          if (state.lastObservedAt == null || observed > state.lastObservedAt) {
+            state.lastObservedAt = observed;
+          }
+        } else if (status !== 'cooldown') {
+          recordFailure(state, doneAt, providerOutcome?.reason ?? status);
+        }
+
+        if (onObservations) {
+          await onObservations(cli, {
+            ...result,
+            cli,
+            status,
+            ...(preservedStatus && { preservedStatus }),
+          });
+        }
+
+        return {
+          cli,
+          status,
+          ...(providerOutcome?.reason && { reason: providerOutcome.reason }),
+          ...(providerOutcome?.version !== undefined && { version: providerOutcome.version }),
+          ...(providerOutcome?.versionStatus && { versionStatus: providerOutcome.versionStatus }),
+          ...(preservedStatus && { preservedStatus }),
+          ...(result?.refreshed_at && { refreshed_at: result.refreshed_at }),
+          ...(result?.resolvedExecutables && { resolvedExecutables: result.resolvedExecutables }),
+          ...(result?.outcomes && { rawOutcomes: result.outcomes }),
+        };
+      } catch (error) {
+        if (closed || controller.signal.aborted) {
+          return { cli, status: 'aborted' };
+        }
+        const doneAt = now();
+        recordFailure(state, doneAt, error?.message ?? 'error');
+        onError(error, cli);
+        return { cli, status: 'error', reason: error?.message ?? 'error' };
+      } finally {
+        if (inFlight.get(cli)?.controller === controller) {
+          inFlight.delete(cli);
+        }
+      }
+    })();
+
+    inFlight.set(cli, { promise, controller });
+    return promise;
+  }
+
+  async function check({ providers: targetProviders, force = false, reason = 'auto' } = {}) {
+    const targets = targetProviders?.length ? [...new Set(targetProviders)] : configuredProviders;
+    const entries = await Promise.all(targets.map(async cli => [cli, await refreshCli(cli, { force, reason })]));
+    const outcomes = Object.fromEntries(entries);
+    const refreshed = entries.filter(([, out]) => out.status === 'ok').map(([cli]) => cli);
+    const skipped = entries.filter(([, out]) => out.status === 'fresh' || out.status === 'backoff').map(([cli]) => cli);
+    return { outcomes, refreshed, skipped };
+  }
+
+  function scheduleNext() {
+    if (closed || !running || !(pollMs > 0) || timer !== undefined) return;
+    timer = setTimer(() => {
+      timer = undefined;
+      if (closed || !running) return;
+      void check({ reason: 'periodic' })
+        .catch(error => onError(error))
+        .finally(() => scheduleNext());
+    }, pollMs);
+  }
+
+  function start() {
+    if (closed || running || !(pollMs > 0)) return;
+    running = true;
+    scheduleNext();
+  }
+
+  function stop() {
+    running = false;
+    if (timer !== undefined) {
+      clearTimer(timer);
+      timer = undefined;
+    }
+  }
+
+  async function close() {
+    closed = true;
+    stop();
+    const pending = [];
+    for (const { controller, promise } of inFlight.values()) {
+      controller.abort();
+      pending.push(promise);
+    }
+    await Promise.allSettled(pending);
+  }
+
+  function getState(cli) {
+    const at = now();
+    const state = stateFor(cli);
+    return {
+      cli,
+      lastObservedAt: effectiveObservedAt(cli, at),
+      consecutiveFailures: state.consecutiveFailures,
+      backoffUntil: state.backoffUntil,
+      inFlight: inFlight.has(cli),
+      liveStatus: activeLiveStatus(cli, at),
+    };
+  }
+
+  if (autoStart) start();
+
+  return {
+    check,
+    ensureFresh: (options = {}) => check({ ...options, force: false, reason: options.reason ?? 'query' }),
+    refresh: (options = {}) => check({ ...options, force: options.force !== false, reason: options.reason ?? 'manual' }),
+    observePassive,
+    observeLiveIncident,
+    clearLiveIncident,
+    needsRefresh,
+    getState,
+    start,
+    stop,
+    close,
+  };
+}
