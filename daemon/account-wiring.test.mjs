@@ -395,3 +395,59 @@ test('supervisor and accountService wire project, lockDir, readLatestObservedAt,
   assert.equal(refreshed.accounts.find(a => a.cli === 'codex').alias, '主力 Codex');
   assert.equal(refreshed.accounts.find(a => a.cli === 'agy').alias, '测试 AGY');
 });
+
+test('ACCT-4K: accounts-refresh RPC with providers skips unselected CLIs completely and rejects invalid providers', async t => {
+  const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-4k-rpc-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const hooks = stubUnusedRuntimes(project);
+  const { createSupervisor } = await import('./supervisor.mjs').finally(() => hooks.deregister());
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+
+  const claudeMarker = join(project, 'claude-called');
+  const claudeCcpDir = join(project, 'ccp');
+  mkdirSync(claudeCcpDir, { recursive: true });
+  const claudeBin = join(claudeCcpDir, 'claude');
+  writeFileSync(claudeBin, `#!/bin/sh\necho hit >> "${claudeMarker}"\nexit 99\n`, { mode: 0o755 });
+
+  const opencodeBin = join(project, 'opencode');
+  writeFileSync(opencodeBin, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
+  writeFileSync(opencodeBin + '.cjs', `
+    const argStr = process.argv.slice(2).join(' ');
+    if (argStr === '--version') { console.log('opencode v2.3.0'); process.exit(0); }
+    if (argStr === '--standalone api GET /api/experimental/usage/limits') {
+      console.log(JSON.stringify({
+        location: { directory: ${JSON.stringify(project)} },
+        data: { workspace: { id: 'ws-1' }, budgets: [{ id: 'monthly', limit: 100, spent: 25, resetsAt: Date.parse('2026-12-01T00:00:00Z') }] },
+      }));
+      process.exit(0);
+    }
+    process.exit(2);
+  `);
+
+  const daemon = createSupervisor(project, {
+    now: () => Date.parse('2026-11-27T09:00:00Z'),
+    report: () => {},
+    externalNotification: async () => {},
+    accountOptions: {
+      executables: { claude: claudeBin, opencode: opencodeBin },
+      lockDir: join(project, 'locks'),
+      refresh: opts => refreshAccounts({ ...opts, env: { HOME: project, PATH: '' } }),
+    },
+  });
+  t.after(() => daemon.shutdown());
+
+  const refreshed = await daemon.handle('accounts-refresh', { project, providers: ['opencode'] }, undefined, { external: true });
+  assert.equal(refreshed.outcomes.opencode.status, 'ok');
+  assert.equal(refreshed.outcomes.claude, undefined);
+  assert.equal(refreshed.resolvedExecutables.opencode, realpathSync(opencodeBin));
+  assert.equal(refreshed.resolvedExecutables.claude, 'not-selected');
+  assert.equal(refreshed.resolvedExecutables.codex, 'not-selected');
+  assert.equal(refreshed.resolvedExecutables.agy, 'not-selected');
+  assert.equal(existsSync(claudeMarker), false, 'unselected claude must never be resolved or invoked');
+  assert.equal(refreshed.accounts.find(a => a.cli === 'opencode').windows[0].usedPercent, 25);
+
+  await assert.rejects(
+    () => daemon.handle('accounts-refresh', { project, providers: ['opencode', 'bogus'] }, undefined, { external: true }),
+    err => err.code === 'invalid-arguments',
+  );
+});

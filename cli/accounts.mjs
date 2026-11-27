@@ -1,7 +1,36 @@
-import { accountStaleMs, readAccounts, redactAccountText } from '../daemon/accounts.mjs';
+import {
+  accountStaleMs, accountVersion, createAccountStore, readAccounts, readLatestObservedAt,
+  redactAccountText, refreshAccountDiagnostic, refreshAccountSources,
+} from '../daemon/accounts.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { ageLabel, buildAccountsView, outcomeReasonText } from '../lib/accounts/view.mjs';
-import { readAccountAliases } from './policy.mjs';
+import { readAccountAliases, readAccountScheduling } from './policy.mjs';
+import { CommandError } from './sessions.mjs';
+
+const validAccountClis = Object.keys(refreshAccountSources);
+
+export function parseAccountClis(value) {
+  if (value === undefined || value === null) return undefined;
+  const items = Array.isArray(value) ? value : [value];
+  const parsed = [];
+  for (const item of items) {
+    if (typeof item !== 'string') {
+      throw new CommandError('invalid-arguments', `Invalid --cli value: expected one or more of ${validAccountClis.join(', ')}`);
+    }
+    const tokens = item.split(',');
+    for (const token of tokens) {
+      const cli = token.trim();
+      if (!cli || !Object.hasOwn(refreshAccountSources, cli)) {
+        throw new CommandError(
+          'invalid-arguments',
+          `Invalid --cli value "${item}": expected one or more of ${validAccountClis.join(', ')}`,
+        );
+      }
+      parsed.push(cli);
+    }
+  }
+  return [...new Set(parsed)];
+}
 
 const executableStatusText = new Map([
   ['rejected', '路径已拒绝'],
@@ -118,7 +147,70 @@ export function accountSummaryLines(data, options) {
   return formatAccountsText(data ?? {}, { ...options, summary: true }).split('\n');
 }
 
-export async function runAccounts({ project, refresh }, deps = {}) {
+async function refreshOffline({ project, providers, viewOptions, deps }) {
+  const refresh = deps.refresh ?? (await import('../daemon/account-refresh.mjs')).refreshAccounts;
+  const store = (deps.createAccountStore ?? createAccountStore)(project, {
+    now: viewOptions.now,
+    aliases: viewOptions.aliases,
+  });
+  let profiles;
+  try {
+    const configured = (deps.readAccountScheduling ?? readAccountScheduling)(project)?.profiles;
+    if (Array.isArray(configured) && configured.length) profiles = configured;
+  } catch { /* Absent or invalid policy profiles should not block default offline refresh. */ }
+  let secret;
+  try {
+    secret = store.identitySecret();
+  } catch { /* Fall back to ephemeral secret when project runtime dir is not writable. */ }
+  const result = await refresh({
+    project,
+    ...(deps.executables && { executables: deps.executables }),
+    ...(providers && { providers }),
+    ...(profiles && { accounts: profiles }),
+    env: deps.env ?? process.env,
+    now: viewOptions.now,
+    secret,
+    force: true,
+    ...(deps.lockDir && { lockDir: deps.lockDir }),
+    readLatestObservedAt: deps.readLatestObservedAt ??
+      ((targetCli, profile) => readLatestObservedAt(project, targetCli, profile)),
+  });
+  const { observations, outcomes, resolvedExecutables } = result ?? {};
+  const nowEpoch = typeof viewOptions.now === 'function' ? viewOptions.now() : viewOptions.now;
+  const observedAt = result?.refreshed_at ?? new Date(nowEpoch).toISOString();
+  const diagnostics = [];
+  const publicOutcomes = {};
+  for (const [name, outcome] of Object.entries(outcomes ?? {})) {
+    const cli = outcome.cli ?? name.split(':', 1)[0];
+    if (!Object.hasOwn(refreshAccountSources, cli) ||
+        !['ok', 'not-signed-in', 'unsupported', 'timeout', 'error', 'cooldown'].includes(outcome.status)) continue;
+    const version = accountVersion(outcome.version);
+    const diagnostic = refreshAccountDiagnostic(cli, outcome, observedAt);
+    if (diagnostic) diagnostics.push(diagnostic);
+    let publicKey = cli;
+    for (let n = 2; Object.hasOwn(publicOutcomes, publicKey); n++) publicKey = cli + ':' + n;
+    publicOutcomes[publicKey] = {
+      cli,
+      status: outcome.status,
+      ...(diagnostic && { reason: diagnostic.reason }),
+      ...(outcome.versionStatus === 'unverified' && { versionStatus: 'unverified' }),
+      ...(version !== null && { version }),
+    };
+  }
+  if (observations?.length) store.observe(observations);
+  if (diagnostics.length) store.observeDiagnostics(diagnostics);
+  const stored = (deps.readAccounts ?? readAccounts)(project, { now: viewOptions.now });
+  const view = buildAccountsView({
+    ...stored,
+    refreshed_at: observedAt,
+    outcomes: publicOutcomes,
+    ...(resolvedExecutables && { resolvedExecutables }),
+  }, viewOptions);
+  return { ok: result?.ok ?? true, ...view };
+}
+
+export async function runAccounts({ project, refresh, cli, providers }, deps = {}) {
+  const selectedClis = parseAccountClis(cli ?? providers);
   const aliases = {
     ...(typeof project === 'string' ? readAccountAliases(project, { includeProfiles: false }) : {}),
     ...(deps.aliases && typeof deps.aliases === 'object' ? deps.aliases : {}),
@@ -131,7 +223,11 @@ export async function runAccounts({ project, refresh }, deps = {}) {
   let refreshUnavailable;
   if (refresh) {
     try {
-      const response = await (deps.request ?? request)(project, 'accounts-refresh');
+      const response = await (deps.request ?? request)(
+        project,
+        'accounts-refresh',
+        ...(selectedClis ? [{ providers: selectedClis }] : []),
+      );
       const raw = response && typeof response === 'object' ? response : {};
       const hasAccounts = Array.isArray(raw.accounts);
       const base = hasAccounts ? raw : { ...(deps.readAccounts ?? readAccounts)(project, { now: viewOptions.now }), ...raw };
@@ -139,7 +235,11 @@ export async function runAccounts({ project, refresh }, deps = {}) {
       return { ok: raw.ok ?? true, ...view };
     } catch (error) {
       if (!daemonAbsent(error)) throw error;
-      refreshUnavailable = true;
+      if (deps.refresh === false) {
+        refreshUnavailable = true;
+      } else {
+        return refreshOffline({ project, providers: selectedClis, viewOptions, deps });
+      }
     }
   }
   const stored = (deps.readAccounts ?? readAccounts)(project, { now: viewOptions.now });

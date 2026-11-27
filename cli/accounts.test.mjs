@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, mkdtempSync, spawnSync } from '../fixtures/test-process.mjs';
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,15 +64,27 @@ test('running cli/loom.mjs directly emits accounts refresh JSON', () => {
     const entry = fileURLToPath(new URL('./loom.mjs', import.meta.url));
     const result = spawnSync(process.execPath, [entry, 'accounts', '--refresh', '--json', '--project', project], {
       encoding: 'utf8',
+      env: {
+        HOME: project,
+        PATH: '',
+        LOOM_CODEX_BIN: join(project, 'missing-codex'),
+        LOOM_CLAUDE_BIN: join(project, 'missing-claude'),
+        LOOM_AGY_BIN: join(project, 'missing-agy'),
+        LOOM_OPENCODE_BIN: join(project, 'missing-opencode'),
+        LOOM_ACCOUNT_LOCK_DIR: join(project, 'locks'),
+      },
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     assert.ok(result.stdout, 'accounts must write JSON to stdout');
     const output = JSON.parse(result.stdout);
     assert.equal(output.ok, true);
-    assert.equal(output.refreshUnavailable, true);
+    assert.equal(output.refreshUnavailable, undefined);
+    assert.deepEqual(output.resolvedExecutables, {
+      codex: 'not-found', claude: 'not-found', agy: 'not-found', opencode: 'not-found',
+    });
     assert.deepEqual(output.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
-    assert.ok(output.accounts.every(a => a.windows.length === 0 && a.unknownReason === '无快照'));
+    assert.ok(output.accounts.every(a => a.windows.length === 0 && a.unknownReason === '刷新失败'));
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
@@ -154,6 +166,7 @@ test('runAccounts with --refresh calls accounts-refresh RPC once and degrades gr
     assert.equal(online.outcomes.claude.status, 'ok');
     assert.deepEqual(online.accounts.map(a => a.cli), ['codex', 'codex', 'claude', 'agy', 'opencode']);
 
+    const offlineCalls = [];
     const offline = await runAccounts(
       { project, json: true, refresh: true },
       {
@@ -163,11 +176,39 @@ test('runAccounts with --refresh calls accounts-refresh RPC once and degrades gr
           err.code = 'ENOENT';
           throw err;
         },
+        refresh: async opts => {
+          offlineCalls.push(opts);
+          return {
+            ok: true,
+            refreshed_at: '2026-11-26T15:00:00.000Z',
+            outcomes: { codex: { cli: 'codex', status: 'ok' } },
+            resolvedExecutables: { codex: '/bin/codex', claude: 'not-selected', agy: 'not-selected', opencode: 'not-selected' },
+            observations: [],
+          };
+        },
       },
     );
+    assert.equal(offlineCalls.length, 1);
     assert.equal(offline.ok, true);
-    assert.equal(offline.refreshUnavailable, true);
+    assert.equal(offline.refreshUnavailable, undefined);
+    assert.equal(offline.outcomes.codex.status, 'ok');
     assert.deepEqual(offline.accounts.map(a => a.cli), ['codex', 'codex', 'claude', 'agy', 'opencode']);
+
+    const degraded = await runAccounts(
+      { project, json: true, refresh: true },
+      {
+        readAccounts: () => sampleData,
+        refresh: false,
+        request: async () => {
+          const err = new Error('ENOENT');
+          err.code = 'ENOENT';
+          throw err;
+        },
+      },
+    );
+    assert.equal(degraded.ok, true);
+    assert.equal(degraded.refreshUnavailable, true);
+    assert.deepEqual(degraded.accounts.map(a => a.cli), ['codex', 'codex', 'claude', 'agy', 'opencode']);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
@@ -443,6 +484,199 @@ test('ACCT-4A: --refresh always produces non-empty stdout in JSON and text modes
     for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
       assert.ok(text.includes(cli), `--refresh text must include ${cli}`);
     }
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('ACCT-4K: --cli filters offline standalone refresh, skips unselected CLIs, and persists snapshots for loom accounts and status', () => {
+  const project = realpathSync(makeProject());
+  try {
+    const entry = fileURLToPath(new URL('./loom.mjs', import.meta.url));
+    const binDir = join(project, 'fake-bins');
+    const lockDir = join(project, 'locks');
+    mkdirSync(binDir, { recursive: true });
+
+    const codexBin = join(binDir, 'codex');
+    writeFileSync(codexBin, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
+    writeFileSync(codexBin + '.cjs', `
+      if (process.argv[2] === '--version') { console.log('codex-cli 0.118.0'); process.exit(0); }
+      let buf = '';
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', chunk => {
+        buf += chunk;
+        for (const line of buf.split('\\n')) {
+          if (!line.trim()) continue;
+          let msg;
+          try { msg = JSON.parse(line); } catch { continue; }
+          if (msg.method === 'initialize') {
+            process.stdout.write(JSON.stringify({ id: msg.id, result: { userAgent: 'codex-app-server/0.118.0', capabilities: {} } }) + '\\n');
+          } else if (msg.method === 'account/read') {
+            process.stdout.write(JSON.stringify({ id: msg.id, result: { requiresOpenaiAuth: false, account: { type: 'chatgpt', email: 'alice@example.com', planType: 'pro' } } }) + '\\n');
+          } else if (msg.method === 'account/rateLimits/read') {
+            process.stdout.write(JSON.stringify({ id: msg.id, result: { rateLimits: {
+              limitId: 'codex',
+              primary: { usedPercent: 42, windowDurationMins: 300, resetsAt: Math.floor(Date.parse('2026-11-26T18:00:00Z') / 1000) },
+            } } }) + '\\n');
+          }
+        }
+        buf = '';
+      });
+    `);
+
+    const agyBin = join(binDir, 'agy');
+    writeFileSync(agyBin, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
+    writeFileSync(agyBin + '.cjs', `
+      const argStr = process.argv.slice(2).join(' ');
+      if (argStr === '--version') { console.log('agy 1.5.18'); process.exit(0); }
+      if (argStr === '-p /usage --output-format json') {
+        console.log(JSON.stringify({
+          status: 'SUCCESS',
+          num_turns: 0,
+          usage: { total_tokens: 0, input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0 },
+          command: {
+            name: 'usage',
+            data: {
+              email: 'bob@example.com',
+              plan_tier: 'google_ai_ultra',
+              groups: [{
+                name: 'Gemini Models',
+                buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.85, reset_time: '2026-11-26T18:00:00.000Z' }],
+              }],
+            },
+          },
+        }));
+        process.exit(0);
+      }
+      process.exit(2);
+    `);
+
+    const claudeSentinel = join(project, 'claude-sentinel.log');
+    const claudeBin = join(binDir, 'claude');
+    writeFileSync(claudeBin, `#!/bin/sh\necho "CALLED $*" >> "${claudeSentinel}"\nexit 99\n`, { mode: 0o755 });
+
+    const opencodeSentinel = join(project, 'opencode-sentinel.log');
+    const opencodeBin = join(binDir, 'opencode');
+    writeFileSync(opencodeBin, `#!/bin/sh\necho "CALLED $*" >> "${opencodeSentinel}"\nexit 99\n`, { mode: 0o755 });
+
+    const env = {
+      HOME: project,
+      PATH: '',
+      LOOM_CODEX_BIN: codexBin,
+      LOOM_CLAUDE_BIN: claudeBin,
+      LOOM_AGY_BIN: agyBin,
+      LOOM_OPENCODE_BIN: opencodeBin,
+      LOOM_ACCOUNT_LOCK_DIR: lockDir,
+    };
+
+    const run = args => spawnSync(process.execPath, [entry, ...args, '--project', project], {
+      encoding: 'utf8',
+      env,
+      timeout: 15_000,
+    });
+
+    // 1. Comma-separated --cli offline standalone refresh (JSON)
+    const refreshJson = run(['accounts', '--refresh', '--cli', 'codex,agy', '--json']);
+    assert.ifError(refreshJson.error);
+    assert.equal(refreshJson.status, 0, refreshJson.stderr || refreshJson.stdout);
+    assert.ok(refreshJson.stdout.trim().length > 0);
+    const parsed = JSON.parse(refreshJson.stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.refreshUnavailable, undefined);
+    assert.equal(parsed.resolvedExecutables.codex, realpathSync(codexBin));
+    assert.equal(parsed.resolvedExecutables.agy, realpathSync(agyBin));
+    assert.equal(parsed.resolvedExecutables.claude, 'not-selected');
+    assert.equal(parsed.resolvedExecutables.opencode, 'not-selected');
+    assert.equal(parsed.outcomes.codex.status, 'ok');
+    assert.equal(parsed.outcomes.agy.status, 'ok');
+    assert.equal(parsed.outcomes.claude, undefined);
+    assert.equal(parsed.outcomes.opencode, undefined);
+    assert.equal(parsed.accounts.find(a => a.cli === 'codex').windows[0].usedPercent, 42);
+    assert.equal(parsed.accounts.find(a => a.cli === 'agy').windows[0].usedPercent, 15);
+    assert.equal(existsSync(claudeSentinel), false, 'claude sentinel must never be called');
+    assert.equal(existsSync(opencodeSentinel), false, 'opencode sentinel must never be called');
+
+    // 2. Repeated --cli flags in text mode
+    const refreshText = run(['accounts', '--refresh', '--cli', 'codex', '--cli', 'agy']);
+    assert.ifError(refreshText.error);
+    assert.equal(refreshText.status, 0, refreshText.stderr || refreshText.stdout);
+    assert.ok(refreshText.stdout.trim().length > 0);
+    assert.match(refreshText.stdout, /可执行文件 · claude · 本次未选中/);
+    assert.match(refreshText.stdout, /可执行文件 · opencode · 本次未选中/);
+    assert.equal(existsSync(claudeSentinel), false, 'claude sentinel must still have 0 calls');
+    assert.equal(existsSync(opencodeSentinel), false, 'opencode sentinel must still have 0 calls');
+
+    // 3. Subsequent offline loom accounts (JSON + text) and loom status immediately see persisted snapshot
+    const afterJson = run(['accounts', '--json']);
+    assert.equal(afterJson.status, 0, afterJson.stderr);
+    const afterParsed = JSON.parse(afterJson.stdout);
+    assert.equal(afterParsed.accounts.find(a => a.cli === 'codex').windows[0].usedPercent, 42);
+    assert.equal(afterParsed.accounts.find(a => a.cli === 'agy').windows[0].usedPercent, 15);
+    assert.equal(afterParsed.accounts.find(a => a.cli === 'claude').unknownReason, '无快照');
+
+    const afterText = run(['accounts']);
+    assert.equal(afterText.status, 0, afterText.stderr);
+    assert.match(afterText.stdout, /codex[^\r\n]*42%/);
+    assert.match(afterText.stdout, /agy[^\r\n]*15%/);
+
+    const statusJson = run(['status', '--json']);
+    assert.equal(statusJson.status, 0, statusJson.stderr);
+    const statusParsed = JSON.parse(statusJson.stdout);
+    assert.equal(statusParsed.accounts.find(a => a.cli === 'codex').windows[0].usedPercent, 42);
+    assert.equal(statusParsed.accounts.find(a => a.cli === 'agy').windows[0].usedPercent, 15);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('ACCT-4K: invalid --cli argument exits with code 2 and clear invalid-arguments error', () => {
+  const project = realpathSync(makeProject());
+  try {
+    const entry = fileURLToPath(new URL('./loom.mjs', import.meta.url));
+    for (const badArgs of [
+      ['accounts', '--refresh', '--cli', 'unknown'],
+      ['accounts', '--refresh', '--cli', 'codex,bogus'],
+      ['accounts', '--refresh', '--cli', ''],
+      ['accounts', '--refresh', '--cli', 'codex,'],
+    ]) {
+      const res = spawnSync(process.execPath, [entry, ...badArgs, '--project', project], {
+        encoding: 'utf8',
+        env: { HOME: project, PATH: '' },
+      });
+      assert.equal(res.status, 2, `expected exit 2 for ${badArgs.join(' ')}, got ${res.status}: ${res.stdout} ${res.stderr}`);
+      const payload = JSON.parse(res.stdout);
+      assert.equal(payload.ok, false);
+      assert.equal(payload.error.code, 'invalid-arguments');
+      assert.match(payload.error.message, /codex.*claude.*agy.*opencode/i);
+    }
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('ACCT-4K: runAccounts forwards deduplicated --cli providers to online accounts-refresh RPC', async () => {
+  const project = makeProject();
+  try {
+    const { runAccounts } = await import('./accounts.mjs');
+    const calls = [];
+    const result = await runAccounts(
+      { project, refresh: true, cli: ['codex,agy', 'agy'] },
+      {
+        readAccounts: () => sampleData,
+        request: async (dir, cmd, args) => {
+          calls.push([dir, cmd, args]);
+          return {
+            ok: true,
+            accounts: sampleData.accounts,
+            outcomes: { codex: { status: 'ok' }, agy: { status: 'ok' } },
+            resolvedExecutables: { codex: '/bin/codex', claude: 'not-selected', agy: '/bin/agy', opencode: 'not-selected' },
+          };
+        },
+      },
+    );
+    assert.deepEqual(calls, [[project, 'accounts-refresh', { providers: ['codex', 'agy'] }]]);
+    assert.equal(result.resolvedExecutables.claude, 'not-selected');
+    assert.equal(result.resolvedExecutables.opencode, 'not-selected');
   } finally {
     rmSync(project, { recursive: true, force: true });
   }

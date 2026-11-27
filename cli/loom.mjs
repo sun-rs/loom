@@ -37,7 +37,7 @@ const help = {
   state: ['loom state <target> [--project DIR]'],
   memory: ['loom memory search <query> [--project DIR] [--json]'],
   status: ['loom status --project DIR [--json]'],
-  accounts: ['loom accounts [--project DIR] [--json] [--refresh]'],
+  accounts: ['loom accounts [--project DIR] [--json] [--refresh] [--cli CLI[,CLI...]]'],
   up: ['loom up [--project DIR]'],
   tui: ['loom tui [--project DIR | --all] [--once]'],
   layout: [
@@ -89,7 +89,7 @@ const commands = {
   'worker-check': projectArgs,
   'worker-handoff': { ...projectArgs, ...strings('wip', 'passed', 'pending', 'reason', 'evidence') },
   status: { ...projectArgs, ...flags('json') },
-  accounts: { ...projectArgs, ...flags('json', 'refresh') },
+  accounts: { ...projectArgs, ...flags('json', 'refresh'), cli: { type: 'string', multiple: true } },
   up: projectArgs,
   tui: { ...projectArgs, ...flags('all', 'once') },
   layout: { ...projectArgs, ...strings('leader', 'auditor'), ...flags('json') },

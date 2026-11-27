@@ -16,7 +16,7 @@
 | `outcomes` | object 或省略 | 本次刷新各 CLI 的结果摘要（键为 `cli` 或 `cli:N`，含 `status`、可选 `reason`、`version`、`versionStatus`、`preservedStatus`） |
 | `diagnostics` | array 或省略 | 未归属到具体账号行的诊断条目（`unverified-version`、`unsupported-version-shape`、`usage-unavailable`） |
 | `resolvedExecutables` | object 或省略 | 刷新时各 CLI 解析到的原生可执行文件绝对路径，或状态码（`rejected`、`not-found`、`invalid-cli-executable`、`not-selected`） |
-| `refreshUnavailable` | boolean 或省略 | `--refresh` 时 `loomd` 离线降级为只读快照时为 `true` |
+| `refreshUnavailable` | boolean 或省略 | `--refresh` 显式降级为只读快照时为 `true`（`loomd` 离线时默认执行 standalone 刷新并持久化落盘） |
 | `snapshotUnavailable` | boolean 或省略 | 本地 `accounts.json` 损坏或不可读时为 `true` |
 
 ---
@@ -149,6 +149,12 @@
 - 禁止通过 `PATH` 模糊发现；仅接受显式绝对路径（`LOOM_<CLI>_BIN` / `OAR_<CLI>_BIN`）或固定原生安装目录；
 - 路径及 `realpath` 命中 `ccp` 或 `claude-protected` 时立即强拒；Claude 软链若指向原生 `versions` 目录之外同样强拒；
 - 被拒时返回 `status: "error"`、`reason: "invalid-cli-executable"`，并在 `resolvedExecutables[cli]` 标记 `"rejected"`。
+
+### 6.3 `--cli` 过滤与离线 standalone 刷新持久化
+
+- `loom accounts --refresh` 支持通过 `--cli <cli[,cli...]>` 过滤本次刷新的 CLI，支持逗号分隔（如 `--cli codex,agy,opencode`）与重复传参（如 `--cli codex --cli agy`）；允许的取值固定为 `codex`、`claude`、`agy`、`opencode`，非法值直接返回 `invalid-arguments` 错误（退出码 `2`）。
+- 仅解析与启动被选中的 CLI；未选中的 CLI 在 `resolvedExecutables[cli]` 中标记为 `"not-selected"`（文本模式显示 `本次未选中`），且**绝不解析或启动其可执行文件**。该行为同时适用于在线 `loomd` RPC（`accounts-refresh` 透传 `providers`）与离线 standalone 刷新。
+- 当 `loomd` 离线时，`loom accounts --refresh` 自动执行本地 standalone 只读刷新（遵循相同原子文件锁与 CCP 强拒策略），并将观测与诊断原子持久化写入项目快照文件（`.project/loomd/accounts.json`），使后续 `loom accounts`、`loom accounts --json`、`loom status` 与 Status TUI 立即读取到最新快照。
 
 ---
 

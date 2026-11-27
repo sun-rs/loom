@@ -4,6 +4,7 @@ import { appendFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { accountStaleMs, accountVersion, accountsPath, readAccounts, readLatestObservedAt, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
 import { createAccountAutoRefresh } from './account-auto-refresh.mjs';
+import { parseAccountClis } from '../cli/accounts.mjs';
 import { buildAccountsView } from '../lib/accounts/view.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { createScheduleQueue } from '../lib/cell/queue.mjs';
@@ -1660,9 +1661,10 @@ ${details}`, {
             !(job?.hostGrant && grants.active(rpcActor, job.hostGrant.id))) {
           throw new CommandError('forbidden', 'Account refresh requires authenticated Super or a Worker with an active host grant');
         }
+        const providers = parseAccountClis(args?.providers ?? args?.clis);
         const batch = args?.auto === true || args?.force === false
-          ? await accountAutoRefresh.ensureFresh({ providers: args?.providers, reason: 'query' })
-          : await accountAutoRefresh.refresh({ providers: args?.providers, force: true, reason: 'manual' });
+          ? await accountAutoRefresh.ensureFresh({ providers, reason: 'query' })
+          : await accountAutoRefresh.refresh({ providers, force: true, reason: 'manual' });
         return formatRefreshResponse(batch);
       }
       if (command === 'grant') {
