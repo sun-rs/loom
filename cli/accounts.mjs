@@ -1,8 +1,10 @@
+import { resolveCliExecutable } from '../daemon/executables.mjs';
 import {
   accountStaleMs, accountVersion, createAccountStore, readAccounts, readLatestObservedAt,
   redactAccountText, refreshAccountDiagnostic, refreshAccountSources,
 } from '../daemon/accounts.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
+import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
 import { ageLabel, buildAccountsView, outcomeReasonText } from '../lib/accounts/view.mjs';
 import { readAccountAliases, readAccountScheduling } from './policy.mjs';
 import { CommandError } from './sessions.mjs';
@@ -209,6 +211,151 @@ async function refreshOffline({ project, providers, viewOptions, deps }) {
   return { ok: result?.ok ?? true, ...view };
 }
 
+async function readVaultCodexEntries(deps = {}) {
+  try {
+    const vault = deps.codexVault ?? createCodexVault({ env: deps.env ?? process.env, lockDir: deps.lockDir });
+    const list = await vault.listAccounts();
+    return list.map(item => ({
+      cli: 'codex',
+      id: item.id,
+      alias: item.alias ?? null,
+      accountMasked: item.accountMasked ?? null,
+      plan: item.plan ?? null,
+      active: Boolean(item.active),
+      windows: [],
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function mergeVaultCodexIntoDoc(doc, vaultEntries) {
+  if (!vaultEntries.length) return doc;
+  const existing = Array.isArray(doc?.accounts) ? doc.accounts : [];
+  return {
+    ...doc,
+    accounts: [...existing, ...vaultEntries],
+  };
+}
+
+export function formatCodexVaultText(action, result) {
+  if (action === 'list') {
+    const accounts = result?.accounts ?? [];
+    if (!accounts.length) {
+      return 'codex · 暂无已存档账号（运行 loom accounts add codex 添加）';
+    }
+    return accounts.map(acc => label(
+      'codex',
+      acc.plan ?? '套餐未知',
+      acc.alias ?? acc.accountMasked ?? acc.id,
+      acc.alias && acc.accountMasked ? `(${acc.accountMasked})` : null,
+      acc.active ? '使用中' : '已存档',
+      `gen ${acc.generation ?? 1}`,
+    )).join('\n');
+  }
+  if (action === 'add') {
+    const acc = result.account;
+    const statusText = result.activated
+      ? '已存档并激活'
+      : '已存档（可用 loom accounts switch codex ' + (acc.alias ?? acc.id) + ' 切换）';
+    return label('codex', acc.plan, acc.alias ?? acc.accountMasked ?? acc.id, statusText);
+  }
+  if (action === 'switch') {
+    const to = result.to;
+    const from = result.from;
+    const fromName = from ? (from.alias ?? from.accountMasked ?? from.id) : '无';
+    const toName = to.alias ?? to.accountMasked ?? to.id;
+    return result.changed === false
+      ? `codex · 当前已在使用 ${toName}（已同步最新凭证）`
+      : `codex · 已切换：${fromName} → ${toName}`;
+  }
+  if (action === 'remove') {
+    const removed = result.removed;
+    return `codex · 已移除存档账号：${removed.alias ?? removed.accountMasked ?? removed.id}`;
+  }
+  return '';
+}
+
+export async function runCodexVaultCommand(positionals, values = {}, deps = {}) {
+  const [subcommand, ...rest] = positionals;
+  const env = deps.env ?? process.env;
+  const makeVault = () => {
+    if (deps.codexVault) return deps.codexVault;
+    let codexBinary;
+    if (subcommand === 'add') {
+      try {
+        codexBinary = resolveCliExecutable('codex', { env });
+      } catch (error) {
+        throw new CommandError(
+          error?.code === 'protected-executable' ? 'invalid-arguments' : 'unavailable',
+          error?.message ?? '未找到原生 codex 可执行文件',
+        );
+      }
+    }
+    return createCodexVault({
+      env,
+      codexHome: values['codex-home'],
+      lockDir: deps.lockDir,
+      codexBinary,
+      ...(deps.checkActiveSessions && { checkActiveSessions: deps.checkActiveSessions }),
+      ...(deps.runOfficialLogin && { runOfficialLogin: deps.runOfficialLogin }),
+    });
+  };
+
+  if (subcommand === 'list') {
+    const cli = rest[0];
+    if (rest.length > 1 || (cli !== undefined && cli !== 'codex')) {
+      throw new CommandError('invalid-arguments', 'Usage: loom accounts list [codex] [--json]');
+    }
+    if (cli === 'codex') {
+      const vault = makeVault();
+      const accounts = await vault.listAccounts();
+      return { action: 'list', result: { ok: true, cli: 'codex', codexHome: vault.codexHome, accounts } };
+    }
+    const overview = await runAccounts({ project: values.project, refresh: false }, deps);
+    return { action: 'overview', result: overview };
+  }
+
+  if (subcommand === 'add') {
+    if (rest.length !== 1 || rest[0] !== 'codex') {
+      throw new CommandError('invalid-arguments', 'Usage: loom accounts add codex [--alias <name>] [--codex-home <dir>] [--json]');
+    }
+    const vault = makeVault();
+    const result = await vault.addAccount({
+      alias: values.alias,
+      codexHome: values['codex-home'],
+    });
+    return { action: 'add', result };
+  }
+
+  if (subcommand === 'switch') {
+    if (rest.length !== 2 || rest[0] !== 'codex') {
+      throw new CommandError('invalid-arguments', 'Usage: loom accounts switch codex <account|next> [--codex-home <dir>] [--json]');
+    }
+    const vault = makeVault();
+    const result = await vault.switchAccount(rest[1], {
+      codexHome: values['codex-home'],
+    });
+    return { action: 'switch', result };
+  }
+
+  if (subcommand === 'remove') {
+    if (rest.length !== 2 || rest[0] !== 'codex') {
+      throw new CommandError('invalid-arguments', 'Usage: loom accounts remove codex <account> [--json]');
+    }
+    const vault = makeVault();
+    const result = await vault.removeAccount(rest[1], {
+      codexHome: values['codex-home'],
+    });
+    return { action: 'remove', result };
+  }
+
+  throw new CommandError(
+    'invalid-arguments',
+    'Unknown accounts subcommand. Use: loom accounts [list [codex] | add codex | switch codex <account|next> | remove codex <account>]',
+  );
+}
+
 export async function runAccounts({ project, refresh, cli, providers }, deps = {}) {
   const selectedClis = parseAccountClis(cli ?? providers);
   const aliases = {
@@ -220,6 +367,7 @@ export async function runAccounts({ project, refresh, cli, providers }, deps = {
     timeZone: deps.timeZone,
     aliases,
   };
+  const vaultEntries = await readVaultCodexEntries(deps);
   let refreshUnavailable;
   if (refresh) {
     try {
@@ -231,21 +379,24 @@ export async function runAccounts({ project, refresh, cli, providers }, deps = {
       const raw = response && typeof response === 'object' ? response : {};
       const hasAccounts = Array.isArray(raw.accounts);
       const base = hasAccounts ? raw : { ...(deps.readAccounts ?? readAccounts)(project, { now: viewOptions.now }), ...raw };
-      const view = buildAccountsView(base, viewOptions);
+      const view = buildAccountsView(mergeVaultCodexIntoDoc(base, vaultEntries), viewOptions);
       return { ok: raw.ok ?? true, ...view };
     } catch (error) {
       if (!daemonAbsent(error)) throw error;
       if (deps.refresh === false) {
         refreshUnavailable = true;
       } else {
-        return refreshOffline({ project, providers: selectedClis, viewOptions, deps });
+        const offlineResult = await refreshOffline({ project, providers: selectedClis, viewOptions, deps });
+        if (!vaultEntries.length) return offlineResult;
+        const view = buildAccountsView(mergeVaultCodexIntoDoc(offlineResult, vaultEntries), viewOptions);
+        return { ok: offlineResult.ok, ...view };
       }
     }
   }
   const stored = (deps.readAccounts ?? readAccounts)(project, { now: viewOptions.now });
-  const view = buildAccountsView({
+  const view = buildAccountsView(mergeVaultCodexIntoDoc({
     ...stored,
     ...(refreshUnavailable && { refreshUnavailable }),
-  }, viewOptions);
+  }, vaultEntries), viewOptions);
   return { ok: true, ...view };
 }

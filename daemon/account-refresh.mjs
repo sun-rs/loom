@@ -173,6 +173,19 @@ export async function refreshAccounts({
   const results = await Promise.all(selected.map(async profile => {
     const { cli, accountRef } = profile;
     const info = { cli, ...(accountRef && { accountRef }) };
+    // C33 D2=A: Never run B-class refresh on inactive/archived Codex accounts
+    // to avoid burning single-use rotating refresh_tokens.
+    if (cli === 'codex' && profile.active === false) {
+      return {
+        outcome: {
+          ...info,
+          status: 'skipped',
+          reason: 'inactive-codex-archived',
+          message: '非活跃 Codex 存档账号跳过 B 类刷新，防止消耗单次 refresh_token',
+        },
+        observations: [],
+      };
+    }
     const resolution = resolutions.get(cli);
     const binary = resolution?.binary ?? null;
     const attemptKey = JSON.stringify([cli, accountRef ?? null]);
