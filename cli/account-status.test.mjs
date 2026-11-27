@@ -102,3 +102,54 @@ test('boardLines renders Accounts section in Status TUI and stays compatible wit
   assert.ok(withAccounts.includes('87%'));
   assert.match(withAccounts, /unverified version/);
 });
+
+test('ACCT-4A: loom accounts JSON, text, and Status TUI consume the same deduplicated 4-CLI view', async () => {
+  const { formatAccountsText, runAccounts } = await import('./accounts.mjs');
+  const { accountRows } = await import('./status-accounts.mjs');
+  const { theme } = await import('./status-layout.mjs');
+  const fixedNow = () => Date.parse('2026-11-26T15:00:00Z');
+  const raw = {
+    accounts: [
+      {
+        cli: 'codex',
+        accountMasked: 'alice@example.com',
+        alias: '主力Codex',
+        plan: 'Pro',
+        active: true,
+        windows: [{
+          id: 'primary', label: '5h', kind: '5h', usedPercent: 35, windowMinutes: 300,
+          resetsAt: '2026-11-26T17:30:00.000Z', source: 'codex-rollout', observedAt: '2026-11-26T14:55:00.000Z',
+        }],
+      },
+      {
+        cli: 'codex',
+        accountMasked: null,
+        plan: null,
+        active: null,
+        windows: [{
+          id: 'codex/primary', label: '5h', kind: '5h', usedPercent: 20, windowMinutes: 300,
+          resetsAt: '2026-11-26T17:30:00.000Z', source: 'codex-rollout', observedAt: '2026-11-26T14:10:00.000Z',
+        }],
+      },
+    ],
+    outcomes: { claude: { status: 'not-signed-in' } },
+  };
+
+  const json = await runAccounts({ project: '/tmp/demo', refresh: false }, { readAccounts: () => raw, now: fixedNow, timeZone: 'UTC' });
+  const text = formatAccountsText(raw, { now: fixedNow, timeZone: 'UTC' });
+  const tui = accountRows(raw, 120, fixedNow(), theme(1), { timeZone: 'UTC' }).map(line => line.text).join('\n');
+
+  assert.deepEqual(json.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
+  for (const surface of [text, tui]) {
+    assert.ok(surface.includes('主力Codex'), 'alias must take precedence across CLI and TUI');
+    assert.ok(!surface.includes('alice@example.com'), 'raw email must never appear');
+    assert.match(surface, /35%/);
+    assert.match(surface, /65%/, 'remaining percentage must appear across CLI and TUI');
+    assert.match(surface, /2h\s*30m|2h30m/);
+    assert.match(surface, /17:30/);
+    for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
+      assert.ok(surface.includes(cli), `surface must include ${cli}`);
+    }
+    assert.match(surface, /未知.*未登录/);
+  }
+});

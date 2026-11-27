@@ -50,6 +50,7 @@ const activeAccount = {
 };
 const inactiveAccount = {
   ...activeAccount,
+  accountMasked: 'd***@example.com',
   active: false,
   resetCredits: 0,
   expiresAt: '2026-12-26T18:28:28.275Z',
@@ -70,7 +71,8 @@ test('running cli/loom.mjs directly emits accounts refresh JSON', () => {
     const output = JSON.parse(result.stdout);
     assert.equal(output.ok, true);
     assert.equal(output.refreshUnavailable, true);
-    assert.deepEqual(output.accounts, []);
+    assert.deepEqual(output.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
+    assert.ok(output.accounts.every(a => a.windows.length === 0 && a.unknownReason === '无快照'));
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
@@ -124,7 +126,9 @@ test('runAccounts without --refresh reads cached snapshots only and never invoke
     );
     assert.equal(rpcCalled, 0);
     assert.equal(result.ok, true);
-    assert.deepEqual(result.accounts, sampleData.accounts);
+    assert.deepEqual(result.accounts.map(a => a.cli), ['codex', 'codex', 'claude', 'agy', 'opencode']);
+    assert.equal(result.accounts.find(a => a.active === true).accountMasked, activeAccount.accountMasked);
+    assert.equal(result.accounts.find(a => a.active === false).accountMasked, inactiveAccount.accountMasked);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
@@ -148,7 +152,7 @@ test('runAccounts with --refresh calls accounts-refresh RPC once and degrades gr
     assert.deepEqual(calls, [[project, 'accounts-refresh']]);
     assert.equal(online.ok, true);
     assert.equal(online.outcomes.claude.status, 'ok');
-    assert.deepEqual(online.accounts, sampleData.accounts);
+    assert.deepEqual(online.accounts.map(a => a.cli), ['codex', 'codex', 'claude', 'agy', 'opencode']);
 
     const offline = await runAccounts(
       { project, json: true, refresh: true },
@@ -163,7 +167,7 @@ test('runAccounts with --refresh calls accounts-refresh RPC once and degrades gr
     );
     assert.equal(offline.ok, true);
     assert.equal(offline.refreshUnavailable, true);
-    assert.deepEqual(offline.accounts, sampleData.accounts);
+    assert.deepEqual(offline.accounts.map(a => a.cli), ['codex', 'codex', 'claude', 'agy', 'opencode']);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
@@ -201,7 +205,7 @@ test('accounts JSON groups snapshots by identity and preserves account and model
     store.observe([
       observation,
       passiveObservation,
-      { ...observation, account_ref: 'fixture-b', active: false, reset_credits: 0,
+      { ...observation, account_ref: 'fixture-b', masked_account: inactiveAccount.accountMasked, active: false, reset_credits: 0,
         expires_at: inactiveAccount.expiresAt, used_percent: 12 },
       { ...passiveObservation, bucket: 'secondary', used_percent: 20, window_minutes: 300,
         resets_at: activeAccount.windows[1].resetsAt },
@@ -272,7 +276,7 @@ test('formatAccountsText puts each account and its time-marked meters on one lin
   const { formatAccountsText } = await import('./accounts.mjs');
   const options = { now, timeZone: 'UTC' };
   const text = formatAccountsText(sampleData, options);
-  const rows = text.split('\n').filter(line => line.includes('c***@example.com'));
+  const rows = text.split('\n').filter(line => line.startsWith('codex '));
   assert.equal(rows.length, 2);
   const activeRow = rows.find(line => line.includes('使用中'));
   const inactiveRow = rows.find(line => !line.includes('使用中'));
@@ -369,6 +373,77 @@ test('formatAccountsText dates cross-day resets and keeps same-day resets short'
       ],
     }],
   }, { now: () => Date.parse('2026-11-26T16:57:19.000Z'), timeZone: 'Asia/Shanghai' });
-  assert.match(text, /Weekly · .* · 重置 12-03 01:00 · codex-rollout/);
-  assert.match(text, /5h · .* · 重置 01:00 · codex-rollout/);
+  assert.match(text, /Weekly · .* · 重置 12-03 01:00 \([^)]+\) · codex-rollout/);
+  assert.match(text, /5h · .* · 重置 01:00 \([^)]+\) · codex-rollout/);
+});
+
+test('ACCT-4A: duplicate historical rollout snapshots collapse to one row per account and all 4 CLIs are always shown', async () => {
+  const project = makeProject();
+  try {
+    const { createAccountStore } = await import('../daemon/accounts.mjs');
+    const { formatAccountsText, runAccounts } = await import('./accounts.mjs');
+    const store = createAccountStore(project, { now });
+    const rows = [];
+    for (let i = 0; i < 12; i++) {
+      rows.push({
+        cli: 'codex',
+        session_id: `rollout-sess-${i}`,
+        masked_account: i < 4 ? 's***@example.com' : null,
+        plan: i % 2 === 0 ? 'pro' : null,
+        limit_id: 'codex',
+        bucket: 'primary',
+        scope: 'account',
+        used_percent: 10 + i * 3,
+        window_minutes: 300,
+        resets_at: '2026-11-26T17:30:00.000Z',
+        source: 'codex-rollout',
+        observed_at: new Date(Date.parse('2026-11-26T14:00:00Z') + i * 60_000).toISOString(),
+      });
+    }
+    store.observe(rows);
+
+    const json = await runAccounts({ project, json: true, refresh: false }, { now, timeZone: 'UTC' });
+    assert.deepEqual(json.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
+    const codex = json.accounts.find(a => a.cli === 'codex');
+    assert.equal(codex.accountMasked, 's***@example.com');
+    assert.equal(codex.windows.length, 1);
+    assert.equal(codex.windows[0].usedPercent, 43);
+    assert.equal(codex.windows[0].remainingPercent, 57);
+
+    const text = formatAccountsText(json, { now, timeZone: 'UTC' });
+    const lines = text.split('\n');
+    assert.equal(lines.filter(line => line.startsWith('codex ')).length, 1);
+    for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
+      assert.ok(lines.some(line => line.startsWith(cli + ' ')), `text output must include ${cli}`);
+    }
+    assert.match(lines.find(line => line.startsWith('codex ')), /43%.*剩余\s*57%/);
+    assert.match(lines.find(line => line.startsWith('claude ')), /未知/);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('ACCT-4A: --refresh always produces non-empty stdout in JSON and text modes even on minimal RPC payload', async () => {
+  const project = makeProject();
+  try {
+    const { formatAccountsText, runAccounts } = await import('./accounts.mjs');
+    const result = await runAccounts(
+      { project, refresh: true },
+      {
+        request: async () => ({ ok: true }),
+        readAccounts: () => ({ version: 1, accounts: [], diagnostics: [] }),
+        now,
+        timeZone: 'UTC',
+      },
+    );
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
+    const text = formatAccountsText(result, { now, timeZone: 'UTC' });
+    assert.ok(text.trim().length > 0, '--refresh text output must never be empty');
+    for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
+      assert.ok(text.includes(cli), `--refresh text must include ${cli}`);
+    }
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
 });
