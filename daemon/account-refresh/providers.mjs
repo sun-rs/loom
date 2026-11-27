@@ -14,6 +14,17 @@ const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const concretePlan = value => typeof value === 'string' && value.trim() && value.trim().toLowerCase() !== 'unknown' ? value.trim() : null;
 const firstString = (...values) => values.find(value => typeof value === 'string' && value.trim())?.trim() ?? null;
 const zeroTokens = (usage, keys) => usage == null || object(usage) && keys.every(key => usage[key] == null || usage[key] === 0);
+function nonZero(value) {
+  return value != null && Number.isFinite(Number(value)) && Number(value) !== 0;
+}
+function billedUsageDetected(usage) {
+  if (!usage || typeof usage !== 'object') return false;
+  if (['num_turns', 'total_cost_usd', 'duration_api_ms', 'duration_api_ms'].some(key => nonZero(usage[key]))) return true;
+  const tokenKeys = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'thinking_tokens', 'total_tokens'];
+  const nested = [usage, usage.usage, usage.command?.data, usage.command?.data?.usage];
+  return nested.some(row => row && tokenKeys.some(key => nonZero(row[key])));
+}
+
 const isoTime = value => {
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
@@ -123,7 +134,7 @@ async function claude(binary, ctx) {
     (usage.total_cost_usd != null && usage.total_cost_usd !== 0) ||
     !zeroTokens(usage.usage, ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'])
   )) {
-    throw new RefreshFailure('unsupported', 'unsupported-version-shape', '触发零模型调用守卫（C26）：Claude 返回非零模型 token 或轮次消耗，已拒绝本次刷新结果');
+    throw new RefreshFailure('unsupported', billedUsageDetected(usage) ? 'billed-usage-detected' : 'unsupported-version-shape', billedUsageDetected(usage) ? '检测到 Claude /usage 计费或模型请求迹象，已停止自动刷新' : '触发零模型调用守卫：Claude 返回非零模型 token 或轮次消耗');
   }
   if (usage?.type !== 'result' || usage.subtype !== 'success' || usage.is_error !== false ||
       usage.local_command !== 'usage' || usage.num_turns !== 0 ||
@@ -169,7 +180,7 @@ async function agy(binary, ctx) {
     (usage.usage?.total_tokens != null && usage.usage.total_tokens !== 0) ||
     !zeroTokens(usage.usage, ['input_tokens', 'output_tokens', 'thinking_tokens', 'cache_read_tokens', 'total_tokens'])
   )) {
-    throw new RefreshFailure('unsupported', 'unsupported-version-shape', '触发零模型调用守卫（C26）：agy 返回非零模型 token 或轮次消耗，已拒绝本次刷新结果');
+    throw new RefreshFailure('unsupported', billedUsageDetected(usage) ? 'billed-usage-detected' : 'unsupported-version-shape', billedUsageDetected(usage) ? '检测到 agy /usage 计费或模型请求迹象，已停止自动刷新' : '触发零模型调用守卫（C26）：agy 返回非零模型 token 或轮次消耗，已拒绝本次刷新结果');
   }
   const data = usage?.command?.data;
   if (!object(data)) rejectShape();

@@ -26,7 +26,7 @@ function commit(project, ref) {
 }
 
 export function saveGatePacket(project, { id, gate, round, base: baseRef, candidate: candidateRef = 'HEAD', question },
-  { decisions, signalSummary, signalCount, red }) {
+  { decisions, signalSummary, signalCount, red, memoryProposals }) {
   const baseDirectory = join(project, '.project');
   const directory = join(baseDirectory, 'gates');
   if (realpathSync(baseDirectory) !== baseDirectory) throw new Error('Gate directory must be project-local');
@@ -104,6 +104,7 @@ export function saveGatePacket(project, { id, gate, round, base: baseRef, candid
     preview('Open questions', bullet(questions, 'None recorded.'), 110),
     preview('Red facts', bullet(redEvidence, 'None recorded.'), 170, redSummary),
     preview('Drift and fact checks', `${signalCount} signals\n${signalSummary || 'None recorded.'}`, 165),
+    ...(memoryProposals ? [preview('Memory proposals for Auditor review', memoryProposals, 8192)] : []),
   ];
   const index = section('Evidence card index', bullet(evidencePaths, 'None recorded.'));
   const fullReport = document([header, ...full, pointers, index]);

@@ -173,8 +173,12 @@
    - 支持死进程 PID 检测与 120 秒（`DEFAULT_LOCK_STALE_MS`）过期锁自动清理；
    - **锁内二次检查**：持锁后先通过 `readLatestObservedAt` 读取项目 `accounts.json` 最新观测，若等待过锁再检查 `observed-<cli>.json`；命中新鲜观测即跳过 CLI 调用并返回 `cooldown / fresh-after-lock`。
 4. **指数退避**：
-   - 连续失败（`timeout`、`error`、`not-signed-in`、`unsupported` 等非 `cooldown` 结果）按 `1m → 2m → 4m → 8m → 15m` 封顶退避（`backoffBaseMs = 60_000`，`backoffMaxMs = 15 * 60_000`）；
+   - 连续失败（`timeout`、`error`、`not-signed-in`、`unsupported` 等非 `cooldown` 结果）按 `15m → 30m → 1h → 2h → 4h` 指数退避（`backoffBaseMs = 15 * 60_000`，`backoffMaxMs = 4 * 60 * 60_000`）；
    - 任一次成功即清零计数与退避窗口；手动 `loom accounts --refresh`（`force: true`）可绕过退避与 15 分钟阈值。
+6. **C44 停刷与默认关闭**：
+   - `/usage` 出现 `num_turns`、token、`total_cost_usd` 或 API 耗时等非零计费迹象时，结果使用独立原因 `billed-usage-detected`，不归入 `unsupported-version`。
+   - 自动刷新立即将该 CLI 的 `halted`、`reason`、`haltedAt` 与 `notifiedSuper` 写入 `.project/loomd/account-auto-refresh-state.json`，重启后继续停刷，且仅向 Super 通知一次，永不自动恢复。
+   - loomd 生产默认不启动自动刷新。仅 `LOOM_ACCOUNT_AUTO_REFRESH=1` 或 policy 中 `accounts.autoRefresh.enabled === true` 显式开启。
 5. **不覆盖实时故障状态**：
    - `mergeAccountStatus` 与存储层事件模型保证：活跃的 `quota-wait`（`now < resetsAt`）与 `auth-expired` 状态不会被普通刷新或较旧快照覆盖；仅在收到明确 `recovered` 事件或 `quota-wait` 重置时间到期后恢复正常展示。
 

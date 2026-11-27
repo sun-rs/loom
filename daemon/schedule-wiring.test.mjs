@@ -30,7 +30,7 @@ async function loadDaemon(root) {
     export const appRequestKind = () => { throw new Error('Unexpected provider application request'); };
     export const createRuntimeRegistry = () => ({ require: () => ({
       installation: async ({ env }) => ({
-        kind: 'available', command: process.env.LOOM_CLAUDE_BIN, version: '2.1.331', probeEnv: env,
+        kind: 'available', command: env.OAR_CLAUDE_BIN ?? env.OAR_CODEX_BIN, version: '2.1.331', probeEnv: env,
       }),
       session: async (installation, options) => ({ ...options, probeEnv: installation.probeEnv }),
     }) });
@@ -76,6 +76,13 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
   symlinkSync(process.env.LOOM_TEST_GIT ?? '/usr/bin/git', join(bin, 'git'));
   const stub = join(root, 'unused-provider-stub');
   writeFileSync(stub, '#!/bin/sh\nexit 99\n', { mode: 0o700 });
+  const ccpDir = join(home, 'ccp', 'bin');
+  const localBin = join(home, '.local', 'bin');
+  mkdirSync(ccpDir, { recursive: true, mode: 0o700 });
+  mkdirSync(localBin, { recursive: true, mode: 0o700 });
+  const claudeProtected = join(ccpDir, 'claude-protected');
+  writeFileSync(claudeProtected, '#!/bin/sh\nexit 99\n', { mode: 0o700 });
+  symlinkSync(claudeProtected, join(localBin, 'claude'));
   writeFileSync(marker, 'unchanged fixture');
   writeFileSync(join(project, '.project', 'policy.json'), '{"preferred":[],"deny":[]}');
   const originalEnv = { ...process.env };
@@ -83,7 +90,7 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
   clearEnv();
   Object.assign(process.env, {
     HOME: home, LOOM_WORKER_TMP: root, TMPDIR: root, PATH: bin, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    LOOM_DESKTOP_NOTIFY: '0', LOOM_HERDR_LAYOUT: '0', LOOM_CLAUDE_BIN: stub, LOOM_CODEX_BIN: stub, ...current,
+    LOOM_DESKTOP_NOTIFY: '0', LOOM_HERDR_LAYOUT: '0', LOOM_CODEX_BIN: stub, ...current,
   });
   t.after(() => { clearEnv(); Object.assign(process.env, originalEnv); });
   const { createSupervisor, openOar, openTui } = await loadDaemon(root);
@@ -160,6 +167,7 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
             rawObserver({ kind: 'frame', sessionId: id, agentPath: [], seq: seq++, receivedAt: clock.now(),
               body: { type: native.type, native, events: [] } });
           },
+          isActive: () => Boolean(active),
           finish(body) {
             assert.ok(active, 'fixture must receive the startup message before finishing');
             emit('text_delta', { phase: 'final_answer', text: body });
@@ -505,11 +513,14 @@ test('C6 carries an undelivered follow-up for the exhausted worker to its replac
 });
 
 function recordedRefresh(root) {
-  const executable = join(root, 'recorded-claude');
-  writeFileSync(executable, `#!/bin/sh
-exec "${process.execPath}" "$0.cjs" "$@"
+  const ccpDir = join(root, 'home', 'ccp', 'bin');
+  const executable = join(root, 'home', '.local', 'bin', 'claude');
+  mkdirSync(ccpDir, { recursive: true, mode: 0o700 });
+  const target = join(ccpDir, 'claude-protected');
+  writeFileSync(target, `#!/bin/sh
+exec "${process.execPath}" "${target}.cjs" "$@"
 `, { mode: 0o700 });
-  writeFileSync(executable + '.cjs', `
+  writeFileSync(target + '.cjs', `
     const { appendFileSync, readFileSync } = require('node:fs');
     const { join } = require('node:path');
     const args = process.argv.slice(2).join(' ');
@@ -688,11 +699,17 @@ test('invariant idempotency a barrier waits for its queued card and publishes on
   const retries = f.launches.filter(({ row }) => row.task === 'queued-card' && row.addr !== exhausted.addr);
   assert.equal(retries.length, 1);
   await f.daemon.tick();
-  // The resumption notice now starts its own parent turn. Complete it so the
-  // barrier result can enter the parent's inbox after the replacement reports.
+  // The resumption notice (and WORKER-REAP-2 2x TTL alert after the 30-minute
+  // clock jump) start parent turns. Complete them so the barrier result can
+  // enter the parent's inbox after the replacement reports.
   launchFor(leader.addr).finish('NOREPLY quota resumption recorded');
   retries[0].finish('DONE queued-card');
-  for (let i = 0; i < 3; i++) await f.daemon.tick();
+  for (let i = 0; i < 6; i++) {
+    await f.daemon.tick();
+    const [pendingBatch] = batches();
+    if (pendingBatch && launchFor(leader.addr).prompts.some(prompt => deliveryId(prompt) === pendingBatch.id)) break;
+    if (launchFor(leader.addr).isActive()) launchFor(leader.addr).finish('NOREPLY');
+  }
   const [batch, duplicate] = batches();
   assert.ok(batch, 'the barrier must publish after the resumed card completes');
   assert.equal(duplicate, undefined);
