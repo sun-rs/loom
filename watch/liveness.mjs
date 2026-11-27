@@ -23,7 +23,7 @@ const reasonFor = {
 
 function failureOf(row) {
   if (row.hook_event_name === 'StopFailure' || row.isApiErrorMessage) {
-    const reason = row.error_details ?? row.message?.content?.find?.(part => part.type === 'text')?.text;
+    const reason = row.error_details ?? row.last_assistant_message ?? row.message?.content?.find?.(part => part.type === 'text')?.text;
     return { kind: classifyFailure(stopFailure({ error: row.error ?? row.apiError, error_details: reason }).failure), reason };
   }
   const payload = row.payload ?? row;

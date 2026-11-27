@@ -384,3 +384,31 @@ test('parses reset dates for 429 and quota messages without inventing a deadline
   assert.equal(parseResetAt(fixture('codex', 'orca/codex-model-capacity'), epoch), null);
   assert.equal(parseResetAt('HTTP 429\n› tell me about retry after 30 seconds', epoch), null);
 });
+
+test('parseResetAt preserves explicit timezone from earlier rate-limit line when bottom banner omits it', () => {
+  const observedAt = Date.parse('2026-11-27T06:26:49.730Z');
+  const expected = Date.parse('2026-11-27T08:00:00.000Z');
+  const fullScreen = [
+    "  ⎿  You've hit your 5-hour limit · resets 4pm (Asia/Shanghai)",
+    '⏺ Usage limit reached · set to continue automatically at 4pm',
+    '────────────────────────────────────────────────────────────',
+    '❯ ',
+    '  ⚠ Usage limit reached · limit resets 4pm',
+    '    Continuing automatically at 4pm · Esc to cancel · /usage-credits to continue now',
+  ].join('\n');
+  assert.equal(parseResetAt(fullScreen, observedAt), expected);
+
+  const withoutBanner = [
+    "  ⎿  You've hit your 5-hour limit · resets 4pm (Asia/Shanghai)",
+    '⏺ Usage limit reached · set to continue automatically at 4pm',
+  ].join('\n');
+  assert.equal(parseResetAt(withoutBanner, observedAt), expected);
+
+  const newerBannerDifferentClock = [
+    "  ⎿  You've hit your 5-hour limit · resets 4pm (Asia/Shanghai)",
+    '────────────────────────────────────────────────────────────',
+    '❯ ',
+    '  ⚠ Usage limit reached · limit resets 9pm',
+  ].join('\n');
+  assert.equal(parseResetAt(newerBannerDifferentClock, observedAt), Date.parse('2026-11-27T13:00:00.000Z'));
+});

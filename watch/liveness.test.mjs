@@ -139,3 +139,34 @@ test('a shell-looking frame requires a matching foreground process and executabl
   assert.equal(await returnedToShell(terminal, 'fixture %', lookup('/bin/zsh')), true);
   assert.equal(await returnedToShell(terminal, 'fixture %', lookup('/bin/codex')), false);
 });
+
+test('StopFailure last_assistant_message and multi-line Claude limit screen preserve explicit timezone', async () => {
+  const at = Date.parse('2026-11-27T06:26:49.730Z');
+  const expected = Date.parse('2026-11-27T08:00:00.000Z');
+  const row = { addr: 'auditor-sample', cli: 'claude', sessionId: 'dd8f3c43-2781-4f75-8c80-7a259c3d3137', startedAt: at - 10_000 };
+  const stopFailureEvent = {
+    receivedAt: at,
+    hook_event_name: 'StopFailure',
+    session_id: row.sessionId,
+    last_assistant_message: "You've hit your 5-hour limit · resets 4pm (Asia/Shanghai)",
+    error: 'rate_limit',
+  };
+  const screenText = [
+    "  ⎿  You've hit your 5-hour limit · resets 4pm (Asia/Shanghai)",
+    '⏺ Usage limit reached · set to continue automatically at 4pm',
+    '────────────────────────────────────────────────────────────',
+    '❯ ',
+    '  ⚠ Usage limit reached · limit resets 4pm',
+    '    Continuing automatically at 4pm · Esc to cancel · /usage-credits to continue now',
+  ].join('\n');
+
+  const hookOnly = await createLiveness({ now: () => at }).observe(row, { events: [stopFailureEvent], state: 'idle' });
+  assert.deepEqual([hookOnly.health.status, hookOnly.health.since, hookOnly.health.retryAt], ['quota-wait', at, expected]);
+
+  const withScreen = await createLiveness({ now: () => at }).observe(row, {
+    events: [stopFailureEvent],
+    state: 'idle',
+    livenessScreen: { kind: 'rate-limit', text: screenText },
+  });
+  assert.deepEqual([withScreen.health.status, withScreen.health.since, withScreen.health.retryAt], ['quota-wait', at, expected]);
+});
