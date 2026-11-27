@@ -7,6 +7,8 @@ import { eventMemoryId, isLegacyMechanicalMemory, ledgerRulings, projectReviewMe
 import { sanitizeEntry } from './sanitize.mjs';
 
 const day = 86_400_000;
+const maxExpiredReceipts = 2000;
+const maxTurns = 2000;
 const decisions = new Map([
   ['promote', 'promoted'], ['merge', 'merged'], ['return', 'returned'], ['reject', 'rejected'],
 ]);
@@ -482,13 +484,27 @@ export function createMemoryStore({ now = Date.now, readState, commitState, evid
       }
       return retained;
     });
+    let bounded = false;
+    if (state.expiredReceipts) {
+      const expiredKeys = Object.keys(state.expiredReceipts);
+      if (expiredKeys.length > maxExpiredReceipts) {
+        for (const key of expiredKeys.slice(0, expiredKeys.length - maxExpiredReceipts)) {
+          delete state.expiredReceipts[key];
+        }
+        bounded = true;
+      }
+    }
+    if (state.turns.length > maxTurns) {
+      state.turns = state.turns.slice(-maxTurns);
+      bounded = true;
+    }
     const cutoff = at - staleDays * day;
     const stale = Number.isFinite(staleDays) && staleDays > 0 ? state.entries.filter(entry => active(entry)
       && entry.source?.path !== rulingPath
       && Date.parse(entry.lastUsedAt ?? entry.effectiveAt ?? entry.updatedAt) <= cutoff) : [];
     const migrated = eventProject ? state.entries.filter(entry => ['active', 'stale'].includes(entry.status) &&
       entry.withdrawnBy !== 'legacy-mechanical-memory' && isLegacyMechanicalMemory(eventProject, entry)) : [];
-    if (!stale.length && !migrated.length && !receiptsChanged) return;
+    if (!stale.length && !migrated.length && !receiptsChanged && !bounded) return;
     if (Object.keys(links).length) state.candidateTargets = { ...links, ...state.candidateTargets };
     const updatedAt = new Date(at).toISOString();
     const retired = new Set(migrated);
