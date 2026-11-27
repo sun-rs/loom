@@ -6,13 +6,22 @@ import { codexEnvironmentArgs } from '../cli/project.mjs';
 import { codexFastArgs } from './executables.mjs';
 import { workerCodexArgs } from './worker-environment.mjs';
 
+export function codexHomeEnvironment(row, job) {
+  const codexHome = job?.codexHome ?? row?.codexHome;
+  return codexHome && !job?.account?.configDir ? { CODEX_HOME: codexHome } : {};
+}
+
 export function codexConfiguration(project, row, managed, isolated) {
   const host = Boolean(row.hostGrant);
+  const codexHome = row.codexHome;
   const toolsEnv = host ? isolated : row.role === 'worker' ? { ...isolated, CODEX_HOME: join(isolated.HOME, '.codex') } : {};
-  if (process.env.CODEX_HOME && /(?:provider-homes|(?:^|\/)memories|(?:^|\/)\.env)/.test(process.env.CODEX_HOME)) {
+  const effectiveCodexHome = codexHome ?? process.env.CODEX_HOME;
+  if (effectiveCodexHome && /(?:provider-homes|(?:^|\/)memories|(?:^|\/)\.env)/.test(effectiveCodexHome)) {
     throw new Error('Unsupported CODEX_HOME for loom');
   }
-  return ['-c', 'features.memories=false', '-c',
+  return [
+    ...(codexHome ? ['--no-daemon'] : []),
+    '-c', 'features.memories=false', '-c',
     `features.default_mode_request_user_input=${allowNativeQuestions(project, row.role)}`, ...codexFastArgs(row.fast),
     ...(host ? ['-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"', '-c',
       `sqlite_home=${JSON.stringify(isolated.CODEX_SQLITE_HOME)}`, '-c', `log_dir=${JSON.stringify(isolated.TMPDIR)}`,

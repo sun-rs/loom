@@ -4,6 +4,7 @@ import { appendFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { accountStaleMs, accountVersion, accountsPath, readAccounts, readLatestObservedAt, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
 import { createAccountAutoRefresh } from './account-auto-refresh.mjs';
+import { createCodexHotswapCoordinator } from './codex-hotswap.mjs';
 import { parseAccountClis } from '../cli/accounts.mjs';
 import { buildAccountsView } from '../lib/accounts/view.mjs';
 import { CommandError } from '../cli/sessions.mjs';
@@ -231,6 +232,51 @@ export function createSupervisor(project, {
   });
   const mail = inbox(project, sessions.transport, report, { replyLimit: () => policy.delivery?.replyBytes,
     isSeniorSender: addr => ['super', 'leader', 'auditor'].includes(sessions.rowFor(addr)?.role) });
+  const hotswapPausedAddrs = new Set();
+  const codexHotswap = createCodexHotswapCoordinator({
+    listSessions: async () => sessions.rows()
+      .filter(row => row.endedAt === null && row.cli === 'codex')
+      .map(row => ({
+        addr: row.addr,
+        cli: row.cli,
+        backend: row.backend,
+        tui: row.backend === 'tui',
+        codexHome: sessions.sessionCodexHome(row),
+        sessionId: row.sessionId,
+        threadId: row.sessionId,
+        cwd: row.cwd,
+        model: row.model,
+        effort: row.effort,
+        rolloutPath: row.transcriptPath,
+      })),
+    isSessionBusy: async session => {
+      const row = sessions.rowFor(session.addr);
+      if (!row || row.endedAt !== null) return false;
+      const snapshot = await sessions.transport.inspect(sessions.targetBinding(row));
+      return snapshot.state === 'busy' || Boolean(snapshot.active);
+    },
+    pauseDeliveries: async ({ sessions: targets }) => {
+      for (const session of targets) hotswapPausedAddrs.add(session.addr);
+    },
+    resumeDeliveries: async ({ sessions: targets }) => {
+      for (const session of targets ?? []) hotswapPausedAddrs.delete(session.addr);
+    },
+    stopSessionProcess: async session => {
+      const row = sessions.rowFor(session.addr);
+      if (!row || row.endedAt !== null) return;
+      await sessions.suspendForHotswap(row, now());
+    },
+    restartSessionWithResume: async (session, { codexHome }) => {
+      const row = sessions.rowFor(session.addr);
+      if (!row || row.endedAt !== null) throw new Error(`Session ${session.addr} is no longer live`);
+      const resumed = await sessions.resumeFromHotswap(row, mail, { codexHome });
+      return { addr: resumed.addr, sessionId: resumed.sessionId, threadId: resumed.sessionId };
+    },
+    swapAuth: accountOptions.codexSwapAuth ?? sessionOptions?.codexSwapAuth,
+    checkResidualDaemon: accountOptions.checkResidualDaemon ?? sessionOptions?.checkResidualDaemon,
+    now,
+    ...(accountOptions.codexHotswapOptions ?? {}),
+  });
   const org = organization(project, index, sessions, mail, now, report);
   const watchJournal = join(project, '.project', 'watch', 'events.jsonl');
   const recordedLiveness = new Map(jsonRows(prepareJournal(watchJournal)).filter(event => event.liveness).map(event => [event.addr, event]));
@@ -1477,7 +1523,8 @@ ${details}`, {
         continuations();
         const queued = new Set(mail.messages.filter(message => message.phase === 'queued').map(message => message.target.addr));
         for (const row of rows) {
-          if (row.endedAt !== null || !isReleased(sessions.jobs.get(row.addr)) || !queued.has(row.addr)) continue;
+          if (row.endedAt !== null || !isReleased(sessions.jobs.get(row.addr)) || !queued.has(row.addr) ||
+              hotswapPausedAddrs.has(row.addr)) continue;
           await resumeWorker(row).catch(error => report(`${row.addr} resume: ${error.message}`));
         }
         seats = workerSeats(workerLimit(policy));
@@ -1500,8 +1547,8 @@ ${details}`, {
       now,
       messageIssue,
       canDispatchMessage(message) {
-        if (waitingForSchedule(message.target.addr) || sessions.holdsForHandover(message) ||
-            rotation.holds(message.target.addr) || !v2.deliverable(message)) return false;
+        if (hotswapPausedAddrs.has(message.target.addr) || waitingForSchedule(message.target.addr) ||
+            sessions.holdsForHandover(message) || rotation.holds(message.target.addr) || !v2.deliverable(message)) return false;
         const job = sessions.jobs.get(message.target.addr);
         if (!job?.handoverItems?.length || !job.handoverBound || message.rotationActivation) return true;
         return mail.messages.some(item => item.id === activationId(job) && item.received && !deliveryFailed(item));
@@ -1666,6 +1713,18 @@ ${details}`, {
           ? await accountAutoRefresh.ensureFresh({ providers, reason: 'query' })
           : await accountAutoRefresh.refresh({ providers, force: true, reason: 'manual' });
         return formatRefreshResponse(batch);
+      }
+      if (command === 'accounts.codexHotswap' || command === 'accounts-codex-hotswap') {
+        const job = rpcActor?.role === 'worker' && sessions.jobs.get(rpcActor.addr);
+        if ((sessionOptions?.capabilities || caller) && !external && rpcActor?.role !== 'super' &&
+            !(job?.hostGrant && grants.active(rpcActor, job.hostGrant.id))) {
+          throw new CommandError('forbidden', 'Codex hotswap requires authenticated Super or a Worker with an active host grant');
+        }
+        return codexHotswap.switchCodexAccount({
+          codexHome: args?.codexHome,
+          targetAccount: args?.targetAccount ?? args?.account ?? null,
+          drainTimeoutMs: args?.drainTimeoutMs,
+        });
       }
       if (command === 'grant') {
         const spec = hostGrantSpec(args);

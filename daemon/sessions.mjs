@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { CommandError as ErrorCode, resolveTarget } from '../cli/sessions.mjs';
 import { runtimeDirectory } from '../cli/project.mjs';
@@ -257,7 +258,9 @@ export function ownedSessions(project, index, report, {
         if (row?.endedAt == null) await runtime?.pull?.();
         const snapshot = oarSnapshot(runtime, events(target.addr), row?.endedAt != null || runtime?.endedAt != null);
         const retention = jobs.get(target.addr)?.retention;
-        return { ...snapshot, ...(row?.endedAt === null && retention?.releasedAt != null &&
+        const hotswap = jobs.get(target.addr)?.hotswap;
+        return { ...snapshot, ...(row?.endedAt === null && hotswap &&
+          { state: hotswap.resuming ? 'resuming' : 'hotswapping' }), ...(row?.endedAt === null && retention?.releasedAt != null &&
           { state: retention.resuming ? 'resuming' : 'released' }), ...(row?.endedAt === null && runtime?.stuck &&
           { state: 'stuck', reason: runtime.stuck.reason }), ...(row?.endedAt === null && jobs.get(row.addr)?.pipeRecovery?.exhausted &&
           { state: 'stuck', reason: 'codex-resume-exhausted' }),
@@ -824,15 +827,16 @@ export function ownedSessions(project, index, report, {
     if (row.backend === 'headless') {
       if (!running.has(row.addr)) {
         const last = events(row.addr).findLast(event => ['stream-opened', 'exited', 'released'].includes(event.type));
-        if (!job.host && !job.retention?.resuming && ['exited', 'released'].includes(last?.type) && !last.suspending) {
+        if (!job.host && !job.retention?.resuming && !job.hotswap?.resuming && ['exited', 'released'].includes(last?.type) && !last.suspending) {
           return job.retention?.releasing ? released(job, row, last.at) : finish(job, row, last.at);
         }
         if (!job.host && !last) saveLaunchPaths(job);
         const runtime = open ? await openFixture(row, job) : await attachHeadless(row, job);
         if (runtime.endedAt != null) {
-          if (job.retention?.resuming) {
+          if (job.retention?.resuming || job.hotswap?.resuming) {
             delete job.host;
-            delete job.retention.resuming;
+            if (job.retention?.resuming) delete job.retention.resuming;
+            if (job.hotswap?.resuming) delete job.hotswap.resuming;
             save(job);
             throw new ErrorCode('not-ready', runtime.error ?? 'The native resume process exited during startup');
           }
@@ -1050,6 +1054,7 @@ export function ownedSessions(project, index, report, {
         if (!row || row.endedAt === null) {
           if (row && isReleased(job) && (job.closed || row.role !== 'worker')) row = await stop(row);
           if (isReleased(job) && !job.retention.resuming && !job.stopping) continue;
+          if (job.hotswap && !job.stopping) continue;
           if (job.pipeRecovery?.exhausted && !job.stopping) continue;
           if (!restored.has(addr) || job.stopping) {
             if (retryAt.get(addr) > Date.now()) continue;
@@ -1197,6 +1202,74 @@ export function ownedSessions(project, index, report, {
     const resumed = await activate(job, mail);
     retryAt.delete(row.addr);
     return resumed;
+  }
+
+  function sessionCodexHome(row) {
+    if (row?.cli !== 'codex') return undefined;
+    const job = jobs.get(row.addr);
+    return job?.account?.configDir ?? job?.codexHome ?? row.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex');
+  }
+
+  async function suspendForHotswap(row, at = Date.now()) {
+    requireLive(row);
+    const job = jobs.get(row.addr);
+    if (!job || row.backend !== 'headless' || job.stopping || job.closed) {
+      throw new ErrorCode('not-ready', 'Expected a live headless session for Codex hotswap');
+    }
+    job.hotswap = { at, suspending: true, sessionId: row.sessionId };
+    save(job);
+    let runtime = running.get(row.addr);
+    try {
+      if (!runtime && job.host && !isReleased(job)) {
+        runtime = await attachHeadless(row, job, { stop: true });
+      }
+      if (runtime?.hosted) {
+        await runtime.close();
+        await refreshAccounts(job, row, { transcript: runtime.transcriptPath, runtime });
+      } else if (runtime?.session) {
+        runtime.suspend?.();
+        await disposeSession(runtime.session);
+      }
+      runtime?.unsubscribe?.();
+    } catch (error) {
+      delete job.hotswap;
+      save(job);
+      throw error;
+    }
+    running.delete(row.addr);
+    restored.delete(row.addr);
+    delete job.host;
+    delete job.pipeRecovery;
+    job.hotswap = { at, suspended: true, sessionId: row.sessionId };
+    save(job);
+    return row;
+  }
+
+  async function resumeFromHotswap(row, mail, { codexHome, account } = {}) {
+    requireLive(row);
+    const job = jobs.get(row.addr);
+    if (!job || row.backend !== 'headless' || job.stopping || job.closed) {
+      throw new ErrorCode('not-ready', 'Expected a live headless session to resume from Codex hotswap');
+    }
+    if (codexHome) job.codexHome = codexHome;
+    if (account !== undefined) job.account = account;
+    delete job.host;
+    delete job.pipeRecovery;
+    job.hotswap = { ...(job.hotswap ?? {}), suspended: false, resuming: true, sessionId: row.sessionId };
+    save(job);
+    try {
+      const resumed = await activate(job, mail);
+      delete job.hotswap;
+      save(job);
+      retryAt.delete(row.addr);
+      return resumed;
+    } catch (error) {
+      if (job.hotswap) {
+        job.hotswap = { ...job.hotswap, resuming: false, suspended: true };
+        save(job);
+      }
+      throw error;
+    }
   }
 
   async function closeWorker(row, reason, at, contextPercent) {
@@ -1370,6 +1443,7 @@ export function ownedSessions(project, index, report, {
 
   return { rows, rowFor, events, targetBinding, transport, requestedMode, canInterrupt, resolve, requireLive, prepareJob, persistJob,
     activate, failSpawn, failHandover, runtimeSelection, refresh, stop, closeWorker, release, resume, setRetention,
+    sessionCodexHome, suspendForHotswap, resumeFromHotswap,
     verifyWorkerStart, workerHandoff, sessionMemory,
     shutdown, upgradeSessions, upgradeHolder, jobs, managedHc, sealed, lastActivity,
     routeParent, bindSuccessor, retirePredecessor, finalizeV2, legacyPeerCaller, legacySessions, liveCaller, successorOf, holdsForHandover, rememberUserPrompt, pathWarnings, rememberLiveness, adoptLayout,
