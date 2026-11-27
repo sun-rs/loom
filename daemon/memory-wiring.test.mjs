@@ -714,7 +714,7 @@ function noModel(t, f) {
   };
 }
 
-const memoryWriteReminder = /本条含应写内容，请现在写入/u;
+const memoryWriteReminder = /本条若含应写内容，请现在写入。/u;
 
 for (const [sender, scenario, body] of [
   ['super', 'correction', '纠正：以后每次发布前都要核对清单签名。'],
@@ -854,8 +854,8 @@ test('8f ordinary Worker DONE is delivered without a memory reminder', async t =
   check(2, count + 1);
 });
 
-const r45aWriteReminder = /本条含应写内容，请现在写入/u;
-const anyWriteReminder = /本条含应写内容，请现在写入|如属持久规则，考虑写入记忆/u;
+const r45aWriteReminder = /本条若含应写内容，请现在写入。/u;
+const anyWriteReminder = /本条若含应写内容，请现在写入。|本条含应写内容，请现在写入|如属持久规则，考虑写入记忆。/u;
 
 for (const [recipient, sender, scenario, body] of [
   ['leader', 'super', 'correction prefix', '纠正：不要在根目录合并'],
@@ -865,6 +865,9 @@ for (const [recipient, sender, scenario, body] of [
   ['auditor', 'super', 'preference EN', 'Going forward, put the conclusion first in every review summary.'],
   ['leader', 'super', 'confirmed practice CN', '确认按这个做法执行'],
   ['super', 'user', 'confirmed practice EN', "Confirmed, let's stick with this isolated worktree approach for all future runs."],
+  ['leader', 'user', 'natural prohibition CN', '别用 mock 数据库跑集成测试'],
+  ['leader', 'user', 'natural preference CN', '我不希望你再贴大段日志'],
+  ['leader', 'user', 'natural prohibition EN', 'Stop using mocks in integration tests'],
 ]) {
   test(`R45a ${sender} -> ${recipient} ${scenario} appends in-turn write reminder with 0 extra requests`, async t => {
     const f = await fixture(t);
@@ -927,43 +930,6 @@ for (const [recipient, sender, scenario, body] of [
 }
 
 const legacySoftWriteReminder = /如属持久规则，考虑写入记忆。/u;
-
-for (const [recipient, sender, scenario, body] of [
-  ['leader', 'user', 'one-off defer CN', '以后再说。'],
-  ['leader', 'user', 'one-off defer alert CN', '以后有空再看这个告警。'],
-  ['leader', 'super', 'one-off defer discussion CN', '今后的事今天不讨论。'],
-  ['leader', 'super', 'one-off start full run CN', '从现在起开始跑全量。'],
-  ['leader', 'user', 'one-off duration EN', 'From now on the job takes about five minutes.'],
-  ['auditor', 'super', 'one-off merge progress EN', 'Going forward with the merge now.'],
-  ['leader', 'super', 'one-off confirm log CN', '确认使用 T125 的日志。'],
-  ['leader', 'user', 'one-off confirm bug CN', '已确认按钮点击无响应。'],
-  ['leader', 'super', 'one-off try once CN', '就按这个方式先试一次。'],
-  ['super', 'user', 'one-off keep waiting EN', "Confirmed, let's keep waiting for the build."],
-  ['leader', 'super', 'one-off wait for CI CN', '注意：必须先等 CI 跑完。'],
-  ['leader', 'user', 'one-off wait for return CN', '先别动，不要再直接重启，等我回来。'],
-  ['auditor', 'super', 'one-off wait until tonight EN', 'Please do not merge directly, wait until tonight.'],
-]) {
-  test(`R45a r2 negative (${sender} -> ${recipient} ${scenario}) never appends a write reminder`, async t => {
-    const f = await fixture(t);
-    const check = noModel(t, f);
-    const target = await f.spawn(recipient);
-    const senderAddr = sender === 'super' ? await f.spawn('super') : undefined;
-    await f.tick();
-    for (const addr of [target, senderAddr].filter(Boolean)) f.finish(addr, 'NOREPLY');
-    await f.tick();
-    const count = f.prompts.length;
-    const delivery = await f.handle('send', { target, text: body, mode: 'queue' }, senderAddr, { external: sender === 'user' });
-    await f.tick();
-    const [prompt] = f.prompts.slice(count);
-    assert.equal(prompt?.addr, target);
-    assert.equal(deliveryId(prompt.input), delivery.id);
-    assert.ok(prompt.input.includes(body));
-    assert.doesNotMatch(prompt.input, anyWriteReminder);
-    f.finish(target, 'NOREPLY');
-    await f.tick();
-    check([target, senderAddr].filter(Boolean).length, count + 1);
-  });
-}
 
 test('R45a r2 gate REJECT keeps the softer legacy memory reminder without the R45a write directive', async t => {
   const f = await fixture(t);
