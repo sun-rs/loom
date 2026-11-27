@@ -2006,3 +2006,131 @@ test('T108 defect 4: extractor state bounds turns, stageTurns, boundaries, and d
   assert.ok(!Object.hasOwn(after.days, '2024-01-01'), 'oldest day entry must be evicted');
   assert.ok(Object.hasOwn(after.days, '2026-11-26'), 'current day entry must be retained');
 });
+
+test('T127 r2 case 1: evicting >2000 senior turns in one daemon lifetime does not replay evicted turns on next tick', async t => {
+  const f = fixture(t, { config: { limits: { dailyCalls: 100, dailyTokens: 1_000_000 } } });
+  const leader = await f.spawn('leader', 'Seed substantive turn before exceeding 2000 turns.');
+  await f.finish(leader, 'Substantive architectural decision recorded on turn zero.');
+  assert.equal(f.requests.length, 1, 'initial substantive turn must trigger exactly one extractor request');
+
+  const sessionRow = projectSessions(f.project).find(row => row.addr === leader);
+  assert.ok(sessionRow?.sessionId, 'leader session must have a native sessionId');
+  const transcriptPath = join(f.project, sessionRow.sessionId + '.jsonl');
+  const fillerLines = [];
+  for (let i = 1; i <= 2005; i++) {
+    f.advance(1000);
+    const timestamp = new Date(Date.UTC(2026, 10, 26, 12) + i * 1000).toISOString();
+    const turnId = `t127-filler-turn-${i}`;
+    fillerLines.push(
+      JSON.stringify({ timestamp, type: 'event_msg', payload: { turn_id: turnId, type: 'task_started' } }),
+      JSON.stringify({ timestamp, type: 'event_msg', payload: { turn_id: turnId, type: 'user_message', message: `Ack ${i}` } }),
+      JSON.stringify({ timestamp, type: 'event_msg', payload: { turn_id: turnId, type: 'task_complete', last_agent_message: 'OK' } }),
+    );
+  }
+  appendFileSync(transcriptPath, fillerLines.join('\n') + '\n');
+
+  // First tick ingests the 2005 non-substantive turns and evicts turn zero from state.turns (cap 2000).
+  await f.daemon.tick();
+  const stateAfterEviction = readExtractorState(f.project);
+  assert.equal(Object.keys(stateAfterEviction.turns ?? {}).length, 2000,
+    'state.turns must be bounded to 2000 after processing >2000 senior turns');
+  const requestsBefore = f.requests.length;
+
+  // Next tick in the same daemon lifetime must not replay the evicted turn zero.
+  await f.daemon.tick();
+  assert.equal(f.requests.length - requestsBefore, 0,
+    'evicted senior turns must not trigger additional model requests on subsequent ticks');
+});
+
+test('T127 r2 case 2: backlogged stage boundaries count at most 1 failure per batch in a single tick without skipping stageAt', async t => {
+  let stageAttempts = 0;
+  const f = fixture(t, {
+    runStage: async () => {
+      stageAttempts++;
+      return { failure: 'provider-output' };
+    },
+  });
+  seedLegacyStageMemory(f.project);
+  const leader = await f.spawn('leader', 'Prepare backlogged stage boundary fixture.');
+  await f.finish(leader, 'BACKLOG_STAGE_TURN waiting for stage organization.');
+
+  // Enqueue 3 stage boundaries before running a single tick.
+  for (let i = 1; i <= 3; i++) {
+    f.advance(1000);
+    await f.daemon.handle('notifications', { gateComplete: `G-T127-BACKLOG-${i}`, history: true }, leader);
+  }
+
+  await f.daemon.tick();
+  const state = readExtractorState(f.project);
+  assert.equal(stageAttempts, 1,
+    `a single tick must count at most 1 failure for the same stage batch across backlogged boundaries (got ${stageAttempts})`);
+  assert.equal(state.stageFailure?.count, 1,
+    'stageFailure count must be 1 after a single tick with backlogged boundaries');
+  assert.equal(state.stageAt, undefined,
+    'a single tick must not advance stageAt to dead-letter skip the failed batch');
+  assert.equal(Object.keys(state.stageTurns ?? {}).length, 0,
+    'a single tick must not mark the failed batch turn as staged');
+});
+
+test('T127 r2 case 3: dead-letter skipping a poison stage batch after 3 content failures increments diagnostics counter', async t => {
+  let stageAttempts = 0;
+  const f = fixture(t, {
+    runStage: async () => {
+      stageAttempts++;
+      return { failure: 'provider-output' };
+    },
+  });
+  seedLegacyStageMemory(f.project);
+  const leader = await f.spawn('leader', 'Prepare poison diagnostics fixture.');
+  await f.finish(leader, 'POISON_DIAGNOSTICS_TURN causing repeated content failures.');
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    f.advance(1000);
+    await completeStageGate(f, leader, `G-T127-DIAG-${attempt}`);
+  }
+
+  const state = readExtractorState(f.project);
+  const status = await f.status();
+  assert.equal(stageAttempts, 3, 'poison batch must be attempted 3 times across 3 independent ticks');
+  assert.notEqual(state.stageAt, undefined, 'poison batch must advance stageAt once dead-lettered');
+  assert.equal(state.diagnostics?.stageSkippedBatches, 1,
+    'extractor state diagnostics must record stageSkippedBatches = 1 after dead-letter skip');
+  assert.equal(status.memoryExtractor?.diagnostics?.stageSkippedBatches, 1,
+    'status() memoryExtractor.diagnostics must expose stageSkippedBatches = 1');
+});
+
+test('T127 r2 case 4: transient 429, 5xx, and ECONNRESET errors across 3 ticks do not dead-letter skip the stage batch', async t => {
+  const f = fixture(t, {
+    statusFor: attempt => (attempt === 1 ? 200 : attempt === 2 ? 429 : attempt === 3 ? 503 : 200),
+    beforeResponse: async () => {
+      // 4th HTTP attempt (3rd stage attempt) simulates a transient network reset.
+      if (f.requests.length === 4) {
+        throw new TypeError('fetch failed', {
+          cause: Object.assign(new Error('Connection reset by peer'), { code: 'ECONNRESET' }),
+        });
+      }
+    },
+  });
+  fakeOpenCode(t, f.root);
+  seedLegacyStageMemory(f.project);
+  const leader = await f.spawn('leader', 'Prepare transient stage error fixture.');
+  await f.finish(leader, 'TRANSIENT_STAGE_TURN that must not be dead-lettered on 429/5xx/ECONNRESET.');
+  assert.equal(f.requests.length, 1, 'per-turn extractor request must succeed before stage ticks');
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    f.advance(1000);
+    await completeStageGate(f, leader, `G-T127-TRANSIENT-${attempt}`);
+  }
+
+  const state = readExtractorState(f.project);
+  const status = await f.status();
+  assert.equal(f.requests.length, 4, 'all 3 transient stage attempts must have been sent');
+  assert.equal(state.stageAt, undefined,
+    'transient 429/5xx/ECONNRESET failures must not advance stageAt to skip the batch');
+  assert.equal(Object.keys(state.stageTurns ?? {}).length, 0,
+    'transient failures must not mark the batch turn as staged');
+  assert.equal(status.memoryExtractor?.diagnostics?.stageSkippedBatches ?? 0, 0,
+    'transient failures must not increment dead-letter skipped batch diagnostics');
+  assert.ok(!f.logs.some(line => /dead.?letter|poison/iu.test(line)),
+    'transient failures must not log dead-letter poison skip');
+});
