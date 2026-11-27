@@ -164,6 +164,88 @@ test('refreshAccounts gives a provider at least 45 seconds by default', async t 
   assert.ok(deadline >= before + 45_000, `default provider budget was ${deadline - before} ms`);
 });
 
+test('agy refresh extracts nested account identity and subscription fields', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-agy-identity-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const agy = makeStub(dir, 'agy-nested', `
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') { console.log('agy 1.5.17'); process.exit(0); }
+    console.log(JSON.stringify({
+      status: 'SUCCESS', num_turns: 0,
+      usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+      command: { name: 'usage', data: {
+        user: { email: 'agy.user@example.com', tier: 'google_ai_ultra' },
+        groups: [{ name: 'Gemini Models', buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.75, reset_time: '2026-12-03T07:02:03Z' }] }],
+      } },
+    }));
+  `);
+  const { readProvider } = await import('./account-refresh/providers.mjs');
+  const result = await readProvider.agy(agy, {
+    cli: 'agy', env: isolatedEnv(dir), startedAt: Date.parse('2026-11-26T14:30:19Z'),
+    deadline: performance.now() + 10_000,
+  });
+  assert.equal(result.email, 'agy.user@example.com');
+  assert.equal(result.plan, 'google_ai_ultra');
+});
+
+test('agy refresh extracts top-level identity/plan and ignores unknown plan values', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-agy-top-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const agy = makeStub(dir, 'agy-top', `
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') { console.log('agy 1.5.17'); process.exit(0); }
+    console.log(JSON.stringify({
+      status: 'SUCCESS', num_turns: 0,
+      email: 'top.user@example.com',
+      account_id: 'agy-acct-42',
+      plan_tier: 'Google AI Ultra',
+      usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+      command: { name: 'usage', data: {
+        plan: 'UNKNOWN',
+        groups: [{ name: 'Gemini Models', buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.5, reset_time: '2026-12-03T07:02:03Z' }] }],
+      } },
+    }));
+  `);
+  const { readProvider } = await import('./account-refresh/providers.mjs');
+  const result = await readProvider.agy(agy, {
+    cli: 'agy', env: isolatedEnv(dir), startedAt: Date.parse('2026-11-26T14:30:19Z'),
+    deadline: performance.now() + 10_000,
+  });
+  assert.equal(result.email, 'top.user@example.com');
+  assert.equal(result.identity, 'agy-acct-42');
+  assert.equal(result.plan, 'Google AI Ultra');
+});
+
+test('codex refresh falls back to scoped rateLimitsByLimitId planType when top-level planType is missing', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-codex-plan-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const codex = makeStub(dir, 'codex-plan', `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on('line', line => {
+      if (!line.trim()) return;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        console.log(JSON.stringify({ id: msg.id, result: { userAgent: 'codex-cli/0.171.0' } }));
+      } else if (msg.method === 'account/read') {
+        console.log(JSON.stringify({ id: msg.id, result: { requiresOpenaiAuth: true, account: { type: 'chatgpt', email: 'scoped@example.com', planType: 'unknown' } } }));
+      } else if (msg.method === 'account/rateLimits/read') {
+        console.log(JSON.stringify({ id: msg.id, result: {
+          accountId: 'acct-scoped',
+          rateLimits: { limitId: 'codex', planType: null, primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1796281323 } },
+          rateLimitsByLimitId: { codex_extra: { limitId: 'codex_extra', planType: 'pro', secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: 1796281323 } } },
+        } }));
+      }
+    });
+  `);
+  const { readProvider } = await import('./account-refresh/providers.mjs');
+  const result = await readProvider.codex(codex, {
+    cli: 'codex', env: isolatedEnv(dir), startedAt: Date.parse('2026-11-26T14:30:19Z'),
+    deadline: performance.now() + 10_000,
+  });
+  assert.equal(result.plan, 'pro');
+});
+
 test('refreshAccounts calls each B-class CLI once with absolute paths, zero polling, no write RPCs, and masks emails', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'loom-acct-refresh-'));
   const logFile = join(dir, 'invocations.jsonl');

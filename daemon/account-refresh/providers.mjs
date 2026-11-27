@@ -11,7 +11,8 @@ const label = value => typeof value === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} .+
 const percent = value => Number.isFinite(value) && value >= 0 && value <= 100;
 const nonnegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
-const concretePlan = value => value && value !== 'unknown' ? value : null;
+const concretePlan = value => typeof value === 'string' && value.trim() && value.trim().toLowerCase() !== 'unknown' ? value.trim() : null;
+const firstString = (...values) => values.find(value => typeof value === 'string' && value.trim())?.trim() ?? null;
 const zeroTokens = (usage, keys) => usage == null || object(usage) && keys.every(key => usage[key] == null || usage[key] === 0);
 const isoTime = value => {
   const date = new Date(value);
@@ -85,9 +86,11 @@ async function codex(binary, ctx) {
     scopes.set(key, windows);
   }
 
-  const plan = concretePlan(account.planType) ?? concretePlan(limits.rateLimits.planType);
+  const windows = [...scopes.values()].flatMap(items => [...items.values()]);
+  const plan = concretePlan(account.planType) ?? concretePlan(limits.rateLimits.planType) ??
+    windows.map(window => window.plan).find(Boolean) ?? null;
   return {
-    windows: [...scopes.values()].flatMap(windows => [...windows.values()]), email: account.email,
+    windows, email: account.email,
     identity: limits.accountId, plan, active: true, resetCredits: credits?.availableCount ?? null,
   };
 }
@@ -169,13 +172,29 @@ async function agy(binary, ctx) {
     throw new RefreshFailure('unsupported', 'unsupported-version-shape', '触发零模型调用守卫（C26）：agy 返回非零模型 token 或轮次消耗，已拒绝本次刷新结果');
   }
   const data = usage?.command?.data;
+  if (!object(data)) rejectShape();
   const groups = data?.groups;
   if (usage?.status !== 'SUCCESS' || usage.num_turns !== 0 || usage.usage?.total_tokens !== 0 ||
       !zeroTokens(usage.usage, ['input_tokens', 'output_tokens', 'thinking_tokens', 'cache_read_tokens', 'total_tokens']) ||
       usage.command?.name !== 'usage' || !Array.isArray(groups)) rejectShape();
-  const email = data.email ?? data.account?.email ?? null;
-  const rawPlan = data.plan_tier ?? data.plan ?? data.account?.plan_tier ?? data.account?.plan ?? null;
-  if (email != null && typeof email !== 'string' || rawPlan != null && !token(rawPlan) && !label(rawPlan)) rejectShape();
+  const email = firstString(
+    data.email, data.account_email, data.user?.email, data.account?.email, data.account?.user?.email,
+    usage.email, usage.account_email, usage.user?.email, usage.account?.email,
+  );
+  const identity = firstString(
+    data.account_id, data.account?.id, data.user?.id, usage.account_id, usage.account?.id, usage.user?.id,
+  );
+  const planCandidates = [
+    data.plan_tier, data.tier, data.subscription, data.plan, data.membership, data.user_tier,
+    data.user?.plan_tier, data.user?.tier, data.user?.subscription, data.user?.plan,
+    data.account?.plan_tier, data.account?.tier, data.account?.subscription, data.account?.plan,
+    usage.plan_tier, usage.tier, usage.subscription, usage.plan, usage.membership, usage.user_tier,
+    usage.user?.plan_tier, usage.user?.tier, usage.account?.plan_tier, usage.account?.tier,
+  ];
+  const rawPlan = planCandidates.map(concretePlan).find(Boolean) ?? null;
+  if (email != null && typeof email !== 'string' ||
+      identity != null && !token(identity) ||
+      rawPlan != null && !token(rawPlan) && !label(rawPlan)) rejectShape();
   const windows = [];
   const ids = new Set();
   for (const group of groups) {
@@ -196,7 +215,12 @@ async function agy(binary, ctx) {
       });
     }
   }
-  return { windows, ...(email && { email }), ...(concretePlan(rawPlan) && { plan: concretePlan(rawPlan) }) };
+  return {
+    windows,
+    ...(email && { email }),
+    ...(identity && { identity }),
+    ...(rawPlan && { plan: rawPlan }),
+  };
 }
 
 async function opencode(binary, ctx) {

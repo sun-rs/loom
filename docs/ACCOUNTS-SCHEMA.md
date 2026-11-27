@@ -30,9 +30,9 @@
 | `cli` | string | Provider CLI 简称：`codex`、`claude`、`agy`、`opencode` |
 | `alias` | string 或 null | 解析后的账号别名（脱敏后），未配置时为 `null` |
 | `accountMasked` | string 或 null | 首字符 + `***@` + 域名打码邮箱（如 `s***@example.com`），未识别时为 `null` |
-| `displayName` | string | 展示名：优先 `alias` → `accountMasked` → `"未知（<unknownReason 或 未识别账号>）"` |
+| `displayName` | string | 展示名：优先 `alias` → `accountMasked` → 有 `unknownReason` 时 `"未知（<unknownReason>）"`，已有额度窗口但 CLI 未暴露账号时 `"CLI 未提供账号（可设别名）"` |
 | `plan` | string 或 null | 套餐原始展示标签（如 `Pro`、`max_5x`、`google_ai_ultra`、`go`） |
-| `planDisplay` | string | 套餐展示值：有 `plan` 取 `plan`，否则 `"未知（<unknownReason 或 无套餐信息>）"` |
+| `planDisplay` | string | 套餐展示值：有 `plan` 取 `plan`，否则有 `unknownReason` 时 `"未知（<unknownReason>）"`，已有额度窗口但 CLI 未暴露套餐时 `"CLI 未提供套餐"` |
 | `active` | boolean 或 null | 该账号当前是否正在被 CLI 使用 |
 | `resetCredits` | nonnegative integer 或 null | 可用重置卡数量（Codex） |
 | `resetCreditsEvidence` | object 或省略 | `resetCredits` 的观测来源 `{ source, observedAt }` |
@@ -108,7 +108,7 @@
 2. **邮箱首字母 + 域名打码（`accountMasked`）**：
    - 格式为首字符 + `***@` + 域名（例如 `s***@example.com`），所有文本字段与别名均通过 `redactText` / `redactAccountText` 清理控制字符并脱敏内联邮箱。
 3. **缺失兜底**：
-   - 既无别名也无邮箱时输出 `"未知（<unknownReason 或 未识别账号>）"`。
+   - 既无别名也无邮箱时：若存在 `unknownReason` 输出 `"未知（<unknownReason>）"`；若已获取到有效额度窗口但 CLI 只读接口未暴露账号名（如 `agy -p /usage`），输出 `"CLI 未提供账号（可设别名）"`（区别于“未登录”，提示可在 `.project/policy.json` 配置 `accounts.aliases`）。
 
 ---
 
@@ -130,7 +130,7 @@
 
 ---
 
-## 6. B 类零模型请求只读刷新协议（C26 ①）与 CCP 强拒（C4）
+## 6. B 类零模型请求只读刷新协议（C26 ①）与 Claude CCP 入口策略
 
 ### 6.1 四家 CLI 只读查询协议
 
@@ -143,18 +143,18 @@
 | `agy` | `agy-cli` | `agy -p /usage --output-format json` | 强校验 `command.name === "usage"`、`num_turns === 0`、`usage.total_tokens === 0` 且所有 token 字段为 `0`，否则以 `unsupported / unsupported-version-shape` 拒收 |
 | `opencode` | `opencode-api` | `opencode --standalone api GET /api/experimental/usage/limits` | 只读 HTTP GET；`data: null` 或无启用预算时返回 `unsupported / usage-unavailable` |
 
-### 6.2 CCP 强拒（C4）
+### 6.2 Claude CCP 入口策略（取代已作废的旧 C4“强拒 CCP”）
 
-`daemon/executables.mjs`（`resolveCliExecutable` / `resolveNativeExecutable`）在严格模式下执行：
-- 禁止通过 `PATH` 模糊发现；仅接受显式绝对路径（`LOOM_<CLI>_BIN` / `OAR_<CLI>_BIN`）或固定原生安装目录；
-- 路径及 `realpath` 命中 `ccp` 或 `claude-protected` 时立即强拒；Claude 软链若指向原生 `versions` 目录之外同样强拒；
-- 被拒时返回 `status: "error"`、`reason: "invalid-cli-executable"`，并在 `resolvedExecutables[cli]` 标记 `"rejected"`。
+按 2026-11-27 最新用户裁决，旧 C4“强拒 CCP、仅允许原生 `versions` 目录”规定已作废：
+- **Claude 仅经 CCP 入口 `/Users/sun/.local/bin/claude` 调用**，严禁脱离 CCP 直接调用原生 Claude 二进制；
+- **代码层面待 `main` 的 `CCP-ROUTE-1` 合入后对齐**（当前分支 `daemon/executables.mjs` 的路径校验暂保持基线实现，待 `CCP-ROUTE-1` 合入后再统一切换为 CCP 入口白名单）；
+- 其他 CLI 仍禁止通过 `PATH` 模糊发现，仅接受显式绝对路径（`LOOM_<CLI>_BIN` / `OAR_<CLI>_BIN`）或固定安装路径，非法路径返回 `status: "error"`、`reason: "invalid-cli-executable"`。
 
 ### 6.3 `--cli` 过滤与离线 standalone 刷新持久化
 
 - `loom accounts --refresh` 支持通过 `--cli <cli[,cli...]>` 过滤本次刷新的 CLI，支持逗号分隔（如 `--cli codex,agy,opencode`）与重复传参（如 `--cli codex --cli agy`）；允许的取值固定为 `codex`、`claude`、`agy`、`opencode`，非法值直接返回 `invalid-arguments` 错误（退出码 `2`）。
 - 仅解析与启动被选中的 CLI；未选中的 CLI 在 `resolvedExecutables[cli]` 中标记为 `"not-selected"`（文本模式显示 `本次未选中`），且**绝不解析或启动其可执行文件**。该行为同时适用于在线 `loomd` RPC（`accounts-refresh` 透传 `providers`）与离线 standalone 刷新。
-- 当 `loomd` 离线时，`loom accounts --refresh` 自动执行本地 standalone 只读刷新（遵循相同原子文件锁与 CCP 强拒策略），并将观测与诊断原子持久化写入项目快照文件（`.project/loomd/accounts.json`），使后续 `loom accounts`、`loom accounts --json`、`loom status` 与 Status TUI 立即读取到最新快照。
+- 当 `loomd` 离线时，`loom accounts --refresh` 自动执行本地 standalone 只读刷新（遵循相同原子文件锁与可执行文件策略；Claude CCP 入口待 `main` 的 `CCP-ROUTE-1` 合入后对齐），并将观测与诊断原子持久化写入项目快照文件（`.project/loomd/accounts.json`），使后续 `loom accounts`、`loom accounts --json`、`loom status` 与 Status TUI 立即读取到最新快照。
 
 ---
 

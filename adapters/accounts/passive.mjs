@@ -4,6 +4,13 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const percent = (value, max = 100) => Number.isFinite(value) && value >= 0 && value <= max;
 const rounded = value => Math.round(value * 100) / 100;
 const token = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,95}$/i.test(value) ? value : null;
+const planLabel = value => {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'unknown') return null;
+  return /^[\p{L}\p{N}][\p{L}\p{N} .+()_/-]{0,95}$/u.test(trimmed) ? trimmed : null;
+};
+const firstString = (...values) => values.find(value => typeof value === 'string' && value.trim())?.trim() ?? null;
 export function maskEmail(email) {
   const match = typeof email === 'string' && /^([a-z0-9])[a-z0-9._+%*-]*@([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i.exec(email.trim());
   return match ? `${match[1]}***@${match[2]}` : null;
@@ -13,7 +20,7 @@ export function accountMetadata(ctx, plan) {
   const expiresAt = accountTime(ctx.expiresAt);
   return {
     masked_account: maskEmail(ctx.maskedAccount ?? ctx.email),
-    plan: token(plan) ?? token(ctx.plan),
+    plan: planLabel(plan) ?? planLabel(ctx.plan),
     ...(typeof ctx.active === 'boolean' && { active: ctx.active }),
     ...(expiresAt && { expires_at: expiresAt }),
   };
@@ -176,7 +183,17 @@ function agyWindows(quotas) {
 export function parseAgyStatuslinePayload(payload, ctx) {
   if (!object(payload) || !matches(payload, ctx) ||
       !Object.hasOwn(payload, 'quotas') && !Object.hasOwn(payload, 'quota')) return [];
-  return collect('agy', 'agy-statusline', ctx, at(ctx),
+  const metadata = {
+    ...ctx,
+    email: firstString(payload.email, payload.account_email, payload.user?.email, payload.account?.email, ctx.email),
+    plan: [
+      payload.plan_tier, payload.tier, payload.subscription, payload.plan, payload.membership,
+      payload.user_tier, payload.user?.plan_tier, payload.user?.tier, payload.user?.subscription,
+      payload.user?.plan, payload.account?.plan_tier, payload.account?.tier, payload.account?.subscription,
+      payload.account?.plan, ctx.plan,
+    ].map(planLabel).find(Boolean) ?? null,
+  };
+  return collect('agy', 'agy-statusline', metadata, at(ctx),
     agyWindows(Object.hasOwn(payload, 'quotas') ? payload.quotas :
-      Array.isArray(payload.quota) ? payload.quota : [payload.quota]), payload.plan_tier);
+      Array.isArray(payload.quota) ? payload.quota : [payload.quota]), metadata.plan);
 }
