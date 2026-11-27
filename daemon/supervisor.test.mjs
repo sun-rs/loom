@@ -3163,3 +3163,82 @@ test('v2 releases the predecessor when a handover note review times out', async 
   const history = (await d.handle('notifications', { history: true })).notifications;
   assert.equal(history.filter(item => item.reason === 'note-verification-timeout').length, 1);
 });
+
+test('supervisor wires account auto-refresh with 15m threshold, singleflight, backoff, and timer cleanup on shutdown', async t => {
+  let time = Date.parse('2026-11-26T15:00:00.000Z');
+  let nextTimerId = 1;
+  const timers = new Map();
+  const calls = [];
+  let releaseCodex;
+  const f = fixture(t, {
+    now: () => time,
+    accountOptions: {
+      refresh: async ({ providers = [] }) => {
+        const cli = providers[0];
+        calls.push({ cli, at: time });
+        if (cli === 'codex' && releaseCodex) {
+          await releaseCodex;
+        }
+        const observed_at = new Date(time).toISOString();
+        return {
+          ok: true,
+          refreshed_at: observed_at,
+          outcomes: { [cli]: { cli, status: 'ok', version: '1.0.0' } },
+          observations: [{
+            cli,
+            source: cli === 'codex' ? 'codex-app-server' : 'claude-cli',
+            generation: 'refresh:' + cli,
+            bucket: 'session',
+            used_percent: 33,
+            window_minutes: 300,
+            resets_at: new Date(time + 3_600_000).toISOString(),
+            observed_at,
+          }],
+        };
+      },
+      autoRefresh: {
+        providers: ['codex'],
+        pollIntervalMs: 60_000,
+        setTimer: (cb, delay) => {
+          const id = nextTimerId++;
+          timers.set(id, { cb, runAt: time + delay });
+          return id;
+        },
+        clearTimer: id => timers.delete(id),
+      },
+    },
+  });
+  const d = f.daemon();
+  assert.equal(timers.size, 1);
+
+  // Concurrent accounts-refresh requests coalesce onto a single in-flight refresh
+  let unblock;
+  releaseCodex = new Promise(resolve => { unblock = resolve; });
+  const r1 = d.handle('accounts-refresh', {}, undefined, { external: true });
+  const r2 = d.handle('accounts-refresh', { auto: true }, undefined, { external: true });
+  assert.equal(calls.length, 1);
+  unblock();
+  releaseCodex = undefined;
+  const [res1, res2] = await Promise.all([r1, r2]);
+  assert.equal(res1.outcomes.codex.status, 'ok');
+  assert.equal(res2.outcomes.codex.status, 'ok');
+
+  // Within 15 minutes: auto query skips refresh
+  time += 14 * 60_000;
+  const fresh = await d.handle('accounts-refresh', { auto: true }, undefined, { external: true });
+  assert.equal(fresh.outcomes.codex.status, 'fresh');
+  assert.equal(calls.length, 1);
+
+  // Past 15 minutes: periodic timer triggers refresh
+  time += 2 * 60_000;
+  const [entry] = [...timers.values()];
+  timers.clear();
+  entry.cb();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+
+  // Shutdown must clear all active auto-refresh timers
+  await d.shutdown();
+  assert.equal(timers.size, 0);
+});

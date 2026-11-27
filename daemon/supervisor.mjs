@@ -2,7 +2,8 @@ import { approval, choice } from '../adapters/prompt-state.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { redactAccountText } from './accounts.mjs';
+import { accountVersion, accountsPath, readAccounts, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
+import { createAccountAutoRefresh } from './account-auto-refresh.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { createScheduleQueue } from '../lib/cell/queue.mjs';
 import { selectAccount } from '../lib/cell/scheduler.mjs';
@@ -84,7 +85,17 @@ export function createSupervisor(project, {
       },
       ...accountOptions,
     }, accountBinding: accountOptions.bindSession ?? sessionOptions?.accountBinding });
-  const sessions = ownedSessions(project, index, report, { ...sessionOptions, hostGrants: grants, ...accounts.collectors });
+  const sessions = ownedSessions(project, index, report, {
+    ...sessionOptions,
+    hostGrants: grants,
+    ...accounts.collectors,
+    observeAccounts: batch => {
+      accounts.collectors.observeAccounts(batch);
+      for (const row of batch ?? []) {
+        if (row?.cli) accountAutoRefresh.observePassive(row.cli, { observedAt: row.observed_at });
+      }
+    },
+  });
   const policyForTick = () => {
     try { return readPolicy(project, { optional: true }); }
     catch { return {}; }
@@ -106,6 +117,101 @@ export function createSupervisor(project, {
     return profiles;
   }
   const setTimer = schedulingOptions.setTimer ?? ((callback, delay) => setTimeout(callback, delay).unref());
+  const autoRefreshLastAttempts = new Map();
+  const autoRefreshConfig = accountOptions.autoRefresh ?? {};
+  const autoRefreshProviders = autoRefreshConfig.providers ??
+    (accountOptions.executables ? Object.keys(accountOptions.executables) : undefined);
+  function persistedAccountSecret() {
+    try {
+      const saved = JSON.parse(readText(accountsPath(project), 'null'));
+      if (typeof saved?.identity_key === 'string' && /^[a-f0-9]{64}$/.test(saved.identity_key)) {
+        return Buffer.from(saved.identity_key, 'hex');
+      }
+    } catch { /* Fall back to refreshAccounts' per-map key. */ }
+  }
+  const accountAutoRefresh = createAccountAutoRefresh({
+    ...autoRefreshConfig,
+    ...(autoRefreshProviders && { providers: autoRefreshProviders }),
+    now,
+    readSnapshot: () => readAccounts(project, { now }),
+    refreshProvider: async (cli, { signal }) => {
+      const refresh = accountOptions.refresh ?? (await import('./account-refresh.mjs')).refreshAccounts;
+      const profiles = checkedProfiles(readSchedulingConfig().profiles);
+      return refresh({
+        executables: accountOptions.executables,
+        accounts: profiles.length ? profiles : undefined,
+        providers: [cli],
+        now,
+        secret: persistedAccountSecret(),
+        lastAttempts: autoRefreshLastAttempts,
+        minRefreshIntervalMs: 60_000,
+        signal,
+      });
+    },
+    onObservations: (_cli, result) => {
+      if (result?.observations?.length) accounts.collectors.observeAccounts(result.observations);
+      const observedAt = result?.refreshed_at ?? new Date(now()).toISOString();
+      const diagnostics = [];
+      for (const [name, outcome] of Object.entries(result?.outcomes ?? {})) {
+        const cli = outcome.cli ?? name.split(':', 1)[0];
+        const diagnostic = refreshAccountDiagnostic(cli, outcome, observedAt);
+        if (diagnostic) diagnostics.push(diagnostic);
+      }
+      if (diagnostics.length) accounts.collectors.observeAccountDiagnostics(diagnostics);
+      accounts.publishWarnings();
+    },
+    onError: () => report('Could not auto-refresh project account evidence'),
+  });
+  const autoRefreshAutoStart = autoRefreshConfig.enabled === true ||
+    (autoRefreshConfig.enabled !== false && (
+      Boolean(sessionOptions?.controller) ||
+      autoRefreshConfig.pollIntervalMs !== undefined ||
+      autoRefreshConfig.setTimer !== undefined
+    ));
+  if (autoRefreshAutoStart) accountAutoRefresh.start();
+  function formatRefreshResponse(batch) {
+    const publicOutcomes = {};
+    let refreshed_at;
+    let resolvedExecutables;
+    for (const outcome of Object.values(batch.outcomes)) {
+      if (outcome.refreshed_at && (!refreshed_at || outcome.refreshed_at > refreshed_at)) {
+        refreshed_at = outcome.refreshed_at;
+      }
+      if (outcome.resolvedExecutables) {
+        resolvedExecutables ??= {};
+        for (const [k, v] of Object.entries(outcome.resolvedExecutables)) {
+          if (!Object.hasOwn(resolvedExecutables, k) || resolvedExecutables[k] === 'not-selected') {
+            resolvedExecutables[k] = v;
+          }
+        }
+      }
+      const entries = outcome.rawOutcomes ? Object.entries(outcome.rawOutcomes) : [[outcome.cli, outcome]];
+      for (const [name, item] of entries) {
+        const cli = item.cli ?? name.split(':', 1)[0];
+        if (!Object.hasOwn(refreshAccountSources, cli) ||
+            !['ok', 'not-signed-in', 'unsupported', 'timeout', 'error', 'cooldown', 'fresh', 'backoff'].includes(item.status)) continue;
+        const version = accountVersion(item.version);
+        const diagnostic = refreshAccountDiagnostic(cli, item, refreshed_at ?? new Date(now()).toISOString());
+        let publicKey = cli;
+        for (let n = 2; Object.hasOwn(publicOutcomes, publicKey); n++) publicKey = cli + ':' + n;
+        publicOutcomes[publicKey] = {
+          cli,
+          status: item.status,
+          ...(diagnostic && { reason: diagnostic.reason }),
+          ...(item.versionStatus === 'unverified' && { versionStatus: 'unverified' }),
+          ...(version !== null && { version }),
+          ...(outcome.preservedStatus && { preservedStatus: outcome.preservedStatus }),
+        };
+      }
+    }
+    const summary = accounts.read();
+    return {
+      ...summary,
+      refreshed_at: refreshed_at ?? new Date(now()).toISOString(),
+      outcomes: publicOutcomes,
+      ...(resolvedExecutables && { resolvedExecutables }),
+    };
+  }
   const scheduleQueue = createScheduleQueue(project, {
     now,
     setTimer: (callback, delay) => setTimer(() => runScheduled(callback), delay),
@@ -608,6 +714,13 @@ ${details}`, {
       }
       if (result) {
         accounts.observeHealth(row, job, snapshot, incident);
+        if (incident && ['quota-wait', 'auth-expired'].includes(incident.status)) {
+          accountAutoRefresh.observeLiveIncident(row.cli, {
+            status: incident.status,
+            observedAt: incident.since ?? now(),
+            resetsAt: incident.retryAt,
+          });
+        }
         progress.set(row.addr, result);
         sessions.rememberLiveness(row.addr, { ...result, observedAt: now() });
       }
@@ -1508,10 +1621,12 @@ ${details}`, {
       return attached;
     },
     async shutdown() {
+      await accountAutoRefresh.close();
       await scheduleQueue.close();
       await accounts.close();
       await sessions.shutdown();
     },
+    accountAutoRefresh,
     liveCaller: sessions.liveCaller,
     legacySessions: sessions.legacySessions,
     legacyPeerCaller: sessions.legacyPeerCaller,
@@ -1534,7 +1649,10 @@ ${details}`, {
             !(job?.hostGrant && grants.active(rpcActor, job.hostGrant.id))) {
           throw new CommandError('forbidden', 'Account refresh requires authenticated Super or a Worker with an active host grant');
         }
-        return accounts.refresh();
+        const batch = args?.auto === true || args?.force === false
+          ? await accountAutoRefresh.ensureFresh({ providers: args?.providers, reason: 'query' })
+          : await accountAutoRefresh.refresh({ providers: args?.providers, force: true, reason: 'manual' });
+        return formatRefreshResponse(batch);
       }
       if (command === 'grant') {
         const spec = hostGrantSpec(args);
