@@ -179,6 +179,28 @@ test('parseAgyStatuslinePayload accepts agy 1.5.18 fixture and tags valid unlist
   }, true);
 });
 
+test('parseAgyStatuslinePayload projects nested account identity and tier metadata', async () => {
+  const { parseAgyStatuslinePayload } = await import('./passive.mjs');
+  const [observation] = parseAgyStatuslinePayload({
+    session_id: 'agy-nested',
+    user: { email: 'agy.user@example.com', tier: 'google_ai_ultra' },
+    quotas: [{ id: 'gemini-5h', window: '5h', used_percentage: 25, reset_time: '2026-12-03T07:02:03Z' }],
+  }, { cliVersion: '1.5.17', sessionId: 'agy-nested', observedAt: '2026-11-26T12:00:00.000Z' });
+  assert.equal(observation.masked_account, 'a***@example.com');
+  assert.equal(observation.plan, 'google_ai_ultra');
+
+  const [fallbackObs] = parseAgyStatuslinePayload({
+    session_id: 'agy-ctx',
+    plan_tier: 'unknown',
+    quotas: [{ id: 'gemini-5h', window: '5h', used_percentage: 12, reset_time: '2026-12-03T07:02:03Z' }],
+  }, {
+    cliVersion: '1.5.17', sessionId: 'agy-ctx', observedAt: '2026-11-26T12:00:00.000Z',
+    email: 'ctx.user@example.com', plan: 'Google AI Ultra',
+  });
+  assert.equal(fallbackObs.masked_account, 'c***@example.com');
+  assert.equal(fallbackObs.plan, 'Google AI Ultra');
+});
+
 function assertVersionObservation(parse, input, { cli, cliVersion, source, observedAt, ...identity }, unverified = false) {
   const diagnostics = [];
   const observations = parse(input, {
