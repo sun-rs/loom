@@ -1827,3 +1827,182 @@ test('T103 isNoise filters real repo directories without extensions and allows a
   }
   assert.deepEqual(f.cost().memoryExtractor.diagnostics.filterReasons, { noise: 3 });
 });
+
+test('T108 defect 1: stage library trimming prioritizes rulings and newer entries over alphabetical id order', async t => {
+  const stages = [];
+  const f = fixture(t, {
+    config: { limits: { maxInputBytes: 2800 } },
+    runStage: async input => { stages.push(input); return []; },
+  });
+  const pad = 'Keep stage fixture records concise and verified. '.repeat(4);
+  for (let i = 1; i <= 4; i++) {
+    writeMemory(f.project, {
+      id: `a-old-lesson-${i}`, scope: 'project', owner: 'leader', kind: 'lesson',
+      source: 'fixture.txt', verified: `2025-01-0${i}`,
+      title: `Old lesson ${i}`, body: `OLD_LESSON_${i}_BODY ${pad}`,
+    });
+  }
+  writeMemory(f.project, {
+    id: 'm-recent-lesson', scope: 'project', owner: 'leader', kind: 'lesson',
+    source: 'fixture.txt', verified: '2026-11-25',
+    title: 'Recent project lesson', body: `RECENT_LESSON_BODY ${pad}`,
+  });
+  writeMemory(f.project, {
+    id: 'z-ruling-critical', scope: 'project', owner: 'auditor', kind: 'ruling',
+    source: 'fixture.txt', verified: '2026-11-26',
+    title: 'Ruling: critical release gate', body: `CRITICAL_RULING_BODY ${pad}`,
+  });
+  const leader = await f.spawn('leader', 'Prepare stage trimming fixture.');
+  await f.finish(leader, 'Completed stage trimming fixture turn.');
+  await completeStageGate(f, leader, 'G-T108-TRIM');
+  assert.ok(stages.length >= 1, 'stage organizer must run for the boundary');
+  const projectEntries = stages[0].existing.project;
+  const zRuling = projectEntries.find(item => item.id === 'z-ruling-critical');
+  const mRecent = projectEntries.find(item => item.id === 'm-recent-lesson');
+  const aOldest = projectEntries.find(item => item.id === 'a-old-lesson-1');
+  assert.ok(zRuling && typeof zRuling.body === 'string' && zRuling.body.includes('CRITICAL_RULING_BODY'),
+    'high-importance newer ruling must retain its full body under tight library budget');
+  assert.ok(mRecent && typeof mRecent.body === 'string' && mRecent.body.includes('RECENT_LESSON_BODY'),
+    'newer lesson must retain its full body ahead of older lessons');
+  assert.ok(!aOldest || aOldest.body === undefined,
+    'oldest low-importance lesson must be downgraded or truncated before newer/higher-importance entries');
+});
+
+test('T108 defect 2a: extractor skips HTTP request when remaining dailyTokens cannot fit minimal valid JSON output', async t => {
+  const dailyTokens = 4000;
+  const f = fixture(t, { config: { limits: { dailyTokens } } });
+  const leader = await f.spawn('leader', 'Budget probe A.');
+  await f.finish(leader, 'Budget reply A.');
+  assert.equal(f.requests.length, 1);
+  const firstBytes = Buffer.byteLength(f.requests[0].raw);
+  const state = readExtractorState(f.project);
+  const [dayKey, day] = Object.entries(state.days)[0];
+  // Leave ~16 tokens after input framing (strictly >= 1 and < 64) so valid JSON cannot fit.
+  day.charged = dailyTokens - (firstBytes + 32) - 16;
+  writeFileSync(extractorStatePath(f.project), JSON.stringify(state) + '\n');
+  await f.restart();
+
+  await f.send(leader, 'Budget probe B.');
+  await f.finish(leader, 'Budget reply B.');
+  const afterDay = readExtractorState(f.project).days[dayKey];
+  assert.equal(f.requests.length, 1, 'extractor must not send an HTTP request when remaining output tokens < 64');
+  assert.equal(afterDay.calls, 1, 'daily call counter must not increment when skipped before HTTP');
+  assert.equal(afterDay.stopReason, 'dailyTokens', 'stopReason must record dailyTokens');
+});
+
+test('T108 defect 2b: failed HTTP calls without usage do not permanently lock the pessimistic output reserve in day.charged', async t => {
+  let failUpstream = true;
+  const dailyTokens = 5100;
+  const f = fixture(t, {
+    config: { limits: { dailyTokens } },
+    statusFor: () => failUpstream ? 503 : 200,
+  });
+  const leader = await f.spawn('leader', 'Failure reserve probe 1.');
+  await f.finish(leader, 'First failed extractor turn.');
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].status, 503);
+  const firstInputBudget = Buffer.byteLength(f.requests[0].raw) + 32;
+  const [dayKey, dayAfterFirst] = Object.entries(readExtractorState(f.project).days)[0];
+  assert.ok(dayAfterFirst.charged <= firstInputBudget,
+    `failed 503 call charged ${dayAfterFirst.charged} > inputBudget ${firstInputBudget} (pessimistic output reserve leaked)`);
+
+  await f.send(leader, 'Failure reserve probe 2.');
+  await f.finish(leader, 'Second failed extractor turn.');
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].status, 503);
+
+  failUpstream = false;
+  await f.send(leader, 'Healthy probe after failures.');
+  await f.finish(leader, 'Third healthy extractor turn.');
+  const dayAfterThird = readExtractorState(f.project).days[dayKey];
+  assert.equal(f.requests.length, 3, 'healthy turn after two 503 failures must not be starved by leaked output reserves');
+  assert.equal(f.requests[2].status, 200);
+  assert.equal(dayAfterThird.stopReason, null);
+});
+
+test('T108 defect 3: stage organizer dead-letters a poison batch after consecutive failures and advances to subsequent healthy history', async t => {
+  let poisonAttempts = 0;
+  const healthyStages = [];
+  const f = fixture(t, {
+    runStage: async input => {
+      if (input.history.some(turn => turn.reply.includes('POISON_STAGE_TURN'))) {
+        poisonAttempts++;
+        return { failure: 'provider-http' };
+      }
+      healthyStages.push(input);
+      return [];
+    },
+  });
+  seedLegacyStageMemory(f.project);
+  const leader = await f.spawn('leader', 'Prepare poison batch fixture.');
+  await f.finish(leader, 'POISON_STAGE_TURN causing repeated upstream 5xx.');
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    f.advance(1000);
+    await completeStageGate(f, leader, `G-T108-POISON-${attempt}`);
+  }
+
+  f.advance(1000);
+  await f.send(leader, 'Proceed with healthy work after poison batch.');
+  const healthyReply = 'HEALTHY_STAGE_TURN after dead-lettered poison batch.';
+  await f.finish(leader, healthyReply);
+  await completeStageGate(f, leader, 'G-T108-HEALTHY');
+
+  const state = readExtractorState(f.project);
+  assert.ok(poisonAttempts >= 1 && poisonAttempts <= 3,
+    `poison batch should stop retrying at cap (observed ${poisonAttempts} attempts)`);
+  assert.ok(healthyStages.some(stage => stage.history.some(turn => turn.reply === healthyReply)),
+    'subsequent healthy history must be staged once the poison batch is dead-lettered');
+  assert.ok(healthyStages.every(stage => stage.history.every(turn => !turn.reply.includes('POISON_STAGE_TURN'))),
+    'dead-lettered poison turn must not keep blocking later batches');
+  assert.ok(Object.keys(state.stageTurns ?? {}).length >= 2,
+    'stageTurns cursor must advance past both the dead-lettered poison turn and the healthy turn');
+  assert.ok(f.logs.some(line => /skip|dead.?letter|poison|drop/iu.test(line)),
+    'extractor must log a warning when dead-letter skipping a poison stage batch');
+});
+
+test('T108 defect 4: extractor state bounds turns, stageTurns, boundaries, and days by evicting oldest entries', async t => {
+  const f = fixture(t, { runStage: async () => [] });
+  seedLegacyStageMemory(f.project);
+  const seeded = {
+    enrolledAt: Date.UTC(2026, 10, 26, 12),
+    turns: Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`old-turn-${String(i).padStart(4, '0')}`, true])),
+    stageTurns: Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`old-stage-${String(i).padStart(4, '0')}`, true])),
+    boundaries: Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`old-boundary-${String(i).padStart(4, '0')}`, true])),
+    proposals: {},
+    days: Object.fromEntries(Array.from({ length: 400 }, (_, i) => [
+      new Date(Date.UTC(2024, 0, 1) + i * 86_400_000).toISOString().slice(0, 10),
+      { calls: 1, tokens: 10, stageCalls: 0, stageTokens: 0, charged: 10 },
+    ])),
+    diagnostics: { emptyResults: 0, filteredCandidates: 0, queuedProposals: 0, filterReasons: {} },
+  };
+  mkdirSync(join(f.project, '.project', 'loomd'), { recursive: true });
+  writeFileSync(extractorStatePath(f.project), JSON.stringify(seeded) + '\n');
+  await f.restart();
+
+  const leader = await f.spawn('leader', 'Trigger extractor state compaction.');
+  await f.finish(leader, 'Fresh turn to persist bounded extractor state.');
+  const boundaryId = await completeStageGate(f, leader, 'G-T108-BOUNDED');
+
+  const after = readExtractorState(f.project);
+  const turnKeys = Object.keys(after.turns ?? {});
+  const stageTurnKeys = Object.keys(after.stageTurns ?? {});
+  const boundaryKeys = Object.keys(after.boundaries ?? {});
+  const dayKeys = Object.keys(after.days ?? {});
+
+  assert.ok(turnKeys.length > 0 && turnKeys.length < 5000, `turns must be bounded (got ${turnKeys.length})`);
+  assert.ok(!Object.hasOwn(after.turns, 'old-turn-0000'), 'oldest turn fingerprint must be evicted');
+  assert.ok(turnKeys.some(key => !key.startsWith('old-turn-')), 'newest turn fingerprint must be retained');
+
+  assert.ok(stageTurnKeys.length > 0 && stageTurnKeys.length < 5000, `stageTurns must be bounded (got ${stageTurnKeys.length})`);
+  assert.ok(!Object.hasOwn(after.stageTurns, 'old-stage-0000'), 'oldest stageTurn fingerprint must be evicted');
+  assert.ok(stageTurnKeys.some(key => !key.startsWith('old-stage-')), 'newest stageTurn fingerprint must be retained');
+
+  assert.ok(boundaryKeys.length > 0 && boundaryKeys.length < 5000, `boundaries must be bounded (got ${boundaryKeys.length})`);
+  assert.ok(!Object.hasOwn(after.boundaries, 'old-boundary-0000'), 'oldest boundary must be evicted');
+  assert.ok(Object.hasOwn(after.boundaries, boundaryId), 'newest boundary must be retained');
+
+  assert.ok(dayKeys.length > 0 && dayKeys.length < 400, `days must be bounded (got ${dayKeys.length})`);
+  assert.ok(!Object.hasOwn(after.days, '2024-01-01'), 'oldest day entry must be evicted');
+  assert.ok(Object.hasOwn(after.days, '2026-11-26'), 'current day entry must be retained');
+});
