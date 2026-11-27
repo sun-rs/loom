@@ -9,6 +9,8 @@ import { resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { ageLabel, buildAccountsView, outcomeReasonText } from '../lib/accounts/view.mjs';
 import { readAccountAliases, readAccountScheduling } from './policy.mjs';
 import { CommandError } from './sessions.mjs';
+import { consumeCodexResetCard, previewCodexResetConsume } from '../lib/accounts/codex-reset-consume.mjs';
+import { listResetsUsed } from '../lib/accounts/codex-resets-used.mjs';
 
 const validAccountClis = Object.keys(refreshAccountSources);
 
@@ -258,6 +260,9 @@ function mergeVaultCodexIntoDoc(doc, vaultEntries) {
 }
 
 export function formatCodexVaultText(action, result) {
+  if (action === 'reset-preview') return `codex · ${result.message ?? 'dry-run only; add --confirm to consume a reset card'}`;
+  if (action === 'reset-consume') return `codex · ${result.code ?? 'reset'}${result.windows ? ` · ${result.windows} windows started again` : ''}`;
+  if (action === 'reset-history') return (result.history ?? []).map(row => `${row.user} · ${row.at} · ${row.why}`).join('\n') || 'codex · 暂无重置卡消费记录';
   if (action === 'list') {
     const accounts = result?.accounts ?? [];
     if (!accounts.length) {
@@ -407,6 +412,18 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
       codexHome: values['codex-home'],
     });
     return { action: 'remove', result };
+  }
+
+  if (subcommand === 'codex') {
+    if (rest[0] !== 'reset-card' || !['consume', 'history'].includes(rest[1])) {
+      throw new CommandError('invalid-arguments', 'Usage: loom accounts codex reset-card consume [account] | history');
+    }
+    if (rest[1] === 'history') return { action: 'reset-history', result: { ok: true, history: await listResetsUsed({ dir: deps.auditDir }) } };
+    if (rest.length > 3) throw new CommandError('invalid-arguments', 'Usage: loom accounts codex reset-card consume [account]');
+    const input = deps.resetInput ?? { user: rest[2] ?? null, cards: [], windows: [] };
+    if (!values.confirm) return { action: 'reset-preview', result: await (deps.previewCodexResetConsume ?? previewCodexResetConsume)(input) };
+    const result = await (deps.consumeCodexResetCard ?? consumeCodexResetCard)(input, { ...values, cardId: values.card, auditDir: deps.auditDir, confirm: true });
+    return { action: 'reset-consume', result: { ok: true, ...result } };
   }
 
   throw new CommandError(

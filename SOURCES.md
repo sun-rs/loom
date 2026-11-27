@@ -22,6 +22,10 @@ This repository incorporates or adapts pure parsing and read-only client logic f
   - `internal/provider/codex_store.go:188-243` (Codex `config.toml` `cli_auth_credentials_store = "file"` validation and file-backed auth store guard, ported in `CODEX-SWITCH-2-VAULT`) → `lib/accounts/codex-vault/codex-home.mjs` (`parseCodexConfigToml`, `ensureCodexHomeConfig`)
   - `internal/provider/codex_daemon.go:34-139,353-404,475-600` (`CodexDaemonRestart`, `isManagedDaemon`, `daemonPIDs`, `parsePIDFile`, `findCodexDaemon`, `RestartCodexDaemon`, `codexDaemonCommand`, `KeepCodexDaemonCurrent`, `pidFileBehind`, `daemonStarted`, `codexClients`, `isCodexClient`, `splitExe`, ported in `CODEX-SWITCH-3-DAEMON-RESTART` under C38) → `lib/accounts/codex-vault/codex-daemon.mjs` (`CODEX_DAEMON_RESTART_CMD`, `isManagedDaemon`, `parsePidFile`, `readDaemonPidRecords`, `findCodexDaemon`, `stopCodexDaemon`, `restartCodexDaemon`, `keepCodexDaemonCurrent`, `countCodexClients`, `isCodexClient`, `splitExe`)
   - `internal/agent/codex_daemon.go:48-123` (`KeepCodexDaemonCurrent` caller / behind-check pattern, referenced for C38 daemon restart lifecycle) → `lib/accounts/codex-vault/codex-daemon.mjs` (`keepCodexDaemonCurrent`)
+  - `internal/provider/codex_resets.go:235-447`, `internal/provider/codex_resets_used.go` → `lib/accounts/codex-reset-consume.mjs`, `lib/accounts/codex-resets-used.mjs` (manual consume and redacted audit)
+  - `internal/provider/codex_expiring.go`, `internal/provider/codex_autoreset.go`, `internal/gateway/codex_autoreset.go` (read-only advisory predicates only) → `lib/accounts/codex-reset-advisory.mjs`
+  - **PORT-4 ownership** `internal/provider/codex_daemon.go:34-227,246-266,281-285,353-600,633-655` → `lib/accounts/codex-vault/codex-daemon.mjs`
+  - **PORT-4 ownership** `internal/agent/codex_daemon.go:48-150` → `lib/accounts/codex-vault/codex-daemon.mjs`
 - **Explicitly Excluded**: Local HTTP proxy gateway (`internal/gateway/`), `POST /wham/rate-limit-reset-credits/consume` write paths (`codex_resets.go:266-447`), auto-reset consumption (`codex_autoreset.go`), and all Claude credential code.
 
 ## `farion1231/cc-switch`
