@@ -1,8 +1,8 @@
-import { accountVersion, createAccountStore, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
+import { accountStaleMs, accountVersion, createAccountStore, readLatestObservedAt, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
 import { buildAccountsView } from '../lib/accounts/view.mjs';
 
 export function accountService(project, { now = Date.now, report, notifications, rows, options = {}, accountBinding }) {
-  const accountStore = createAccountStore(project, { now, ...options.store });
+  const accountStore = createAccountStore(project, { now, ...options.store, aliases: options.aliases });
   const lastAccountAttempts = new Map();
   const sessionAccountIncidents = new Map();
   let refreshing;
@@ -26,9 +26,11 @@ export function accountService(project, { now = Date.now, report, notifications,
   async function refreshProjectAccounts(signal) {
     const refresh = options.refresh ?? (await import('./account-refresh.mjs')).refreshAccounts;
     const configured = typeof options.profiles === 'function' ? await options.profiles() : options.profiles;
-    const result = await refresh({ executables: options.executables, accounts: configured, now,
+    const result = await refresh({ project, executables: options.executables, accounts: configured, now,
       secret: accountOperation(() => accountStore.identitySecret()),
-      lastAttempts: lastAccountAttempts, minRefreshIntervalMs: 60_000, signal });
+      lastAttempts: lastAccountAttempts, minRefreshIntervalMs: 60_000, signal,
+      lockDir: options.lockDir, lockStaleMs: options.lockStaleMs, lockPollMs: options.lockPollMs,
+      readLatestObservedAt: options.readLatestObservedAt ?? ((cli, profile) => readLatestObservedAt(project, cli, profile)) });
     if (signal.aborted) return accountStore.formatBoardSummary();
     const { observations, outcomes, resolvedExecutables } = result;
     accountOperation(() => accountStore.observe(observations ?? []));
@@ -56,7 +58,7 @@ export function accountService(project, { now = Date.now, report, notifications,
       refreshed_at: result.refreshed_at,
       outcomes: publicOutcomes,
       ...(resolvedExecutables && { resolvedExecutables }),
-    }, { now });
+    }, { now, staleMs: options.store?.staleMs ?? accountStaleMs, aliases: options.aliases });
   }
 
   function observeAccountHealth(row, job, snapshot, health) {
@@ -70,8 +72,12 @@ export function accountService(project, { now = Date.now, report, notifications,
       limit_id: health.limit_id ?? health.limitId, bucket: health.bucket } : undefined;
     if (next && prior && JSON.stringify(next) === JSON.stringify(prior)) return;
     accountStore.observeIncidents([next ?? { ...prior, status: 'recovered', observed_at: now() }]);
-    if (next) sessionAccountIncidents.set(row.addr, next);
-    else sessionAccountIncidents.delete(row.addr);
+    if (next) {
+      sessionAccountIncidents.set(row.addr, next);
+      return next.status;
+    }
+    sessionAccountIncidents.delete(row.addr);
+    return 'recovered';
   }
 
   return {

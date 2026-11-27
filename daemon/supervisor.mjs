@@ -2,7 +2,7 @@ import { approval, choice } from '../adapters/prompt-state.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { accountStaleMs, accountVersion, accountsPath, readAccounts, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
+import { accountStaleMs, accountVersion, accountsPath, readAccounts, readLatestObservedAt, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
 import { createAccountAutoRefresh } from './account-auto-refresh.mjs';
 import { buildAccountsView } from '../lib/accounts/view.mjs';
 import { CommandError } from '../cli/sessions.mjs';
@@ -139,6 +139,7 @@ export function createSupervisor(project, {
       const refresh = accountOptions.refresh ?? (await import('./account-refresh.mjs')).refreshAccounts;
       const profiles = checkedProfiles(readSchedulingConfig().profiles);
       return refresh({
+        project,
         executables: accountOptions.executables,
         accounts: profiles.length ? profiles : undefined,
         providers: [cli],
@@ -146,6 +147,11 @@ export function createSupervisor(project, {
         secret: persistedAccountSecret(),
         lastAttempts: autoRefreshLastAttempts,
         minRefreshIntervalMs: 60_000,
+        lockDir: accountOptions.lockDir,
+        lockStaleMs: accountOptions.lockStaleMs,
+        lockPollMs: accountOptions.lockPollMs,
+        readLatestObservedAt: accountOptions.readLatestObservedAt ??
+          ((targetCli, profile) => readLatestObservedAt(project, targetCli, profile)),
         signal,
       });
     },
@@ -213,7 +219,7 @@ export function createSupervisor(project, {
       refreshed_at: refreshed_at ?? new Date(now()).toISOString(),
       outcomes: publicOutcomes,
       ...(resolvedExecutables && { resolvedExecutables }),
-    }, { now, staleMs: accountStaleMs });
+    }, { now, staleMs: accountStaleMs, aliases: accountOptions.aliases });
   }
   const scheduleQueue = createScheduleQueue(project, {
     now,
@@ -716,13 +722,15 @@ ${details}`, {
           summary: reason, text: `${row.role} ${row.addr} · ${status} · ${reason}${retry}`, externalOnly: true });
       }
       if (result) {
-        accounts.observeHealth(row, job, snapshot, incident);
+        const healthOutcome = accounts.observeHealth(row, job, snapshot, incident);
         if (incident && ['quota-wait', 'auth-expired'].includes(incident.status)) {
           accountAutoRefresh.observeLiveIncident(row.cli, {
             status: incident.status,
             observedAt: incident.since ?? now(),
             resetsAt: incident.retryAt,
           });
+        } else if (healthOutcome === 'recovered') {
+          accountAutoRefresh.clearLiveIncident(row.cli, { observedAt: now() });
         }
         progress.set(row.addr, result);
         sessions.rememberLiveness(row.addr, { ...result, observedAt: now() });

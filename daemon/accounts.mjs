@@ -448,7 +448,23 @@ export function readAccounts(project, { now = Date.now, staleMs = accountStaleMs
   catch { return { ...projectView(empty(), now(), staleMs, allAliases), ...aliasPart, snapshotUnavailable: true }; }
 }
 
-export function createAccountStore(project, { now = Date.now, staleMs = accountStaleMs, secret } = {}) {
+export function readLatestObservedAt(project, cli, profile = null) {
+  try {
+    const state = load(project);
+    let latest = null;
+    for (const row of state.snapshots) {
+      if (row.cli !== cli) continue;
+      if (profile?.accountRef && row.account_ref !== profile.accountRef) continue;
+      const ms = time(row.observed_at);
+      if (Number.isFinite(ms) && (latest == null || ms > latest)) latest = ms;
+    }
+    return latest;
+  } catch {
+    return null;
+  }
+}
+
+export function createAccountStore(project, { now = Date.now, staleMs = accountStaleMs, secret, aliases } = {}) {
   const path = accountsPath(project);
   // A validation failure must not replace the last file with an empty store.
   let state;
@@ -632,7 +648,7 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
         warned: [...new Set([...before.warned, ...ids])] });
     },
     formatBoardSummary() {
-      return buildAccountsView(readAccounts(project, { now, staleMs }), { now, staleMs });
+      return buildAccountsView(readAccounts(project, { now, staleMs }), { now, staleMs, aliases });
     },
   };
 }

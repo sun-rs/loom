@@ -301,3 +301,97 @@ test('C3 account refresh shows Claude windows and persists OpenCode usage unavai
   assert.equal(fresh.accounts.find(account => account.cli === 'opencode').windows[0].usedPercent, 20);
   assert.equal(fresh.diagnostics, undefined);
 });
+
+test('supervisor and accountService wire project, lockDir, readLatestObservedAt, and aliases into refresh', async t => {
+  const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-4h-wiring-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  mkdirSync(join(project, '.project'), { recursive: true });
+  writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({
+    preferred: [],
+    deny: [],
+    accounts: { aliases: { codex: '主力 Codex' } },
+  }));
+
+  const hooks = stubUnusedRuntimes(project);
+  const { createSupervisor } = await import('./supervisor.mjs').finally(() => hooks.deregister());
+  const { accountService } = await import('./account-service.mjs');
+  const { createAccountStore } = await import('./accounts.mjs');
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+
+  const baseNow = Date.parse('2026-11-27T08:00:00.000Z');
+  const lockDir = join(project, 'custom-locks');
+
+  // Pre-seed a fresh observation (10s ago) in accounts.json as if written by another process.
+  const store = createAccountStore(project, { now: () => baseNow });
+  store.observe([{
+    cli: 'codex',
+    source: 'codex-app-server',
+    observed_at: new Date(baseNow - 10_000).toISOString(),
+    limit_id: 'codex',
+    bucket: 'primary',
+    used_percent: 42,
+    window_minutes: 300,
+    resets_at: new Date(baseNow + 3_600_000).toISOString(),
+    masked_account: 'a***@example.com',
+  }]);
+
+  // 1. Verify accountService wires project, lockDir, readLatestObservedAt, and aliases
+  const serviceCalls = [];
+  const svc = accountService(project, {
+    now: () => baseNow,
+    report: () => {},
+    notifications: { add: () => {} },
+    rows: () => [],
+    options: {
+      lockDir,
+      aliases: { claude: '备用 Claude' },
+      refresh: async opts => {
+        serviceCalls.push(opts);
+        const externalLatest = typeof opts.readLatestObservedAt === 'function'
+          ? await opts.readLatestObservedAt('codex', { cli: 'codex' })
+          : null;
+        assert.equal(externalLatest, baseNow - 10_000);
+        return { ok: true, refreshed_at: new Date(baseNow).toISOString(), outcomes: {}, observations: [] };
+      },
+    },
+  });
+  const svcView = await svc.refresh();
+  assert.equal(serviceCalls.length, 1);
+  assert.equal(serviceCalls[0].project, project);
+  assert.equal(serviceCalls[0].lockDir, lockDir);
+  assert.equal(typeof serviceCalls[0].readLatestObservedAt, 'function');
+  assert.equal(svcView.accounts.find(a => a.cli === 'codex').alias, '主力 Codex');
+  assert.equal(svcView.accounts.find(a => a.cli === 'claude').alias, '备用 Claude');
+
+  // 2. Verify supervisor wires project, lockDir, readLatestObservedAt (skipping CLI via in-lock check), and aliases
+  const codexBin = join(project, 'fake-codex');
+  const marker = join(project, 'codex-invoked');
+  writeFileSync(codexBin, `#!/bin/sh\necho hit >> "${marker}"\nexit 1\n`, { mode: 0o755 });
+
+  const supervisorCalls = [];
+  const daemon = createSupervisor(project, {
+    now: () => baseNow,
+    report: () => {},
+    externalNotification: async () => {},
+    accountOptions: {
+      executables: { codex: codexBin },
+      lockDir,
+      aliases: { agy: '测试 AGY' },
+      refresh: async opts => {
+        supervisorCalls.push(opts);
+        return refreshAccounts({ ...opts, env: { HOME: project, PATH: '' } });
+      },
+    },
+  });
+  t.after(() => daemon.shutdown());
+
+  const refreshed = await daemon.handle('accounts-refresh', { project }, undefined, { external: true });
+  assert.equal(supervisorCalls.length, 1);
+  assert.equal(supervisorCalls[0].project, project);
+  assert.equal(supervisorCalls[0].lockDir, lockDir);
+  assert.equal(typeof supervisorCalls[0].readLatestObservedAt, 'function');
+  assert.equal(refreshed.outcomes.codex.status, 'cooldown');
+  assert.equal(existsSync(marker), false, 'fresh accounts.json observation must prevent invoking CLI inside lock');
+  assert.equal(refreshed.accounts.find(a => a.cli === 'codex').alias, '主力 Codex');
+  assert.equal(refreshed.accounts.find(a => a.cli === 'agy').alias, '测试 AGY');
+});
