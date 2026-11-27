@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { holderAsset } from '../holder/assets.mjs';
 import { holderClient, holderError } from '../holder/protocol.mjs';
 import { absoluteCommand } from '../runtimes/tui/transport.mjs';
-import { codexConfiguration } from './codex-launch.mjs';
+import { codexConfiguration, codexHomeEnvironment } from './codex-launch.mjs';
 import { nativeWorkerExecutable } from './executables.mjs';
 import { recordWorkerExecutable } from './worker-executables.mjs';
 import { codexPipeSession } from './codex-pipe-session.mjs';
@@ -33,13 +33,14 @@ async function launch(project, row, job, dir, socket, capabilities) {
   const managed = managedEnvironment(project, row.addr);
   const isolated = workerEnvironment(row);
   const env = { ...process.env, ...managed, ...isolated, ...workerProviderEnvironment(row),
-    ...seniorToolEnvironment(project, row), ...accountEnvironment(row.cli, job.account) };
+    ...seniorToolEnvironment(project, row), ...codexHomeEnvironment(row, job), ...accountEnvironment(row.cli, job.account) };
   delete env.HC_TERMINAL_ID;
   if (capabilities) env.LOOM_CAPABILITY = capabilities.ensureSession(row.addr).token;
   const worker = row.role === 'worker';
   const command = worker ? nativeWorkerExecutable(row.cli) :
     await absoluteCommand(process.env.LOOM_CODEX_BIN ?? process.env.OAR_CODEX_BIN ?? 'codex', 'codex');
-  const args = ['app-server', ...codexConfiguration(project, { ...row, fast: job.fast }, managed, isolated), '--listen', 'stdio://'];
+  const codexHome = job.codexHome ?? row.codexHome;
+  const args = ['app-server', ...codexConfiguration(project, { ...row, fast: job.fast, ...(codexHome && { codexHome }) }, managed, isolated), '--listen', 'stdio://'];
   const fd = openSync(join(dir, 'holder.log'),
     constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
   try {

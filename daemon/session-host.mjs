@@ -21,7 +21,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
   if (!/^oar-/.test(addr) || !hostUUID.test(addr.slice(4)) || !hostUUID.test(incarnation)) throw new Error('Invalid host identity');
   const dir = hostDirectory(project, addr, incarnation);
   const directory = lstatSync(dir);
-  const { row, account, awaitHostGrant } = readJSON(join(dir, 'launch.json'));
+  const { row, account, codexHome, awaitHostGrant } = readJSON(join(dir, 'launch.json'));
   if (row.addr !== addr || row.backend !== 'headless') throw new Error('Invalid host launch intent');
   const path = hostSocket(project, addr, incarnation);
   const identity = (await processTable([process.pid])).get(process.pid);
@@ -212,6 +212,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
     if (row.hostGrant && Date.now() >= row.hostGrant.expiresAt) throw new Error('Host grant expired before native launch');
     session = await withDeadline(openOar(row, project, row.sessionId, {
       account,
+      codexHome,
       beforeLaunch: awaitHostGrant ? waitForHostGrant : undefined,
     }), 35_000, 'OAR host startup timed out', 'startup-timeout');
     if (grants && (cancelled() || !grants.permitted(row, row.hostGrant.id))) throw new Error('Host launch authorization ended during startup');

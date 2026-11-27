@@ -70,7 +70,8 @@ export const claudeSecureStorageConfigDir = 'CLAUDE_SECURESTORAGE_CONFIG_DIR';
 
 export function accountEnvironment(cli, account) {
   if (!account) return {};
-  const { configDir } = account;
+  const configDir = account.configDir ?? (cli === 'codex' ? account.codexHome : undefined);
+  if (!configDir) return {};
   if (cli === 'claude') return { CLAUDE_CONFIG_DIR: configDir, [claudeSecureStorageConfigDir]: null };
   if (cli === 'opencode') return {
     XDG_CONFIG_HOME: join(configDir, 'config'), XDG_DATA_HOME: join(configDir, 'data'),
@@ -213,6 +214,7 @@ export function workerCodexArgs(project, row, env) {
   const protectedPaths = [
     join(home, '.codex', 'auth.json'), join(home, '.codex', 'memories'),
     join(workerProviderEnvironment({ ...row, cli: 'codex' }).CODEX_HOME, 'auth.json'),
+    ...(row.codexHome ? [join(row.codexHome, 'auth.json')] : []),
     join(home, '.claude', '.credentials.json'), join(home, '.claude.json'),
     join(home, '.gemini', 'oauth_creds.json'), join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
     join(home, '.local', 'share', 'opencode', 'auth.json'), join(home, 'Library', 'Keychains'),

@@ -49,7 +49,7 @@ export function checkedTranscript(path, row) {
   catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
 }
 
-export async function openOar(row, project, resume, { account, beforeLaunch } = {}) {
+export async function openOar(row, project, resume, { account, beforeLaunch, codexHome } = {}) {
   const runtime = registry.require(row.runtimeId);
   const executable = row.role === 'worker' ? nativeWorkerExecutable(row.cli) : undefined;
   const managed = managedEnvironment(project, row.addr);
@@ -72,8 +72,10 @@ export async function openOar(row, project, resume, { account, beforeLaunch } = 
       ...(host || guard.LOOM_SENIOR_TOOL_LOG ? { plugins: [...new Set([...(existing.plugins ?? []), promptObserver])] } : {}),
     });
   }
+  const effectiveCodexHome = codexHome ?? row.codexHome;
   if (row.cli === 'codex') {
-    launchArgs = codexConfiguration(project, row, managed, isolated);
+    if (effectiveCodexHome) env.CODEX_HOME = effectiveCodexHome;
+    launchArgs = codexConfiguration(project, { ...row, ...(effectiveCodexHome && { codexHome: effectiveCodexHome }) }, managed, isolated);
   } else if (row.cli === 'agy') {
     Object.assign(env, { AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_HOME: host ? process.env.GEMINI_HOME ?? null : login?.GEMINI_HOME ?? null });
     // The macOS worker already inherits Seatbelt. agy's inner sandbox tries
@@ -118,7 +120,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch } = 
     integration = await integrationPs(row, isolated, managed.PATH);
     if (integration) {
       Object.assign(env, integration.env);
-      if (row.cli === 'codex') launchArgs = codexConfiguration(project, row, { ...managed, ...integration.env }, isolated);
+      if (row.cli === 'codex') launchArgs = codexConfiguration(project, { ...row, ...(effectiveCodexHome && { codexHome: effectiveCodexHome }) }, { ...managed, ...integration.env }, isolated);
     }
     const { cwd, model, effort } = row;
     await beforeLaunch?.();

@@ -92,6 +92,7 @@ export async function attachHost(project, row, job, save, controller, { stop = f
       ...(job.fast !== undefined && { fast: job.fast }),
       ...(job.authMode && { authMode: job.authMode }) },
       ...(job.account && { account: job.account }),
+      ...(job.codexHome && { codexHome: job.codexHome }),
       ...(job.pendingHostGrant && { awaitHostGrant: true }) }));
     syncDirectory(join(dir, '..'));
     save(job);
