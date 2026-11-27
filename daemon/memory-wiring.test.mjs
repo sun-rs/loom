@@ -926,6 +926,82 @@ for (const [recipient, sender, scenario, body] of [
   });
 }
 
+const legacySoftWriteReminder = /如属持久规则，考虑写入记忆。/u;
+
+for (const [recipient, sender, scenario, body] of [
+  ['leader', 'user', 'one-off defer CN', '以后再说。'],
+  ['leader', 'user', 'one-off defer alert CN', '以后有空再看这个告警。'],
+  ['leader', 'super', 'one-off defer discussion CN', '今后的事今天不讨论。'],
+  ['leader', 'super', 'one-off start full run CN', '从现在起开始跑全量。'],
+  ['leader', 'user', 'one-off duration EN', 'From now on the job takes about five minutes.'],
+  ['auditor', 'super', 'one-off merge progress EN', 'Going forward with the merge now.'],
+  ['leader', 'super', 'one-off confirm log CN', '确认使用 T125 的日志。'],
+  ['leader', 'user', 'one-off confirm bug CN', '已确认按钮点击无响应。'],
+  ['leader', 'super', 'one-off try once CN', '就按这个方式先试一次。'],
+  ['super', 'user', 'one-off keep waiting EN', "Confirmed, let's keep waiting for the build."],
+  ['leader', 'super', 'one-off wait for CI CN', '注意：必须先等 CI 跑完。'],
+  ['leader', 'user', 'one-off wait for return CN', '先别动，不要再直接重启，等我回来。'],
+  ['auditor', 'super', 'one-off wait until tonight EN', 'Please do not merge directly, wait until tonight.'],
+]) {
+  test(`R45a r2 negative (${sender} -> ${recipient} ${scenario}) never appends a write reminder`, async t => {
+    const f = await fixture(t);
+    const check = noModel(t, f);
+    const target = await f.spawn(recipient);
+    const senderAddr = sender === 'super' ? await f.spawn('super') : undefined;
+    await f.tick();
+    for (const addr of [target, senderAddr].filter(Boolean)) f.finish(addr, 'NOREPLY');
+    await f.tick();
+    const count = f.prompts.length;
+    const delivery = await f.handle('send', { target, text: body, mode: 'queue' }, senderAddr, { external: sender === 'user' });
+    await f.tick();
+    const [prompt] = f.prompts.slice(count);
+    assert.equal(prompt?.addr, target);
+    assert.equal(deliveryId(prompt.input), delivery.id);
+    assert.ok(prompt.input.includes(body));
+    assert.doesNotMatch(prompt.input, anyWriteReminder);
+    f.finish(target, 'NOREPLY');
+    await f.tick();
+    check([target, senderAddr].filter(Boolean).length, count + 1);
+  });
+}
+
+test('R45a r2 gate REJECT keeps the softer legacy memory reminder without the R45a write directive', async t => {
+  const f = await fixture(t);
+  const check = noModel(t, f);
+  await exec('/usr/bin/git', ['init', '-q'], { cwd: f.project });
+  await exec('/usr/bin/git', ['-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid',
+    'commit', '--allow-empty', '-qm', 'Gate candidate'], { cwd: f.project });
+  const leader = await f.spawn('leader');
+  const auditor = await f.spawn('auditor');
+  await f.tick();
+  f.finish(leader, 'NOREPLY');
+  f.finish(auditor, 'NOREPLY');
+  const packet = await f.handle('gate-pack', { gate: 'G9-R45A-R2-REJECT' }, leader);
+  await f.tick();
+  assert.equal(deliveryId(f.prompts.at(-1).input), packet.deliveryId);
+
+  const count = f.prompts.length;
+  const body = 'REJECT G9-R45A-R2-REJECT\n触发规则误报太宽，请先补反例再收紧。';
+  f.finish(auditor, body);
+  await f.tick();
+  await f.tick();
+  const inbox = JSON.parse(f.read('.project/inbox/state.json')).messages;
+  const relay = inbox.find(message => message.id === packet.deliveryId)?.completion?.relay;
+  assert.equal(relay?.status, 'queued');
+  const [prompt] = f.prompts.slice(count);
+  assert.equal(prompt?.addr, leader);
+  assert.equal(deliveryId(prompt.input), relay.deliveryId);
+  const bodyAt = prompt.input.indexOf(body);
+  assert.ok(bodyAt >= 0, 'the gate verdict is intact in its relayed delivery');
+  f.finish(leader, 'NOREPLY');
+  await f.tick();
+  check(2, count + 1);
+  assert.equal(projectCost(f.project, projectSessions(f.project)).memoryPilot.extraMainRoleRequestsPerTurn, 0);
+  const appendix = prompt.input.slice(bodyAt + body.length);
+  assert.match(appendix, legacySoftWriteReminder);
+  assert.doesNotMatch(prompt.input, r45aWriteReminder);
+});
+
 async function generated(f, reader, query, addr, turnId, content) {
   const history = await f.cli(reader, 'hist', addr, '--level', 'L2');
   assert.ok(history.turns.some(turn => turn.id === turnId), 'the source turn is available through hist');
