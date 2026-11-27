@@ -91,6 +91,7 @@ export function createSupervisor(project, {
   };
   let policy = policyForTick();
   const readSchedulingConfig = () => schedulingOptions.readConfig?.(project) ?? readAccountScheduling(project);
+  const accountSchedulingEnabled = () => readSchedulingConfig().enabled === true;
   function checkedProfiles(profiles) {
     const paths = new Set();
     for (const { cli, configDir } of profiles) {
@@ -1077,6 +1078,7 @@ ${details}`, {
 
   function accountDecision(row, required = false) {
     const config = readSchedulingConfig();
+    if (config.enabled !== true) return;
     if (!required && !config.profiles.some(profile => profile.cli === row.cli)) return;
     const profiles = checkedProfiles(config.profiles);
     return selectAccount({ ...config, ...accounts.readScheduling(), profiles, cli: row.cli, model: row.model, now: now() });
@@ -1114,6 +1116,9 @@ ${details}`, {
   }
 
   async function resumeScheduled(entry) {
+    if (!accountSchedulingEnabled()) {
+      return { kind: 'deferred', reason: entry.reason, resetsAt: entry.resetsAt };
+    }
     await stopScheduledWorker(entry.previousAddr);
     const jobs = [...sessions.jobs.values()];
     const previous = sessions.jobs.get(entry.previousAddr);
@@ -1191,6 +1196,7 @@ ${details}`, {
   }
 
   async function queueInterruptedWorkers() {
+    if (!accountSchedulingEnabled()) return;
     for (const row of workers()) {
       const job = sessions.jobs.get(row.addr);
       if (!job.account || !job.scheduleRequest || job.scheduleLaunchPending) continue;
@@ -1235,7 +1241,7 @@ ${details}`, {
   }
 
   async function wakeSchedule() {
-    if (!scheduleQueue.list().length) { scheduleEvidence = undefined; return; }
+    if (!scheduleQueue.list().length || !accountSchedulingEnabled()) { scheduleEvidence = undefined; return; }
     const state = scheduleWakeState();
     if (state === scheduleEvidence) return;
     await scheduleQueue.wake();

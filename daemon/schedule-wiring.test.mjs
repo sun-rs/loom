@@ -91,8 +91,8 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
   const reset = clock.now() + 30 * minute;
   const profiles = [];
   const store = createAccountStore(project, { now: clock.now });
-  const writePolicy = accounts => writeFileSync(join(project, '.project', 'policy.json'),
-    JSON.stringify({ preferred: [], deny: [], delivery: { coalesceMs: 0 }, ...(accounts && { accounts }) }));
+  const writePolicy = (accounts, accountScheduling) => writeFileSync(join(project, '.project', 'policy.json'),
+    JSON.stringify({ preferred: [], deny: [], delivery: { coalesceMs: 0 }, accounts, accountScheduling }));
   function makeProfile(cli, accountRef, model = targetModel) {
     const configDir = join(root, accountRef);
     mkdirSync(configDir, { mode: 0o700 });
@@ -116,10 +116,10 @@ async function fixture(t, { policyOnly = false, refreshExecutable, trackTurns = 
     externalNotification: async () => {},
     ...(refreshExecutable && { accountOptions: { executables: { claude: refreshExecutable(root) } } }),
     ...(trackTurns && { window: 2 * minute, sealWindow: 2 * minute, partialWindow: minute }),
-    ...(!policyOnly && { schedulingOptions: {
-      readConfig: () => ({ profiles, maxUsedPercent: 85, nearResetMs: 5 * minute }),
+    schedulingOptions: {
+      ...(!policyOnly && { readConfig: () => ({ enabled: true, profiles, maxUsedPercent: 85, nearResetMs: 5 * minute }) }),
       setTimer: clock.setTimer, clearTimer: clock.clearTimer,
-    } }),
+    },
     sessionOptions: {
       ...(captureTui && {
         getPane: async () => undefined,
@@ -260,6 +260,53 @@ for (const [cli, variable] of Object.entries(variables)) {
     assert.equal(process.env[variable], current[variable]);
   });
 }
+
+test('default account scheduling launches without switching away from an account above 85 percent', async t => {
+  const f = await fixture(t, { policyOnly: true });
+  const primary = f.addProfile('claude', 'primary', 91);
+  const backup = f.addProfile('claude', 'backup', 20);
+  f.writePolicy({ profiles: [primary, backup] });
+
+  const { session, queued } = await f.spawn('default-over-threshold');
+  assert.ok(session);
+  assert.equal(queued, undefined);
+  assert.equal(f.launches[0].launch?.env?.CLAUDE_CONFIG_DIR, undefined);
+  assert.deepEqual((await f.daemon.handle('status', {})).scheduleQueue, []);
+});
+
+test('default account scheduling still dispatches when all matching accounts are exhausted', async t => {
+  const f = await fixture(t, { policyOnly: true, trackTurns: true });
+  const profiles = ['primary', 'backup'].map(ref => f.addProfile('claude', ref, 100));
+  f.writePolicy({ profiles });
+  for (const { accountRef } of profiles) {
+    f.store.observeIncidents([{ cli: 'claude', account_ref: accountRef, status: 'quota-wait',
+      session_id: 'synthetic-' + accountRef, observed_at: f.clock.now(), resets_at: f.reset }]);
+  }
+
+  const { session, queued } = await f.spawn('default-exhausted');
+  assert.ok(session, 'normal dispatch must start a worker even when all configured accounts are exhausted');
+  assert.equal(queued, undefined);
+  await f.daemon.tick();
+  assert.ok(f.launches[0].prompts[0]);
+  assert.deepEqual((await f.daemon.handle('status', {})).scheduleQueue, []);
+});
+
+test('disabling account scheduling stops quota recovery for an already bound worker', async t => {
+  const f = await fixture(t, { policyOnly: true, trackTurns: true });
+  const profiles = ['primary', 'backup'].map(ref => f.addProfile('claude', ref, 20));
+  f.writePolicy({ profiles }, { enabled: true });
+  await f.spawn('bound-before-disable');
+  await f.daemon.tick();
+  const [original] = f.launches;
+  assert.ok(original.launch?.env?.CLAUDE_CONFIG_DIR);
+
+  f.writePolicy({ profiles });
+  original.exhaust();
+  await f.daemon.tick();
+  assert.equal(original.disposed, false);
+  assert.equal(f.launches.length, 1);
+  assert.deepEqual((await f.daemon.handle('status', {})).scheduleQueue, []);
+});
 
 test('invariant idempotency repeated unavailable spawns queue their cards with one Super notification', async t => {
   const { addProfile, daemon, launches, project, reset, spawn, store, clock } = await fixture(t);
@@ -489,7 +536,7 @@ test('policy profiles reach default account refresh and refreshed usage changes 
   const f = await fixture(t, { policyOnly: true, refreshExecutable: recordedRefresh });
   const primary = f.makeProfile('claude', 'a-primary');
   const backup = f.makeProfile('claude', 'b-backup');
-  f.writePolicy({ profiles: [primary, backup] });
+  f.writePolicy({ profiles: [primary, backup] }, { enabled: true });
   const setUsage = (profile, used) =>
     writeFileSync(join(profile.configDir, 'fixture-usage.txt'), String(used));
   setUsage(primary, 69);
@@ -518,7 +565,7 @@ test('bound passive Claude usage is charged to the selected policy account and c
   const f = await fixture(t, { policyOnly: true });
   const primary = f.makeProfile('claude', 'a-primary');
   const backup = f.makeProfile('claude', 'b-backup');
-  f.writePolicy({ profiles: [primary, backup] });
+  f.writePolicy({ profiles: [primary, backup] }, { enabled: true });
 
   const { session } = await f.spawn('passive-source');
   const first = f.launches.at(-1);
@@ -543,6 +590,25 @@ function pendingCard(f, task, { previousAddr, resetsAt = f.clock.now() } = {}) {
     resetsAt, request, ...(previousAddr && { previousAddr }),
   };
 }
+
+test('default account scheduling leaves persisted retries dormant until it is enabled', async t => {
+  const f = await fixture(t, { policyOnly: true });
+  const ready = f.addProfile('claude', 'ready', 12);
+  f.writePolicy({ profiles: [ready] });
+  const entry = pendingCard(f, 'dormant-retry');
+  f.write(queueStatePath, { version: 1, pending: [entry], completed: [] });
+
+  await f.daemon.tick();
+  await f.clock.advance(entry.resetsAt);
+  assert.equal(f.launches.length, 0);
+  assert.deepEqual(f.read(queueStatePath).pending, [entry]);
+
+  f.writePolicy({ profiles: [ready] }, { enabled: true });
+  await f.daemon.tick();
+  assert.equal(f.launches.length, 1);
+  assert.equal(f.launches[0].row.task, entry.task);
+  assert.deepEqual((await f.daemon.handle('status', {})).scheduleQueue, []);
+});
 
 test('invariant idempotency restart adopts the durable retry job at its original address before acknowledging the queue', async t => {
   const f = await fixture(t);

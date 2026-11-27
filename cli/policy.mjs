@@ -143,6 +143,11 @@ export function readPolicy(project, { optional = false, warn = console.error } =
     validateProfiles(policy);
     validateRotation(policy.rotation);
     validateAccounts(policy.accounts);
+    const { accountScheduling } = policy;
+    if (accountScheduling !== undefined && (!isObject(accountScheduling) ||
+        accountScheduling.enabled !== undefined && typeof accountScheduling.enabled !== 'boolean')) {
+      throw new Error('Expected accountScheduling to be an object with an optional boolean enabled');
+    }
     if (policy.cost !== undefined) {
       const prices = policy.cost?.prices;
       if (!prices || typeof prices !== 'object' || Array.isArray(prices) ||
@@ -246,10 +251,10 @@ export const accountWarningPercent = project =>
   readPolicy(project, { optional: true }).accounts?.warningPercent ?? 85;
 
 export function readAccountScheduling(project) {
-  const { accounts = {} } = readPolicy(project, { optional: true });
+  const { accounts = {}, accountScheduling = {} } = readPolicy(project, { optional: true });
   const { profiles = [], scheduling = {} } = accounts;
   const { maxUsedPercent = 85, nearResetMs = 300_000 } = scheduling;
-  return { profiles, maxUsedPercent, nearResetMs };
+  return { enabled: accountScheduling.enabled === true, profiles, maxUsedPercent, nearResetMs };
 }
 
 export const allowNativeQuestions = (project, role) =>

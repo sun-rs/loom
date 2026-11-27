@@ -16,23 +16,39 @@ const scheduling = { maxUsedPercent: 72, nearResetMs: 2 * minute };
 function policyFixture(t) {
   const { project } = projectFixture(t);
   const path = join(project, '.project', 'policy.json');
-  return { project, write: accounts => writeFileSync(path, JSON.stringify({ preferred: [], deny: [], accounts })) };
+  return { project, write: (accounts, accountScheduling) =>
+    writeFileSync(path, JSON.stringify({ preferred: [], deny: [], accounts, accountScheduling })) };
 }
 
 test('multi-account policy parses separate configuration directories and keeps the warning threshold independent', async t => {
   const { project, write } = policyFixture(t);
   const accounts = { warningPercent: 93, profiles, scheduling };
-  write(accounts);
+  write(accounts, { enabled: true });
   assert.deepEqual(readPolicy(project).accounts, accounts);
-  assert.deepEqual((await schedulingReader())(project), { profiles, ...scheduling });
+  assert.deepEqual((await schedulingReader())(project), { enabled: true, profiles, ...scheduling });
   assert.equal(accountWarningPercent(project), 93);
 });
 
 test('legacy policy retains passive warnings and gets empty scheduling profiles with defaults', async t => {
   const { project, write } = policyFixture(t);
   write({ warningPercent: 91 });
-  assert.deepEqual((await schedulingReader())(project), { profiles: [], maxUsedPercent: 85, nearResetMs: 5 * minute });
+  assert.deepEqual((await schedulingReader())(project), { enabled: false, profiles: [], maxUsedPercent: 85, nearResetMs: 5 * minute });
   assert.equal(accountWarningPercent(project), 91);
+});
+
+test('account scheduling stays disabled with profiles and thresholds unless explicitly enabled', async t => {
+  const { project, write } = policyFixture(t);
+  const read = await schedulingReader();
+  for (const accountScheduling of [undefined, {}, { enabled: false }]) {
+    write({ profiles, scheduling }, accountScheduling);
+    assert.deepEqual(read(project), { enabled: false, profiles, ...scheduling });
+  }
+});
+
+test('account scheduling rejects a non-boolean enabled value', t => {
+  const { project, write } = policyFixture(t);
+  write({ profiles }, { enabled: 'true' });
+  assert.throws(() => readPolicy(project), { code: 'invalid-policy' });
 });
 
 for (const [label, invalidProfiles] of [
