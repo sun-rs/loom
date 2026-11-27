@@ -94,6 +94,16 @@ function pruneObject(record, limit, { sortByKey = false } = {}) {
   for (const key of keys.slice(0, keys.length - limit)) delete record[key];
 }
 
+function isTransientStageFailure(result) {
+  if (!result || typeof result !== 'object') return false;
+  if (result.transient === true) return true;
+  if (result.failure === 'provider-request' || result.failure === 'stage-provider') return true;
+  if (result.failure === 'provider-http' && Number.isSafeInteger(result.status)) {
+    return result.status === 401 || result.status === 429 || result.status >= 500 && result.status < 600;
+  }
+  return false;
+}
+
 function stageLibraryBytes(value) {
   // The provider embeds the input JSON in a JSON string. Exclude the outer quotes.
   return Buffer.byteLength(JSON.stringify(JSON.stringify(value))) - 2;
@@ -134,7 +144,7 @@ async function requestProvider(fetch, url, config, key, messages, maxTokens) {
     body: JSON.stringify({ model: config.model, messages, max_tokens: maxTokens }) });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    return { failure: 'provider-http' };
+    return { failure: 'provider-http', status: response.status };
   }
   const chunks = [];
   let size = 0;
@@ -164,8 +174,21 @@ export function createMemoryExtractor(project, { memory, sessions, now, report, 
   const startedAt = now();
   let active;
   let closing = false;
+  function pruneTurns() {
+    const record = state.turns;
+    if (!record || typeof record !== 'object') return;
+    const keys = Object.keys(record);
+    if (keys.length <= maxStateEntries) return;
+    let watermark = Number.isFinite(state.turnWatermarkAt) ? state.turnWatermarkAt : -Infinity;
+    for (const key of keys.slice(0, keys.length - maxStateEntries)) {
+      const at = record[key];
+      if (Number.isFinite(at) && at > watermark) watermark = at;
+      delete record[key];
+    }
+    if (Number.isFinite(watermark)) state.turnWatermarkAt = watermark;
+  }
   function save() {
-    pruneObject(state.turns, maxStateEntries);
+    pruneTurns();
     pruneObject(state.stageTurns, maxStateEntries);
     pruneObject(state.lastEvents, maxStateEntries);
     pruneObject(state.boundaries, maxStateEntries);
@@ -223,7 +246,7 @@ export function createMemoryExtractor(project, { memory, sessions, now, report, 
     save();
     if (result?.failure || !Array.isArray(result?.proposals)) {
       report('Loom memory extractor request failed');
-      onFailure?.();
+      onFailure?.(result);
       return false;
     }
     const sources = stage ? [...input.history.flatMap(turn => turn.received), ...input.events] :
@@ -368,10 +391,12 @@ export function createMemoryExtractor(project, { memory, sessions, now, report, 
           delete state.stageFailure;
           markProcessed(end);
         },
-        onFailure: () => {
+        onFailure: result => {
+          if (isTransientStageFailure(result)) return;
           const count = state.stageFailure?.key === batchKey ? state.stageFailure.count + 1 : 1;
           if (count >= maxStageBatchFailures) {
             delete state.stageFailure;
+            state.diagnostics.stageSkippedBatches = (state.diagnostics.stageSkippedBatches ?? 0) + 1;
             report(`Loom memory extractor dead-letter skipped poison stage batch after ${count} consecutive failures`);
             markProcessed(end);
             deadLettered = true;
@@ -412,16 +437,26 @@ export function createMemoryExtractor(project, { memory, sessions, now, report, 
       }
       return key;
     }
+    let turnsDirty = false;
     for (const turn of turns) {
-      if (closing) return;
-      if (Object.hasOwn(state.turns, turn.key) || !seniorExtractor(turn.role) || turn.at < startedAt) continue;
-      state.turns[turn.key] = true;
+      if (closing) {
+        if (turnsDirty) save();
+        return;
+      }
+      const turnWatermark = Number.isFinite(state.turnWatermarkAt) ? state.turnWatermarkAt : -Infinity;
+      if (Object.hasOwn(state.turns, turn.key) || !seniorExtractor(turn.role) ||
+          turn.at < startedAt || turn.at <= turnWatermark) continue;
+      state.turns[turn.key] = turn.at;
       const previous = state.lastEvents ??= {};
       const related = signals.filter(event => event.at >= turn.startedAt && event.at <= turn.at &&
         (!event.addr || event.addr === turn.addr) && !Object.hasOwn(previous, event.source.id));
       for (const event of related) previous[event.source.id] = true;
+      if (!substantiveReply(turn.reply) && !turn.directSuperOrUser) {
+        turnsDirty = true;
+        continue;
+      }
       save();
-      if (!substantiveReply(turn.reply) && !turn.directSuperOrUser) continue;
+      turnsDirty = false;
       const secret = await getKey();
       if (!secret) {
         report('Loom memory extractor credential unavailable');
@@ -432,6 +467,7 @@ export function createMemoryExtractor(project, { memory, sessions, now, report, 
       await run(config, input, (messages, output) => requestProvider(options.fetch ?? globalThis.fetch,
         url, config, secret, messages, output), { key: secret });
     }
+    if (turnsDirty) save();
     const boundaries = notices.filter(stageBoundary);
     const deferred = boundaries.findIndex(boundary => boundary.id === state.deferredStageBoundary);
     for (const boundary of boundaries.slice(deferred + 1)) {
@@ -441,6 +477,7 @@ export function createMemoryExtractor(project, { memory, sessions, now, report, 
         // Keep the history eligible at the next boundary without retrying on idle ticks.
         state.deferredStageBoundary = boundary.id;
         save();
+        break;
       }
     }
   }
