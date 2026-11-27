@@ -6,7 +6,14 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { mkdtempSync, spawn } from '../fixtures/test-process.mjs';
-import { createCodexHotswapCoordinator } from './codex-hotswap.mjs';
+import {
+  CODEX_DAEMON_POLL_EVERY_MS,
+  createCodexDaemonWatcher,
+  createCodexHotswapCoordinator,
+  formatCodexDaemonNotice,
+  nextCodexDaemonPollMs,
+} from './codex-hotswap.mjs';
+import { CODEX_DAEMON_RESTART_CMD } from '../lib/accounts/codex-vault/codex-daemon.mjs';
 import { codexConfiguration } from './codex-launch.mjs';
 import { createSupervisor } from './supervisor.mjs';
 
@@ -693,4 +700,93 @@ test('supervisor accounts.codexHotswap suspends and resumes live headless codex 
     'swapAuth:acct-a->acct-b',
     `opened:${originalSessionId}:acct-b:resume`,
   ]);
+});
+
+// ---------------------------------------------------------------------------
+// Ported Go unit tests from magpie internal/agent/codex_daemon_notice_test.go
+// and internal/agent/codex_daemon_wait_test.go @ 3b7a657
+// ---------------------------------------------------------------------------
+
+test('[magpie:TestCodexAdviceNamesTheSharedAppServer] advice names shared app-server restart command only when Codex runs', () => {
+  const running = formatCodexDaemonNotice({}, { codexRunning: true });
+  assert.ok(running.notice.includes(CODEX_DAEMON_RESTART_CMD), `expected restart cmd in ${running.notice}`);
+
+  const stopped = formatCodexDaemonNotice({}, { codexRunning: false });
+  assert.equal(stopped.notice.includes(CODEX_DAEMON_RESTART_CMD), false);
+});
+
+test('[magpie:TestCodexNoticeKeepsTheDaemonCurrent] checks daemon, formats restarted/behind notices, and tracks behind copies', async t => {
+  const { dir: codexHome } = makeTempCodexHome(t, 'acct-a');
+  const thenMs = Date.now() - 2 * 3_600_000;
+  let currentChangedAt = thenMs;
+  const asked = [];
+  let answer = { behind: false, restarted: false, attached: 0, sinceMs: null, error: null };
+
+  const watcher = createCodexDaemonWatcher({
+    codexHome,
+    getChangedAt: () => currentChangedAt,
+    keepDaemon: async (home, { changedAt }) => {
+      asked.push({ home, changedAt });
+      return answer;
+    },
+  });
+
+  // Nothing behind -> fallback advice
+  let notice = await watcher.getNotice({ codexRunning: true });
+  assert.equal(notice.ok, false);
+  assert.ok(notice.notice.includes(CODEX_DAEMON_RESTART_CMD));
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].home, codexHome);
+  assert.equal(asked[0].changedAt, thenMs);
+
+  // Config changed and idle daemon restarted
+  currentChangedAt = Date.now();
+  answer = { behind: true, restarted: true, attached: 0, sinceMs: thenMs, error: null };
+  notice = await watcher.getNotice({ codexRunning: true });
+  assert.equal(notice.ok, true);
+  assert.match(notice.notice, /restarted/i);
+
+  // Attached session -> behind notice names restart command & getBehindCopies reports daemon
+  answer = { behind: true, restarted: false, attached: 1, sinceMs: thenMs, error: null };
+  notice = await watcher.getNotice({ codexRunning: true });
+  assert.equal(notice.ok, true);
+  assert.ok(notice.notice.includes(CODEX_DAEMON_RESTART_CMD));
+
+  const behind = watcher.getBehindCopies();
+  assert.deepEqual(behind, [{ kind: 'daemon', sinceMs: thenMs }]);
+
+  // After restart -> behind copies cleared
+  watcher.markRestarted();
+  assert.equal(watcher.getBehindCopies(), null);
+});
+
+test('[magpie:TestCodexDaemonLooksOnWrites] wakes on notifyWritten without waiting 15s and selects poll interval', async t => {
+  const { dir: codexHome } = makeTempCodexHome(t, 'acct-a');
+  let looks = 0;
+  const watcher = createCodexDaemonWatcher({
+    codexHome,
+    getChangedAt: () => Date.now(),
+    keepDaemon: async () => {
+      looks += 1;
+      return { behind: false, restarted: false, attached: 0, sinceMs: null, error: null };
+    },
+    pollEveryMs: CODEX_DAEMON_POLL_EVERY_MS,
+    othersEveryMs: 300_000,
+  });
+
+  watcher.start();
+  t.after(() => watcher.stop());
+
+  for (let n = 1; n <= 2; n += 1) {
+    watcher.notifyWritten();
+    const deadline = Date.now() + 2_000;
+    while (looks < n && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    assert.ok(looks >= n, `expected watcher to look ${n} times on write, got ${looks}`);
+  }
+
+  assert.equal(nextCodexDaemonPollMs({ behind: false, restarted: false }, { othersEveryMs: 300_000 }), 300_000);
+  assert.equal(nextCodexDaemonPollMs({ behind: true, attached: 1, restarted: false }, { othersEveryMs: 300_000 }), CODEX_DAEMON_POLL_EVERY_MS);
+  assert.equal(nextCodexDaemonPollMs({ behind: true, restarted: true }, { othersEveryMs: 300_000 }), 300_000);
 });
