@@ -854,6 +854,78 @@ test('8f ordinary Worker DONE is delivered without a memory reminder', async t =
   check(2, count + 1);
 });
 
+const r45aWriteReminder = /本条含应写内容，请现在写入/u;
+const anyWriteReminder = /本条含应写内容，请现在写入|如属持久规则，考虑写入记忆/u;
+
+for (const [recipient, sender, scenario, body] of [
+  ['leader', 'super', 'correction prefix', '纠正：不要在根目录合并'],
+  ['leader', 'user', 'natural correction CN', '上次那样直接在根目录合并是不对的，别再这么做了，必须走独立 worktree。'],
+  ['leader', 'user', 'natural correction EN', "Correction: don't run tests in the root checkout; always use the isolated worktree."],
+  ['leader', 'user', 'preference CN', '以后给 Super 汇报先写结论'],
+  ['auditor', 'super', 'preference EN', 'Going forward, put the conclusion first in every review summary.'],
+  ['leader', 'super', 'confirmed practice CN', '确认按这个做法执行'],
+  ['super', 'user', 'confirmed practice EN', "Confirmed, let's stick with this isolated worktree approach for all future runs."],
+]) {
+  test(`R45a ${sender} -> ${recipient} ${scenario} appends in-turn write reminder with 0 extra requests`, async t => {
+    const f = await fixture(t);
+    const check = noModel(t, f);
+    const target = await f.spawn(recipient);
+    const senderAddr = sender === 'super' ? await f.spawn('super') : undefined;
+    await f.tick();
+    f.finish(target, 'NOREPLY');
+    if (senderAddr) f.finish(senderAddr, 'NOREPLY');
+    await f.tick();
+    const count = f.prompts.length;
+    const delivery = await f.handle('send', { target, text: body, mode: 'queue' }, senderAddr, { external: sender === 'user' });
+    await f.tick();
+    const [prompt] = f.prompts.slice(count);
+    assert.equal(prompt?.addr, target);
+    assert.equal(deliveryId(prompt.input), delivery.id);
+    const bodyAt = prompt.input.indexOf(body);
+    assert.ok(bodyAt >= 0, 'the original delivery body is intact');
+    f.finish(target, 'NOREPLY');
+    await f.tick();
+    check(senderAddr ? 2 : 1, count + 1);
+    assert.equal(projectCost(f.project, projectSessions(f.project)).memoryPilot.extraMainRoleRequestsPerTurn, 0);
+    assert.match(prompt.input.slice(bodyAt + body.length), r45aWriteReminder);
+  });
+}
+
+for (const [recipient, sender, scenario, body] of [
+  ['leader', 'super', 'ordinary status sync', '本轮已完成 2 张卡的合并，目前 worktree 干净。'],
+  ['leader', 'user', 'pure code snippet', 'const x = 1;\nreturn x + 2;'],
+  ['leader', 'user', 'pure question CN', '以后给 Super 汇报需要先写结论吗？'],
+  ['auditor', 'super', 'pure question EN', 'Should we confirm this isolated worktree approach?'],
+  ['leader', 'super', 'PASS conclusion', 'PASS T121\n确认按这个做法执行。'],
+  ['leader', 'super', 'APPROVE conclusion', 'APPROVE T121\n纠正：不要在根目录合并。'],
+  ['leader', 'super', 'NOREPLY conclusion', 'NOREPLY\n以后给 Super 汇报先写结论。'],
+  ['leader', 'user', 'fenced code block', '示例配置：\n```text\n纠正：不要在根目录合并\n以后给 Super 汇报先写结论\n确认按这个做法执行\n```'],
+  ['leader', 'user', 'blockquote', '引用历史记录：\n> 纠正：不要在根目录合并\n> 确认按这个做法执行'],
+  ['worker', 'super', 'worker recipient', '纠正：不要在根目录合并\n以后给 Super 汇报先写结论\n确认按这个做法执行'],
+]) {
+  test(`R45a negative (${sender} -> ${recipient} ${scenario}) never appends a write reminder`, async t => {
+    const f = await fixture(t);
+    const check = noModel(t, f);
+    const leader = recipient === 'worker' ? await f.spawn('leader') : undefined;
+    const target = recipient === 'worker' ? await f.spawn('worker', { task: 'R45A-NEG' }, leader) : await f.spawn(recipient);
+    const senderAddr = sender === 'super' ? await f.spawn('super') : undefined;
+    await f.tick();
+    for (const addr of [leader, target, senderAddr].filter(Boolean)) f.finish(addr, 'NOREPLY');
+    await f.tick();
+    const count = f.prompts.length;
+    const delivery = await f.handle('send', { target, text: body, mode: 'queue' }, senderAddr, { external: sender === 'user' });
+    await f.tick();
+    const [prompt] = f.prompts.slice(count);
+    assert.equal(prompt?.addr, target);
+    assert.equal(deliveryId(prompt.input), delivery.id);
+    assert.ok(prompt.input.includes(body));
+    assert.doesNotMatch(prompt.input, anyWriteReminder);
+    f.finish(target, 'NOREPLY');
+    await f.tick();
+    check([leader, target, senderAddr].filter(Boolean).length, count + 1);
+  });
+}
+
 async function generated(f, reader, query, addr, turnId, content) {
   const history = await f.cli(reader, 'hist', addr, '--level', 'L2');
   assert.ok(history.turns.some(turn => turn.id === turnId), 'the source turn is available through hist');
