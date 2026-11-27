@@ -714,7 +714,7 @@ function noModel(t, f) {
   };
 }
 
-const memoryWriteReminder = /如属持久规则，考虑写入记忆/u;
+const memoryWriteReminder = /本条含应写内容，请现在写入/u;
 
 for (const [sender, scenario, body] of [
   ['super', 'correction', '纠正：以后每次发布前都要核对清单签名。'],
