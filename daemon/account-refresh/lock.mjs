@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants, mkdirSync } from 'node:fs';
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { RefreshFailure } from './process.mjs';
@@ -8,6 +8,7 @@ import { RefreshFailure } from './process.mjs';
 export const DEFAULT_LOCK_STALE_MS = 120_000;
 export const DEFAULT_LOCK_POLL_MS = 25;
 const CORRUPT_LOCK_GRACE_MS = 5_000;
+const RECLAIM_GUARD_STALE_MS = 10_000;
 
 function sanitizeCli(cli) {
   return String(cli ?? 'unknown').replace(/[^a-z0-9_-]/gi, '_');
@@ -57,30 +58,192 @@ function sleep(ms, signal) {
   });
 }
 
-async function isLockStale(lockPath, { staleLockMs, now, isPidAlive }) {
+async function inspectLock(lockPath, { staleLockMs, now, isPidAlive }) {
+  let fh;
+  let info;
   let raw;
   try {
-    raw = await readFile(lockPath, 'utf8');
+    fh = await open(lockPath, constants.O_RDONLY);
+    info = await fh.stat();
+    raw = await fh.readFile('utf8');
   } catch (error) {
-    return error?.code === 'ENOENT';
+    if (error?.code === 'ENOENT') return { status: 'missing' };
+    return { status: 'active' };
+  } finally {
+    if (fh) await fh.close().catch(() => {});
   }
+
   const currentTime = Number(now());
   try {
     const parsed = JSON.parse(raw);
-    if (Number.isFinite(parsed?.acquiredAt) && currentTime - parsed.acquiredAt >= staleLockMs) {
-      return true;
+    const hasPid = Number.isInteger(parsed?.pid) && parsed.pid > 0;
+    const hasAcquiredAt = Number.isFinite(parsed?.acquiredAt);
+    if (hasAcquiredAt && currentTime - parsed.acquiredAt >= staleLockMs) {
+      return {
+        status: 'stale',
+        reason: 'timeout',
+        token: typeof parsed?.token === 'string' ? parsed.token : null,
+        pid: hasPid ? parsed.pid : null,
+        acquiredAt: parsed.acquiredAt,
+        ino: info.ino,
+        mtimeMs: info.mtimeMs,
+      };
     }
-    if (Number.isInteger(parsed?.pid) && parsed.pid > 0 && !isPidAlive(parsed.pid)) {
-      return true;
+    if (hasPid && !isPidAlive(parsed.pid)) {
+      return {
+        status: 'stale',
+        reason: 'dead-pid',
+        token: typeof parsed?.token === 'string' ? parsed.token : null,
+        pid: parsed.pid,
+        acquiredAt: hasAcquiredAt ? parsed.acquiredAt : null,
+        ino: info.ino,
+        mtimeMs: info.mtimeMs,
+      };
     }
-    if (!Number.isFinite(parsed?.acquiredAt) && !Number.isInteger(parsed?.pid)) {
-      const info = await stat(lockPath).catch(() => null);
-      return !info || Date.now() - info.mtimeMs >= Math.min(staleLockMs, CORRUPT_LOCK_GRACE_MS);
+    if (hasPid || hasAcquiredAt) {
+      return { status: 'active' };
     }
-    return false;
   } catch {
-    const info = await stat(lockPath).catch(() => null);
-    return !info || Date.now() - info.mtimeMs >= Math.min(staleLockMs, CORRUPT_LOCK_GRACE_MS);
+    // Fall through to corrupt-lock grace check below.
+  }
+
+  if (Date.now() - info.mtimeMs >= Math.min(staleLockMs, CORRUPT_LOCK_GRACE_MS)) {
+    return {
+      status: 'stale',
+      reason: 'corrupt',
+      token: null,
+      pid: null,
+      acquiredAt: null,
+      ino: info.ino,
+      mtimeMs: info.mtimeMs,
+    };
+  }
+  return { status: 'active' };
+}
+
+function sameLockSnapshot(expected, actual) {
+  if (actual?.status !== 'stale') return false;
+  if (expected.token && actual.token) return expected.token === actual.token;
+  return expected.ino === actual.ino && expected.mtimeMs === actual.mtimeMs;
+}
+
+async function createLockFileAtomic(lockPath, tmpPath, payload) {
+  let tmpCreated = false;
+  try {
+    await writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    tmpCreated = true;
+    await link(tmpPath, lockPath);
+    return true;
+  } catch (error) {
+    if (error?.code === 'EEXIST') return false;
+    if (error?.code === 'EPERM' || error?.code === 'ENOTSUP' || error?.code === 'ENOSYS' || error?.code === 'EXDEV') {
+      let handle;
+      try {
+        handle = await open(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+        await handle.writeFile(payload, 'utf8');
+        await handle.close();
+        handle = undefined;
+        return true;
+      } catch (openError) {
+        if (handle) await handle.close().catch(() => {});
+        if (openError?.code === 'EEXIST') return false;
+        throw openError;
+      }
+    }
+    throw error;
+  } finally {
+    if (tmpCreated) await unlink(tmpPath).catch(() => {});
+  }
+}
+
+async function tryAcquireReclaimGuard(guardPath, { now, isPidAlive }) {
+  const guardToken = randomUUID();
+  const guardPayload = JSON.stringify({
+    pid: process.pid,
+    acquiredAt: Number(now()),
+    token: guardToken,
+  });
+  const tmpGuard = `${guardPath}.${process.pid}.${guardToken}.tmp`;
+  if (await createLockFileAtomic(guardPath, tmpGuard, guardPayload)) {
+    return async () => {
+      try {
+        const current = JSON.parse(await readFile(guardPath, 'utf8'));
+        if (current?.token !== guardToken || current?.pid !== process.pid) return;
+      } catch {
+        return;
+      }
+      await unlink(guardPath).catch(() => {});
+    };
+  }
+
+  const guardState = await inspectLock(guardPath, {
+    staleLockMs: RECLAIM_GUARD_STALE_MS,
+    now,
+    isPidAlive,
+  });
+  if (guardState.status !== 'stale') return null;
+
+  const trashGuard = `${guardPath}.stale.${process.pid}.${randomUUID()}.trash`;
+  try {
+    await rename(guardPath, trashGuard);
+  } catch {
+    return null;
+  }
+  const trashed = await inspectLock(trashGuard, {
+    staleLockMs: RECLAIM_GUARD_STALE_MS,
+    now,
+    isPidAlive,
+  });
+  if (sameLockSnapshot(guardState, trashed)) {
+    await unlink(trashGuard).catch(() => {});
+  } else {
+    await link(trashGuard, guardPath).catch(() => {});
+    await unlink(trashGuard).catch(() => {});
+    return null;
+  }
+
+  const retryTmp = `${guardPath}.${process.pid}.${guardToken}.tmp`;
+  if (await createLockFileAtomic(guardPath, retryTmp, guardPayload)) {
+    return async () => {
+      try {
+        const current = JSON.parse(await readFile(guardPath, 'utf8'));
+        if (current?.token !== guardToken || current?.pid !== process.pid) return;
+      } catch {
+        return;
+      }
+      await unlink(guardPath).catch(() => {});
+    };
+  }
+  return null;
+}
+
+async function reclaimStaleLock(lockPath, expected, { staleLockMs, now, isPidAlive }) {
+  const guardPath = `${lockPath}.reclaim`;
+  const releaseGuard = await tryAcquireReclaimGuard(guardPath, { now, isPidAlive });
+  if (!releaseGuard) return false;
+
+  try {
+    const current = await inspectLock(lockPath, { staleLockMs, now, isPidAlive });
+    if (!sameLockSnapshot(expected, current)) return false;
+
+    const trashPath = `${lockPath}.stale.${process.pid}.${randomUUID()}.trash`;
+    try {
+      await rename(lockPath, trashPath);
+    } catch {
+      return false;
+    }
+
+    const trashed = await inspectLock(trashPath, { staleLockMs, now, isPidAlive });
+    if (sameLockSnapshot(expected, trashed)) {
+      await unlink(trashPath).catch(() => {});
+      return true;
+    }
+
+    await link(trashPath, lockPath).catch(() => {});
+    await unlink(trashPath).catch(() => {});
+    return false;
+  } finally {
+    await releaseGuard();
   }
 }
 
@@ -111,18 +274,16 @@ export async function acquireCliRefreshLock(cli, {
     if (deadline != null && performance.now() >= deadline) {
       throw new RefreshFailure('timeout', 'lock-timeout', '等待跨进程刷新锁超时');
     }
-    let handle;
-    try {
-      handle = await open(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-      const payload = JSON.stringify({
-        pid: process.pid,
-        cli: safeCli,
-        acquiredAt: Number(now()),
-        token,
-      });
-      await handle.writeFile(payload, 'utf8');
-      await handle.close();
-      handle = undefined;
+
+    const payload = JSON.stringify({
+      pid: process.pid,
+      cli: safeCli,
+      acquiredAt: Number(now()),
+      token,
+    });
+    const tmpPath = join(dir, `.refresh-${safeCli}.${process.pid}.${randomUUID()}.tmp`);
+    const acquired = await createLockFileAtomic(lockPath, tmpPath, payload);
+    if (acquired) {
       return {
         lockPath,
         lockDir: dir,
@@ -140,21 +301,27 @@ export async function acquireCliRefreshLock(cli, {
           await unlink(lockPath).catch(() => {});
         },
       };
-    } catch (error) {
-      if (handle) await handle.close().catch(() => {});
-      if (error?.code !== 'EEXIST') throw error;
-      waited = true;
-      const stale = await isLockStale(lockPath, { staleLockMs: staleMs, now, isPidAlive });
-      if (stale) {
-        await unlink(lockPath).catch(() => {});
-        continue;
-      }
-      const remaining = deadline == null ? pollInterval : Math.max(0, deadline - performance.now());
-      if (deadline != null && remaining <= 0) {
-        throw new RefreshFailure('timeout', 'lock-timeout', '等待跨进程刷新锁超时');
-      }
-      await sleep(Math.min(pollInterval, remaining), signal);
     }
+
+    waited = true;
+    const inspection = await inspectLock(lockPath, { staleLockMs: staleMs, now, isPidAlive });
+    if (inspection.status === 'missing') {
+      continue;
+    }
+    if (inspection.status === 'stale') {
+      const reclaimed = await reclaimStaleLock(lockPath, inspection, {
+        staleLockMs: staleMs,
+        now,
+        isPidAlive,
+      });
+      if (reclaimed) continue;
+    }
+
+    const remaining = deadline == null ? pollInterval : Math.max(0, deadline - performance.now());
+    if (deadline != null && remaining <= 0) {
+      throw new RefreshFailure('timeout', 'lock-timeout', '等待跨进程刷新锁超时');
+    }
+    await sleep(Math.min(pollInterval, remaining), signal);
   }
 }
 
