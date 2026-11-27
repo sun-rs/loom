@@ -2,6 +2,7 @@ import { basename } from 'node:path';
 import { attentionBoard, newestNoticeFirst, routineSuperReceipt } from '../daemon/status-board.mjs';
 import { pyramidSampleReady } from './cost.mjs';
 import { accountSummaryLines } from './accounts.mjs';
+import { readAccountAliases } from './policy.mjs';
 import { accountRows, duration } from './status-accounts.mjs';
 import { memoryLabel, scheduleQueueLines, workerMetricsLabel } from './status.mjs';
 import { box, columns, inside, meter, pad, row, safe, table, theme, truncate, widthOf, wrap } from './status-layout.mjs';
@@ -86,7 +87,11 @@ export function boardView(project, { board, error, offlineAccounts, offlineQueue
   header.push({ ...row(truncate(tabs.join('  '), width)), hits: tabHits }, row());
   const tail = (error ? [row(paint('warn', truncate(safe(error), width))), row()] : []);
   const frame = body => ({ header, body: [...tail, ...body], footer: truncate(footer, width) });
-  const accounts = () => panel(width, 'Accounts', accountRows(offlineAccounts ?? board?.accounts, width, now, paint, { timeZone, aliases }));
+  const resolvedAliases = {
+    ...(typeof project === 'string' ? readAccountAliases(project, { includeProfiles: false }) : {}),
+    ...(aliases && typeof aliases === 'object' ? aliases : {}),
+  };
+  const accounts = () => panel(width, 'Accounts', accountRows(offlineAccounts ?? board?.accounts, width, now, paint, { timeZone, aliases: resolvedAliases }));
   const queue = scheduleQueueLines(offlineQueue ?? board?.scheduleQueue);
   const schedule = queue.length ? panel(width, 'Schedule queue', queue.flatMap(line => wrap(line, inside(width))).map(row)) : [];
   if (!board) return frame(pages[page] === 'Cost' ? [...accounts(), ...schedule] : schedule);
@@ -317,6 +322,10 @@ export function boardView(project, { board, error, offlineAccounts, offlineQueue
 export function boardLines(project, snapshot, options) {
   const { header, body, footer: hints } = boardView(project, snapshot, options);
   const showAccounts = options === undefined && (snapshot?.offlineQueue ?? snapshot?.board?.scheduleQueue)?.length;
-  const accounts = showAccounts ? ['Accounts', ...accountSummaryLines(snapshot.offlineAccounts ?? snapshot.board?.accounts)] : [];
+  const resolvedAliases = {
+    ...(typeof project === 'string' ? readAccountAliases(project, { includeProfiles: false }) : {}),
+    ...(options?.aliases && typeof options.aliases === 'object' ? options.aliases : {}),
+  };
+  const accounts = showAccounts ? ['Accounts', ...accountSummaryLines(snapshot.offlineAccounts ?? snapshot.board?.accounts, { aliases: resolvedAliases })] : [];
   return [...header.map(line => line.text), ...body.map(line => line.text), ...accounts, hints];
 }

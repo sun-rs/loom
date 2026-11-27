@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { runtimeDirectory } from '../cli/project.mjs';
-import { accountWarningPercent, providers } from '../cli/policy.mjs';
+import { accountWarningPercent, providers, readAccountAliases } from '../cli/policy.mjs';
 import { readText, writeState } from './io.mjs';
 import { accountVersion } from '../adapters/accounts/versions.mjs';
 import { buildAccountsView } from '../lib/accounts/view.mjs';
@@ -44,13 +44,176 @@ const percent = value => Number.isFinite(value) && value >= 0 && value <= 100 ? 
 const integer = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const sequence = row => integer(row.sequence ?? row.seq ?? row.source_seq);
 const identity = row => row.account_ref ?? row.session_id ?? row.generation;
-const accountKey = row => key(row.cli, identity(row), row.plan);
-const windowKey = row => key(row.cli, identity(row), row.plan, row.limit_id, row.bucket);
 const metadataEvidence = row => ({ source: row.source, observedAt: row.observed_at });
-const identityKey = row => key(row.cli, identity(row));
 const diagnosticKey = row => key(row.cli, row.accountRef ?? row.sessionId ?? row.generation, row.source);
 const incidentKey = row => key(row.cli, row.account_ref, row.session_id, row.status, row.limit_id, row.bucket);
 const isStale = (row, now, staleMs) => now - time(row.observed_at) > staleMs || time(row.resets_at) <= now;
+
+function buildCanonicalResolver(rows) {
+  const byCli = new Map();
+  const ensure = cli => {
+    let info = byCli.get(cli);
+    if (!info) {
+      info = { refs: new Set(), emailToRefs: new Map(), emails: new Set(), activeByKey: new Map() };
+      byCli.set(cli, info);
+    }
+    return info;
+  };
+  for (const row of rows) {
+    if (!row?.cli) continue;
+    const info = ensure(row.cli);
+    const email = typeof row.masked_account === 'string' && row.masked_account.trim()
+      ? row.masked_account.trim().toLowerCase() : null;
+    if (row.account_ref) {
+      const k = 'ref:' + row.account_ref;
+      info.refs.add(k);
+      if (email) {
+        if (!info.emailToRefs.has(email)) info.emailToRefs.set(email, new Set());
+        info.emailToRefs.get(email).add(k);
+      }
+    } else if (email) {
+      info.emails.add(email);
+    }
+  }
+  const identifiedFor = cli => {
+    const info = byCli.get(cli);
+    if (!info) return new Set();
+    const keys = new Set(info.refs);
+    for (const email of info.emails) {
+      const matchingRefs = info.emailToRefs.get(email);
+      if (!matchingRefs || matchingRefs.size !== 1) keys.add('email:' + email);
+    }
+    return keys;
+  };
+  const preliminaryKey = row => {
+    const info = byCli.get(row.cli);
+    if (row.account_ref) return 'ref:' + row.account_ref;
+    const email = typeof row.masked_account === 'string' && row.masked_account.trim()
+      ? row.masked_account.trim().toLowerCase() : null;
+    if (email) {
+      const matchingRefs = info?.emailToRefs.get(email);
+      if (matchingRefs?.size === 1) return matchingRefs.values().next().value;
+      return 'email:' + email;
+    }
+    return null;
+  };
+  for (const row of rows) {
+    if (!row?.cli || typeof row.active !== 'boolean') continue;
+    const k = preliminaryKey(row);
+    if (!k) continue;
+    const info = ensure(row.cli);
+    const prev = info.activeByKey.get(k);
+    if (!prev || isNewer(row, prev)) info.activeByKey.set(k, row);
+  }
+  const activeKeysFor = cli => {
+    const info = byCli.get(cli);
+    if (!info) return [];
+    return [...info.activeByKey.entries()].filter(([, r]) => r.active === true).map(([k]) => k);
+  };
+  return row => {
+    const direct = preliminaryKey(row);
+    if (direct) return direct;
+    const identified = identifiedFor(row.cli);
+    if (identified.size === 1) return identified.values().next().value;
+    if (identified.size > 1) {
+      const active = activeKeysFor(row.cli);
+      if (active.length === 1) return active[0];
+    }
+    return 'default';
+  };
+}
+
+function canonicalWindowKey(row, resolveCanonical) {
+  return key(row.cli, resolveCanonical(row), row.limit_id, row.bucket);
+}
+
+function canonicalAccountKey(row, resolveCanonical) {
+  return key(row.cli, resolveCanonical(row));
+}
+
+function resolvePolicyAlias(cli, canonicalId, accountMasked, aliases, singleAccountForCli) {
+  if (!aliases || typeof aliases !== 'object') return null;
+  const candidates = [];
+  if (canonicalId?.startsWith('ref:')) {
+    const ref = canonicalId.slice(4);
+    candidates.push(`${cli}:${ref}`, ref);
+  }
+  if (accountMasked) {
+    candidates.push(`${cli}:${accountMasked}`, `${cli}:${accountMasked.toLowerCase()}`, accountMasked, accountMasked.toLowerCase());
+  }
+  if (singleAccountForCli) candidates.push(cli);
+  for (const candidate of candidates) {
+    if (Object.hasOwn(aliases, candidate) && typeof aliases[candidate] === 'string' && aliases[candidate].trim()) {
+      return redactAccountText(aliases[candidate]).trim();
+    }
+  }
+  return null;
+}
+
+function compactState(state, at, staleMs) {
+  const allRows = [...state.snapshots, ...state.refresh_fallbacks, ...state.metadata, ...state.incidents];
+  const resolveCanonical = buildCanonicalResolver(allRows);
+  const groupDetails = new Map();
+  for (const row of [...state.snapshots, ...state.metadata]) {
+    const id = canonicalAccountKey(row, resolveCanonical);
+    let info = groupDetails.get(id);
+    if (!info) {
+      info = { account_ref: null, masked_account: null, maskedRow: null, plan: null, planRow: null };
+      groupDetails.set(id, info);
+    }
+    const ck = resolveCanonical(row);
+    if (ck.startsWith('ref:')) info.account_ref = ck.slice(4);
+    if (row.masked_account != null && isNewer(row, info.maskedRow)) {
+      info.masked_account = row.masked_account;
+      info.maskedRow = row;
+    }
+    if (row.plan != null && isNewer(row, info.planRow)) {
+      info.plan = row.plan;
+      info.planRow = row;
+    }
+  }
+  const enrichRow = row => {
+    const info = groupDetails.get(canonicalAccountKey(row, resolveCanonical));
+    if (!info) return row;
+    const next = { ...row };
+    if (!next.account_ref && info.account_ref) next.account_ref = info.account_ref;
+    if (next.masked_account == null && info.masked_account != null) next.masked_account = info.masked_account;
+    if (next.plan == null && info.plan != null) next.plan = info.plan;
+    return next;
+  };
+  const windows = new Map();
+  const fallbacks = new Map();
+  for (const raw of state.snapshots) {
+    const row = enrichRow(raw);
+    const id = canonicalWindowKey(row, resolveCanonical);
+    const prev = windows.get(id);
+    const replace = primaryWindow(row, prev, at, staleMs);
+    const selected = replace ? row : prev;
+    const unselected = replace ? prev : row;
+    if (unselected?.used_percent != null && passive.has(selected.source) && !passive.has(unselected.source) &&
+        sameResetCycle(selected, unselected) && !isStale(unselected, at, staleMs) && isNewer(unselected, fallbacks.get(id))) {
+      fallbacks.set(id, unselected);
+    }
+    if (replace) windows.set(id, row);
+  }
+  for (const raw of state.refresh_fallbacks) {
+    const row = enrichRow(raw);
+    const id = canonicalWindowKey(row, resolveCanonical);
+    if (isNewer(row, fallbacks.get(id))) fallbacks.set(id, row);
+  }
+  const values = new Map();
+  for (const raw of state.metadata) {
+    const row = enrichRow(raw);
+    const id = key(canonicalAccountKey(row, resolveCanonical), row.name);
+    if (isNewer(row, values.get(id))) values.set(id, row);
+  }
+  return {
+    ...state,
+    snapshots: [...windows.values()],
+    refresh_fallbacks: [...fallbacks.values()],
+    metadata: [...values.values()],
+  };
+}
 
 function observation(row, secret) {
   if (!providers.includes(row?.cli) || !sources.has(row.source) || !iso(row.observed_at)) return;
@@ -175,64 +338,81 @@ const activeIncident = (row, at) => row.status !== 'recovered' && !row.cleared_a
   !(row.status === 'quota-wait' && time(row.resets_at) <= at);
 const matchesQuota = (row, quota) => (!quota.limit_id || quota.limit_id === row.limit_id) && (!quota.bucket || quota.bucket === row.bucket);
 
-function effectiveSnapshots(state, at, staleMs) {
-  const fallbacks = new Map(state.refresh_fallbacks.map(row => [windowKey(row), row]));
+function effectiveSnapshots(state, at, staleMs, resolveCanonical) {
+  const fallbacks = new Map(state.refresh_fallbacks.map(row => [canonicalWindowKey(row, resolveCanonical), row]));
   return state.snapshots.map(row => {
-    const backup = fallbacks.get(windowKey(row));
+    const backup = fallbacks.get(canonicalWindowKey(row, resolveCanonical));
     return backup && isStale(row, at, staleMs) && !isStale(backup, at, staleMs) &&
       sameResetCycle(backup, row) ? backup : row;
   });
 }
 
-function projectView(state, at, staleMs) {
+function projectView(rawState, at, staleMs, aliases) {
+  const state = compactState(rawState, at, staleMs);
   const { metadata, incidents, diagnostics } = state;
-  const snapshots = effectiveSnapshots(state, at, staleMs);
-  const groups = Map.groupBy([...snapshots, ...metadata], identityKey);
-  const live = Map.groupBy(incidents.filter(row => activeIncident(row, at)), identityKey);
-  const rejected = Map.groupBy(diagnostics, row => key(row.cli, row.accountRef ?? row.sessionId ?? row.generation));
-  const accounts = [];
-  for (const [id, rows] of groups) {
-    const plans = new Set(rows.map(row => row.plan).filter(Boolean));
-    const byPlan = Map.groupBy(rows, row => row.plan ?? (plans.size === 1 ? plans.values().next().value : null));
-    for (const [plan, evidence] of byPlan) {
-      const { cli } = evidence[0];
-      const account = { cli, plan, accountMasked: null, active: null, resetCredits: null, expiresAt: null, windows: [] };
-      for (const [name, fieldName] of [['masked_account', 'accountMasked'], ['active', 'active'],
-        ['reset_credits', 'resetCredits'], ['expires_at', 'expiresAt']]) {
-        const known = evidence.filter(row => row[name] != null && (!row.name || row.name === name));
-        const latest = known.reduce((prior, row) => isNewer(row, prior) ? row : prior, undefined);
-        if (latest) {
-          account[fieldName] = latest[name];
-          if (name === 'reset_credits' || name === 'expires_at') account[fieldName + 'Evidence'] = metadataEvidence(latest);
-        }
-      }
-      const active = live.get(id) ?? [];
-      const auth = active.find(row => row.status === 'auth-expired');
-      if (auth) account.status = auth.status;
-      const windows = Map.groupBy(evidence.filter(row => !row.name), row => key(row.limit_id, row.bucket));
-      const quotas = active.filter(row => row.status === 'quota-wait').sort((a, b) =>
-        Number(Boolean(b.limit_id || b.bucket)) - Number(Boolean(a.limit_id || a.bucket)) ||
-        Number(Boolean(b.resets_at)) - Number(Boolean(a.resets_at)) || b.observed_at.localeCompare(a.observed_at));
-      if (quotas.length && !auth) account.status = 'quota-wait';
-      account.windows = [...windows.values()].map(rows => {
-        const row = rows.reduce((previous, item) => primaryWindow(item, previous, at, staleMs) ? item : previous, undefined);
-        return displayWindow(row, at, staleMs, quotas.find(quota => matchesQuota(row, quota)), auth);
-      });
-      for (const quota of quotas) {
-        if (![...windows.values()].some(rows => matchesQuota(rows[0], quota))) {
-          account.windows.push(displayWindow(quota, at, staleMs, quota, auth));
-        }
-      }
-      const rejections = (rejected.get(id) ?? []).filter(item =>
-        !evidence.some(row => row.source === item.source && row.observed_at > item.observedAt));
-      if (rejections.length) account.diagnostics = rejections.map(publicDiagnostic);
-      accounts.push(account);
-    }
+  const resolveCanonical = buildCanonicalResolver([...state.snapshots, ...state.refresh_fallbacks, ...metadata, ...incidents]);
+  const snapshots = effectiveSnapshots(state, at, staleMs, resolveCanonical);
+  const groups = Map.groupBy([...snapshots, ...metadata], row => canonicalAccountKey(row, resolveCanonical));
+  const live = Map.groupBy(incidents.filter(row => activeIncident(row, at)), row => canonicalAccountKey(row, resolveCanonical));
+  const resolveDiagKey = row => key(row.cli, resolveCanonical({ cli: row.cli, account_ref: row.accountRef }));
+  const rejected = Map.groupBy(diagnostics, resolveDiagKey);
+  const cliCounts = new Map();
+  for (const rows of groups.values()) {
+    const cli = rows[0].cli;
+    cliCounts.set(cli, (cliCounts.get(cli) ?? 0) + 1);
   }
   for (const [id, rows] of live) {
     if (groups.has(id)) continue;
+    const cli = rows[0].cli;
+    cliCounts.set(cli, (cliCounts.get(cli) ?? 0) + 1);
+  }
+  const accounts = [];
+  for (const [id, evidence] of groups) {
+    const { cli } = evidence[0];
+    const canonicalId = resolveCanonical(evidence[0]);
+    const latestPlan = evidence.filter(row => row.plan != null)
+      .reduce((prior, row) => isNewer(row, prior) ? row : prior, undefined);
+    const account = { cli, plan: latestPlan?.plan ?? null, accountMasked: null, active: null, resetCredits: null, expiresAt: null, windows: [] };
+    for (const [name, fieldName] of [['masked_account', 'accountMasked'], ['active', 'active'],
+      ['reset_credits', 'resetCredits'], ['expires_at', 'expiresAt']]) {
+      const known = evidence.filter(row => row[name] != null && (!row.name || row.name === name));
+      const latest = known.reduce((prior, row) => isNewer(row, prior) ? row : prior, undefined);
+      if (latest) {
+        account[fieldName] = latest[name];
+        if (name === 'reset_credits' || name === 'expires_at') account[fieldName + 'Evidence'] = metadataEvidence(latest);
+      }
+    }
+    const alias = resolvePolicyAlias(cli, canonicalId, account.accountMasked, aliases, cliCounts.get(cli) === 1);
+    if (alias) account.alias = alias;
+    const active = live.get(id) ?? [];
+    const auth = active.find(row => row.status === 'auth-expired');
+    if (auth) account.status = auth.status;
+    const windows = Map.groupBy(evidence.filter(row => !row.name), row => key(row.limit_id, row.bucket));
+    const quotas = active.filter(row => row.status === 'quota-wait').sort((a, b) =>
+      Number(Boolean(b.limit_id || b.bucket)) - Number(Boolean(a.limit_id || a.bucket)) ||
+      Number(Boolean(b.resets_at)) - Number(Boolean(a.resets_at)) || b.observed_at.localeCompare(a.observed_at));
+    if (quotas.length && !auth) account.status = 'quota-wait';
+    account.windows = [...windows.values()].map(rows => {
+      const row = rows.reduce((previous, item) => primaryWindow(item, previous, at, staleMs) ? item : previous, undefined);
+      return displayWindow(row, at, staleMs, quotas.find(quota => matchesQuota(row, quota)), auth);
+    });
+    for (const quota of quotas) {
+      if (![...windows.values()].some(rows => matchesQuota(rows[0], quota))) {
+        account.windows.push(displayWindow(quota, at, staleMs, quota, auth));
+      }
+    }
+    const rejections = (rejected.get(id) ?? []).filter(item =>
+      !evidence.some(row => row.source === item.source && row.observed_at > item.observedAt));
+    if (rejections.length) account.diagnostics = rejections.map(publicDiagnostic);
+    accounts.push(account);
+  }
+  for (const [id, rows] of live) {
+    if (groups.has(id)) continue;
+    const cli = rows[0].cli;
+    const canonicalId = resolveCanonical(rows[0]);
+    const alias = resolvePolicyAlias(cli, canonicalId, null, aliases, cliCounts.get(cli) === 1);
     const status = rows.some(row => row.status === 'auth-expired') ? 'auth-expired' : 'quota-wait';
-    accounts.push({ cli: rows[0].cli, plan: null, accountMasked: null, active: null, resetCredits: null,
+    accounts.push({ cli, plan: null, accountMasked: null, ...(alias && { alias }), active: null, resetCredits: null,
       expiresAt: null, status, windows: rows.filter(row => row.status === 'quota-wait')
         .map(row => displayWindow(row, at, staleMs, row)),
       ...(rejected.has(id) && { diagnostics: rejected.get(id).map(publicDiagnostic) }) });
@@ -243,9 +423,11 @@ function projectView(state, at, staleMs) {
   })), accounts, diagnostics: unmatched.map(publicDiagnostic) };
 }
 
-function schedulingView(state, at, staleMs) {
+function schedulingView(rawState, at, staleMs) {
+  const state = compactState(rawState, at, staleMs);
+  const resolveCanonical = buildCanonicalResolver([...state.snapshots, ...state.refresh_fallbacks, ...state.metadata, ...state.incidents]);
   const epoch = value => Number.isFinite(time(value)) ? time(value) : null;
-  const rows = effectiveSnapshots(state, at, staleMs).filter(row => row.account_ref);
+  const rows = effectiveSnapshots(state, at, staleMs, resolveCanonical).filter(row => row.account_ref);
   const snapshots = [...Map.groupBy(rows, row => key(row.cli, row.account_ref)).values()].map(group => ({
     cli: group[0].cli, accountRef: group[0].account_ref,
     windows: group.map(row => ({ model: row.model, usedPercent: row.used_percent,
@@ -259,8 +441,11 @@ function schedulingView(state, at, staleMs) {
 }
 
 export function readAccounts(project, { now = Date.now, staleMs = accountStaleMs } = {}) {
-  try { return projectView(load(project), now(), staleMs); }
-  catch { return { ...projectView(empty(), now(), staleMs), snapshotUnavailable: true }; }
+  const allAliases = readAccountAliases(project, { includeProfiles: true });
+  const publicAliases = readAccountAliases(project, { includeProfiles: false });
+  const aliasPart = Object.keys(publicAliases).length ? { aliases: publicAliases } : {};
+  try { return { ...projectView(load(project), now(), staleMs, allAliases), ...aliasPart }; }
+  catch { return { ...projectView(empty(), now(), staleMs, allAliases), ...aliasPart, snapshotUnavailable: true }; }
 }
 
 export function createAccountStore(project, { now = Date.now, staleMs = accountStaleMs, secret } = {}) {
@@ -290,18 +475,24 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
       return observation(row, !identity(row ?? {}) && rawEmail ? identitySecret() : secret);
     }).filter(Boolean);
     if (!input.length) return;
-    const before = current();
-    const windows = new Map(before.snapshots.map(row => [windowKey(row), row]));
-    const fallbacks = new Map(before.refresh_fallbacks.map(row => [windowKey(row), row]));
-    const values = new Map(before.metadata.map(row => [key(accountKey(row), row.name), row]));
+    const at = now();
+    const before = compactState(current(), at, staleMs);
+    const resolveCanonical = buildCanonicalResolver([
+      ...before.snapshots, ...before.refresh_fallbacks, ...before.metadata, ...before.incidents, ...input,
+    ]);
+    const windows = new Map(before.snapshots.map(row => [canonicalWindowKey(row, resolveCanonical), row]));
+    const fallbacks = new Map(before.refresh_fallbacks.map(row => [canonicalWindowKey(row, resolveCanonical), row]));
+    const values = new Map(before.metadata.map(row => [key(canonicalAccountKey(row, resolveCanonical), row.name), row]));
     const diagnostics = new Map(before.diagnostics.map(row => [diagnosticKey(row), row]));
     const warned = new Set(before.warned);
     const pending = [...before.pending_warnings];
-    const at = now();
     const warningPercent = options.warningPercent ?? accountWarningPercent(project);
-    let changed = false;
+    let changed = before.snapshots.length !== current().snapshots.length || before.metadata.length !== current().metadata.length;
     for (const inputRow of input) {
       const row = { ...inputRow };
+      const canonicalId = resolveCanonical(row);
+      const acctKey = key(row.cli, canonicalId);
+      if (!row.account_ref && canonicalId.startsWith('ref:')) row.account_ref = canonicalId.slice(4);
       if (row.source === refreshAccountSources[row.cli]) {
         const id = key(row.cli, row.generation ?? row.account_ref, row.source);
         const previous = diagnostics.get(id);
@@ -310,17 +501,26 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
           changed = true;
         }
       }
-      const known = new Set([...windows.values(), ...values.values()].filter(previous =>
-        identityKey(previous) === identityKey(row) && previous.plan).map(previous => previous.plan));
-      if (row.plan == null && known.size === 1) row.plan = known.values().next().value;
+      const peerRows = [...windows.values(), ...values.values()].filter(previous =>
+        canonicalAccountKey(previous, resolveCanonical) === acctKey);
+      if (row.plan == null) {
+        const latestPlan = peerRows.filter(previous => previous.plan != null)
+          .reduce((prior, item) => isNewer(item, prior) ? item : prior, undefined);
+        if (latestPlan) row.plan = latestPlan.plan;
+      }
+      if (row.masked_account == null) {
+        const latestMasked = peerRows.filter(previous => previous.masked_account != null)
+          .reduce((prior, item) => isNewer(item, prior) ? item : prior, undefined);
+        if (latestMasked) row.masked_account = latestMasked.masked_account;
+      }
       for (const name of metadataFields) {
         if (row[name] == null) continue;
         const item = metadata({ ...row, name });
-        const id = key(accountKey(row), name);
+        const id = key(acctKey, name);
         if (isNewer(row, values.get(id))) { values.set(id, item); changed = true; }
       }
       if (!row.bucket && !row.limit_id) continue;
-      const id = windowKey(row);
+      const id = canonicalWindowKey(row, resolveCanonical);
       const previous = windows.get(id);
       const replace = primaryWindow(row, previous, at, staleMs);
       const selected = replace ? row : previous;
@@ -339,7 +539,7 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
       }
       if (row.replayed || row.used_percent === null || row.used_percent < warningPercent ||
           !row.resets_at || isStale(row, at, staleMs)) continue;
-      const boundError = before.incidents.some(item => identityKey(item) === identityKey(row) && activeIncident(item, at) &&
+      const boundError = before.incidents.some(item => canonicalAccountKey(item, resolveCanonical) === acctKey && activeIncident(item, at) &&
         (item.status === 'auth-expired' || matchesQuota(row, item)));
       if (boundError) continue;
       const ref = row.account_ref ?? (identity(row) ? hash(identity(row)) : 'anon');
@@ -350,8 +550,18 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
         text: [row.cli, row.masked_account, row.plan, row.model ?? row.bucket, row.used_percent + '%', '重置 ' + row.resets_at]
           .filter(Boolean).join(' · ') });
     }
-    if (changed) save({ ...before, snapshots: [...windows.values()], refresh_fallbacks: [...fallbacks.values()], metadata: [...values.values()],
-      diagnostics: [...diagnostics.values()], pending_warnings: pending, warned: [...warned] });
+    if (changed) {
+      const compacted = compactState({
+        ...before,
+        snapshots: [...windows.values()],
+        refresh_fallbacks: [...fallbacks.values()],
+        metadata: [...values.values()],
+        diagnostics: [...diagnostics.values()],
+        pending_warnings: pending,
+        warned: [...warned],
+      }, at, staleMs);
+      save(compacted);
+    }
   }
 
   return {

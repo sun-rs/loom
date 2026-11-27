@@ -271,3 +271,135 @@ test('quota and auth incidents override replayed usage for the affected account 
   assert.equal(account(authWindow).windows[0].usedPercent, null);
   assert.equal(account(unaffected).windows[0].usedPercent, unaffected.used_percent);
 });
+
+test('ACCT-4F: storage and projection compact multi-session rollouts by canonical account key', async t => {
+  const project = makeProject();
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { accountsPath, createAccountStore, readAccounts } = await import('./accounts.mjs');
+  const { writeFileSync } = await import('node:fs');
+  const now = () => Date.parse('2026-11-26T15:00:00Z');
+  const store = createAccountStore(project, { now });
+
+  // 12 historical rollout sessions + 1 refresh generation for the same codex account
+  const batch = [];
+  for (let i = 0; i < 12; i++) {
+    batch.push({
+      cli: 'codex',
+      session_id: `rollout-sess-${i}`,
+      masked_account: i < 4 ? 's***@example.com' : null,
+      plan: i % 2 === 0 ? 'pro' : null,
+      limit_id: 'codex',
+      bucket: 'primary',
+      scope: 'account',
+      used_percent: 10 + i * 3,
+      window_minutes: 300,
+      resets_at: '2026-11-26T17:30:00.000Z',
+      source: 'codex-rollout',
+      observed_at: new Date(Date.parse('2026-11-26T14:00:00Z') + i * 60_000).toISOString(),
+    });
+  }
+  batch.push({
+    cli: 'codex',
+    generation: 'refresh:codex',
+    masked_account: 's***@example.com',
+    plan: 'pro',
+    limit_id: 'codex',
+    bucket: 'secondary',
+    scope: 'account',
+    used_percent: 25,
+    window_minutes: 10080,
+    resets_at: '2026-12-03T15:00:00.000Z',
+    source: 'codex-app-server',
+    observed_at: '2026-11-26T14:55:00.000Z',
+  });
+  store.observe(batch);
+
+  const raw = JSON.parse(readFileSync(accountsPath(project), 'utf8'));
+  assert.equal(raw.snapshots.length, 2, '12 sessions + 1 refresh across 2 buckets must compact to 2 snapshots on disk');
+  const primary = raw.snapshots.find(s => s.bucket === 'primary');
+  assert.equal(primary.used_percent, 43);
+  assert.equal(primary.masked_account, 's***@example.com');
+  assert.equal(primary.plan, 'pro');
+
+  const pub = readAccounts(project, { now });
+  assert.equal(pub.accounts.length, 1, 'projection must emit a single canonical codex account');
+  assert.equal(pub.accounts[0].accountMasked, 's***@example.com');
+  assert.equal(pub.accounts[0].plan, 'pro');
+  assert.equal(pub.accounts[0].windows.length, 2);
+
+  // Reverse arrival order: anonymous sessions arrive first, then identified observation merges them
+  const project2 = makeProject();
+  t.after(() => rmSync(project2, { recursive: true, force: true }));
+  const store2 = createAccountStore(project2, { now });
+  store2.observe([
+    {
+      cli: 'codex', session_id: 'anon-1', masked_account: null, plan: null,
+      limit_id: 'codex', bucket: 'primary', scope: 'account', used_percent: 20,
+      window_minutes: 300, resets_at: '2026-11-26T17:30:00.000Z',
+      source: 'codex-rollout', observed_at: '2026-11-26T14:10:00.000Z',
+    },
+    {
+      cli: 'codex', session_id: 'anon-2', masked_account: null, plan: 'pro',
+      limit_id: 'codex', bucket: 'primary', scope: 'account', used_percent: 35,
+      window_minutes: 300, resets_at: '2026-11-26T17:30:00.000Z',
+      source: 'codex-rollout', observed_at: '2026-11-26T14:20:00.000Z',
+    },
+  ]);
+  store2.observe([
+    {
+      cli: 'codex', account_ref: 'ref-codex-main', masked_account: 's***@example.com', plan: 'pro',
+      limit_id: 'codex', bucket: 'secondary', scope: 'account', used_percent: 15,
+      window_minutes: 10080, resets_at: '2026-12-03T15:00:00.000Z',
+      source: 'codex-app-server', observed_at: '2026-11-26T14:25:00.000Z',
+    },
+  ]);
+  const raw2 = JSON.parse(readFileSync(accountsPath(project2), 'utf8'));
+  assert.equal(raw2.snapshots.length, 2, 'anonymous sessions must merge into the identified canonical account');
+  const pub2 = readAccounts(project2, { now });
+  assert.equal(pub2.accounts.length, 1);
+  assert.equal(pub2.accounts[0].windows.length, 2);
+
+  // Legacy bloated accounts.json on disk is compacted on readAccounts
+  const project3 = makeProject();
+  t.after(() => rmSync(project3, { recursive: true, force: true }));
+  writeFileSync(accountsPath(project3), JSON.stringify({
+    version: 1,
+    snapshots: batch,
+    refresh_fallbacks: [], pending_warnings: [], diagnostics: [], incidents: [], metadata: [], warned: [],
+  }));
+  const pub3 = readAccounts(project3, { now });
+  assert.equal(pub3.accounts.length, 1, 'legacy bloated accounts.json must project as 1 deduplicated account');
+});
+
+test('ACCT-4F: session-level or older snapshot never overrides live quota-wait or auth-expired after canonical merge', async t => {
+  const project = makeProject();
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { createAccountStore, readAccounts } = await import('./accounts.mjs');
+  const now = () => Date.parse('2026-11-26T15:00:00Z');
+  const store = createAccountStore(project, { now });
+
+  store.observe([passiveWindow]);
+  store.observeIncidents([
+    {
+      cli: 'codex', account_ref: passiveWindow.account_ref, status: 'quota-wait',
+      limit_id: passiveWindow.limit_id, bucket: passiveWindow.bucket,
+      resets_at: '2026-11-26T17:05:00.000Z', observed_at: '2026-11-26T14:55:00.000Z',
+    },
+  ]);
+  // Session-level snapshot without account_ref arrives for same codex account
+  store.observe([
+    {
+      cli: 'codex', session_id: 'rollout-late-session', masked_account: 'c***@example.com', plan: 'pro',
+      limit_id: passiveWindow.limit_id, bucket: passiveWindow.bucket, scope: 'account',
+      used_percent: 12, window_minutes: 300, resets_at: '2026-11-26T17:00:00.000Z',
+      source: 'codex-rollout', observed_at: '2026-11-26T14:54:00.000Z',
+    },
+  ]);
+
+  const { accounts } = readAccounts(project, { now });
+  assert.equal(accounts.length, 1, 'session snapshot must merge into canonical account, not split');
+  assert.equal(accounts[0].status, 'quota-wait');
+  assert.equal(accounts[0].windows[0].status, 'quota-wait');
+  assert.equal(accounts[0].windows[0].usedPercent, null);
+  assert.equal(accounts[0].windows[0].source, 'runtime-error');
+});
