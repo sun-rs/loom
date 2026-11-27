@@ -2,8 +2,9 @@ import { approval, choice } from '../adapters/prompt-state.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { accountVersion, accountsPath, readAccounts, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
+import { accountStaleMs, accountVersion, accountsPath, readAccounts, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
 import { createAccountAutoRefresh } from './account-auto-refresh.mjs';
+import { buildAccountsView } from '../lib/accounts/view.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { createScheduleQueue } from '../lib/cell/queue.mjs';
 import { selectAccount } from '../lib/cell/scheduler.mjs';
@@ -164,7 +165,9 @@ export function createSupervisor(project, {
   });
   const autoRefreshAutoStart = autoRefreshConfig.enabled === true ||
     (autoRefreshConfig.enabled !== false && (
-      Boolean(sessionOptions?.controller) ||
+      (Boolean(sessionOptions?.controller) &&
+        process.env.LOOM_ACCOUNT_AUTO_REFRESH !== '0' &&
+        !process.env.LOOM_TEST_FIXTURE_ROOT) ||
       autoRefreshConfig.pollIntervalMs !== undefined ||
       autoRefreshConfig.setTimer !== undefined
     ));
@@ -204,13 +207,13 @@ export function createSupervisor(project, {
         };
       }
     }
-    const summary = accounts.read();
-    return {
-      ...summary,
+    const stored = readAccounts(project, { now });
+    return buildAccountsView({
+      ...stored,
       refreshed_at: refreshed_at ?? new Date(now()).toISOString(),
       outcomes: publicOutcomes,
       ...(resolvedExecutables && { resolvedExecutables }),
-    };
+    }, { now, staleMs: accountStaleMs });
   }
   const scheduleQueue = createScheduleQueue(project, {
     now,

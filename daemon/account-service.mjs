@@ -1,4 +1,5 @@
 import { accountVersion, createAccountStore, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
+import { buildAccountsView } from '../lib/accounts/view.mjs';
 
 export function accountService(project, { now = Date.now, report, notifications, rows, options = {}, accountBinding }) {
   const accountStore = createAccountStore(project, { now, ...options.store });
@@ -49,10 +50,13 @@ export function accountService(project, { now = Date.now, report, notifications,
     }
     accountOperation(() => accountStore.observeDiagnostics(diagnostics));
     publishAccountWarnings();
-    const { accounts, diagnostics: rejected, snapshotUnavailable } = accountStore.read();
-    return { accounts, refreshed_at: result.refreshed_at, outcomes: publicOutcomes, ...(rejected.length && { diagnostics: rejected }),
+    const stored = accountStore.read();
+    return buildAccountsView({
+      ...stored,
+      refreshed_at: result.refreshed_at,
+      outcomes: publicOutcomes,
       ...(resolvedExecutables && { resolvedExecutables }),
-      ...(snapshotUnavailable && { snapshotUnavailable }) };
+    }, { now });
   }
 
   function observeAccountHealth(row, job, snapshot, health) {

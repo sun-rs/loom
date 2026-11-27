@@ -136,15 +136,20 @@ test('loomd ingests a Claude headless event, persists it, and loom accounts read
     cwd: project, env: { ...env, PATH: '' }, encoding: 'utf8', timeout: 10_000,
   });
   const data = JSON.parse(accounts('--json'));
-  assert.equal(data.accounts.length, 1);
-  assert.equal(data.accounts[0].cli, 'claude');
-  assert.equal(data.accounts[0].windows.length, 1);
-  const [window] = data.accounts[0].windows;
+  assert.deepEqual(data.accounts.map(account => account.cli), ['codex', 'claude', 'agy', 'opencode']);
+  const claude = data.accounts.find(account => account.cli === 'claude');
+  assert.equal(claude.windows.length, 1);
+  const [window] = claude.windows;
   assert.equal(window.kind, '5h');
   assert.equal(window.usedPercent, 87);
   assert.equal(window.resetsAt, headlessEvent.rate_limit_info.resetsAt);
   assert.equal(window.observedAt, headlessEvent.timestamp);
   assert.equal(window.source, 'claude-headless');
+  for (const cli of ['codex', 'agy', 'opencode']) {
+    const missing = data.accounts.find(account => account.cli === cli);
+    assert.equal(missing.windows.length, 0);
+    assert.equal(missing.unknownReason, '无快照');
+  }
   assert.match(accounts(), /claude[^\r\n]*87%/i);
 });
 
@@ -171,12 +176,14 @@ test('loomd persists valid unverified Claude usage and notifies Super', async t 
     assert.equal(notice.pushRoute, superSession.addr);
     const board = await daemon.handle('board', {});
     const { runAccounts } = await import('../cli/accounts.mjs');
-    const cli = await runAccounts({ project });
+    const cli = await runAccounts({ project }, { now: () => Date.parse(headlessEvent.timestamp) });
     const readings = accounts => accounts.map(account => ({ ...account,
       windows: account.windows.map(({ stale, ...window }) => window),
     }));
     assert.deepEqual(readings(board.accounts.accounts), readings(cli.accounts));
-    assert.equal(board.accounts.accounts[0].windows[0].versionStatus, 'unverified');
+    assert.deepEqual(board.accounts.accounts.map(account => account.cli), ['codex', 'claude', 'agy', 'opencode']);
+    const claude = board.accounts.accounts.find(account => account.cli === 'claude');
+    assert.equal(claude.windows[0].versionStatus, 'unverified');
     const { boardLines } = await import('../cli/status-tui.mjs');
     assert.match(boardLines(project, { board }, { page: 4, width: 100 }).join('\n'), /unverified version/);
 
@@ -247,9 +254,9 @@ test('C3 account refresh shows Claude windows and persists OpenCode usage unavai
   assert.equal(refreshed.outcomes.claude.status, 'ok');
   assert.equal(refreshed.outcomes.opencode.status, 'unsupported');
   assert.equal(refreshed.outcomes.opencode.reason, 'usage-unavailable');
-  const view = await runAccounts({ project });
-  assert.deepEqual(view.accounts.map(account => account.cli), ['claude']);
-  const [account] = view.accounts;
+  const view = await runAccounts({ project }, { now });
+  assert.deepEqual(view.accounts.map(account => account.cli), ['codex', 'claude', 'agy', 'opencode']);
+  const account = view.accounts.find(entry => entry.cli === 'claude');
   assert.equal(account.accountMasked, auth.email);
   assert.equal(account.expiresAt, auth.loginExpiresAt);
   assert.deepEqual(account.windows.map(window => [window.model, window.usedPercent, window.resetsAt]), [
@@ -257,6 +264,14 @@ test('C3 account refresh shows Claude windows and persists OpenCode usage unavai
     [null, 10, '2026-12-02T17:00:00.000Z'],
     ['Fable', 0, '2026-12-02T17:00:00.000Z'],
   ]);
+  const openCodeEntry = view.accounts.find(entry => entry.cli === 'opencode');
+  assert.equal(openCodeEntry.windows.length, 0);
+  assert.equal(openCodeEntry.unknownReason, '用量不可用');
+  for (const cli of ['codex', 'agy']) {
+    const missing = view.accounts.find(entry => entry.cli === cli);
+    assert.equal(missing.windows.length, 0);
+    assert.equal(missing.unknownReason, '无快照');
+  }
   assert.deepEqual(view.diagnostics, [{
     cli: 'opencode', status: 'unsupported', reason: 'usage-unavailable', cliVersion: 'v2.3.0',
     source: 'opencode-api', observedAt,
@@ -264,7 +279,7 @@ test('C3 account refresh shows Claude windows and persists OpenCode usage unavai
   assert.deepEqual(refreshed.diagnostics, view.diagnostics);
   const text = formatAccountsText(view, { now, timeZone: 'UTC' });
   assert.match(text, /^claude .*26%/m);
-  assert.match(text, /^opencode · 用量不可用 · opencode-api/m);
+  assert.match(text, /^opencode .*用量不可用.*来源 opencode-api/m);
   assert.equal(formatAccountsText(refreshed, { now, timeZone: 'UTC' }).split('\n')
     .filter(line => line.startsWith('opencode')).length, 1);
   const { notifications } = await daemon.handle('notifications', { project });

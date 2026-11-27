@@ -129,7 +129,7 @@ export async function runAccounts({ project, refresh }, deps = {}) {
       const response = await (deps.request ?? request)(project, 'accounts-refresh');
       const raw = response && typeof response === 'object' ? response : {};
       const hasAccounts = Array.isArray(raw.accounts);
-      const base = hasAccounts ? raw : { ...(deps.readAccounts ?? readAccounts)(project), ...raw };
+      const base = hasAccounts ? raw : { ...(deps.readAccounts ?? readAccounts)(project, { now: viewOptions.now }), ...raw };
       const view = buildAccountsView(base, viewOptions);
       return { ok: raw.ok ?? true, ...view };
     } catch (error) {
@@ -137,7 +137,7 @@ export async function runAccounts({ project, refresh }, deps = {}) {
       refreshUnavailable = true;
     }
   }
-  const stored = (deps.readAccounts ?? readAccounts)(project);
+  const stored = (deps.readAccounts ?? readAccounts)(project, { now: viewOptions.now });
   const view = buildAccountsView({
     ...stored,
     ...(refreshUnavailable && { refreshUnavailable }),

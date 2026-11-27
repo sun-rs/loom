@@ -5,6 +5,7 @@ import { runtimeDirectory } from '../cli/project.mjs';
 import { accountWarningPercent, providers } from '../cli/policy.mjs';
 import { readText, writeState } from './io.mjs';
 import { accountVersion } from '../adapters/accounts/versions.mjs';
+import { buildAccountsView } from '../lib/accounts/view.mjs';
 export { accountVersion } from '../adapters/accounts/versions.mjs';
 
 export const accountsPath = project => join(runtimeDirectory(project), 'accounts.json');
@@ -421,8 +422,7 @@ export function createAccountStore(project, { now = Date.now, staleMs = accountS
         warned: [...new Set([...before.warned, ...ids])] });
     },
     formatBoardSummary() {
-      const { accounts, diagnostics, snapshotUnavailable } = readAccounts(project, { now, staleMs });
-      return { accounts, ...(diagnostics.length && { diagnostics }), ...(snapshotUnavailable && { snapshotUnavailable }) };
+      return buildAccountsView(readAccounts(project, { now, staleMs }), { now, staleMs });
     },
   };
 }
