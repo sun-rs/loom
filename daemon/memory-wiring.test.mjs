@@ -829,7 +829,7 @@ for (const verdict of ['REJECT', 'PASS', 'APPROVE', 'NOREPLY']) {
     await f.tick();
     check(2, count + 1);
     assert.equal(projectCost(f.project, projectSessions(f.project)).memoryPilot.extraMainRoleRequestsPerTurn, 0);
-    if (verdict === 'REJECT') assert.match(prompt.input.slice(bodyAt + body.length), memoryWriteReminder);
+    if (verdict === 'REJECT') assert.match(prompt.input.slice(bodyAt + body.length), /如属持久规则，考虑写入记忆/u);
     else assert.doesNotMatch(prompt.input, memoryWriteReminder);
   });
 }

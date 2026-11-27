@@ -37,7 +37,7 @@ import { rotatingRoles } from '../index/index.mjs';
 import { createProjectMemory } from './memory.mjs';
 import { createMemoryInjection, sessionMemoryBinding } from './memory-injection.mjs';
 import { codexMemoryArgs, memoryIsolationCoverage } from '../memory/launch-config.mjs';
-import { memoryWriteReminder } from '../memory/prompts.mjs';
+import { durableWriteReminder, memoryWriteReminder } from '../memory/prompts.mjs';
 import { createMemoryExtractor } from './memory-extractor.mjs';
 import { rotationPolicy } from './rotation-policy.mjs';
 import { selfRotation } from './self-rotation.mjs';
@@ -60,17 +60,19 @@ const handoverWorkWait = 3 * 60_000;
 
 const durableMessageSignals = [
   /^(?:纠正|更正|勘误|裁决|决议|决定|偏好|长期规则|correction|ruling|decision|preference|standing rule)[*\s]*[:：]\s*\S/iu,
-  /^(?:我|我们)(?:已经|正式)?(?:决定|规定|纠正|更正|确认(?:此|该|这个|这一)(?:规则|做法))/u,
+  /^(?:我|我们)(?:已经|正式)?(?:决定|规定|纠正|更正|确认(?:按|采用|沿用|保留|固定)?(?:此|该|这个|这一|这套)?(?:规则|做法|流程|规范|口径|原则|标准|方式))/u,
   /(?:^|[，,；;。])(?:(?:别|不要)再(?:这么|这样|直接)|(?:是不对的|做法不对|理解错了|弄错了)|(?:记住|注意)[，,：:]\s*(?:以后|不要|别再|必须))/u,
-  /(?:^|[，,；;。])(?:(?:我|我们)?(?:已|已经|正式)?确认(?:按|采用|沿用|保留|固定|使用|此|该|这个|这一)|就按(?:这个|这套|此|该)(?:做法|方案|流程|方式))/u,
-  /^(?:i|we)\s+(?:(?:have|hereby)\s+)?(?:decided|ruled|confirm(?:ed)?\s+(?:this|that|the)\s+(?:rule|practice|approach|workflow))\b/iu,
-  /^(?:confirmed|agreed)\b[,\s]+(?:let'?s|we(?:'ll| will| should)|stick with|keep|use|follow)\b/iu,
+  /(?:^|[，,；;。])(?:(?:我|我们)?(?:已|已经|正式)?确认(?:按|采用|沿用|保留|固定)?(?:此|该|这个|这一|这套)?(?:规则|做法|流程|规范|口径|原则|标准|方式)|就按(?:这个|这套|此|该)(?:做法|方案|流程|规范|原则|标准|方式))/u,
+  /^(?:i|we)\s+(?:(?:have|hereby)\s+)?(?:decided|ruled|confirm(?:ed)?\s+(?:this|that|the)\s+(?:rule|practice|approach|workflow|policy|standard|convention))\b/iu,
+  /^(?:confirmed|agreed)\b[,\s]+(?:let'?s|we(?:'ll| will| should))?\s*(?:stick with|keep|use|follow|adopt)\b.*\b(?:rule|practice|approach|workflow|policy|standard|convention)\b/iu,
   /\b(?:please\s+)?(?:don'?t|do not|never)\s+(?:do that again|merge directly|run .+ in the root)\b|\b(?:always|never)\s+(?:use|put|keep|follow)\b.*\b(?:going forward|from now on|for all future)\b/iu,
   /^(?:(?:以后|今后|从现在起)[，,\s]*)?我(?:更?喜欢|更?偏好|倾向于|习惯于)|^我希望[^。！？]*(?:以后|今后|一律|每次)/u,
   /^(?:(?:from now on|going forward)[,\s]+)?i\s+(?:prefer|would prefer|would rather|always want)\b/iu,
-  /^(?:以后|今后|从现在起|自即日起)[，,\s]*\S/u,
-  /^(?:from now on|going forward)[,\s]+\S/iu,
+  /^(?:以后|今后|从现在起|自即日起)[^。！？]*(?:一律|必须|不得|禁止|始终|统一|每次|不要|都要|优先|先写|先列|我希望)/u,
+  /^(?:from now on|going forward)[,\s]+(?:(?:always|never|must|should always|prefer)\b|.*\b(?:always|never|must|should always|in every|for all future)\b|(?:put|keep|use|follow|write|include|list)\b.*\b(?:first|every|all)\b)/iu,
 ];
+
+const oneOffQualifiers = /(?:先试一次|试一次|这次|本次|今天|今晚|先别动|等我|等\s*CI|先等|再说|有空再|暂时|临时)|\b(?:this time|for now|just this once|tonight|today|wait(?:ing)?\s+(?:for|until))\b/iu;
 
 function durableUserMessage(text) {
   const conclusion = replyConclusion(text);
@@ -85,7 +87,7 @@ function durableUserMessage(text) {
     }
     if (fence || /^\s*>/u.test(raw)) continue;
     const line = raw.replace(/^[#*_\s+-]+/u, '').replace(/^(?:super|user|用户)\s*[:：]\s*/iu, '').trimEnd();
-    if (!/[?？]$/u.test(line) && durableMessageSignals.some(pattern => pattern.test(line))) return true;
+    if (!/[?？]$/u.test(line) && !oneOffQualifiers.test(line) && durableMessageSignals.some(pattern => pattern.test(line))) return true;
   }
   return false;
 }
@@ -1213,12 +1215,14 @@ ${details}`, {
         if (row && (senior(row) || row.role === 'super')) {
           const request = message.replyKey && byId.get(message.replyTo);
           const gateRejection = request?.gatePacket && request.completion?.relay?.deliveryId === message.id &&
-            /^REJECT(?:ED)?$/u.test(replyConclusion(request.completion.body).tag ?? '');
+            /^(?:REJECT(?:ED)?|FAILED)$/u.test(replyConclusion(request.completion.body).tag ?? '');
           const fromUser = !message.replyKey && (message.from ?
             message.from.external && message.from.addr === 'super' || sessions.rowFor(message.from.addr)?.role === 'super' :
             message.userDelivery === true);
-          if (gateRejection || fromUser && durableUserMessage(message.text)) {
-            deliveryAppendix = [deliveryAppendix, memoryWriteReminder].filter(Boolean).join('\n\n');
+          const reminder = fromUser && durableUserMessage(message.text) ? durableWriteReminder :
+            gateRejection ? memoryWriteReminder : '';
+          if (reminder) {
+            deliveryAppendix = [deliveryAppendix, reminder].filter(Boolean).join('\n\n');
           }
         }
         const replySuppressionNotices = senderSuppressions.filter(notice => visibleIds.has(notice.id)).map(notice => notice.id);
