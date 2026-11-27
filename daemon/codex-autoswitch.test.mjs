@@ -9,7 +9,16 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { spawn } from '../fixtures/test-process.mjs';
 import { readCodexAutoSwitch, readPolicy } from '../cli/policy.mjs';
-import { createCodexAutoSwitch } from './codex-autoswitch.mjs';
+import {
+  ROOM_MARGIN,
+  SPENT_SHARE,
+  computeRoomLeft,
+  createCodexAutoSwitch,
+  isQuotaUsedUp,
+  isResetPassed,
+  isUsedPast,
+  quotaBackAt,
+} from './codex-autoswitch.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
 import { refreshAccounts } from './account-refresh.mjs';
@@ -503,4 +512,282 @@ test('direct usage read-only refresh wires into active Codex refresh with D2=A, 
   const expiredOutcome = Object.values(expiredRes.outcomes)[0];
   assert.equal(expiredOutcome.reason, 'access-token-expired');
   assert.equal(expiredOutcome.preservedSnapshot?.tokenStatus, 'access-token-expired');
+});
+
+// ============================================================================
+// Ported Magpie Go unit tests (C39 + C41 Batch 3 @ 3b7a657)
+// ============================================================================
+
+test('[magpie codex_switch_test.go:TestCodexSwitchedWhenUsedUp] isResetPassed treats window with resetsAt <= now as renewed and missing resetsAt as not passed', () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  assert.equal(isResetPassed({ resetsAt: now - 1000 }, now), true);
+  assert.equal(isResetPassed({ resetsAt: now }, now), true);
+  assert.equal(isResetPassed({ resetsAt: now + 1000 }, now), false);
+  assert.equal(isResetPassed({ resetsAt: null }, now), false);
+  assert.equal(isResetPassed({}, now), false);
+});
+
+test('[magpie codex_switch_test.go:TestCodexSwitchedWhenUsedUp] isUsedPast ignores aside, model-specific, and reset-passed windows', () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  const future = now + 3600_000;
+  const past = now - 60_000;
+
+  assert.equal(isUsedPast({
+    windows: [
+      { usedPercent: 100, aside: true, resetsAt: future },
+      { usedPercent: 100, model: 'fable', resetsAt: future },
+      { usedPercent: 100, resetsAt: past },
+      { usedPercent: 50, resetsAt: future },
+    ],
+  }, SPENT_SHARE, now), false);
+
+  assert.equal(isUsedPast({
+    windows: [{ usedPercent: 98, resetsAt: future }],
+  }, SPENT_SHARE, now), true);
+});
+
+test('[magpie codex_switch_test.go:TestCodexSwitchedWhenUsedUp] isQuotaUsedUp checks 100% threshold on blocking windows', () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  const future = now + 3600_000;
+  assert.equal(isQuotaUsedUp({ windows: [{ usedPercent: 99, resetsAt: future }] }, now), false);
+  assert.equal(isQuotaUsedUp({ windows: [{ usedPercent: 100, resetsAt: future }] }, now), true);
+});
+
+test('[magpie claude_usage_weekly_test.go:BackAt] quotaBackAt returns latest reset time among 100% blocking windows and null if any lacks reset time', () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  const t1 = now + 3600_000;
+  const t2 = now + 7200_000;
+  assert.equal(quotaBackAt({
+    windows: [
+      { usedPercent: 100, resetsAt: t1 },
+      { usedPercent: 100, resetsAt: t2 },
+      { usedPercent: 50, resetsAt: now + 99_999_000 },
+    ],
+  }, now), t2);
+
+  // If a blocking 100% window gives neither resetsAt nor resetAfterSeconds -> null
+  assert.equal(quotaBackAt({
+    windows: [
+      { usedPercent: 100, resetsAt: t1 },
+      { usedPercent: 100 },
+    ],
+  }, now), null);
+});
+
+test('[magpie account_caps_test.go:BackAt] quotaBackAt supports resetAfterSeconds relative to now and ignores reset-passed or model-specific windows', () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  assert.equal(quotaBackAt({
+    windows: [
+      { usedPercent: 100, resetAfterSeconds: 600 },
+      { usedPercent: 100, model: 'gpt-5.4-mini', resetsAt: now + 86_400_000 },
+      { usedPercent: 100, resetsAt: now - 1000 },
+    ],
+  }, now), now + 600_000);
+});
+
+test('[magpie switch_next_test.go:TestNextLoginTakesTheMostRoomWhenAllArePast] computeRoomLeft computes minimum remaining share below threshold or cap', () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  const future = now + 3600_000;
+  assert.equal(ROOM_MARGIN, 1);
+  assert.equal(computeRoomLeft({
+    windows: [
+      { name: '5 hours', usedPercent: 20, resetsAt: future },
+      { name: '7 days', usedPercent: 60, resetsAt: future },
+    ],
+  }, 98, now), 38);
+
+  // Lower cap takes precedence
+  assert.equal(computeRoomLeft({
+    windows: [{ name: '5 hours', usedPercent: 60, resetsAt: future }],
+  }, 98, now, { '5 hours': 80 }), 20);
+});
+
+test('[magpie switch_next_test.go:TestNextLoginTakesTheMostRoomWhenAllArePast] computeRoomLeft returns negative values when past threshold and ignores unlimited/reset-passed windows', () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  const future = now + 3600_000;
+  assert.equal(computeRoomLeft({
+    windows: [
+      { usedPercent: 99.5, resetsAt: future },
+      { usedPercent: 100, unlimited: true, resetsAt: future },
+      { usedPercent: 100, resetsAt: now - 1000 },
+    ],
+  }, 98, now), -1.5);
+});
+
+test('[magpie codex_switch_test.go:TestCodexSwitchedWhenUsedUp] auto-switch ignores stale 100% window whose resetsAt has already passed (resetPassed)', async () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  const codexHome = '/tmp/loom-codex-home-reset-passed';
+  let switchCalls = 0;
+
+  const autoSwitch = createCodexAutoSwitch({
+    readConfig: () => ({ enabled: true, thresholdPercent: 85, cooldownMs: 300_000, codexHome }),
+    listVaultAccounts: async () => [
+      { id: 'acct_a', alias: 'alpha', active: true, boundCodexHome: codexHome },
+      { id: 'acct_b', alias: 'beta', active: false, boundCodexHome: null },
+    ],
+    switchCodexAccount: async () => { switchCalls += 1; return { ok: true, switched: true }; },
+    now: () => now,
+  });
+
+  const res = await autoSwitch.evaluate({
+    model: 'gpt-5.4',
+    observations: [
+      { cli: 'codex', account_ref: 'acct_a', used_percent: 100, resets_at: new Date(now - 60_000).toISOString() },
+      { cli: 'codex', account_ref: 'acct_b', used_percent: 10, resets_at: new Date(now + 3600_000).toISOString() },
+    ],
+  });
+  assert.equal(res.switched, false);
+  assert.equal(res.action, 'healthy');
+  assert.equal(switchCalls, 0);
+});
+
+test('[magpie codex_switch_test.go:TestCodexHeldAccountSwitchedUnderTheShare] auto-switch moves off held account even when usedPercent is 40% and skips other held candidates', async () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  const codexHome = '/tmp/loom-codex-home-held';
+  const switches = [];
+
+  const autoSwitch = createCodexAutoSwitch({
+    readConfig: () => ({ enabled: true, thresholdPercent: 85, cooldownMs: 300_000, codexHome }),
+    listVaultAccounts: async () => [
+      { id: 'acct_work', alias: 'work', active: true, boundCodexHome: codexHome },
+      { id: 'acct_held', alias: 'held-other', active: false, boundCodexHome: null },
+      { id: 'acct_spare', alias: 'spare', active: false, boundCodexHome: null },
+    ],
+    switchCodexAccount: async req => {
+      switches.push(req);
+      return { ok: true, switched: true, fromAccount: 'work', toAccount: req.targetAccount };
+    },
+    now: () => now,
+  });
+
+  const res = await autoSwitch.evaluate({
+    model: 'gpt-5.4',
+    observations: [
+      { cli: 'codex', account_ref: 'acct_work', used_percent: 40, held: true, resets_at: new Date(now + 3600_000).toISOString() },
+      { cli: 'codex', account_ref: 'acct_held', used_percent: 10, held: true, resets_at: new Date(now + 3600_000).toISOString() },
+      { cli: 'codex', account_ref: 'acct_spare', used_percent: 40, held: false, resets_at: new Date(now + 3600_000).toISOString() },
+    ],
+  });
+  assert.equal(res.switched, true);
+  assert.equal(switches.length, 1);
+  assert.equal(switches[0].targetAccount, 'acct_spare');
+  assert.equal(res.modelChanged, false);
+});
+
+test('[magpie codex_switch_order_test.go:TestCodexLoginOrderedAndKept] auto-switch stays at 97% under 98% threshold and switches at 98%', async () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  const codexHome = '/tmp/loom-codex-home-98';
+  const switches = [];
+
+  const autoSwitch = createCodexAutoSwitch({
+    readConfig: () => ({ enabled: true, thresholdPercent: SPENT_SHARE, cooldownMs: 300_000, codexHome }),
+    listVaultAccounts: async () => [
+      { id: 'acct_work', alias: 'work', active: true, boundCodexHome: codexHome },
+      { id: 'acct_spare', alias: 'spare', active: false, boundCodexHome: null },
+    ],
+    switchCodexAccount: async req => {
+      switches.push(req);
+      return { ok: true, switched: true, fromAccount: 'work', toAccount: req.targetAccount };
+    },
+    now: () => now,
+  });
+
+  const at97 = await autoSwitch.evaluate({
+    model: 'gpt-5.4',
+    observations: [
+      { cli: 'codex', account_ref: 'acct_work', used_percent: 97, resets_at: new Date(now + 3600_000).toISOString() },
+      { cli: 'codex', account_ref: 'acct_spare', used_percent: 10, resets_at: new Date(now + 3600_000).toISOString() },
+    ],
+  });
+  assert.equal(at97.switched, false);
+  assert.equal(at97.action, 'healthy');
+
+  const at98 = await autoSwitch.evaluate({
+    model: 'gpt-5.4',
+    observations: [
+      { cli: 'codex', account_ref: 'acct_work', used_percent: 98, resets_at: new Date(now + 3600_000).toISOString() },
+      { cli: 'codex', account_ref: 'acct_spare', used_percent: 10, resets_at: new Date(now + 3600_000).toISOString() },
+    ],
+  });
+  assert.equal(at98.switched, true);
+  assert.equal(switches[0].targetAccount, 'acct_spare');
+});
+
+test('[magpie switch_next_test.go:TestNextLoginTakesTheMostRoomWhenAllArePast] auto-switch picks candidate with most roomLeft when multiple healthy candidates exist', async () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  const codexHome = '/tmp/loom-codex-home-room';
+  const switches = [];
+
+  const autoSwitch = createCodexAutoSwitch({
+    readConfig: () => ({ enabled: true, thresholdPercent: 85, cooldownMs: 300_000, codexHome }),
+    listVaultAccounts: async () => [
+      { id: 'acct_a', alias: 'alpha', active: true, boundCodexHome: codexHome },
+      { id: 'acct_b', alias: 'beta', active: false, boundCodexHome: null },
+      { id: 'acct_c', alias: 'charlie', active: false, boundCodexHome: null },
+    ],
+    switchCodexAccount: async req => {
+      switches.push(req);
+      return { ok: true, switched: true, fromAccount: 'alpha', toAccount: req.targetAccount };
+    },
+    now: () => now,
+  });
+
+  const res = await autoSwitch.evaluate({
+    model: 'gpt-5.4',
+    observations: [
+      { cli: 'codex', account_ref: 'acct_a', used_percent: 95, resets_at: new Date(now + 3600_000).toISOString() },
+      { cli: 'codex', account_ref: 'acct_b', used_percent: 70, resets_at: new Date(now + 3600_000).toISOString() },
+      { cli: 'codex', account_ref: 'acct_c', used_percent: 15, resets_at: new Date(now + 3600_000).toISOString() },
+    ],
+  });
+  assert.equal(res.switched, true);
+  assert.equal(switches[0].targetAccount, 'acct_c');
+});
+
+test('[magpie codex_switch_test.go:TestCodexSwitchedWhenUsedUp] auto-switch stays when active account has unknown usage (no observations)', async () => {
+  const now = Date.parse('2026-11-27T12:00:00.000Z');
+  const codexHome = '/tmp/loom-codex-home-unknown';
+  let switchCalls = 0;
+
+  const autoSwitch = createCodexAutoSwitch({
+    readConfig: () => ({ enabled: true, thresholdPercent: 85, cooldownMs: 300_000, codexHome }),
+    listVaultAccounts: async () => [
+      { id: 'acct_a', alias: 'alpha', active: true, boundCodexHome: codexHome },
+      { id: 'acct_b', alias: 'beta', active: false, boundCodexHome: null },
+    ],
+    switchCodexAccount: async () => { switchCalls += 1; return { ok: true, switched: true }; },
+    now: () => now,
+  });
+
+  const res = await autoSwitch.evaluate({ model: 'gpt-5.4', observations: [] });
+  assert.equal(res.switched, false);
+  assert.equal(res.action, 'healthy');
+  assert.equal(switchCalls, 0);
+});
+
+test('[magpie codex_switch_test.go:TestCodexSwitchedWhenUsedUp] auto-switch rejects shared ~/.codex even when enabled', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-autoswitch-d1b-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fakeHome = join(root, 'home');
+  const sharedCodex = join(fakeHome, '.codex');
+  mkdirSync(sharedCodex, { recursive: true, mode: 0o700 });
+
+  const autoSwitch = createCodexAutoSwitch({
+    env: { HOME: fakeHome },
+    readConfig: () => ({ enabled: true, thresholdPercent: 85, cooldownMs: 300_000, codexHome: sharedCodex }),
+    listVaultAccounts: async () => [{ id: 'acct_a', active: true }],
+    switchCodexAccount: async () => ({ ok: true, switched: true }),
+  });
+
+  await assert.rejects(
+    () => autoSwitch.evaluate({ model: 'gpt-5.4' }),
+    err => err?.code === 'shared-codex-home-forbidden',
+  );
+});
+
+test('[magpie codex_switch_test.go:TestCodexSwitchedWhenUsedUp] auto-switch never imports or references reset-card consume endpoint (C39 guard)', () => {
+  const src = readFileSync(new URL('./codex-autoswitch.mjs', import.meta.url), 'utf8');
+  assert.equal(src.includes('rate-limit-reset-credits/consume'), false);
+  assert.equal(src.includes('codex-reset-consume'), false);
+  assert.equal(src.includes('/oauth/token'), false);
 });

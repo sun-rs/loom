@@ -4,6 +4,19 @@ import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/code
 const DEFAULT_THRESHOLD_PERCENT = 85;
 const DEFAULT_COOLDOWN_MS = 300_000;
 const FALLBACK_MODEL = 'codex-default';
+export const ROOM_MARGIN = 1;
+export const SPENT_SHARE = 98;
+
+// Ported from magpie internal/provider/codex_switch.go@3b7a657:isResetPassed
+export function isResetPassed(window, now = Date.now()) { return Number.isFinite(window?.resetsAt) && window.resetsAt <= now; }
+// Ported from magpie internal/provider/codex_switch.go@3b7a657:isUsedPast
+export function isUsedPast(snapshot, spentShare = SPENT_SHARE, now = Date.now()) { return (snapshot?.windows || []).some(w => !w.aside && !w.model && !isResetPassed(w, now) && Number(w.usedPercent) >= spentShare); }
+// Ported from magpie internal/provider/codex_switch.go@3b7a657:isQuotaUsedUp
+export function isQuotaUsedUp(snapshot, now = Date.now()) { return isUsedPast(snapshot, 100, now); }
+// Ported from magpie internal/provider/claude_usage_weekly.go@3b7a657:BackAt
+export function quotaBackAt(snapshot, now = Date.now()) { const blocking = (snapshot?.windows || []).filter(w => !w.aside && !w.model && !w.unlimited && !isResetPassed(w, now) && Number(w.usedPercent) >= 100); if (!blocking.length) return null; const vals = blocking.map(w => Number.isFinite(w.resetsAt) ? w.resetsAt : Number.isFinite(w.resetAfterSeconds) ? now + w.resetAfterSeconds * 1000 : null); return vals.every(Number.isFinite) ? Math.max(...vals) : null; }
+// Ported from magpie internal/provider/switch_next.go@3b7a657:computeRoomLeft
+export function computeRoomLeft(snapshot, threshold = SPENT_SHARE, now = Date.now(), caps = {}) { const rooms = (snapshot?.windows || []).filter(w => !w.aside && !w.unlimited && !w.model && !isResetPassed(w, now)).map(w => Math.min(threshold, Number.isFinite(caps[w.name]) ? caps[w.name] : threshold) - Number(w.usedPercent)); return rooms.length ? Math.min(...rooms) : 0; }
 
 function toEpochMs(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
@@ -33,6 +46,7 @@ function normalizeObservations(observations = [], activeAccountId = null) {
       usedPercent,
       resetsAt,
       stale: row.stale === true,
+      held: row.held === true,
     });
     byAccount.set(accountRef, list);
   }
@@ -147,6 +161,9 @@ export function createCodexAutoSwitch({
       nearResetMs: 0,
     });
 
+    const activeSnapshot = snapshots.find(s => s.accountRef === activeAccount.id);
+    if (activeSnapshot?.windows?.some(w => w.held)) activeDecision.kind = 'switch';
+
     if (activeDecision.kind === 'select') {
       return { action: 'healthy', switched: false, reason: 'active-account-healthy' };
     }
@@ -222,12 +239,15 @@ export function createCodexAutoSwitch({
       };
     }
 
-    const chosen = candidateDecision.account;
+    const roomCandidates = candidateAccounts
+      .filter(acc => !snapshots.find(s => s.accountRef === acc.id)?.windows?.some(w => w.held))
+      .map(acc => ({ acc, room: computeRoomLeft(snapshots.find(s => s.accountRef === acc.id) || {}, thresholdPercent, currentNow) }));
+    const chosen = (roomCandidates.filter(x => Number.isFinite(x.room)).sort((a, b) => b.room - a.room)[0]?.acc) ?? candidateDecision.account;
     // C5 red line: only pass codexHome + targetAccount; never alter model or CLI.
     try {
       const result = await switchCodexAccount({
         codexHome: targetCodexHome,
-        targetAccount: chosen.accountRef,
+        targetAccount: chosen.id ?? chosen.accountRef,
       });
       if (result?.ok === false || result?.switched === false) {
         return {
@@ -246,7 +266,7 @@ export function createCodexAutoSwitch({
         model: model ?? null,
         modelChanged: false,
         fromAccount: result?.fromAccount ?? activeAccount.alias ?? activeAccount.id,
-        toAccount: result?.toAccount ?? chosen.alias ?? chosen.accountRef,
+        toAccount: result?.toAccount ?? chosen.alias ?? chosen.id ?? chosen.accountRef,
         codexHome: targetCodexHome,
         result,
       };
