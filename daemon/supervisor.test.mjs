@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { deliveryId, payloadDigest, wireText } from '../inbox/message.mjs';
@@ -447,18 +448,16 @@ test('an explicit window threshold waits for the native turn and in-flight card 
   assert.deepEqual([event.reason, event.usage.inputTokens, event.usage.contextWindow], ['context-window', 180_000, 300_000]);
 });
 
+function checkoutGateCandidate(f) {
+  f.git('init', '-q');
+  f.git('fetch', '-q', '--no-tags', fileURLToPath(new URL('..', import.meta.url)), 'HEAD');
+  f.git('checkout', '-q', '--detach', 'FETCH_HEAD');
+  return { base: f.git('rev-parse', 'HEAD^'), candidate: f.git('rev-parse', 'HEAD') };
+}
+
 test('gate pack snapshots scoped evidence into one compact file and enqueues one pointer across restart', async t => {
   const f = fixture(t);
-  const commit = name => f.git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '-qm', name);
-  f.git('init', '-q');
-  writeFileSync(join(f.project, 'fixture.mjs'), 'old\n');
-  f.git('add', 'fixture.mjs');
-  commit('base');
-  const base = f.git('rev-parse', 'HEAD');
-  writeFileSync(join(f.project, 'fixture.mjs'), 'new\n');
-  f.git('add', 'fixture.mjs');
-  commit('candidate');
-  const candidate = f.git('rev-parse', 'HEAD');
+  const { base, candidate } = checkoutGateCandidate(f);
   let d = f.daemon();
   t.after(() => d.shutdown());
   f.policy({ roles: { auditor: { maxWakesPerGate: 1 } } });
@@ -474,8 +473,11 @@ test('gate pack snapshots scoped evidence into one compact file and enqueues one
   f.sessions.get(worker.addr).finish('DONE W');
   for (let i = 0; i < 3; i++) await d.tick();
   writeFileSync(join(f.project, '.project', 'evidence', 'red-fixture.json'), JSON.stringify({
-    addr: worker.addr, card: 'Planned safeguards', git: { protectedHits: [{ path: 'fence.md' }],
+    addr: worker.addr, card: 'Planned safeguards', git: { head: candidate, protectedHits: [{ path: 'fence.md' }],
       tests: [{ path: 'case.test.mjs', changes: { removedAssertions: 1, rewrittenAssertions: 0, addedSkip: 1 } }] },
+  }));
+  writeFileSync(join(f.project, '.project', 'evidence', 'historical-red.json'), JSON.stringify({
+    addr: worker.addr, card: 'Historical safeguards', git: { head: base, scopeHits: ['old-fence.md'] },
   }));
   await assert.rejects(d.handle('gate-pack', { gate: '../elsewhere' }, leader.addr), { code: 'invalid-arguments' });
   await assert.rejects(d.handle('gate-pack', { gate: 'GATE' }, worker.addr), { code: 'invalid-arguments' });
@@ -484,11 +486,13 @@ test('gate pack snapshots scoped evidence into one compact file and enqueues one
   assert.equal(packet.path, join(f.project, '.project', 'gates', `GATE.r1.${packet.deliveryId}.md`));
   const contents = readFileSync(packet.path, 'utf8');
   assert.ok(Buffer.byteLength(contents) <= 2048);
-  assert.match(contents, /Evidence cards.*\.project\/evidence\/.*Diff --stat.*fixture\.mjs.*Test summary.*1 passed.*Open questions.*答.*Pointers/s);
+  assert.match(contents, /Evidence cards.*\.project\/evidence\/.*Diff --stat.*files? changed.*Test summary.*1 passed.*Open questions.*答.*Pointers/s);
   assert.match(contents, /Red facts.*protected-file.*fence\.md.*assertion.*case\.test\.mjs.*skip-only/s);
   assert.doesNotMatch(contents, /Reviewer verdicts|Gate has no reviewer/);
   assert.match(contents, /Full: .*\.full\.md#open-questions/);
-  assert.ok(readFileSync(packet.fullPath, 'utf8').includes('答'.repeat(1900)));
+  const full = readFileSync(packet.fullPath, 'utf8');
+  assert.ok(full.includes('答'.repeat(1900)));
+  assert.doesNotMatch(contents + full, /historical-red\.json|old-fence\.md/);
   assert.equal(packet.warnings, undefined);
   await d.shutdown();
   d = f.daemon();
@@ -506,7 +510,9 @@ test('gate pack snapshots scoped evidence into one compact file and enqueues one
   const budget = await d.handle('notifications', { gateComplete: 'GATE', history: true }, leader.addr);
   assert.equal(budget.notifications.find(event => event.type === 'auditor-budget-exceeded').usage.wakes, 2);
   assert.ok(budget.notifications.some(event => event.gate === 'GATE' && event.type === 'gate-completed'));
-  writeFileSync(join(f.project, '.project/evidence/next-round.json'), JSON.stringify({ addr: worker.addr, card: 'New round evidence' }));
+  writeFileSync(join(f.project, '.project/evidence/next-round.json'), JSON.stringify({
+    addr: worker.addr, card: 'New round evidence', git: { head: candidate },
+  }));
   const next = await d.handle('gate-pack', { gate: 'GATE', candidate, question: 'Latest question' }, leader.addr);
   assert.equal(next.round, 2);
   assert.notEqual(next.deliveryId, packet.deliveryId);
@@ -617,8 +623,7 @@ test('an uncertain delivery becomes terminal after its target stops and stays se
 
 test('Auditor dispatch admits only user messages and one Leader gate or red escalation per gate', async t => {
   const f = fixture(t);
-  f.git('init', '-q');
-  f.git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '--allow-empty', '-qm', 'candidate');
+  checkoutGateCandidate(f);
   let d = f.daemon();
   t.after(() => d.shutdown());
   const { session: leader } = await f.spawn(d, 'leader', 'L');

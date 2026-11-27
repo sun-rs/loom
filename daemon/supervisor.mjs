@@ -1736,7 +1736,7 @@ ${details}`, {
             .findLast(gateBoundary)?.at ?? 0;
           const signals = leaderSignals(name).filter(notice => workerAddrs.has(notice.addr) ||
             notice.type === 'auditor-budget-exceeded' && notice.at >= boundary);
-          const { path, fullPath, candidate, base } = saveGatePacket(project, { ...args, id, round }, { members,
+          const { path, fullPath, candidate, base } = saveGatePacket(project, { ...args, id, round }, {
             decisions, signalSummary: noticeLines(signals), signalCount: signals.length, red });
           const delivery = saved(sessions.targetBinding(auditor), red ?
             `Loom red escalation (${red.reason}). Read gate packet ${path}` :
