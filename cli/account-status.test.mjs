@@ -153,3 +153,105 @@ test('ACCT-4A: loom accounts JSON, text, and Status TUI consume the same dedupli
     assert.match(surface, /未知.*未登录/);
   }
 });
+
+test('ACCT-4F: projectStatus (--json), printStatus, loom accounts, and Status TUI share deduplicated 4-CLI view and policy aliases', async t => {
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createAccountStore, readAccounts } = await import('../daemon/accounts.mjs');
+  const { projectStatus } = await import('./status.mjs');
+  const { formatAccountsText, runAccounts } = await import('./accounts.mjs');
+  const { boardView } = await import('./status-view.mjs');
+
+  const project = mkdtempSync(join(tmpdir(), 'loom-acct-4f-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  mkdirSync(join(project, '.project', 'loomd'), { recursive: true });
+  writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({
+    accounts: {
+      aliases: {
+        'codex:s***@example.com': '工作主号',
+        claude: '私人Max',
+      },
+    },
+  }));
+
+  const nowMs = Date.parse('2026-11-26T15:00:00Z');
+  const fixedNow = () => nowMs;
+  const store = createAccountStore(project, { now: fixedNow });
+  const batch = [];
+  for (let i = 0; i < 12; i++) {
+    batch.push({
+      cli: 'codex',
+      session_id: `rollout-sess-${i}`,
+      masked_account: i < 4 ? 's***@example.com' : null,
+      plan: i % 2 === 0 ? 'pro' : null,
+      limit_id: 'codex',
+      bucket: 'primary',
+      scope: 'account',
+      used_percent: 10 + i * 3,
+      window_minutes: 300,
+      resets_at: '2026-11-26T17:30:00.000Z',
+      source: 'codex-rollout',
+      observed_at: new Date(Date.parse('2026-11-26T14:00:00Z') + i * 60_000).toISOString(),
+    });
+  }
+  store.observe(batch);
+
+  // 1. loom status --json (projectStatus)
+  const status = await projectStatus(project, { now: fixedNow, timeZone: 'UTC' });
+  assert.deepEqual(status.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
+  const statusCodex = status.accounts.find(a => a.cli === 'codex');
+  assert.equal(statusCodex.alias, '工作主号');
+  assert.equal(statusCodex.displayName, '工作主号');
+  assert.equal(statusCodex.accountMasked, 's***@example.com');
+  assert.equal(statusCodex.windows.length, 1);
+  assert.equal(statusCodex.windows[0].usedPercent, 43);
+  assert.equal(statusCodex.windows[0].remainingPercent, 57);
+  assert.equal(statusCodex.windows[0].resetAbsolute, '17:30');
+  assert.equal(statusCodex.windows[0].resetCountdown, '2h 30m');
+  assert.equal(statusCodex.windows[0].source, 'codex-rollout');
+  assert.ok(statusCodex.windows[0].observedAbsolute);
+  const statusClaude = status.accounts.find(a => a.cli === 'claude');
+  assert.equal(statusClaude.alias, '私人Max');
+  assert.equal(statusClaude.displayName, '私人Max');
+  assert.equal(statusClaude.unknownReason, '无快照');
+  const statusAgy = status.accounts.find(a => a.cli === 'agy');
+  assert.match(statusAgy.displayName, /未知/);
+
+  // 2. loom status text (printStatus)
+  const statusText = captureConsole(() => printStatus({ ...status, project }, { now: fixedNow, timeZone: 'UTC' }));
+  const accountsLine = statusText.split('\n').find(line => line.startsWith('Accounts · ')) ?? '';
+  assert.ok(accountsLine.includes('工作主号'), 'loom status must show configured alias');
+  assert.ok(accountsLine.includes('私人Max'), 'loom status must show CLI alias for claude');
+  assert.equal((accountsLine.match(/codex · pro/g) ?? []).length, 1, 'loom status must not duplicate codex rows');
+  for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
+    assert.ok(accountsLine.includes(cli), `loom status Accounts line must include ${cli}`);
+  }
+  assert.match(accountsLine, /43%/);
+  assert.match(accountsLine, /57%/);
+  assert.match(accountsLine, /17:30/);
+  assert.match(accountsLine, /2h 30m/);
+
+  // 3. loom accounts --json & text
+  const acctJson = await runAccounts({ project, refresh: false }, { now: fixedNow, timeZone: 'UTC' });
+  assert.deepEqual(acctJson.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
+  assert.equal(acctJson.accounts[0].displayName, '工作主号');
+  assert.equal(acctJson.accounts[1].displayName, '私人Max');
+  const acctText = formatAccountsText(acctJson, { now: fixedNow, timeZone: 'UTC' });
+  const codexLine = acctText.split('\n').find(line => line.startsWith('codex ')) ?? '';
+  assert.ok(codexLine.includes('工作主号'));
+  assert.match(codexLine, /\[[█░│]+\]/, 'meter with elapsed time marker must appear');
+  assert.match(codexLine, /│/, 'time progress marker │ must appear');
+  assert.match(codexLine, /43%\s*\/\s*剩余\s*57%/);
+  assert.match(codexLine, /17:30.*2h 30m/);
+  assert.match(codexLine, /codex-rollout/);
+
+  // 4. Status TUI (Cost page)
+  const tuiFrame = boardView(project, { offlineAccounts: readAccounts(project, { now: fixedNow }) }, { page: 4, width: 120, now: nowMs, timeZone: 'UTC' });
+  const tuiText = tuiFrame.body.map(line => line.text).join('\n');
+  assert.ok(tuiText.includes('工作主号'), 'Status TUI must show configured alias');
+  assert.ok(tuiText.includes('私人Max'), 'Status TUI must show CLI alias');
+  for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
+    assert.ok(tuiText.includes(cli), `Status TUI must include ${cli}`);
+  }
+});

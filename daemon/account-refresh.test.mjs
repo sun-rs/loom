@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from '../fixtures/test-process.mjs';
 
 // Unmasked input exists only as generated data for the masking regression.
 const codexEmail = ['alice.tester', 'example.com'].join('@');
@@ -727,4 +728,188 @@ test('refreshAccounts handles version mismatch (unverified vs incompatible shape
     assert.equal(bad.outcomes[cli].reason, 'unsupported-version-shape');
   }
   assert.deepEqual(bad.observations, []);
+});
+
+test('refreshAccounts serializes concurrent cross-process refreshes and skips duplicate refresh via in-lock double-check', async t => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-mp-lock-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const countFile = join(dir, 'invocations');
+  const agy = makeStub(dir, 'agy', `
+    const fs = require('node:fs');
+    fs.appendFileSync(${JSON.stringify(countFile)}, '1\\n');
+    setTimeout(() => {
+      console.log(${JSON.stringify(JSON.stringify(fixtures.agy.usageJson))});
+    }, 120);
+  `);
+  const refreshUrl = new URL('./account-refresh.mjs', import.meta.url).href;
+  const workerScript = `
+    import { refreshAccounts } from ${JSON.stringify(refreshUrl)};
+    const res = await refreshAccounts({
+      executables: { agy: ${JSON.stringify(agy)} },
+      env: ${JSON.stringify(isolatedEnv(dir))},
+      lockDir: ${JSON.stringify(join(dir, 'locks'))},
+      minRefreshIntervalMs: 60_000,
+    });
+    console.log(JSON.stringify(res.outcomes.agy));
+  `;
+  const runProc = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', workerScript], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', chunk => { out += chunk.toString('utf8'); });
+    child.stderr.on('data', chunk => { err += chunk.toString('utf8'); });
+    child.once('error', reject);
+    child.once('close', code => {
+      if (code === 0) resolve(JSON.parse(out.trim()));
+      else reject(new Error(`proc exited ${code}: ${err}`));
+    });
+  });
+
+  const [r1, r2] = await Promise.all([runProc(), runProc()]);
+  const invocations = readFileSync(countFile, 'utf8').trim().split('\n').filter(Boolean);
+  assert.equal(invocations.length, 1, 'concurrent cross-process refresh must invoke CLI only once');
+  const statuses = [r1.status, r2.status].sort();
+  assert.deepEqual(statuses, ['cooldown', 'ok']);
+  const skipped = [r1, r2].find(r => r.status === 'cooldown');
+  assert.equal(skipped.reason, 'fresh-after-lock');
+  assert.match(skipped.message ?? '', /刷新|跳过/);
+});
+
+test('refreshAccounts returns structured Chinese diagnostics and executable paths for all 4 CLI boundary contracts', async t => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-contracts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { refreshAccounts } = await import('./account-refresh.mjs');
+
+  // 1. Missing executables across all 4 CLIs (explicit nonexistent absolute paths to avoid host binaries)
+  const missing = await refreshAccounts({
+    providers: ['codex', 'claude', 'agy', 'opencode'],
+    executables: {
+      codex: join(dir, 'missing-codex'),
+      claude: join(dir, 'missing-claude'),
+      agy: join(dir, 'missing-agy'),
+      opencode: join(dir, 'missing-opencode'),
+    },
+    env: isolatedEnv(dir),
+  });
+  for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
+    assert.equal(missing.outcomes[cli].status, 'error');
+    assert.equal(missing.outcomes[cli].reason, 'cli-not-found');
+    assert.equal(missing.outcomes[cli].executable, null);
+    assert.equal(missing.resolvedExecutables[cli], 'not-found');
+    assert.match(missing.outcomes[cli].message ?? '', /未找到|可执行文件/);
+  }
+
+  // 2. Timeout + non-zero exit code
+  const slowAgy = makeStub(dir, 'agy-slow', 'setTimeout(() => {}, 5000);');
+  const failOpencode = makeStub(dir, 'opencode-fail', 'process.exit(42);');
+  const timed = await refreshAccounts({
+    executables: { agy: slowAgy },
+    env: isolatedEnv(dir),
+    timeoutMs: 120,
+  });
+  assert.equal(timed.outcomes.agy.status, 'timeout');
+  assert.equal(timed.outcomes.agy.reason, 'cli-timeout');
+  assert.equal(timed.outcomes.agy.executable, slowAgy);
+  assert.match(timed.outcomes.agy.message ?? '', /超时/);
+  const failedExit = await refreshAccounts({
+    executables: { opencode: failOpencode },
+    env: isolatedEnv(dir),
+    timeoutMs: 10_000,
+  });
+  assert.equal(failedExit.outcomes.opencode.status, 'error');
+  assert.equal(failedExit.outcomes.opencode.reason, 'cli-process-failed');
+  assert.equal(failedExit.outcomes.opencode.executable, failOpencode);
+  assert.match(failedExit.outcomes.opencode.message ?? '', /退出码 42|退出|失败/);
+
+  // 3. Claude CCP rejection includes Chinese diagnostic
+  const ccpHome = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-ccp-msg-'));
+  t.after(() => rmSync(ccpHome, { recursive: true, force: true }));
+  mkdirSync(join(ccpHome, '.local/bin'), { recursive: true });
+  mkdirSync(join(ccpHome, 'ccp'), { recursive: true });
+  const ccpTarget = makeStub(join(ccpHome, 'ccp'), 'claude-protected', 'process.exit(2);');
+  symlinkSync(ccpTarget, join(ccpHome, '.local/bin/claude'));
+  const ccpRes = await refreshAccounts({ providers: ['claude'], env: isolatedEnv(ccpHome) });
+  assert.equal(ccpRes.outcomes.claude.status, 'error');
+  assert.equal(ccpRes.outcomes.claude.reason, 'invalid-cli-executable');
+  assert.equal(ccpRes.outcomes.claude.executable, null);
+  assert.equal(ccpRes.resolvedExecutables.claude, 'rejected');
+  assert.match(ccpRes.outcomes.claude.message ?? '', /CCP|受保护|非原生/);
+
+  // 4. C26 (1) zero-token model guard on Claude & agy includes Chinese diagnostic + executable path
+  const claudeLeak = makeStub(dir, 'claude-leak', `
+    const fx = ${JSON.stringify(fixtures.claude)};
+    if (process.argv[2] === 'auth') console.log(JSON.stringify(fx.authStatus));
+    else console.log(JSON.stringify({ ...fx.usageJson, usage: { ...fx.usageJson.usage, output_tokens: 7 } }));
+  `);
+  const agyLeak = makeStub(dir, 'agy-leak', `
+    const fx = ${JSON.stringify(fixtures.agy.usageJson)};
+    console.log(JSON.stringify({ ...fx, usage: { ...fx.usage, total_tokens: 3 } }));
+  `);
+  const leakRes = await refreshAccounts({
+    executables: { claude: claudeLeak, agy: agyLeak },
+    env: isolatedEnv(dir),
+  });
+  for (const [cli, bin] of [['claude', claudeLeak], ['agy', agyLeak]]) {
+    assert.equal(leakRes.outcomes[cli].status, 'unsupported');
+    assert.equal(leakRes.outcomes[cli].reason, 'unsupported-version-shape');
+    assert.equal(leakRes.outcomes[cli].executable, bin);
+    assert.match(leakRes.outcomes[cli].message ?? '', /C26|零模型|token/);
+  }
+
+  // 5. Not-signed-in across all 4 CLIs includes Chinese diagnostic + executable path
+  const codexUnsigned = makeStub(dir, 'codex-u', `
+    const readline = require('node:readline');
+    const fx = ${JSON.stringify(fixtures.codex)};
+    readline.createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (method === 'initialize') console.log(JSON.stringify({ id, result: { userAgent: 'codex-stub/${fixtures.versions.codex}' } }));
+      if (method === 'account/read') console.log(JSON.stringify({ id, result: fx.unauthenticatedAccountRead }));
+      if (method === 'account/rateLimits/read') console.log(JSON.stringify({ id, error: fx.unauthenticatedRateLimitsError }));
+    });
+  `);
+  const claudeUnsigned = makeStub(dir, 'claude-u', `
+    console.log(${JSON.stringify(JSON.stringify(fixtures.claude.authLoggedOut))});
+    process.exit(1);
+  `);
+  const agyUnsigned = makeStub(dir, 'agy-u', `
+    console.log(${JSON.stringify(JSON.stringify(fixtures.agy.unauthenticated))});
+    process.exit(1);
+  `);
+  const opencodeUnsigned = makeStub(dir, 'opencode-u', `
+    console.log(${JSON.stringify(JSON.stringify(fixtures.opencode.unauthenticated))});
+    process.exit(1);
+  `);
+  const unsignedRes = await refreshAccounts({
+    executables: { codex: codexUnsigned, claude: claudeUnsigned, agy: agyUnsigned, opencode: opencodeUnsigned },
+    env: isolatedEnv(dir),
+  });
+  for (const [cli, bin] of [
+    ['codex', codexUnsigned], ['claude', claudeUnsigned], ['agy', agyUnsigned], ['opencode', opencodeUnsigned],
+  ]) {
+    assert.equal(unsignedRes.outcomes[cli].status, 'not-signed-in');
+    assert.equal(unsignedRes.outcomes[cli].executable, bin);
+    assert.match(unsignedRes.outcomes[cli].message ?? '', /未登录/);
+  }
+
+  // 6. Shape mismatch + OpenCode empty windows include Chinese diagnostic + executable path
+  const opencodeEmpty = makeStub(dir, 'opencode-empty', `
+    console.log(JSON.stringify({ data: { workspace: { id: 'ws-1' }, budgets: [] } }));
+  `);
+  const agyBadShape = makeStub(dir, 'agy-bad', `
+    console.log(JSON.stringify({ status: 'SUCCESS', num_turns: 0, usage: { total_tokens: 0 }, command: { name: 'usage', data: {} } }));
+  `);
+  const shapeRes = await refreshAccounts({
+    executables: { opencode: opencodeEmpty, agy: agyBadShape },
+    env: isolatedEnv(dir),
+  });
+  assert.equal(shapeRes.outcomes.opencode.status, 'unsupported');
+  assert.equal(shapeRes.outcomes.opencode.reason, 'usage-unavailable');
+  assert.equal(shapeRes.outcomes.opencode.executable, opencodeEmpty);
+  assert.match(shapeRes.outcomes.opencode.message ?? '', /OpenCode.*只读额度/);
+  assert.equal(shapeRes.outcomes.agy.status, 'unsupported');
+  assert.equal(shapeRes.outcomes.agy.reason, 'unsupported-version-shape');
+  assert.equal(shapeRes.outcomes.agy.executable, agyBadShape);
+  assert.match(shapeRes.outcomes.agy.message ?? '', /结构|版本|不匹配/);
 });

@@ -15,13 +15,14 @@ import { isStartupBlocker } from '../tui/agent-status.mjs';
 import { auditorWakeFiltered } from '../daemon/routing.mjs';
 import { seniorToolSummary } from '../daemon/senior-tools.mjs';
 import { readAccounts, redactAccountText } from '../daemon/accounts.mjs';
+import { buildAccountsView } from '../lib/accounts/view.mjs';
 import { accountSummaryLines } from './accounts.mjs';
 import { readLayout } from '../daemon/herdr-layout.mjs';
 import { storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs';
 import { rotatingRoles } from '../index/index.mjs';
 import { rootEvents, sessionContext } from '../lib/session-context.mjs';
 import { historyReader } from './history.mjs';
-import { readPolicy, workerReuseLimits, workerWarmMs } from './policy.mjs';
+import { readAccountAliases, readPolicy, workerReuseLimits, workerWarmMs } from './policy.mjs';
 import { retainedState, retentionStatus, reuseStatus, workerCardId, workerContext, workerDetails, workerMetrics } from '../daemon/worker-retention.mjs';
 
 export { offlineScheduleQueue };
@@ -63,7 +64,7 @@ export function scheduleQueueLines(queue = []) {
   });
 }
 
-export async function projectStatus(project, { rpc = request } = {}) {
+export async function projectStatus(project, { rpc = request, now: clock = Date.now, timeZone } = {}) {
   let remote;
   if (managedProject(project)) {
     try { remote = await rpc(project, 'status'); }
@@ -234,7 +235,13 @@ export async function projectStatus(project, { rpc = request } = {}) {
   }
   const deliveryAlerts = stalledDeliveries(messages).map(item =>
     ({ ...item, role: byAddress.get(item.target)?.role, since: item.stalledAt }));
-  const { accounts, diagnostics, snapshotUnavailable } = readAccounts(project);
+  const rawAccounts = readAccounts(project, { now: clock });
+  const accountsView = buildAccountsView(rawAccounts, {
+    now: clock,
+    timeZone,
+    aliases: readAccountAliases(project, { includeProfiles: false }),
+  });
+  const { accounts, diagnostics = [], snapshotUnavailable } = accountsView;
   return { ok: true, accounts, scheduleQueue, ...(diagnostics.length && { accountDiagnostics: diagnostics }),
     ...(snapshotUnavailable && { accountSnapshotUnavailable: true }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
     suppressedReplies: suppressedReplies(messages).sort((a, b) => b.at - a.at),
@@ -267,7 +274,7 @@ export async function projectStatus(project, { rpc = request } = {}) {
 }
 
 const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').slice(0, 180);
-export function printStatus(result) {
+export function printStatus(result, { now, timeZone } = {}) {
   function section(label, rows, format, limit) {
     rows ??= [];
     const shown = rows.slice(0, limit).map(row => safe(format(row)));
@@ -289,6 +296,8 @@ export function printStatus(result) {
   section('Awaiting user', result.awaitingUser, incident, Infinity);
   console.log('Accounts · ' + accountSummaryLines({ accounts: result.accounts, diagnostics: result.accountDiagnostics,
     snapshotUnavailable: result.accountSnapshotUnavailable }, {
+    ...(now !== undefined && { now }),
+    ...(timeZone !== undefined && { timeZone }),
     color: Boolean(process.stdout.isTTY && !Object.hasOwn(process.env, 'NO_COLOR')),
   }).join('  |  '));
   const queueLines = scheduleQueueLines(result.scheduleQueue);

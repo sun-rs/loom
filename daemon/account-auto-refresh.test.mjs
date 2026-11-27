@@ -352,3 +352,86 @@ test('close clears timers, aborts in-flight refreshes, and prevents timer leaks'
   assert.equal(afterClose.outcomes.codex.status, 'closed');
   assert.equal(clock.timers.size, 0);
 });
+
+test('exposes read-only getState() and snapshot() across fresh -> stale -> refreshing -> success reset / failure backoff -> manual bypass', async t => {
+  const clock = createFakeClock();
+  let gate = null;
+  let mode = 'ok';
+  const controller = createAccountAutoRefresh({
+    providers: ['codex', 'claude'],
+    staleThresholdMs: DEFAULT_STALE_THRESHOLD_MS,
+    backoffBaseMs: DEFAULT_BACKOFF_BASE_MS,
+    backoffMaxMs: DEFAULT_BACKOFF_MAX_MS,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    refreshProvider: async cli => {
+      if (gate) return gate.promise;
+      if (mode === 'ok') {
+        return { ok: true, status: 'ok', observedAt: clock.now(), observations: [{ cli }] };
+      }
+      return { ok: false, status: 'timeout', reason: 'cli-timeout' };
+    },
+  });
+  t.after(() => controller.close());
+
+  // 1. Fresh state after passive observation
+  const t0 = clock.now();
+  controller.observePassive('codex', { observedAt: t0 });
+  const freshSnap = controller.snapshot();
+  assert.equal(Object.isFrozen(freshSnap), true);
+  assert.equal(Object.isFrozen(freshSnap.providers), true);
+  assert.equal(Object.isFrozen(freshSnap.providers.codex), true);
+  assert.deepEqual(controller.getState(), freshSnap);
+  assert.equal(freshSnap.providers.codex.lastObservedAt, t0);
+  assert.equal(freshSnap.providers.codex.lastRefreshAt, null);
+  assert.equal(freshSnap.providers.codex.nextEligibleAt, t0 + DEFAULT_STALE_THRESHOLD_MS);
+  assert.equal(freshSnap.providers.codex.consecutiveFailures, 0);
+  assert.equal(freshSnap.providers.codex.backoffMs, 0);
+  assert.equal(freshSnap.providers.codex.inFlight, false);
+  assert.equal(freshSnap.providers.codex.lastError, null);
+  assert.throws(() => { freshSnap.providers.codex.consecutiveFailures = 99; }, TypeError);
+
+  // 2. Advance past stale threshold -> refreshing (inFlight: true)
+  await clock.advance(DEFAULT_STALE_THRESHOLD_MS);
+  gate = deferred();
+  const inFlightPromise = controller.check({ providers: ['codex'], reason: 'periodic' });
+  const refreshingState = controller.getState('codex');
+  assert.equal(refreshingState.inFlight, true);
+  assert.equal(Object.isFrozen(refreshingState), true);
+
+  // 3. Failure -> backoff state populated
+  const tFail = clock.now();
+  gate.resolve({ ok: false, status: 'timeout', reason: 'cli-timeout' });
+  gate = null;
+  await inFlightPromise;
+  const failedState = controller.getState('codex');
+  assert.equal(failedState.inFlight, false);
+  assert.equal(failedState.lastRefreshAt, tFail);
+  assert.equal(failedState.consecutiveFailures, 1);
+  assert.equal(failedState.backoffMs, DEFAULT_BACKOFF_BASE_MS);
+  assert.equal(failedState.nextEligibleAt, tFail + DEFAULT_BACKOFF_BASE_MS);
+  assert.equal(failedState.lastError, 'cli-timeout');
+
+  // 4. Second failure doubles backoffMs (2m)
+  await clock.advance(DEFAULT_BACKOFF_BASE_MS);
+  mode = 'fail';
+  await controller.check({ providers: ['codex'], reason: 'periodic' });
+  const failed2 = controller.getState('codex');
+  assert.equal(failed2.consecutiveFailures, 2);
+  assert.equal(failed2.backoffMs, DEFAULT_BACKOFF_BASE_MS * 2);
+  assert.equal(failed2.nextEligibleAt, clock.now() + DEFAULT_BACKOFF_BASE_MS * 2);
+
+  // 5. Manual refresh bypasses backoff and resets failure state on success
+  mode = 'ok';
+  const tManual = clock.now();
+  await controller.refresh({ providers: ['codex'], force: true, reason: 'manual' });
+  const resetState = controller.getState('codex');
+  assert.equal(resetState.inFlight, false);
+  assert.equal(resetState.lastObservedAt, tManual);
+  assert.equal(resetState.lastRefreshAt, tManual);
+  assert.equal(resetState.nextEligibleAt, tManual + DEFAULT_STALE_THRESHOLD_MS);
+  assert.equal(resetState.consecutiveFailures, 0);
+  assert.equal(resetState.backoffMs, 0);
+  assert.equal(resetState.lastError, null);
+});

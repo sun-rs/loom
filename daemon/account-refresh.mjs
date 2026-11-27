@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { resolveCliExecutable, resolveNativeExecutable } from './executables.mjs';
+import { readLastObserved, withCliRefreshLock, writeLastObserved } from './account-refresh/lock.mjs';
 import { RefreshFailure } from './account-refresh/process.mjs';
 import { readProvider } from './account-refresh/providers.mjs';
 import { verifiedAccountVersion } from '../adapters/accounts/versions.mjs';
@@ -127,9 +128,29 @@ function resolveRefreshExecutable(cli, executables, env) {
   }
 }
 
+function toEpochMs(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function executableResolutionFailure(resolution) {
+  if (resolution?.status === 'rejected') {
+    return new RefreshFailure('error', 'invalid-cli-executable', '已拒绝受保护或非原生目录的 CLI 路径（禁止通过 CCP 或非原生软链刷新）');
+  }
+  if (resolution?.status === 'not-found') {
+    return new RefreshFailure('error', 'cli-not-found', '未找到可用的原生 CLI 可执行文件，请检查安装路径或配置绝对路径');
+  }
+  return new RefreshFailure('error', 'invalid-cli-executable', 'CLI 可执行文件路径无效或不可执行（必须为原生绝对路径）');
+}
+
 export async function refreshAccounts({
   executables, env = process.env, timeoutMs = defaultRefreshTimeoutMs, now = Date.now, providers, accounts,
   lastAttempts = new Map(), minRefreshIntervalMs = 60_000, secret, signal,
+  lockDir, lockStaleMs, lockPollMs, readLatestObservedAt, force = false,
 } = {}) {
   const startedAt = Number(now());
   const refreshed_at = new Date(startedAt).toISOString();
@@ -152,29 +173,85 @@ export async function refreshAccounts({
   const results = await Promise.all(selected.map(async profile => {
     const { cli, accountRef } = profile;
     const info = { cli, ...(accountRef && { accountRef }) };
+    const resolution = resolutions.get(cli);
+    const binary = resolution?.binary ?? null;
     const attemptKey = JSON.stringify([cli, accountRef ?? null]);
     const last = lastAttempts.get(attemptKey);
-    if (last != null && startedAt - last < interval) {
-      return { outcome: { ...info, status: 'cooldown' }, observations: [] };
+    if (!force && last != null && startedAt - last < interval) {
+      return {
+        outcome: { ...info, status: 'cooldown', reason: 'min-refresh-interval', message: '距离上次刷新时间过短，跳过本次刷新', executable: binary },
+        observations: [],
+      };
     }
     lastAttempts.set(attemptKey, startedAt);
     const ctx = { cli, configDir: profile.configDir, startedAt, deadline: performance.now() + timeout, version: null, signal };
     try {
-      if (profile.invalid) throw new RefreshFailure('error', 'invalid-account-directory');
-      const { binary } = resolutions.get(cli);
-      if (!binary) throw new RefreshFailure('error', 'invalid-cli-executable');
+      if (profile.invalid) throw new RefreshFailure('error', 'invalid-account-directory', '账号配置目录无效或不可访问');
+      if (!binary) throw executableResolutionFailure(resolution);
       ctx.env = commandEnv(cli, env, profile);
-      const data = await readProvider[cli](binary, ctx);
-      const observedAt = new Date(now()).toISOString();
-      const unverified = verifiedAccountVersion(cli, ctx.version) ? undefined : { version: ctx.version };
-      return {
-        outcome: { ...info, status: 'ok', version: ctx.version, ...(unverified && { versionStatus: 'unverified' }) },
-        observations: makeObservations(data, profile, observedAt, secret, unverified),
-      };
+      return await withCliRefreshLock(
+        cli,
+        { lockDir, env, staleLockMs: lockStaleMs, pollMs: lockPollMs, deadline: ctx.deadline, signal, now },
+        async lock => {
+          if (!force) {
+            if (typeof readLatestObservedAt === 'function') {
+              const externalLatest = toEpochMs(await readLatestObservedAt(cli, profile));
+              if (externalLatest != null && Number(now()) - externalLatest < interval) {
+                return {
+                  outcome: {
+                    ...info,
+                    status: 'cooldown',
+                    reason: 'fresh-after-lock',
+                    message: '锁内二次检查命中最新观测，跳过重复刷新',
+                    version: ctx.version,
+                    executable: binary,
+                  },
+                  observations: [],
+                };
+              }
+            }
+            if (lock.waited) {
+              const recorded = await readLastObserved(lock.lockDir, cli, accountRef ?? null);
+              const checkAt = Number(now());
+              if (recorded != null && (recorded >= lock.waitStartedAt || checkAt - recorded < interval)) {
+                return {
+                  outcome: {
+                    ...info,
+                    status: 'cooldown',
+                    reason: 'fresh-after-lock',
+                    message: '其他进程刚完成刷新，锁内二次检查跳过重复查询',
+                    version: ctx.version,
+                    executable: binary,
+                  },
+                  observations: [],
+                };
+              }
+            }
+          }
+          const data = await readProvider[cli](binary, ctx);
+          const observedEpoch = Number(now());
+          const observedAt = new Date(observedEpoch).toISOString();
+          await writeLastObserved(lock.lockDir, cli, accountRef ?? null, observedEpoch);
+          const unverified = verifiedAccountVersion(cli, ctx.version) ? undefined : { version: ctx.version };
+          return {
+            outcome: { ...info, status: 'ok', version: ctx.version, ...(unverified && { versionStatus: 'unverified' }) },
+            observations: makeObservations(data, profile, observedAt, secret, unverified),
+          };
+        },
+      );
     } catch (error) {
-      const { status, reason, detail } = error instanceof RefreshFailure ? error : { status: 'error' };
+      const { status, reason, detail } = error instanceof RefreshFailure
+        ? error
+        : { status: 'error', reason: 'unexpected-error', detail: '刷新过程中发生未知异常' };
       return {
-        outcome: { ...info, status, ...(reason && { reason }), ...(detail && { message: detail }), version: ctx.version },
+        outcome: {
+          ...info,
+          status,
+          ...(reason && { reason }),
+          ...(detail && { message: detail }),
+          version: ctx.version,
+          executable: binary,
+        },
         observations: [],
       };
     }

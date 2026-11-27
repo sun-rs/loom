@@ -83,10 +83,10 @@ function validateAccountProfiles(profiles) {
   const directories = new Set();
   for (const [index, profile] of profiles.entries()) {
     const field = `accounts.profiles[${index}]`;
-    if (!isObject(profile) || Object.keys(profile).some(key => !['cli', 'accountRef', 'configDir', 'models'].includes(key))) {
+    if (!isObject(profile) || Object.keys(profile).some(key => !['cli', 'accountRef', 'configDir', 'models', 'alias'].includes(key))) {
       throw new Error(`Invalid ${field}`);
     }
-    const { cli, accountRef, configDir, models } = profile;
+    const { cli, accountRef, configDir, models, alias } = profile;
     if (!providers.includes(cli)) throw new Error(`Invalid ${field}.cli`);
     if (typeof accountRef !== 'string' || !accountRefPattern.test(accountRef)) throw new Error(`Invalid ${field}.accountRef`);
     if (typeof configDir !== 'string' || !isAbsolute(configDir) || configDir.includes('\0')) {
@@ -95,6 +95,7 @@ function validateAccountProfiles(profiles) {
     if (!Array.isArray(models) || !models.length || !models.every(hasText) || new Set(models).size !== models.length) {
       throw new Error(`Invalid ${field}.models`);
     }
+    if (alias !== undefined && !hasText(alias)) throw new Error(`Invalid ${field}.alias`);
     const refKey = cli + ':' + accountRef;
     const directoryKey = cli + ':' + resolve(configDir);
     if (refs.has(refKey)) throw new Error(`Duplicate ${field}.accountRef`);
@@ -106,12 +107,16 @@ function validateAccountProfiles(profiles) {
 
 function validateAccounts(accounts) {
   if (accounts === undefined) return;
-  if (!isObject(accounts) || Object.keys(accounts).some(key => !['warningPercent', 'profiles', 'scheduling'].includes(key))) {
+  if (!isObject(accounts) || Object.keys(accounts).some(key => !['warningPercent', 'profiles', 'scheduling', 'aliases'].includes(key))) {
     throw new Error('Invalid accounts');
   }
-  const { warningPercent, profiles, scheduling } = accounts;
+  const { warningPercent, profiles, scheduling, aliases } = accounts;
   if (warningPercent !== undefined && !isPercent(warningPercent)) {
     throw new Error('Expected accounts.warningPercent from 0 to 100');
+  }
+  if (aliases !== undefined && (!isObject(aliases) ||
+      Object.entries(aliases).some(([k, v]) => !hasText(k) || !hasText(v)))) {
+    throw new Error('Invalid accounts.aliases');
   }
   if (profiles !== undefined) validateAccountProfiles(profiles);
   if (scheduling === undefined) return;
@@ -255,6 +260,22 @@ export function readAccountScheduling(project) {
   const { profiles = [], scheduling = {} } = accounts;
   const { maxUsedPercent = 85, nearResetMs = 300_000 } = scheduling;
   return { enabled: accountScheduling.enabled === true, profiles, maxUsedPercent, nearResetMs };
+}
+
+export function readAccountAliases(project, { includeProfiles = true } = {}) {
+  if (typeof project !== 'string' || !project) return {};
+  let policy = {};
+  try { policy = readPolicy(project, { optional: true }); } catch { return {}; }
+  const result = {};
+  if (includeProfiles) {
+    for (const profile of policy.accounts?.profiles ?? []) {
+      if (hasText(profile.alias)) result[`${profile.cli}:${profile.accountRef}`] = profile.alias.trim();
+    }
+  }
+  for (const [k, v] of Object.entries(policy.accounts?.aliases ?? {})) {
+    if (hasText(k) && hasText(v)) result[k.trim()] = v.trim();
+  }
+  return result;
 }
 
 export const allowNativeQuestions = (project, role) =>

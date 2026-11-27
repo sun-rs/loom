@@ -1,6 +1,7 @@
 import { accountStaleMs, readAccounts, redactAccountText } from '../daemon/accounts.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { ageLabel, buildAccountsView, outcomeReasonText } from '../lib/accounts/view.mjs';
+import { readAccountAliases } from './policy.mjs';
 
 const executableStatusText = new Map([
   ['rejected', '路径已拒绝'],
@@ -82,11 +83,11 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
           ? `已用 ${used}% / 剩余 ${remaining}%`
           : label(`${meter(used, elapsed)} ${used}% / 剩余 ${remaining}%`, !Number.isFinite(elapsed) && '时间进度未知'))
         : `未知（${window.unknownReason ?? '用量不可用'}）`;
-      const resetPart = !summary && (window.resetAbsolute
+      const resetPart = window.resetAbsolute
         ? (window.resetCountdown && window.resetCountdown !== '已到期'
           ? `重置 ${window.resetAbsolute} (${window.resetCountdown})`
           : `重置 ${window.resetAbsolute}`)
-        : '重置 未知');
+        : (!summary && '重置 未知');
       const text = label(window.label, usage, window.status, outcomeReasonText(window), resetPart);
       refresh ||= window.stale || (!known && !window.status && !account.status);
       parts.push(detail(text, window, window.stale));
@@ -118,10 +119,14 @@ export function accountSummaryLines(data, options) {
 }
 
 export async function runAccounts({ project, refresh }, deps = {}) {
+  const aliases = {
+    ...(typeof project === 'string' ? readAccountAliases(project, { includeProfiles: false }) : {}),
+    ...(deps.aliases && typeof deps.aliases === 'object' ? deps.aliases : {}),
+  };
   const viewOptions = {
     now: deps.now ?? Date.now,
     timeZone: deps.timeZone,
-    aliases: deps.aliases,
+    aliases,
   };
   let refreshUnavailable;
   if (refresh) {
