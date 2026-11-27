@@ -33,7 +33,9 @@ async function probeVersion(binary, ctx) {
 }
 
 function requireSuccess(result) {
-  if (result.code !== 0) throw new RefreshFailure('error', 'cli-process-failed');
+  if (result.code !== 0) {
+    throw new RefreshFailure('error', 'cli-process-failed', `CLI 进程异常退出（退出码 ${result.code}）`);
+  }
 }
 
 async function codex(binary, ctx) {
@@ -41,15 +43,15 @@ async function codex(binary, ctx) {
     recordVersion(ctx, agent, agentVersion);
     if (ctx.configDir && home != null && home !== ctx.configDir) rejectShape();
   });
-  if (accountFrame.error) throw new RefreshFailure('error', 'cli-rpc-failed');
+  if (accountFrame.error) throw new RefreshFailure('error', 'cli-rpc-failed', 'Codex JSON-RPC 账号信息查询失败');
   const read = accountFrame.result;
   if (!object(read) || typeof read.requiresOpenaiAuth !== 'boolean' || !Object.hasOwn(read, 'account')) rejectShape();
   const account = read.account;
-  if (account === null) throw new RefreshFailure('not-signed-in');
+  if (account === null) throw new RefreshFailure('not-signed-in', 'not-signed-in', 'Codex 账号未登录，请先登录后再刷新');
   if (!object(account) || !['chatgpt', 'apiKey', 'amazonBedrock', 'gcp'].includes(account.type)) rejectShape();
-  if (account.type !== 'chatgpt') throw new RefreshFailure('unsupported', 'usage-unavailable');
+  if (account.type !== 'chatgpt') throw new RefreshFailure('unsupported', 'usage-unavailable', '当前 Codex 认证方式不支持订阅额度查询');
   if (account.planType != null && !token(account.planType) || account.email != null && typeof account.email !== 'string') rejectShape();
-  if (limitsFrame.error) throw new RefreshFailure('error', 'cli-rpc-failed');
+  if (limitsFrame.error) throw new RefreshFailure('error', 'cli-rpc-failed', 'Codex JSON-RPC 额度查询失败');
 
   const limits = limitsFrame.result;
   if (!object(limits) || !object(limits.rateLimits) ||
@@ -96,7 +98,7 @@ async function claude(binary, ctx) {
   try { account = JSON.parse(auth.stdout); }
   catch { requireSuccess(auth); }
   // Signed-out status is explicit even when auth status returns a nonzero exit.
-  if (account?.loggedIn === false) throw new RefreshFailure('not-signed-in');
+  if (account?.loggedIn === false) throw new RefreshFailure('not-signed-in', 'not-signed-in', 'Claude 账号未登录，请先登录后再刷新');
   await probeVersion(binary, ctx);
   requireSuccess(auth);
   if (!object(account) || account.loggedIn !== true ||
@@ -112,6 +114,14 @@ async function claude(binary, ctx) {
   const result = await runCommand(binary, ['-p', '/usage', '--no-session-persistence', '--output-format', 'json'], ctx);
   requireSuccess(result);
   const usage = parseJson(result.stdout);
+  if (object(usage) && (
+    (usage.num_turns != null && usage.num_turns !== 0) ||
+    (usage.duration_api_ms != null && usage.duration_api_ms !== 0) ||
+    (usage.total_cost_usd != null && usage.total_cost_usd !== 0) ||
+    !zeroTokens(usage.usage, ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'])
+  )) {
+    throw new RefreshFailure('unsupported', 'unsupported-version-shape', '触发零模型调用守卫（C26）：Claude 返回非零模型 token 或轮次消耗，已拒绝本次刷新结果');
+  }
   if (usage?.type !== 'result' || usage.subtype !== 'success' || usage.is_error !== false ||
       usage.local_command !== 'usage' || usage.num_turns !== 0 ||
       usage.duration_api_ms !== 0 || usage.total_cost_usd !== 0 ||
@@ -144,9 +154,20 @@ async function claude(binary, ctx) {
 async function agy(binary, ctx) {
   await probeVersion(binary, ctx);
   const result = await runCommand(binary, ['-p', '/usage', '--output-format', 'json'], ctx);
-  const usage = parseJson(result.stdout);
-  if (usage?.status === 'UNAUTHENTICATED' || usage?.status === 'NOT_SIGNED_IN') throw new RefreshFailure('not-signed-in');
+  let usage;
+  try { usage = JSON.parse(result.stdout); }
+  catch { requireSuccess(result); rejectShape(); }
+  if (usage?.status === 'UNAUTHENTICATED' || usage?.status === 'NOT_SIGNED_IN') {
+    throw new RefreshFailure('not-signed-in', 'not-signed-in', 'agy 账号未登录，请先登录后再刷新');
+  }
   requireSuccess(result);
+  if (object(usage) && (
+    (usage.num_turns != null && usage.num_turns !== 0) ||
+    (usage.usage?.total_tokens != null && usage.usage.total_tokens !== 0) ||
+    !zeroTokens(usage.usage, ['input_tokens', 'output_tokens', 'thinking_tokens', 'cache_read_tokens', 'total_tokens'])
+  )) {
+    throw new RefreshFailure('unsupported', 'unsupported-version-shape', '触发零模型调用守卫（C26）：agy 返回非零模型 token 或轮次消耗，已拒绝本次刷新结果');
+  }
   const data = usage?.command?.data;
   const groups = data?.groups;
   if (usage?.status !== 'SUCCESS' || usage.num_turns !== 0 || usage.usage?.total_tokens !== 0 ||
@@ -181,8 +202,12 @@ async function agy(binary, ctx) {
 async function opencode(binary, ctx) {
   await probeVersion(binary, ctx);
   const result = await runCommand(binary, ['--standalone', 'api', 'GET', '/api/experimental/usage/limits'], ctx);
-  const response = parseJson(result.stdout);
-  if (response?.status === 401 || response?.error?.status === 401) throw new RefreshFailure('not-signed-in');
+  let response;
+  try { response = JSON.parse(result.stdout); }
+  catch { requireSuccess(result); rejectShape(); }
+  if (response?.status === 401 || response?.error?.status === 401) {
+    throw new RefreshFailure('not-signed-in', 'not-signed-in', 'OpenCode 账号未登录，请先登录后再刷新');
+  }
   requireSuccess(result);
   const data = response?.data;
   if (data === null) {

@@ -126,7 +126,9 @@ export function createAccountAutoRefresh({
     if (!entry) {
       entry = {
         lastObservedAt: null,
+        lastRefreshAt: null,
         consecutiveFailures: 0,
+        backoffMs: 0,
         backoffUntil: null,
         lastFailureAt: null,
         lastError: null,
@@ -208,8 +210,10 @@ export function createAccountAutoRefresh({
   function recordFailure(state, at, reason) {
     state.consecutiveFailures += 1;
     const delay = Math.min(backoffMax, backoffBase * (2 ** (state.consecutiveFailures - 1)));
+    state.backoffMs = delay;
     state.backoffUntil = at + delay;
     state.lastFailureAt = at;
+    state.lastRefreshAt = at;
     state.lastError = reason ?? 'error';
   }
 
@@ -253,14 +257,21 @@ export function createAccountAutoRefresh({
 
         if (status === 'ok') {
           state.consecutiveFailures = 0;
+          state.backoffMs = 0;
           state.backoffUntil = null;
           state.lastError = null;
+          state.lastRefreshAt = doneAt;
           const observed = resultObservedAt(result, cli) ?? doneAt;
           if (state.lastObservedAt == null || observed > state.lastObservedAt) {
             state.lastObservedAt = observed;
           }
         } else if (status !== 'cooldown') {
           recordFailure(state, doneAt, providerOutcome?.reason ?? status);
+        } else {
+          const observed = resultObservedAt(result, cli);
+          if (observed != null && (state.lastObservedAt == null || observed > state.lastObservedAt)) {
+            state.lastObservedAt = observed;
+          }
         }
 
         if (onObservations) {
@@ -347,17 +358,42 @@ export function createAccountAutoRefresh({
     await Promise.allSettled(pending);
   }
 
-  function getState(cli) {
-    const at = now();
+  function getCliState(cli, at = now()) {
     const state = stateFor(cli);
-    return {
+    const lastObservedAt = effectiveObservedAt(cli, at);
+    const staleAt = lastObservedAt != null ? lastObservedAt + threshold : null;
+    const nextEligibleAt = state.backoffUntil != null
+      ? (staleAt != null ? Math.max(state.backoffUntil, staleAt) : state.backoffUntil)
+      : staleAt;
+    return Object.freeze({
       cli,
-      lastObservedAt: effectiveObservedAt(cli, at),
+      lastObservedAt,
+      lastRefreshAt: state.lastRefreshAt,
+      nextEligibleAt,
       consecutiveFailures: state.consecutiveFailures,
+      backoffMs: state.backoffMs,
       backoffUntil: state.backoffUntil,
       inFlight: inFlight.has(cli),
+      lastError: state.lastError,
       liveStatus: activeLiveStatus(cli, at),
-    };
+    });
+  }
+
+  function snapshot() {
+    const at = now();
+    const allClis = [...new Set([...configuredProviders, ...states.keys()])];
+    const providersMap = Object.freeze(Object.fromEntries(allClis.map(cli => [cli, getCliState(cli, at)])));
+    return Object.freeze({
+      at,
+      running,
+      closed,
+      providers: providersMap,
+    });
+  }
+
+  function getState(cli) {
+    if (cli === undefined) return snapshot();
+    return getCliState(cli, now());
   }
 
   if (autoStart) start();
@@ -371,6 +407,7 @@ export function createAccountAutoRefresh({
     clearLiveIncident,
     needsRefresh,
     getState,
+    snapshot,
     start,
     stop,
     close,

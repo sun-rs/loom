@@ -12,15 +12,15 @@ export class RefreshFailure extends Error {
   }
 }
 
-export function rejectShape() {
-  throw new RefreshFailure('unsupported', 'unsupported-version-shape');
+export function rejectShape(detail = 'CLI 输出结构与当前支持的版本不匹配，无法解析额度数据') {
+  throw new RefreshFailure('unsupported', 'unsupported-version-shape', detail);
 }
 
 function run(binary, args, { env, deadline, signal }, protocol) {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) throw new RefreshFailure('error', 'refresh-cancelled');
+    if (signal?.aborted) throw new RefreshFailure('error', 'refresh-cancelled', '刷新已取消');
     const remaining = deadline - performance.now();
-    if (remaining <= 0) throw new RefreshFailure('timeout');
+    if (remaining <= 0) throw new RefreshFailure('timeout', 'cli-timeout', 'CLI 额度查询超时，已终止子进程');
 
     const group = process.platform !== 'win32';
     const child = spawn(binary, args, {
@@ -49,15 +49,15 @@ function run(binary, args, { env, deadline, signal }, protocol) {
       if (error) reject(error);
       else resolve(value);
     };
-    const timer = setTimeout(() => finish(new RefreshFailure('timeout')), remaining);
-    const cancel = () => finish(new RefreshFailure('error', 'refresh-cancelled'));
+    const timer = setTimeout(() => finish(new RefreshFailure('timeout', 'cli-timeout', 'CLI 额度查询超时，已终止子进程')), remaining);
+    const cancel = () => finish(new RefreshFailure('error', 'refresh-cancelled', '刷新已取消'));
     signal?.addEventListener('abort', cancel, { once: true });
-    const failed = () => finish(new RefreshFailure('error', 'cli-process-failed'));
+    const failed = () => finish(new RefreshFailure('error', 'cli-process-failed', 'CLI 进程执行失败'));
     const count = chunk => {
       if (settled) return false;
       bytes += chunk.length;
       if (bytes <= outputLimit) return true;
-      finish(new RefreshFailure('error', 'cli-output-limit'));
+      finish(new RefreshFailure('error', 'cli-output-limit', 'CLI 输出超过大小限制，已终止读取'));
       return false;
     };
     const send = frame => child.stdin.write(JSON.stringify(frame) + '\n');
@@ -119,7 +119,7 @@ export function readCodex(binary, options, verifyAgent) {
         if (!frame || typeof frame !== 'object' || Array.isArray(frame)) rejectShape();
         if (Object.hasOwn(frame, 'method')) continue;
         if (!initialized && frame.id === 0) {
-          if (frame.error) throw new RefreshFailure('error', 'cli-rpc-failed');
+          if (frame.error) throw new RefreshFailure('error', 'cli-rpc-failed', 'CLI JSON-RPC 额度查询初始化失败');
           verifyAgent(frame.result?.userAgent, frame.result?.codexHome);
           initialized = true;
           send({ method: 'initialized', params: {} });
