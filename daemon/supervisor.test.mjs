@@ -1976,7 +1976,7 @@ test('puts Super first and includes a newly settled wave in the same turn despit
   await d.tick();
   await d.tick();
   assert.match(f.prompts.filter(row => row.addr === leader)[1].input, /external Super first\n\n--- Loom wave results ---\n\n波次 W.*DONE PRIORITY/s);
-  assert.match(f.prompts.filter(row => row.addr === leader)[2].input, /managed Super second$/);
+  assert.match(f.prompts.filter(row => row.addr === leader)[2].input, /^\[loom:[0-9a-f-]{36}\]\nmanaged Super second(?=$|\n)(?:\n\n背景笔记，仅供参考，使用前核验(?:\n\[(?:add|update|withdraw)\] - memory-(?:event-[0-9a-f]{64}|\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?: — [^\r\n\u2028\u2029]+)?(?: \[[^\]\r\n\u2028\u2029]+ @ [^\]\r\n\u2028\u2029]+\])?)+(?:\n增量已截断，剩余变更将在后续投递。)?)?$/);
   f.sessions.get(leader).finish('second Super answer');
   await d.tick();
   assert.match(f.prompts.filter(row => row.addr === leader)[3].input, /ordinary worker mail$/);
@@ -2052,6 +2052,221 @@ test('delivered workers release by Leader or TTL and resume Codex, agy, Claude a
   await assert.rejects(release(codex), { code: 'not-ready' });
   assert.equal(f.prompts.filter(item => deliveryId(item.input) === id).length, 1);
   for (const worker of workers) assert.equal(f.resumes.filter(id => id === worker.sessionId).length, 1);
+});
+
+test('starts retention for a BLOCKED result after the parent reads the result and allows release and resume', async t => {
+  let advance = 0;
+  const f = fixture(t, { now: () => Date.now() + advance });
+  f.policy({ workers: { idleRetainMs: 60_000 }, delivery: { coalesceMs: 0 } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const { session: worker } = await f.spawn(d, 'worker', 'BLOCKED', leader.addr, { prompt: 'HOLD worker' });
+  const { session: released } = await f.spawn(d, 'worker', 'BLOCKED-REL', leader.addr, { prompt: 'HOLD worker release' });
+  await d.tick();
+  f.sessions.get(leader.addr).finish('dispatch ended');
+  f.sessions.get(worker.addr).finish('BLOCKED cannot continue');
+  f.sessions.get(released.addr).finish('BLOCKED release directly');
+  await d.tick();
+  await d.tick();
+  const result = await d.handle('state', { target: worker.addr });
+  assert.equal(result.lastResultTag, 'BLOCKED');
+  assert.equal(result.retention.eligible, true);
+  assert.ok(result.retention.idleSince != null);
+  assert.ok(result.retention.remainingMs > 0);
+  assert.equal((await d.handle('release', { target: released.addr }, leader.addr)).state, 'offline');
+  advance = 61_000;
+  await d.tick();
+  const offline = await d.handle('state', { target: worker.addr });
+  assert.equal(offline.state, 'offline');
+  assert.equal(offline.retention.resumable, true);
+  const revived = await d.handle('assign', { target: worker.task }, leader.addr);
+  assert.equal(revived.dispatch, 'revived');
+  assert.equal(revived.session.sessionId, worker.sessionId);
+});
+
+test('starts retention, reports UNCONFIRMED to Leader, and releases on TTL when the parent result receipt is missing', async t => {
+  let advance = 0;
+  const f = fixture(t, { now: () => Date.now() + advance });
+  f.policy({ workers: { idleRetainMs: 1_200_000 }, delivery: { coalesceMs: 0 } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const { session: worker } = await f.spawn(d, 'worker', 'UNCONFIRMED', leader.addr, { prompt: 'HOLD worker' });
+  await d.tick();
+  // Keep Leader busy on its startup turn so the worker's wave delivery cannot obtain a native receipt.
+  f.sessions.get(worker.addr).finish('DONE worker');
+  await d.tick();
+  await d.tick();
+  advance = 300_000;
+  await d.tick();
+  const waiting = await d.handle('state', { target: worker.addr });
+  assert.equal(waiting.lastResultTag, 'DONE');
+  assert.equal(waiting.retention.remainingMs, null);
+  await assert.rejects(d.handle('release', { target: worker.addr }, leader.addr), { code: 'not-ready' });
+
+  advance = 601_000;
+  await d.tick();
+  const result = await d.handle('state', { target: worker.addr });
+  assert.equal(result.lastResultTag, 'UNCONFIRMED');
+  assert.equal(result.retention.eligible, true);
+  assert.ok(result.retention.idleSince != null);
+  assert.ok(result.retention.remainingMs > 0);
+  const messages = f.read('inbox/state.json').messages;
+  assert.ok(messages.some(message => message.target.addr === leader.addr &&
+    message.workerNoticeId?.startsWith(`worker-result-unconfirmed:${worker.addr}:`) &&
+    /UNCONFIRMED/.test(message.text)));
+  assert.ok((await d.handle('notifications', { history: true })).notifications.some(event =>
+    event.type === 'worker-result-unconfirmed' && event.addr === worker.addr));
+
+  advance = 1_201_000;
+  await d.tick();
+  const offline = await d.handle('state', { target: worker.addr });
+  assert.equal(offline.state, 'offline');
+  assert.equal(offline.retention.resumable, true);
+  const revived = await d.handle('assign', { target: worker.task }, leader.addr);
+  assert.equal(revived.dispatch, 'revived');
+  assert.equal(revived.session.sessionId, worker.sessionId);
+});
+
+test('backfills idleSince on hot-upgrade reattach for adopted legacy workers without retention metadata', async t => {
+  let advance = 0;
+  const f = fixture(t, { now: () => Date.now() + advance });
+  f.policy({ workers: { idleRetainMs: 60_000 }, delivery: { coalesceMs: 0 } });
+  let d = f.daemon();
+  t.after(() => d.shutdown());
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const { session: doneWorker } = await f.spawn(d, 'worker', 'LEGACY-DONE', leader.addr, { prompt: 'HOLD done' });
+  const { session: blockedWorker } = await f.spawn(d, 'worker', 'LEGACY-BLOCKED', leader.addr, { prompt: 'HOLD blocked' });
+  await d.tick();
+  f.sessions.get(leader.addr).finish('dispatch ended');
+  f.sessions.get(doneWorker.addr).finish('DONE legacy');
+  f.sessions.get(blockedWorker.addr).finish('BLOCKED legacy');
+  for (let i = 0; i < 3; i++) await d.tick();
+  const doneEnd = readArtifacts(f.project).journal(doneWorker.addr).findLast(event => event.type === 'turn-end').at;
+  const blockedEnd = readArtifacts(f.project).journal(blockedWorker.addr).findLast(event => event.type === 'turn-end').at;
+  await d.shutdown();
+  // Simulate pre-WORKER-REAP-1 stored session files that have no retention metadata.
+  for (const addr of [doneWorker.addr, blockedWorker.addr]) {
+    const path = join(f.project, '.project', 'loomd', 'sessions', `${addr}.json`);
+    const job = JSON.parse(readFileSync(path, 'utf8'));
+    delete job.retention;
+    writeFileSync(path, JSON.stringify(job) + '\n');
+  }
+  d = f.daemon();
+  await d.reattach([]);
+  const adoptedDone = await d.handle('state', { target: doneWorker.addr });
+  const adoptedBlocked = await d.handle('state', { target: blockedWorker.addr });
+  assert.equal(adoptedDone.retention.idleSince, doneEnd);
+  assert.ok(adoptedDone.retention.remainingMs > 0);
+  assert.equal(adoptedBlocked.retention.idleSince, blockedEnd);
+  assert.ok(adoptedBlocked.retention.remainingMs > 0);
+  advance = 61_000;
+  await d.tick();
+  assert.equal((await d.handle('state', { target: doneWorker.addr })).state, 'offline');
+  assert.equal((await d.handle('state', { target: blockedWorker.addr })).state, 'offline');
+});
+
+test('alerts Leader and Super explicitly when idle workers survive twice their TTL and clears counts on release', async t => {
+  let advance = 0;
+  const external = [];
+  const f = fixture(t, { now: () => Date.now() + advance, externalNotification: async (name, batch) => { external.push({ name, batch }); } });
+  f.policy({ workers: { idleRetainMs: 1_000 }, delivery: { coalesceMs: 0 } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: superSession } = await f.spawn(d, 'super', 'S');
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const { session: kept } = await f.spawn(d, 'worker', 'TIMEOUT-KEEP', leader.addr, { prompt: 'HOLD worker', 'keep-warm': true });
+  await d.tick();
+  f.sessions.get(leader.addr).finish('dispatch ended');
+  f.sessions.get(kept.addr).finish('DONE worker');
+  await d.tick();
+  await d.tick();
+  // Also spawn a worker whose result has no parent receipt yet (ineligible for TTL release).
+  const { session: stuck } = await f.spawn(d, 'worker', 'TIMEOUT-INELIGIBLE', leader.addr, { prompt: 'HOLD stuck' });
+  await d.tick();
+  await d.handle('send', { target: leader.addr, mode: 'queue', text: 'HOLD leader busy' });
+  await d.tick();
+  f.sessions.get(stuck.addr).finish('DONE without receipt');
+  await d.tick();
+  advance = 2_500;
+  await d.tick();
+  const board = await d.handle('board', {});
+  const status = await d.handle('status', {});
+  assert.equal(board.releaseTimeoutCount, 2);
+  assert.equal(status.releaseTimeoutCount, 2);
+  assert.ok(board.workers.find(row => row.addr === kept.addr).releaseTimedOut);
+  assert.ok(board.workers.find(row => row.addr === stuck.addr).releaseTimedOut);
+  assert.equal(board.attention.filter(item => item.kind === 'release-timeout').length, 2);
+  const notices = (await d.handle('notifications', { history: true })).notifications
+    .filter(event => event.type === 'worker-release-timeout');
+  assert.equal(notices.length, 2);
+  assert.ok(notices.every(event => event.pushRoute === superSession.addr));
+  const messages = f.read('inbox/state.json').messages;
+  assert.equal(messages.filter(message => message.target.addr === leader.addr &&
+    message.workerNoticeId?.startsWith('worker-release-timeout:')).length, 2);
+  assert.ok(messages.some(message => message.target.addr === superSession.addr &&
+    message.projectEvents?.some(id => id.startsWith(`worker-release-timeout:${kept.addr}:`))));
+  // Releasing one timed-out worker must clear its timeout flag and decrement the count.
+  await d.handle('keep', { target: kept.addr, keep: false }, leader.addr);
+  await d.tick();
+  assert.equal((await d.handle('state', { target: kept.addr })).state, 'offline');
+  assert.equal((await d.handle('board', {})).releaseTimeoutCount, 1);
+  assert.equal((await d.handle('status', {})).releaseTimeoutCount, 1);
+  assert.equal(external.length, 0);
+});
+
+test('invariant [persistence] retention unconfirmed and release-timeout alerts persist once across restart', async t => {
+  let advance = 0;
+  const f = fixture(t, { now: () => Date.now() + advance });
+  f.policy({ workers: { idleRetainMs: 1_200_000 }, delivery: { coalesceMs: 0 } });
+  let d = f.daemon();
+  t.after(() => d.shutdown());
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const { session: worker } = await f.spawn(d, 'worker', 'PERSIST', leader.addr, { prompt: 'HOLD worker', 'keep-warm': true });
+  await d.tick();
+  f.sessions.get(worker.addr).finish('DONE worker');
+  await d.tick();
+  // Simulate a missing native delivery receipt on the parent wave delivery (e.g. refused/lost receipt).
+  const inboxPath = join(f.project, '.project', 'inbox', 'state.json');
+  const inboxState = JSON.parse(readFileSync(inboxPath, 'utf8'));
+  for (const message of inboxState.messages) {
+    if (message.resultWorkers?.includes(worker.addr)) {
+      message.phase = 'refused';
+      message.issue = 'input-refused';
+      message.refusedAt = Date.now();
+    }
+  }
+  writeFileSync(inboxPath, JSON.stringify(inboxState) + '\n');
+  await d.shutdown();
+  d = f.daemon();
+  advance = 601_000;
+  await d.tick();
+  advance = 2_401_000;
+  await d.tick();
+  const before = await d.handle('state', { target: worker.addr });
+  assert.equal(before.lastResultTag, 'UNCONFIRMED');
+  assert.equal(before.retention.releaseTimedOut, true);
+  await d.shutdown();
+  d = f.daemon();
+  await d.reattach([]);
+  await d.tick();
+  await d.tick();
+  const after = await d.handle('state', { target: worker.addr });
+  assert.equal(after.retention.idleSince, before.retention.idleSince);
+  assert.equal(after.retention.resultUnconfirmedAt, before.retention.resultUnconfirmedAt);
+  assert.equal(after.retention.releaseTimeoutAt, before.retention.releaseTimeoutAt);
+  const notices = (await d.handle('notifications', { history: true })).notifications;
+  assert.equal(notices.filter(event => event.type === 'worker-result-unconfirmed' && event.addr === worker.addr).length, 1);
+  assert.equal(notices.filter(event => event.type === 'worker-release-timeout' && event.addr === worker.addr).length, 1);
+  const messages = f.read('inbox/state.json').messages;
+  assert.equal(messages.filter(message => message.workerNoticeId?.startsWith(`worker-result-unconfirmed:${worker.addr}:`)).length, 1);
+  assert.equal(messages.filter(message => message.workerNoticeId?.startsWith(`worker-release-timeout:${worker.addr}:`)).length, 1);
 });
 
 test('keeps a planned follow-up warm and closes only approved waves after pending work settles', async t => {
@@ -3162,4 +3377,162 @@ test('v2 releases the predecessor when a handover note review times out', async 
   assert.equal((await d.handle('state', { target: 'leader' })).addr, leader.addr);
   const history = (await d.handle('notifications', { history: true })).notifications;
   assert.equal(history.filter(item => item.reason === 'note-verification-timeout').length, 1);
+});
+
+test('T100 Auditor rotation resets wake budget without inheriting prior auditor turns', async t => {
+  let time = Date.now();
+  const f = fixture(t, { now: () => time });
+  f.policy({ roles: { auditor: { maxWakesPerGate: 3, maxContextTokens: 150_000 } } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: first } = await f.spawn(d, 'auditor', 'A1', undefined, {
+    cli: 'codex', model: 'same-model', effort: 'low', prompt: 'HOLD startup',
+  });
+  await d.tick();
+  time += 5_000;
+  for (let i = 1; i <= 4; i++) await nativeCost(f, first, time + i * 100, 10);
+  const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, first.addr);
+  writeFileSync(notePath, 'Hand off active review without carrying over historical wakes.');
+  await d.handle('rotate', { self: true, reason: 'shift handoff' }, first.addr);
+  f.sessions.get(first.addr).finish('Ready to hand over.');
+  await d.tick();
+  await d.tick();
+  const nextAddr = (await d.handle('state', { target: first.addr })).rotations[0].successor;
+  const { ack } = handoverBrief(f, nextAddr);
+  f.sessions.get(nextAddr).finish(ack);
+  await d.tick();
+  const history = (await d.handle('notifications', { history: true })).notifications;
+  assert.ok(history.some(event => event.type === 'auditor-rotation-completed' && event.addr === nextAddr));
+  assert.equal(history.filter(event => event.type === 'gate-completed').length, 0);
+
+  const nextRow = f.read(`loomd/sessions/${nextAddr}.json`).row;
+  time += 31_000;
+  await nativeCost(f, nextRow, time - 1_000, 10);
+  await d.tick();
+  const budgets = (await d.handle('notifications', { history: true })).notifications
+    .filter(event => event.type === 'auditor-budget-exceeded');
+  assert.equal(budgets.length, 0, 'successor Auditor with 1 wake must not inherit retired Auditor turns');
+});
+
+test('T100 project-completed with phase resets Auditor wake budget and excludes prior alerts from new gate packets', async t => {
+  let time = Date.now();
+  const f = fixture(t, { now: () => time });
+  const commit = name => f.git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '-qm', name);
+  f.git('init', '-q');
+  writeFileSync(join(f.project, 'phase.mjs'), 'export const phase = 1;\n');
+  f.git('add', 'phase.mjs');
+  commit('phase-1-base');
+  const base = f.git('rev-parse', 'HEAD');
+  writeFileSync(join(f.project, 'phase.mjs'), 'export const phase = 2;\n');
+  f.git('add', 'phase.mjs');
+  commit('phase-2-candidate');
+  const candidate = f.git('rev-parse', 'HEAD');
+
+  f.policy({ roles: { auditor: { maxWakesPerGate: 3, maxContextTokens: 150_000 } } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  await f.spawn(d, 'super', 'S');
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  const { session: auditor } = await f.spawn(d, 'auditor', 'A');
+  await d.tick();
+  const budgets = async () => (await d.handle('notifications', { history: true })).notifications
+    .filter(event => event.type === 'auditor-budget-exceeded');
+
+  time += 31_000;
+  for (let i = 3; i >= 1; i--) await nativeCost(f, auditor, time - i * 100, 10);
+  await d.tick();
+  const phase1Budgets = await budgets();
+  assert.equal(phase1Budgets.length, 1);
+  assert.equal(phase1Budgets[0].usage.wakes, 4);
+
+  time += 1_000;
+  const phaseCompleteAt = time;
+  await d.handle('notifications', { complete: 'finished phase 1', phase: 'phase-1' }, auditor.addr);
+
+  time += 31_000;
+  await nativeCost(f, auditor, time - 1_000, 10);
+  await d.tick();
+  const phase2Budgets = await budgets();
+  assert.equal(phase2Budgets.filter(event => (event.sampledAt ?? event.at) >= phaseCompleteAt).length, 0,
+    'a single wake after project-completed(phase) must not trigger or refresh auditor-budget-exceeded');
+  assert.equal(phase2Budgets[0].usage.wakes, 4, 'prior phase budget alert must not accumulate new phase wakes');
+
+  const packet = await d.handle('gate-pack', { gate: 'PHASE-2', base, candidate, question: 'Verify phase 2.' }, leader.addr);
+  const packetBody = readFileSync(packet.path, 'utf8');
+  assert.doesNotMatch(packetBody, /Auditor 超出预算|auditor-budget-exceeded/,
+    'prior phase budget alert must not pollute a new phase gate packet');
+});
+
+test('T103 Auditor wake budget re-alerts in a new cycle after rotation, phase completion, and explicit gate-complete using only new-cycle wakes', async t => {
+  let time = Date.now();
+  const f = fixture(t, { now: () => time });
+  f.policy({ roles: { auditor: { maxWakesPerGate: 3, maxContextTokens: 150_000 } } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  await f.spawn(d, 'super', 'S');
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  const { session: first } = await f.spawn(d, 'auditor', 'A1', undefined, {
+    cli: 'codex', model: 'same-model', effort: 'low', prompt: 'HOLD startup',
+  });
+  await d.tick();
+  const budgets = async () => (await d.handle('notifications', { history: true })).notifications
+    .filter(event => event.type === 'auditor-budget-exceeded');
+
+  // Predecessor exceeds wake budget, then rotates to successor.
+  time += 5_000;
+  for (let i = 1; i <= 4; i++) await nativeCost(f, first, time + i * 100, 10);
+  const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, first.addr);
+  writeFileSync(notePath, 'Hand off active review cleanly.');
+  await d.handle('rotate', { self: true, reason: 'shift handoff' }, first.addr);
+  f.sessions.get(first.addr).finish('Ready to hand over.');
+  await d.tick();
+  await d.tick();
+  const nextAddr = (await d.handle('state', { target: first.addr })).rotations[0].successor;
+  const { ack } = handoverBrief(f, nextAddr);
+  f.sessions.get(nextAddr).finish(ack);
+  await d.tick();
+
+  // Cycle 1 (after auditor-rotation-completed): 1 wake stays silent; 4 wakes triggers alert counting only new cycle.
+  const nextRow = f.read(`loomd/sessions/${nextAddr}.json`).row;
+  time += 31_000;
+  await nativeCost(f, nextRow, time - 1_000, 10);
+  await d.tick();
+  assert.equal((await budgets()).length, 0, '1 wake after rotation must not alert');
+
+  time += 31_000;
+  for (let i = 3; i >= 1; i--) await nativeCost(f, nextRow, time - i * 100, 10);
+  await d.tick();
+  const afterRotation = await budgets();
+  assert.equal(afterRotation.length, 1, 'exceeding limit in new cycle after rotation must alert');
+  assert.equal(afterRotation[0].usage.wakes, 4, 'usage.wakes must count only new-cycle wakes after rotation');
+
+  // Cycle 2 (after project-completed with phase): 1 wake stays silent; 4 wakes triggers a fresh alert with wakes=4.
+  time += 1_000;
+  await d.handle('notifications', { complete: 'finished phase 1', phase: 'phase-c3' }, nextAddr);
+  time += 31_000;
+  await nativeCost(f, nextRow, time - 1_000, 10);
+  await d.tick();
+  assert.equal((await budgets()).length, 1, '1 wake after project-completed(phase) must not alert');
+
+  time += 31_000;
+  for (let i = 3; i >= 1; i--) await nativeCost(f, nextRow, time - i * 100, 10);
+  await d.tick();
+  const afterPhase = await budgets();
+  assert.equal(afterPhase.length, 2, 'exceeding limit in new cycle after phase completion must alert');
+  assert.equal(afterPhase[1].usage.wakes, 4, 'usage.wakes must count only new-cycle wakes after phase completion');
+
+  // Cycle 3 (after explicit --gate-complete): 1 wake stays silent; 4 wakes triggers a fresh alert with wakes=4.
+  time += 1_000;
+  await d.handle('notifications', { gateComplete: 'G-C3-RESET' }, leader.addr);
+  time += 31_000;
+  await nativeCost(f, nextRow, time - 1_000, 10);
+  await d.tick();
+  assert.equal((await budgets()).length, 2, '1 wake after explicit --gate-complete must not alert');
+
+  time += 31_000;
+  for (let i = 3; i >= 1; i--) await nativeCost(f, nextRow, time - i * 100, 10);
+  await d.tick();
+  const afterGateComplete = await budgets();
+  assert.equal(afterGateComplete.length, 3, 'exceeding limit in new cycle after --gate-complete must alert');
+  assert.equal(afterGateComplete[2].usage.wakes, 4, 'usage.wakes must count only new-cycle wakes after --gate-complete');
 });
