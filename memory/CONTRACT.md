@@ -5,7 +5,7 @@
 ## 会话绑定与条目
 
 - 可信会话层传入 `binding = { sessionId, principal, role, project, cardId, dependencies, attachments, authorizedIds, ancestors? }`。
-- `role` 为 `super | auditor | leader | worker | reviewer`。作者和私有材料所属的逻辑身份用 `principal` 标识。
+- 现行 `role` 为 `super | auditor | leader | worker`（`reviewer` 仅作历史兼容保留，组织层已按 R26/R29 退役）。作者和私有材料所属的逻辑身份用 `principal` 标识。
 - `project` 为项目 ID 或 null，`cardId` 为卡片 ID 或 null。`ancestors` 为同项目的祖先卡片 ID 数组。
 - `dependencies` 为 `{ project, cardId }[]`，`attachments` 为记忆 ID 数组，`authorizedIds` 为 `{ memory: string[], history: string[] }`。无授权时使用空数组。
 - 条目使用唯一的 `layer: shared | private | candidate | user | cross_project`，以及 `kind: ruling | preference | lesson | candidate`。
@@ -112,7 +112,7 @@
 - `search(binding, { query, limit?, cursor? })` 返回 `{ rows, nextCursor }`。`index(binding)` 返回 `{ rows }`，启动索引另附 `indexText, text`。索引行含 `id, revision, line, usage`。搜索匹配标题和关键词，账本同步条目也匹配正文。
 - 启动索引采用 `MEMORY.md` 风格，每行 `- [标题](8位短ID) — 一句话钩子`，标题最多 60 个 Unicode 字符，整行最多 150 个 Unicode 字符。钩子接续标题之后的正文或给出不同的提示。裁决先于其他条目，重要性降序，同等重要性的裁决按日期从新到旧，日期相同时较高裁决编号优先。无日期的编号裁决沿用更早的账本日期。完整索引含提示文字最多 200 行及 25,000 UTF-8 字节。无短 ID 的旧式条目使用完整 ID。
 - `show(binding, id, options?)` 返回 `{ item, seq }`，完整 ID 未知或不可见时均为 `{ item: null, seq: null }`。短 ID 的解析错误与 CLI 一致。
-- Super 维护用户层的 `preference` 和 `ruling`。Auditor 与 Leader 可通过 `index`、`search` 和 `show` 读取这两类条目，并通过 `delta` 接收新增与撤回。用户层的 `lesson`、Super 的私人笔记和跨项目材料对二者不可见。Auditor 与 Leader 对用户层条目的创建、修改、遗忘和替代均返回 `forbidden`。Worker 不可读用户层。Reviewer 仅读复核卡显式授权条目。
+- Super 维护用户层的 `preference` 和 `ruling`。Auditor 与 Leader 可通过 `index`、`search` 和 `show` 读取这两类条目，并通过 `delta` 接收新增与撤回。用户层的 `lesson`、Super 的私人笔记和跨项目材料对二者不可见。Auditor 与 Leader 对用户层条目的创建、修改、遗忘和替代均返回 `forbidden`。Worker 不可读用户层。Reviewer 仅读复核卡显式授权条目（历史兼容，组织层已退役）。
 - `delta(binding, { cursor })` 返回 `{ rows, baseCursor, endCursor, truncated }`，每行有 `seq, id, revision, operation`。变更可用 `entry` 供内部授权，公开行提供安全元数据和使用已脱敏标题生成的索引行 `line`。投递的 `suffix` 使用同形结果，另附 `text`。
 - 单条撤回以可见标题、八位短 ID 和一句原因显示。已遗忘的条目省略标题，无权读取的撤回在计数及渲染前过滤。同批撤回合并为一行，列出总数和一个可见示例，在行数预算中只占一行。确认投递后一次推进该批全部撤回的游标，批次内的新增和修订仍按序投递。
 - 重试可复用已投递的批次，包括条目后来变成 `stale` 的情况。当前授权撤销、过期或条目被遗忘时，不再复用含该条目原索引行的批次。
@@ -125,4 +125,4 @@
 - `identity.mjs` 导出 `identifyProject, createIdentityStore`。身份绑定表以 `project` 标识记录归属。`bindSession` 返回统一绑定，`reconcile(identity, { decision, binding })` 和 `readProject(project, binding)` 使用该形状。
 - `shipper.mjs` 导出 `createCellShipper, createHomeShipper, createOpenCodeAdapter, createHistoryPublisher, createHistoryStore`。原始来源身份为 `{ sessionId, fileId, generation }`，ACK 另含 `contiguousEnd`。
 - `launch-config.mjs` 导出 `buildTuiLaunch, buildOarLaunch, buildResumeLaunch, buildSwitchLaunch`，通过 `binding` 接收会话信息。agy 的 `coverage` 为 `'not covered'`（未覆盖），OpenCode 为 `'not needed'`（无需关闭）。
-- `prompts.mjs` 导出 `renderMemoryPrompt, handleMemoryEvent`，从输入的 `binding` 取角色，显式写入委托给注入的 `write(binding, request)`。固定提示引导按需使用 `show <id>`，并在使用记忆的根轮引用 `[memory:<id>]`。
+- `prompts.mjs` 导出 `renderMemoryPrompt, handleMemoryEvent, memoryStartupPrompt, memoryWriteReminder, observationRules`，从输入的 `binding` 取角色，显式写入委托给注入的 `write(binding, request)`。固定提示引导按需使用 `show <id>`，并在使用记忆的根轮引用 `[memory:<id>]`。高级角色启动提示与持久消息投递提醒注入四类观察规则（`user/feedback/project/reference`）、`Why / How to apply` 结构及 `feedback→lesson`、`project→ruling` 存储映射。
