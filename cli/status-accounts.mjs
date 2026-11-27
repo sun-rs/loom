@@ -67,20 +67,34 @@ export function accountRows(document, width, now, paint, options = {}) {
   const lines = [row(paint('muted', 'Usage shown as used % / left % · │ elapsed window time'))];
 
   for (const account of view.accounts) {
-    const planLabel = account.plan ? privateText(account.plan) : null;
+    const planLabel = account.plan ? privateText(account.planDisplay) : null;
     const name = [privateText(account.cli), planLabel].filter(Boolean).join('·');
     const identity = privateText(account.displayName);
     const windows = account.windows ?? [];
     const nextReset = when(account.nextResetAt);
     const expires = when(account.expiresAt);
+    const resetCardsLabel = account.resetCards && Number.isSafeInteger(account.resetCards.availableCount)
+      ? (account.resetCards.availableCount > 0
+        ? `重置卡 ${account.resetCards.availableCount} 张（${account.resetCards.canUse ? '可用' : account.resetCards.reason === 'nothing-to-reset' ? '当前无需重置' : '不可用'}）`
+        : '重置卡 0 张')
+      : Number.isSafeInteger(account.resetCredits) && account.resetCredits >= 0
+        ? `⟲${account.resetCredits} reset credits`
+        : '';
+    const creditsLabel = account.creditsBalance?.unlimited
+      ? 'credits unlimited'
+      : account.creditsBalance?.hasCredits && account.creditsBalance.balance != null
+        ? `credits ${account.creditsBalance.balance}`
+        : '';
     if (lines.length > 1) lines.push(row());
     lines.push(...accountHeader([
       name || 'Account',
       identity,
       !planLabel && account.planDisplay && account.planDisplay !== account.displayName && `plan ${privateText(account.planDisplay)}`,
       account.active && '[in use]',
+      account.tokenStatus === 'access-token-expired' && '[token expired]',
       Number.isFinite(nextReset) && `next reset ${duration(nextReset - now, Math.ceil)}${account.nextResetAbsolute ? ` (${account.nextResetAbsolute})` : ''}`,
-      Number.isSafeInteger(account.resetCredits) && account.resetCredits >= 0 ? `⟲${account.resetCredits} reset credits` : '',
+      resetCardsLabel,
+      creditsLabel,
       Number.isFinite(expires) && `expires ${new Date(expires).toISOString().slice(0, 10)}`,
     ], space).map(line => row(paint('accent', line))));
     const notes = diagnosticRows(account.diagnostics, space, paint);
