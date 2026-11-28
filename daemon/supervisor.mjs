@@ -66,6 +66,9 @@ const durableMessageSignals = [
   /^(?:i|we)\s+(?:(?:have|hereby)\s+)?(?:decided|ruled|confirm(?:ed)?\s+(?:this|that|the)\s+(?:rule|practice|approach|workflow|policy|standard|convention))\b/iu,
   /^(?:confirmed|agreed)\b[,\s]+(?:let'?s|we(?:'ll| will| should))?\s*(?:stick with|keep|use|follow|adopt)\b.*\b(?:rule|practice|approach|workflow|policy|standard|convention)\b/iu,
   /\b(?:please\s+)?(?:don'?t|do not|never)\s+(?:do that again|merge directly|run .+ in the root)\b|\b(?:always|never)\s+(?:use|put|keep|follow)\b.*\b(?:going forward|from now on|for all future)\b/iu,
+  /^(?:别|不要)\s*(?:用|使用)\s+.+/u,
+  /^我不希望(?:你)?(?:再)?\s*.+/u,
+  /^stop\s+using\b.+/iu,
   /^(?:(?:以后|今后|从现在起)[，,\s]*)?我(?:更?喜欢|更?偏好|倾向于|习惯于)|^我希望[^。！？]*(?:以后|今后|一律|每次)/u,
   /^(?:(?:from now on|going forward)[,\s]+)?i\s+(?:prefer|would prefer|would rather|always want)\b/iu,
   /^(?:以后|今后|从现在起|自即日起)[^。！？]*(?:一律|必须|不得|禁止|始终|统一|每次|不要|都要|优先|先写|先列|我希望)/u,
@@ -1215,7 +1218,7 @@ ${details}`, {
         if (row && (senior(row) || row.role === 'super')) {
           const request = message.replyKey && byId.get(message.replyTo);
           const gateRejection = request?.gatePacket && request.completion?.relay?.deliveryId === message.id &&
-            /^(?:REJECT(?:ED)?|FAILED)$/u.test(replyConclusion(request.completion.body).tag ?? '');
+            /^REJECT(?:ED)?$/u.test(replyConclusion(request.completion.body).tag ?? '');
           const fromUser = !message.replyKey && (message.from ?
             message.from.external && message.from.addr === 'super' || sessions.rowFor(message.from.addr)?.role === 'super' :
             message.userDelivery === true);
