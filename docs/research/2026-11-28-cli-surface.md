@@ -3,7 +3,7 @@
 依据：用户要求"命令体系更清晰好用、降低复杂度，不是全收进 status"；对照 release 24147c64 帮助（约 60 条用法）。原文：~/.loom-next/runs/loom-next/briefing/DISCUSS-ANSWER-t17w-cli-surface.md。
 
 ## 0. 诊断
-- 现在的问题不在于条数多，而在于**一条命令身兼多职**，以及**读写混在同一条里**：`notifications` 一条就有 peek、take、needs-decision、resolve、complete、gate-complete 六种用途；；`--take` 让一个查询命令带上了写入的副作用；；`rotation-policy` 有 14 个子动作；；`spawn` 有 20 多个参数，Leader 派 worker 只用得到其中 4 个。
+- 现在的问题不在于条数多，而在于**一条命令身兼多职**，以及**读写混在同一条里**：`notifications` 一条就有 peek、take、needs-decision、resolve、complete、gate-complete 六种用途；`--take` 让一个查询命令带上了写入的副作用；`rotation-policy` 有 14 个子动作；`spawn` 有 20 多个参数，Leader 派 worker 只用得到其中 4 个。
 - 全收进 `status` 会把这些问题换个地方重演。`status --todo-add` 就是用查询命令做写入，同样的错误。
 - 我的方案：**少量名词做顶层，读和写分开，按角色裁剪帮助，内部命令隐藏**。
 ## 1. 使用者分层与最小命令集
@@ -79,8 +79,8 @@
 - `switch` → `role switch`。
 - `rotate --self` 和 `rotate --target` → `role rotate self|<角色> [--prepare]`。
 - `handover` → 内部命令，由 rotate 调用。
-- `rotation-policy` 拆成三处：ruling、correction、constraint、rule-change → `rule add --kind …`；；scope → `rule scope --phase|--goal`；；error、incident、spot-check、audit → `role mark <角色> --kind error|incident|spot-check|audit --evidence …`；；verify 系列和 abort → 内部命令，或者作为 `role rotate --abort`。
-- **ROLE-RULES-1 新增**：`rule [list]` 和 `rule show <编号>`：查看裁决账本；；`rule status [--role R]`：每个角色的 ruleVersion 和 rulingsVersion 回执，状态分已送、已标旧、未知。`status` 里也显示一行摘要。
+- `rotation-policy` 拆成三处：ruling、correction、constraint、rule-change → `rule add --kind …`；scope → `rule scope --phase|--goal`；error、incident、spot-check、audit → `role mark <角色> --kind error|incident|spot-check|audit --evidence …`；verify 系列和 abort → 内部命令，或者作为 `role rotate --abort`。
+- **ROLE-RULES-1 新增**：`rule [list]` 和 `rule show <编号>`：查看裁决账本；`rule status [--role R]`：每个角色的 ruleVersion 和 rulingsVersion 回执，状态分已送、已标旧、未知。`status` 里也显示一行摘要。
 **授权**
 - `grant <卡|wave> host …` → `grant host <卡|wave> …`。
 - `senior-tool [--retry ID] --file --lines … -- "cmd"` → `grant tool [--retry ID] --file … --lines … --reason … -- "cmd"`。
@@ -105,7 +105,7 @@
 - TUI 用 `status --live`，首页读待办表。
 - 卡里占位用的 `status --todo`、`status --todo-add`，改为上面这几条。
 ## 4. 对高级角色的影响
-- **skill 要教的命令条数**：Worker 2 条；；Leader 8 条：`send`、`card start/show/resume/reassign`、`gate pack/escalate`、`todo`；；Auditor 7 条：`send`、`card show`、`gate show/pass/reject/finding`、`todo`；；Super 10 条。现行 skill 大约要教 25 种以上的形态。
+- **skill 要教的命令条数**：Worker 2 条；Leader 8 条：`send`、`card start/show/resume/reassign`、`gate pack/escalate`、`todo`；Auditor 7 条：`send`、`card show`、`gate show/pass/reject/finding`、`todo`；Super 10 条。现行 skill 大约要教 25 种以上的形态。
 - **对提示词长度的影响**（估算，未实测）：每个角色核心里的命令段从 15–20 行降到 5–8 行，每份核心少约 300–500 token。参数细节放到 `--help`，不进入提示词。
 - **防止调用出错**：
   1. **按角色给帮助。** 托管会话里 `loom help` 只列出本角色可用的命令；`--help-all` 给人看。
