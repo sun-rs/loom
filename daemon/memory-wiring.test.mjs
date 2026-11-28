@@ -868,6 +868,13 @@ for (const [recipient, sender, scenario, body] of [
   ['leader', 'user', 'natural prohibition CN', '别用 mock 数据库跑集成测试'],
   ['leader', 'user', 'natural preference CN', '我不希望你再贴大段日志'],
   ['leader', 'user', 'natural prohibition EN', 'Stop using mocks in integration tests'],
+  ['leader', 'super', 'correction effective today CN', '纠正：今天起合并一律走独立 worktree'],
+  ['leader', 'super', 'correction for this and future merges CN', '纠正：这次和以后都不要在根目录合并'],
+  ['leader', 'user', 'preference effective today CN', '偏好：今天开始汇报先写结论'],
+  ['leader', 'user', 'correction effective today EN', 'Correction: from today on, never merge in the root checkout'],
+  ['leader', 'user', 'standing test environment rule CN', '以后测试都用隔离 HOME'],
+  ['leader', 'user', 'standing CI requirement CN', '以后合并前必须先等 CI 通过'],
+  ['leader', 'user', 'standing lint requirement EN', 'From now on, run lint before every commit'],
 ]) {
   test(`R45a ${sender} -> ${recipient} ${scenario} appends in-turn write reminder with 0 extra requests`, async t => {
     const f = await fixture(t);
