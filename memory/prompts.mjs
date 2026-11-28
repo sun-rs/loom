@@ -1,4 +1,5 @@
 export const memoryWriteReminder = '如属持久规则，考虑写入记忆。';
+export const durableWriteReminder = '本条若含应写内容，请现在写入。';
 const background = '背景笔记，仅供参考，使用前核验';
 export const observationRules = [
   'Save facts that help future sessions:',

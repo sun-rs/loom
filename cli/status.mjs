@@ -358,10 +358,11 @@ export function printStatus(result) {
     extractor.stageCalls + ' stage calls · ' + extractor.stageTokens + ' stage tokens' +
     (extractor.stopReason ? ' · stopped at ' + extractor.stopReason : ''));
   if (extractor?.diagnostics) {
-    const { emptyResults, filteredCandidates, queuedProposals, filterReasons } = extractor.diagnostics;
+    const { emptyResults, filteredCandidates, queuedProposals, filterReasons, stageSkippedBatches } = extractor.diagnostics;
     const reasons = Object.entries(filterReasons).map(([reason, count]) => `${reason} ${count}`).join(', ');
     console.log(`  ${emptyResults} empty results · ${filteredCandidates} filtered candidates` +
-      (reasons ? ` (${reasons})` : '') + ` · ${queuedProposals} queued proposals`);
+      (reasons ? ` (${reasons})` : '') + ` · ${queuedProposals} queued proposals` +
+      (stageSkippedBatches ? ` · ${stageSkippedBatches} skipped batches` : ''));
   }
   console.log('Cost · ' + result.cost.rawTokens.toLocaleString() + ' recorded tokens' +
     (result.cost.missingSessions ? ' · ' + result.cost.missingSessions + ' sessions with transcript gaps' : ''));

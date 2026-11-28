@@ -5,7 +5,7 @@
 ## 会话绑定与条目
 
 - 可信会话层传入 `binding = { sessionId, principal, role, project, cardId, dependencies, attachments, authorizedIds, ancestors? }`。
-- `role` 为 `super | auditor | leader | worker | reviewer`。作者和私有材料所属的逻辑身份用 `principal` 标识。
+- 现行 `role` 为 `super | auditor | leader | worker`（`reviewer` 仅作历史兼容保留，组织层已按 R26/R29 退役）。作者和私有材料所属的逻辑身份用 `principal` 标识。
 - `project` 为项目 ID 或 null，`cardId` 为卡片 ID 或 null。`ancestors` 为同项目的祖先卡片 ID 数组。
 - `dependencies` 为 `{ project, cardId }[]`，`attachments` 为记忆 ID 数组，`authorizedIds` 为 `{ memory: string[], history: string[] }`。无授权时使用空数组。
 - 条目使用唯一的 `layer: shared | private | candidate | user | cross_project`，以及 `kind: ruling | preference | lesson | candidate`。
@@ -45,8 +45,8 @@
 ## 回执保留
 
 - 完整回执从首次成功提交起保留 30 天（每个 UTC 日按 24 小时计）。`createMemoryStore` 的 `receiptTtlMs` 可覆盖此期限，daemon 通过 `memoryOptions` 传入。重放不延长保留期，保留期内不按条数提前淘汰。
-- daemon 的周期 `tick()` 调用 `store.maintain()`。到达期限后的首次维护从持久快照删除完整回执和响应，仅按绑定范围保留 `requestId` 与请求内容指纹，重启后仍可识别。维护保留条目、修订、变更序号及索引。
-- 保留期内，同一绑定范围内相同 `requestId` 和内容复用原回执，内容变更返回 `conflict`。完整回执清理后，相同内容重放返回回执已过期的 `conflict`，内容变更返回 ID 已使用的 `conflict`。两种情况均不提交。
+- daemon 的周期 `tick()` 调用 `store.maintain()`。到达期限后的首次维护从持久快照删除完整回执和响应，仅按绑定范围保留 `requestId` 与请求内容指纹（保留上限为 2000 条，超出时按最早顺序淘汰），未淘汰的指纹在重启后仍可识别。维护保留条目、修订、变更序号及索引。
+- 保留期内，同一绑定范围内相同 `requestId` 和内容复用原回执，内容变更返回 `conflict`。完整回执清理后且指纹仍在 2000 条保留上限内时，相同内容重放返回回执已过期的 `conflict`，内容变更返回 ID 已使用的 `conflict`，两种情况均不提交；超出上限被淘汰的更早请求若再次重放，将按新请求重新提交。
 
 ## `loom mem` JSON 接口
 
@@ -90,7 +90,7 @@
 
 项目策略 `memory.extractor` 接受 `format: 'openai' | 'anthropic'`、`baseURL`、`model` 和 `keyRef: 'loom-memory-extractor-deepseek'`，钥匙串账户固定为 `loom`。脱敏始终开启。可在 `limits` 覆盖 `maxInputBytes`、`dailyCalls`、`dailyTokens`，默认分别为 16,384、40 和 100,000。回合和阶段共用 UTC 日预算。调用前持久预留预算，成功后按报告用量结算，缺少用量时保留预留。状态与成本报告显示停因，成本分别记录回合和阶段的调用量和已报告 token。
 
-每次调用按请求 JSON 的 UTF-8 字节数（每字节估算一个 token）加 32 个协议开销 token，再加当日观测到的最大输入低估差额，估算输入额度。发送前原子预留估算输入与 `max_tokens`，在途请求计入同一日预算。余额不足时收紧 `max_tokens`，无法预留至少一个输出 token 时跳过。响应报告用量后，按实际输入与输出之和调整预留差额，缺少用量则保留预留。上限依赖本地估算，厂商实际分词可能多于本地估算。
+每次调用按请求 JSON 的 UTF-8 字节数（每字节估算一个 token）加 32 个协议开销 token，再加当日观测到的最大输入低估差额，估算输入额度。发送前原子预留估算输入与 `max_tokens`，在途请求计入同一日预算。余额不足时收紧 `max_tokens`，无法预留至少 64 个输出 token 时跳过。响应报告用量后，按实际输入与输出之和调整预留差额，缺少用量则保留预留。上限依赖本地估算，厂商实际分词可能多于本地估算。
 
 回合与阶段整理的外发输入排除已存的用户层条目。阶段整理只提供项目记忆，Worker 历史以任务、轮次、工具及测试计数概括，批次和自动回执正文继续使用占位。
 
@@ -98,9 +98,9 @@
 
 提案入队前统一过滤标题或正文中只描述提交历史、代码位置、仓库已有文档和当前命令或任务进度的表述。完整的 `Why` 和 `How to apply` 保留有应用场景的结论，路径和提交号可以作为依据。过滤在证据、权限和审批规则之外额外执行，作废提案仍按其目标验证。
 
-阶段整理的库上下文 `existing` 使用独立字节预算。按请求 JSON 中转义后的 UTF-8 字节计，预算为 `maxInputBytes` 的一半（向下取整），并按每批首条轮次或事件加入后的剩余字节和当日剩余 token 进一步压缩，预留至少一个输出 token。先处理项目条目，再处理共享引用，各组按条目 `id` 的字典序排列。依序保留完整条目，首个放不下的条目及后续条目只保留 `id` 和可外发的标题，摘要仍放不下时省略该条及其后的条目，必要时保留空库上下文。
+阶段整理的库上下文 `existing` 使用独立字节预算。按请求 JSON 中转义后的 UTF-8 字节计，预算为 `maxInputBytes` 的一半（向下取整），并按每批首条轮次或事件加入后的剩余字节和当日剩余 token 进一步压缩，预留至少 64 个输出 token。先处理项目条目，再处理共享引用。各组内裁决优先，优先级相同的条目按重要度降序（非有限数值按 0），再按时间从新到旧，时间相同时按条目 `id` 字典序排列。时间取 `updatedAt`、`verified`、`effectiveAt`、`checkedAt`、`createdAt` 中首个既非 `null` 也非 `undefined` 的值，缺失或无效时间按 0。依序保留完整条目，首个放不下的条目及后续条目只保留 `id` 和可外发的标题，摘要仍放不下时省略该条及其后的条目，必要时保留空库上下文。
 
-阶段窗口超出 `maxInputBytes` 或当日剩余 token 预算时，从最早未处理的轮次起按时间顺序分批，每批的序列化请求都须符合字节限制，且余额须足以预留输入和至少一个输出 token。每批成功后立即持久记录进度，即使没有提案也推进游标。请求失败、凭据不可用或当日预算耗尽时，在下一次符合条件的边界继续处理未完成的部分，成功的批次不再外发。只有单轮或单条项目事件在空库上下文下仍超出字节上限，或按基础估算连整日 token 额度也放不下时，才告警并推进游标跳过该项。库上下文大小本身永远不会触发告警、跳过条目或推进游标。
+阶段窗口超出 `maxInputBytes` 或当日剩余 token 预算时，从最早未处理的轮次起按时间顺序分批，每批的序列化请求都须符合字节限制，且余额须足以预留输入和至少 64 个输出 token。每批成功后立即持久记录进度，即使没有提案也推进游标。请求失败、凭据不可用或当日预算耗尽时，在下一次符合条件的边界继续处理未完成的部分，成功的批次不再外发；其中同一批次在同一 `tick()` 内最多计 1 次失败，连续 3 次内容类失败后将该毒丸批丢弃并推进游标、同时计入诊断计数 `stageSkippedBatches`（401、429、5xx 及网络错误等瞬态故障不计入死信次数）。单轮或单条项目事件在空库上下文下仍超出字节上限，或按基础估算连整日 token 额度也放不下时，同样告警并推进游标跳过该项。库上下文大小本身永远不会触发告警、跳过条目或推进游标。
 
 `memoryPilot` 报告主角色每轮额外请求数、换班后首个已完成回合的 token 样本和平均值、事实遗漏数、提案通过率及 `indexSubstantiveRatio`。通过率的分母是已批准加已驳回，报告同时列出两项计数。可读行比例以本项目共享条目及用户指导中的生效条目为样本，在预算截断前计算具有可用短 ID、标题和正文钩子的条目占比，范围为 `0..1`。可在 `memory.pilot.handoverFileBaseline` 提供交接文件试点的首轮平均 token 作为比较基线。基线和无样本的指标使用 `null`。
 
@@ -112,7 +112,7 @@
 - `search(binding, { query, limit?, cursor? })` 返回 `{ rows, nextCursor }`。`index(binding)` 返回 `{ rows }`，启动索引另附 `indexText, text`。索引行含 `id, revision, line, usage`。搜索匹配标题和关键词，账本同步条目也匹配正文。
 - 启动索引采用 `MEMORY.md` 风格，每行 `- [标题](8位短ID) — 一句话钩子`，标题最多 60 个 Unicode 字符，整行最多 150 个 Unicode 字符。钩子接续标题之后的正文或给出不同的提示。裁决先于其他条目，重要性降序，同等重要性的裁决按日期从新到旧，日期相同时较高裁决编号优先。无日期的编号裁决沿用更早的账本日期。完整索引含提示文字最多 200 行及 25,000 UTF-8 字节。无短 ID 的旧式条目使用完整 ID。
 - `show(binding, id, options?)` 返回 `{ item, seq }`，完整 ID 未知或不可见时均为 `{ item: null, seq: null }`。短 ID 的解析错误与 CLI 一致。
-- Super 维护用户层的 `preference` 和 `ruling`。Auditor 与 Leader 可通过 `index`、`search` 和 `show` 读取这两类条目，并通过 `delta` 接收新增与撤回。用户层的 `lesson`、Super 的私人笔记和跨项目材料对二者不可见。Auditor 与 Leader 对用户层条目的创建、修改、遗忘和替代均返回 `forbidden`。Worker 不可读用户层。Reviewer 仅读复核卡显式授权条目。
+- Super 维护用户层的 `preference` 和 `ruling`。Auditor 与 Leader 可通过 `index`、`search` 和 `show` 读取这两类条目，并通过 `delta` 接收新增与撤回。用户层的 `lesson`、Super 的私人笔记和跨项目材料对二者不可见。Auditor 与 Leader 对用户层条目的创建、修改、遗忘和替代均返回 `forbidden`。Worker 不可读用户层。Reviewer 仅读复核卡显式授权条目（历史兼容，组织层已退役）。
 - `delta(binding, { cursor })` 返回 `{ rows, baseCursor, endCursor, truncated }`，每行有 `seq, id, revision, operation`。变更可用 `entry` 供内部授权，公开行提供安全元数据和使用已脱敏标题生成的索引行 `line`。投递的 `suffix` 使用同形结果，另附 `text`。
 - 单条撤回以可见标题、八位短 ID 和一句原因显示。已遗忘的条目省略标题，无权读取的撤回在计数及渲染前过滤。同批撤回合并为一行，列出总数和一个可见示例，在行数预算中只占一行。确认投递后一次推进该批全部撤回的游标，批次内的新增和修订仍按序投递。
 - 重试可复用已投递的批次，包括条目后来变成 `stale` 的情况。当前授权撤销、过期或条目被遗忘时，不再复用含该条目原索引行的批次。
@@ -125,4 +125,4 @@
 - `identity.mjs` 导出 `identifyProject, createIdentityStore`。身份绑定表以 `project` 标识记录归属。`bindSession` 返回统一绑定，`reconcile(identity, { decision, binding })` 和 `readProject(project, binding)` 使用该形状。
 - `shipper.mjs` 导出 `createCellShipper, createHomeShipper, createOpenCodeAdapter, createHistoryPublisher, createHistoryStore`。原始来源身份为 `{ sessionId, fileId, generation }`，ACK 另含 `contiguousEnd`。
 - `launch-config.mjs` 导出 `buildTuiLaunch, buildOarLaunch, buildResumeLaunch, buildSwitchLaunch`，通过 `binding` 接收会话信息。agy 的 `coverage` 为 `'not covered'`（未覆盖），OpenCode 为 `'not needed'`（无需关闭）。
-- `prompts.mjs` 导出 `renderMemoryPrompt, handleMemoryEvent`，从输入的 `binding` 取角色，显式写入委托给注入的 `write(binding, request)`。固定提示引导按需使用 `show <id>`，并在使用记忆的根轮引用 `[memory:<id>]`。
+- `prompts.mjs` 导出 `renderMemoryPrompt, handleMemoryEvent, memoryStartupPrompt, memoryWriteReminder, observationRules`，从输入的 `binding` 取角色，显式写入委托给注入的 `write(binding, request)`。固定提示引导按需使用 `show <id>`，并在使用记忆的根轮引用 `[memory:<id>]`。高级角色启动提示与持久消息投递提醒注入四类观察规则（`user/feedback/project/reference`）、`Why / How to apply` 结构及 `feedback→lesson`、`project→ruling` 存储映射。

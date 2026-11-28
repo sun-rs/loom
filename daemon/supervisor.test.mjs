@@ -928,8 +928,8 @@ test('keeps a pending shell request durable and reconciles a missing response fr
 });
 
 test('streams a fast result after the default 45 seconds and lets Leader refill the same tracking wave', async t => {
-  let advance = 0;
-  const f = fixture(t, { now: () => Date.now() + advance, watchOptions: { busyMs: 120_000 } });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = fixture(t, { watchOptions: { busyMs: 120_000 } });
   const d = f.daemon();
   t.after(d.shutdown);
   const leader = (await f.spawn(d, 'leader', 'L')).session.addr;
@@ -943,14 +943,16 @@ test('streams a fast result after the default 45 seconds and lets Leader refill 
   await d.tick();
   f.sessions.get(leader).finish('dispatch ended');
   await d.tick();
+  // Keep the Worker result outside the Leader's completed turn.
+  t.mock.timers.tick(1);
   f.sessions.get(fast.session.addr).finish('DONE FAST');
   await d.tick();
   const wakes = () => f.prompts.filter(row => row.addr === leader && row.input.includes('波次 W'));
   assert.equal(wakes().length, 0);
-  advance = 43_000;
+  t.mock.timers.tick(43_000);
   await d.tick();
   assert.equal(wakes().length, 0);
-  advance = 46_000;
+  t.mock.timers.tick(3_000);
   await d.tick();
   assert.equal(wakes().length, 1);
   assert.match(wakes()[0].input, /DONE FAST/);
@@ -965,7 +967,7 @@ test('streams a fast result after the default 45 seconds and lets Leader refill 
   await d.handle('send', { target: fast.session.addr, mode: 'queue', text: 'RETURN DONE FAST follow-up' }, leader);
   await d.tick();
   assert.equal(f.prompts.filter(row => row.addr === fast.session.addr).length, 1);
-  f.sessions.get(slow.session.addr).finish('DONE SLOW', undefined, Date.now() + advance);
+  f.sessions.get(slow.session.addr).finish('DONE SLOW');
   await d.tick();
   assert.equal(f.prompts.filter(row => row.addr === fast.session.addr).length, 2);
 });

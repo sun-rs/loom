@@ -1290,3 +1290,50 @@ test('R41 writing rules explicitly state feedback->lesson and project->ruling st
     assert.match(text, /项目级红线\/期限\/决策（project）存为\s*`?ruling`?/u, `${label} must state project -> ruling mapping`);
   }
 });
+
+test('T108 defect 4: store maintain() bounds expiredReceipts and turns by evicting oldest fingerprints', async () => {
+  const nowMs = Date.parse('2026-11-26T12:00:00.000Z');
+  const scope = JSON.stringify([bindings.leader.sessionId, bindings.leader.principal, bindings.leader.role, project, null]);
+  const total = 5000;
+  const expiredReceipts = {};
+  const receipts = [];
+  for (let i = 0; i < total; i++) {
+    const reqId = `req-${String(i).padStart(4, '0')}`;
+    if (i < 2500) {
+      expiredReceipts[JSON.stringify([scope, reqId])] = `fp-${i}`;
+    } else {
+      receipts.push({
+        scope, requestId: reqId, fingerprint: `fp-${i}`,
+        response: { ok: true, receipt: { requestId: reqId, status: 'accepted' } },
+        committedAt: nowMs - 100_000_000 + i * 1000,
+      });
+    }
+  }
+  const turns = Array.from({ length: total }, (_, i) => JSON.stringify([bindings.leader.sessionId, `turn-${String(i).padStart(4, '0')}`]));
+  const { store, readState } = await fixture({
+    now: () => nowMs,
+    receiptTtlMs: 1000,
+    initialState: {
+      entries: [], changes: [], seq: 0, files: {}, receipts, expiredReceipts, grants: [], turns, nextId: 0,
+    },
+  });
+
+  await store.recordTurn({ binding: bindings.leader, turnId: 'turn-newest', isRoot: true, replay: false, text: 'No citations.' });
+  await store.maintain();
+
+  const after = readState();
+  const expiredKeys = Object.keys(after.expiredReceipts ?? {});
+  const oldestReceiptKey = JSON.stringify([scope, 'req-0000']);
+  const newestReceiptKey = JSON.stringify([scope, `req-${String(total - 1).padStart(4, '0')}`]);
+  assert.ok(expiredKeys.length > 0 && expiredKeys.length < total,
+    `expiredReceipts must be strictly bounded below ${total} (got ${expiredKeys.length})`);
+  assert.ok(!Object.hasOwn(after.expiredReceipts, oldestReceiptKey), 'oldest expired receipt fingerprint must be evicted');
+  assert.ok(Object.hasOwn(after.expiredReceipts, newestReceiptKey), 'newest expired receipt fingerprint must be retained');
+
+  const oldestTurnKey = JSON.stringify([bindings.leader.sessionId, 'turn-0000']);
+  const newestTurnKey = JSON.stringify([bindings.leader.sessionId, 'turn-newest']);
+  assert.ok(after.turns.length > 0 && after.turns.length < total,
+    `turns must be strictly bounded below ${total} (got ${after.turns.length})`);
+  assert.ok(!after.turns.includes(oldestTurnKey), 'oldest turn fingerprint must be evicted');
+  assert.ok(after.turns.includes(newestTurnKey), 'newest turn fingerprint must be retained');
+});
