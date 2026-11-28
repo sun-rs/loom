@@ -7,6 +7,6 @@
 - 疑点：CCP-ROUTE-1 不用 hooks、靠 transcript 判状态；resume 后 transcript 路径/会话 id 变化，loomd 没跟上，判为不可写。
 - Super 已手工救援投递一次。需修根因并补测试；停滞告警（IDLE-ALARM-1）上线后此类应自动报给 Super。
 
-## 2026-11-28 CLI-CONSOLIDATE-1（高级角色评审中）：命令体系清晰化
+## 2026-11-28 CLI-CONSOLIDATE-1（已定稿，见 tasks/CLI-CONSOLIDATE-1/TASK.md）：命令体系清晰化
 - 现状：`loom` 帮助里列出约 60 个子命令用法。用户的目标是让命令体系更清晰好用、降低复杂度，**不是**把所有功能都并进 status（用户已更正）。
 - 做法：先由高级角色评估并设计（讨论信 ~/.loom-next/runs/loom-next/briefing/DISCUSS-cli-surface.md），用户定稿后再派实现卡。

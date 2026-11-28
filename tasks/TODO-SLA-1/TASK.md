@@ -51,7 +51,5 @@
 - 固定 Node 26，全量测试 0 fail / 0 cancelled / 0 skipped。
 - 每条消息不得增加模型请求。
 
-## 命令面约束（用户 2026-11-28）
-用户要求命令体系清晰好用、复杂度更低，但**不是**把所有功能都塞进 `loom status`。具体命令形态以高级角色评审 CLI-CONSOLIDATE-1 的结论为准。
-- 在结论出来之前，本卡**不新增顶层子命令**。新能力先做成内部接口和 `--json` 数据，命令名和参数形态按评审结论落地。
-- 本卡里出现的 `loom status --tui / --todo / --card` 等写法只是占位，不是定稿。
+## 命令面（用户 2026-11-28 定稿）
+命令形态以 `docs/research/2026-11-28-cli-surface.md` 为准，在 CLI-CONSOLIDATE-1 之后做。文中的 `loom status --tui/--todo/--card` 占位一律换成定稿写法：待办为 `todo`/`todo add`/`todo done`，TUI 为 `status --live`，取证为 `card show --evidence/--log/--diff`，门禁为 `gate show/pass/reject`，规则版本为 `rule status`。不得新增设计稿之外的顶层名词。
