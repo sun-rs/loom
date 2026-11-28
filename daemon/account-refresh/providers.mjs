@@ -1,5 +1,5 @@
 import { claudeResetTime } from './claude-time.mjs';
-import { parseJson, readCodex, RefreshFailure, rejectShape, runCommand } from './process.mjs';
+import { readCodex, RefreshFailure, rejectShape, runCommand } from './process.mjs';
 
 const semver = 'v?\\d{1,8}\\.\\d{1,8}\\.\\d{1,8}(?:-[a-z0-9.-]{1,48})?(?:\\+[a-z0-9.-]{1,48})?';
 const agentVersion = new RegExp('^[\\w.-]+/(' + semver + ')(?:\\s|$)', 'i');
@@ -14,15 +14,43 @@ const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const concretePlan = value => typeof value === 'string' && value.trim() && value.trim().toLowerCase() !== 'unknown' ? value.trim() : null;
 const firstString = (...values) => values.find(value => typeof value === 'string' && value.trim())?.trim() ?? null;
 const zeroTokens = (usage, keys) => usage == null || object(usage) && keys.every(key => usage[key] == null || usage[key] === 0);
+
+const billingKeys = [
+  'num_turns', 'total_cost_usd', 'cost_usd', 'duration_api_ms', 'api_duration_ms',
+  'input_tokens', 'output_tokens', 'thinking_tokens', 'total_tokens',
+  'cache_read_tokens', 'cache_write_tokens', 'cache_creation_tokens',
+  'cache_read_input_tokens', 'cache_write_input_tokens', 'cache_creation_input_tokens',
+];
+
 function nonZero(value) {
-  return value != null && Number.isFinite(Number(value)) && Number(value) !== 0;
+  if (typeof value !== 'number' && typeof value !== 'string') return false;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric !== 0;
 }
+
 function billedUsageDetected(usage) {
-  if (!usage || typeof usage !== 'object') return false;
-  if (['num_turns', 'total_cost_usd', 'duration_api_ms', 'duration_api_ms'].some(key => nonZero(usage[key]))) return true;
-  const tokenKeys = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'thinking_tokens', 'total_tokens'];
-  const nested = [usage, usage.usage, usage.command?.data, usage.command?.data?.usage];
-  return nested.some(row => row && tokenKeys.some(key => nonZero(row[key])));
+  const data = usage?.command?.data;
+  const rows = [usage, usage?.usage, data, data?.usage];
+  return rows.some(row => object(row) && billingKeys.some(key => nonZero(row[key])));
+}
+
+function tryParseJson(output) {
+  try { return JSON.parse(output); }
+  catch { return undefined; }
+}
+
+function billedOutput(output, parsed) {
+  if (parsed !== undefined) return billedUsageDetected(parsed);
+  // A failing CLI can print a JSON result on its own line alongside diagnostics.
+  return output.split('\n').some(line => line.trimStart().startsWith('{') && billedUsageDetected(tryParseJson(line)));
+}
+
+function inspectUsageReply(cli, { stdout, stderr }) {
+  const usage = tryParseJson(stdout);
+  if (billedOutput(stdout, usage) || billedOutput(stderr, tryParseJson(stderr))) {
+    throw new RefreshFailure('unsupported', 'billed-usage-detected', `检测到 ${cli} /usage 计费或模型请求迹象，已停止自动刷新`);
+  }
+  return usage;
 }
 
 const isoTime = value => {
@@ -126,16 +154,8 @@ async function claude(binary, ctx) {
   }
 
   const result = await runCommand(binary, ['-p', '/usage', '--no-session-persistence', '--output-format', 'json'], ctx);
+  const usage = inspectUsageReply('Claude', result);
   requireSuccess(result);
-  const usage = parseJson(result.stdout);
-  if (object(usage) && (
-    (usage.num_turns != null && usage.num_turns !== 0) ||
-    (usage.duration_api_ms != null && usage.duration_api_ms !== 0) ||
-    (usage.total_cost_usd != null && usage.total_cost_usd !== 0) ||
-    !zeroTokens(usage.usage, ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'])
-  )) {
-    throw new RefreshFailure('unsupported', billedUsageDetected(usage) ? 'billed-usage-detected' : 'unsupported-version-shape', billedUsageDetected(usage) ? '检测到 Claude /usage 计费或模型请求迹象，已停止自动刷新' : '触发零模型调用守卫：Claude 返回非零模型 token 或轮次消耗');
-  }
   if (usage?.type !== 'result' || usage.subtype !== 'success' || usage.is_error !== false ||
       usage.local_command !== 'usage' || usage.num_turns !== 0 ||
       usage.duration_api_ms !== 0 || usage.total_cost_usd !== 0 ||
@@ -168,20 +188,11 @@ async function claude(binary, ctx) {
 async function agy(binary, ctx) {
   await probeVersion(binary, ctx);
   const result = await runCommand(binary, ['-p', '/usage', '--output-format', 'json'], ctx);
-  let usage;
-  try { usage = JSON.parse(result.stdout); }
-  catch { requireSuccess(result); rejectShape(); }
+  const usage = inspectUsageReply('agy', result);
   if (usage?.status === 'UNAUTHENTICATED' || usage?.status === 'NOT_SIGNED_IN') {
     throw new RefreshFailure('not-signed-in', 'not-signed-in', 'agy 账号未登录，请先登录后再刷新');
   }
   requireSuccess(result);
-  if (object(usage) && (
-    (usage.num_turns != null && usage.num_turns !== 0) ||
-    (usage.usage?.total_tokens != null && usage.usage.total_tokens !== 0) ||
-    !zeroTokens(usage.usage, ['input_tokens', 'output_tokens', 'thinking_tokens', 'cache_read_tokens', 'total_tokens'])
-  )) {
-    throw new RefreshFailure('unsupported', billedUsageDetected(usage) ? 'billed-usage-detected' : 'unsupported-version-shape', billedUsageDetected(usage) ? '检测到 agy /usage 计费或模型请求迹象，已停止自动刷新' : '触发零模型调用守卫（C26）：agy 返回非零模型 token 或轮次消耗，已拒绝本次刷新结果');
-  }
   const data = usage?.command?.data;
   if (!object(data)) rejectShape();
   const groups = data?.groups;

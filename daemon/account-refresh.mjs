@@ -174,6 +174,7 @@ export async function refreshAccounts({
     secret = projectKeys.get(lastAttempts);
   }
 
+  const billedFailures = new Map();
   const results = await Promise.all(selected.map(async profile => {
     const { cli, accountRef } = profile;
     const info = { cli, ...(accountRef && { accountRef }) };
@@ -197,6 +198,9 @@ export async function refreshAccounts({
         cli,
         { lockDir, env, staleLockMs: lockStaleMs, pollMs: lockPollMs, deadline: ctx.deadline, signal, now },
         async lock => {
+          // A profile already waiting for this provider's lock must honor a halt in this batch.
+          const billedFailure = billedFailures.get(cli);
+          if (billedFailure) throw billedFailure;
           if (!force) {
             if (typeof readLatestObservedAt === 'function') {
               const externalLatest = toEpochMs(await readLatestObservedAt(cli, profile));
@@ -232,7 +236,12 @@ export async function refreshAccounts({
               }
             }
           }
-          const data = await readProvider[cli](binary, ctx);
+          const data = await readProvider[cli](binary, ctx).catch(error => {
+            if (error instanceof RefreshFailure && error.reason === 'billed-usage-detected') {
+              billedFailures.set(cli, error);
+            }
+            throw error;
+          });
           const observedEpoch = Number(now());
           const observedAt = new Date(observedEpoch).toISOString();
           await writeLastObserved(lock.lockDir, cli, accountRef ?? null, observedEpoch);

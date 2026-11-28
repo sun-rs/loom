@@ -465,3 +465,26 @@ test('C44 persists billed-usage halts across controller reconstruction and notif
   await first.close(); await second.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('invariant [persistence] billed usage from a later profile halts the provider across restarts', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'loom-account-profile-halt-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statePath = join(dir, 'state.json');
+  const reason = 'billed-usage-detected';
+  const refreshProvider = t.mock.fn(async () => ({ outcomes: {
+    agy: { cli: 'agy', status: 'ok' }, 'agy:2': { cli: 'agy', status: 'unsupported', reason },
+  } }));
+  const onHalted = t.mock.fn();
+  const options = { providers: ['agy'], statePath, refreshProvider, onHalted };
+  const first = createAccountAutoRefresh(options);
+  assert.equal((await first.refresh({ force: true })).outcomes.agy.reason, reason);
+  await first.close();
+  const second = createAccountAutoRefresh(options);
+  assert.equal((await second.refresh({ force: true })).outcomes.agy.status, 'halted');
+  await second.close();
+  assert.equal(refreshProvider.mock.callCount(), 1);
+  assert.equal(onHalted.mock.callCount(), 1);
+});

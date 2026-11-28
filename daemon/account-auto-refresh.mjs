@@ -275,7 +275,8 @@ export function createAccountAutoRefresh({
           return { cli, status: 'aborted' };
         }
         const doneAt = now();
-        const providerOutcome = result?.outcomes?.[cli] ?? result;
+        const providerOutcome = Object.values(result?.outcomes ?? {}).find(outcome =>
+          outcome?.cli === cli && outcome.reason === 'billed-usage-detected') ?? result?.outcomes?.[cli] ?? result;
         const status = providerOutcome?.status ?? (result?.ok === false ? 'error' : 'ok');
         const preservedStatus = activeLiveStatus(cli, doneAt);
         if (providerOutcome?.reason === 'billed-usage-detected') {

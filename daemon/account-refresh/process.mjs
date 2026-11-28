@@ -29,7 +29,8 @@ function run(binary, args, { env, deadline, signal }, protocol) {
     });
     let settled = false;
     let bytes = 0;
-    const chunks = [];
+    const stdout = [];
+    const stderr = [];
     const finish = (error, value, stop = true) => {
       if (settled) return;
       settled = true;
@@ -65,11 +66,13 @@ function run(binary, args, { env, deadline, signal }, protocol) {
     child.stdin?.on('error', failed);
     child.stdout.on('error', failed);
     child.stderr.on('error', failed);
-    child.stderr.on('data', count);
+    child.stderr.on('data', chunk => {
+      if (count(chunk) && !protocol) stderr.push(chunk);
+    });
     child.stdout.on('data', chunk => {
       if (!count(chunk)) return;
       if (!protocol) {
-        chunks.push(chunk);
+        stdout.push(chunk);
         return;
       }
       try { protocol.read(chunk, send, value => finish(null, value)); }
@@ -82,7 +85,11 @@ function run(binary, args, { env, deadline, signal }, protocol) {
     });
     child.once('close', (code, signal) => {
       if (protocol || signal) failed();
-      else finish(null, { code, stdout: Buffer.concat(chunks).toString('utf8') }, false);
+      else finish(null, {
+        code,
+        stdout: Buffer.concat(stdout).toString('utf8'),
+        stderr: Buffer.concat(stderr).toString('utf8'),
+      }, false);
     });
   });
 }

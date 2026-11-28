@@ -1042,3 +1042,33 @@ test('C44 billing evidence is a distinct durable halt reason for Claude and agy'
     assert.equal(result.outcomes.agy.reason, 'billed-usage-detected');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+for (const [cli, sample, stream = 'stdout', code = 0] of [
+  ['agy', { total_cost_usd: 0.01 }],
+  ['agy', { cost_usd: 0.01 }],
+  ['agy', { duration_api_ms: 5 }],
+  ['agy', { api_duration_ms: 5 }],
+  ['agy', { usage: { cache_read_tokens: 9 } }],
+  ['agy', { usage: { cache_write_tokens: 9 } }],
+  ['agy', { num_turns: 1 }, 'stdout', 2],
+  ['agy', { num_turns: 1 }, 'stderr', 2],
+  ['claude', { num_turns: 1 }, 'stdout', 2],
+  ['claude', { num_turns: 1 }, 'stderr', 2],
+]) {
+  test(`C44 ${cli} halts for ${JSON.stringify(sample)} on ${stream} with exit ${code}`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'loom-acct-billed-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const fixture = fixtures[cli].usageJson;
+    const usage = { ...fixture, ...sample, usage: { ...fixture.usage, ...sample.usage } };
+    const body = `
+      if (process.argv[2] === 'auth') console.log(${JSON.stringify(JSON.stringify(fixtures.claude.authStatus))});
+      else { process.${stream}.write(${JSON.stringify(JSON.stringify(usage) + '\n')}); process.exitCode = ${code}; }
+    `;
+    const executable = cli === 'claude' ? makeClaudeCcpStub(dir, body) : makeStub(dir, cli, body);
+    const { refreshAccounts } = await import('./account-refresh.mjs');
+    const result = await refreshAccounts({ executables: { [cli]: executable }, env: isolatedEnv(dir) });
+    assert.equal(result.outcomes[cli].reason, 'billed-usage-detected');
+    assert.equal(result.outcomes[cli].status, 'unsupported');
+    assert.deepEqual(result.observations, []);
+  });
+}
