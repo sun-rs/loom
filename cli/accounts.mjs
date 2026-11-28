@@ -11,8 +11,33 @@ import { readAccountAliases, readAccountScheduling } from './policy.mjs';
 import { CommandError } from './sessions.mjs';
 import { consumeCodexResetCard, previewCodexResetConsume } from '../lib/accounts/codex-reset-consume.mjs';
 import { listResetsUsed } from '../lib/accounts/codex-resets-used.mjs';
+import { formatResetCreditsWords } from '../lib/accounts/codex-direct-usage.mjs';
 
 const validAccountClis = Object.keys(refreshAccountSources);
+
+// Ported from magpie internal/cli/quota_cli.go@3b7a657:resetsCell.
+export function formatResetCardsCell(resetCards = {}) {
+  const count = Number(resetCards.availableCount ?? resetCards.count ?? 0);
+  if (!Number.isFinite(count) || count <= 0) return '重置卡 0 张';
+  const until = resetCards.until ?? resetCards.expiresAt ?? null;
+  const expiry = until ? new Date(until) : null;
+  const suffix = expiry && Number.isFinite(expiry.getTime()) ? `，最早到期 ${expiry.toISOString()}` : '';
+  return `重置卡 ${formatResetCreditsWords({ count })}${suffix}`;
+}
+
+// Ported from magpie internal/cli/quota_cli.go@3b7a657:printResetsUsed.
+export function formatResetsUsedLines(rows = []) {
+  return (Array.isArray(rows) ? rows : []).map(row => {
+    const windows = Number(row?.windows) || 0;
+    return `${row?.user ?? '[account]'} · ${row?.at ?? ''} · ${row?.why ?? 'hand'}${windows ? ` · ${windows} windows` : ''}`;
+  });
+}
+
+// Ported from magpie internal/cli/quota_cli.go@3b7a657:quotaResetCmd.
+export async function runCodexResetCardConsume(input, { confirm = false, cardId, consume = consumeCodexResetCard, preview = previewCodexResetConsume } = {}) {
+  if (!confirm) return preview(input);
+  return consume(input, { confirm: true, cardId });
+}
 
 export function parseAccountClis(value) {
   if (value === undefined || value === null) return undefined;
@@ -262,7 +287,7 @@ function mergeVaultCodexIntoDoc(doc, vaultEntries) {
 export function formatCodexVaultText(action, result) {
   if (action === 'reset-preview') return `codex · ${result.message ?? 'dry-run only; add --confirm to consume a reset card'}`;
   if (action === 'reset-consume') return `codex · ${result.code ?? 'reset'}${result.windows ? ` · ${result.windows} windows started again` : ''}`;
-  if (action === 'reset-history') return (result.history ?? []).map(row => `${row.user} · ${row.at} · ${row.why}`).join('\n') || 'codex · 暂无重置卡消费记录';
+  if (action === 'reset-history') return formatResetsUsedLines(result.history ?? []).join('\n') || 'codex · 暂无重置卡消费记录';
   if (action === 'list') {
     const accounts = result?.accounts ?? [];
     if (!accounts.length) {
@@ -421,8 +446,19 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
     if (rest[1] === 'history') return { action: 'reset-history', result: { ok: true, history: await listResetsUsed({ dir: deps.auditDir }) } };
     if (rest.length > 3) throw new CommandError('invalid-arguments', 'Usage: loom accounts codex reset-card consume [account]');
     const input = deps.resetInput ?? { user: rest[2] ?? null, cards: [], windows: [] };
-    if (!values.confirm) return { action: 'reset-preview', result: await (deps.previewCodexResetConsume ?? previewCodexResetConsume)(input) };
-    const result = await (deps.consumeCodexResetCard ?? consumeCodexResetCard)(input, { ...values, cardId: values.card, auditDir: deps.auditDir, confirm: true });
+    if (!values.confirm) return { action: 'reset-preview', result: await runCodexResetCardConsume(input, {
+      confirm: false,
+      preview: deps.previewCodexResetConsume ?? previewCodexResetConsume,
+    }) };
+    const result = await runCodexResetCardConsume(input, {
+      confirm: true,
+      cardId: values.card,
+      consume: (target, options) => (deps.consumeCodexResetCard ?? consumeCodexResetCard)(target, {
+        ...values,
+        ...options,
+        auditDir: deps.auditDir,
+      }),
+    });
     return { action: 'reset-consume', result: { ok: true, ...result } };
   }
 
