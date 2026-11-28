@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { CommandError } from '../cli/sessions.mjs';
 import { accountService } from './account-service.mjs';
 import { projectIndex } from '../cli/project.mjs';
+import { readArtifacts } from '../cli/artifacts.mjs';
 import { reportedContext } from '../cli/state.mjs';
 import { defaultStallMs, inbox, pendingWork, receipt, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
 import { conclusoryReply, deliveryFailed, isBlockedReply, messageIdPattern, replyConclusion } from '../inbox/message.mjs';
@@ -42,9 +43,18 @@ import { createMemoryExtractor } from './memory-extractor.mjs';
 import { rotationPolicy } from './rotation-policy.mjs';
 import { selfRotation } from './self-rotation.mjs';
 import { approvedWaves, handoffReason, idleForRelease, isReleased, releaseConditions, retainedState, retirementReason, retentionStatus,
-  reuseStatus, workerCardId, workerContext, workerDetails, workerIdleSince, workerMetrics, workerStalledSince } from './worker-retention.mjs';
+  nativeCompaction, reuseStatus, workerCardId, workerContext, workerDetails, workerIdleSince, workerMetrics, workerResultReceiptMs,
+  workerStalledSince } from './worker-retention.mjs';
 import { hostGrantSpec, storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs';
 import { hostGrantWarning, hostGrants, hostWritePaths } from './host-grants.mjs';
+import { skillModules } from '../lib/role-skill.mjs';
+import { deliverySkillEvents } from './skill-events.mjs';
+import { workerCheckpoint, workerCheckpointMismatch, workerCheckpointText } from './worker-handoff.mjs';
+import { superHandoffReminder } from './global-registry.mjs';
+import { recoverProject } from './recover.mjs';
+import { noticeReply, projectIdleAlarm, sessionProcessActivity, unresolvedDecisions, watchCharter } from './idle-alarm.mjs';
+import { projectHealth } from './project-health.mjs';
+import { processTable } from './processes.mjs';
 
 function batchDeliveryId(batch, dest) {
   const bytes = createHash('sha256').update(`${batch}\0${dest}`).digest('hex').slice(0, 32);
@@ -127,6 +137,12 @@ export function createSupervisor(project, {
   const watchJournal = join(project, '.project', 'watch', 'events.jsonl');
   const recordedLiveness = new Map(jsonRows(prepareJournal(watchJournal)).filter(event => event.liveness).map(event => [event.addr, event]));
   const notifications = projectNotifications(project, now);
+  const idleAlarm = projectIdleAlarm(project);
+  const charter = watchCharter(project);
+  const processActivity = sessionProcessActivity(now);
+  const childActivity = new Map();
+  let nextProcessSample = -Infinity;
+  let healthRoles = [];
   const deliveries = addr => mail.messages.filter(message => message.target.addr === addr);
   const receiptFor = message => ({ ...receipt(message, now()), deliveryId: message.id, phase: message.phase,
     ...(message.dispatch && { dispatch: message.dispatch, dispatchReason: message.dispatchReason }),
@@ -160,7 +176,7 @@ export function createSupervisor(project, {
       `请先核对 ${row.role} ${row.addr} 的交接单，用命令确认 SHA、路径及在途项。`, proof,
       `loomd 在途项：${work.map(item => [item.task, item.addr].filter(Boolean).join(' ')).join(' · ') || '无'}`,
       `用 "$LOOM_BIN" rotation-policy verify-note --target ${row.addr} --id ${id} --verdict pass|fail --detail TEXT --evidence FILE[:LINE] 登记。`,
-    ].join('\n'), { id: messageId, rotationVerification: true });
+    ].join('\n'), { id: messageId, rotationVerification: true, rotationVerifier: true });
     return messageId;
   }
   const budget = roleBudget(project, { now, sessions, notifications, batchDeliveryId, report, signalRotation: rotation.propose,
@@ -186,6 +202,7 @@ export function createSupervisor(project, {
   } : undefined;
 
   async function pushNotifications() {
+    const history = notifications.list(undefined, false, true);
     await notifications.push(async batch => {
       const { project: name, pushBatch } = batch[0];
       const id = batchDeliveryId(pushBatch, 'super');
@@ -196,10 +213,10 @@ export function createSupervisor(project, {
         if (auditor) {
           const details = batch.map(event => event.text).join('\n');
           const deliveryEscalations = batch.map(event => event.deliveryId).filter(Boolean);
-          saved(sessions.targetBinding(auditor), `Loom delivery infrastructure exception
-
-${details}`, {
-            id, ...(deliveryEscalations.length && { deliveryEscalations }), projectEvents: batch.map(event => event.id),
+          const heading = batch[0].retryRoute ? 'Loom 项目停滞' : 'Loom delivery infrastructure exception';
+          saved(sessions.targetBinding(auditor), heading + '\n\n' + details, {
+            id, auditorNotice: true, ...(deliveryEscalations.length && { deliveryEscalations }), projectEvents: batch.map(event => event.id),
+            ...(batch[0].retryRoute && { idleAlarm: true }),
           });
           return auditor.addr;
         }
@@ -214,10 +231,11 @@ ${details}`, {
         const heading = `Loom 项目通知：${[...new Set(batch.map(event => event.type))].join(', ')}`;
         saved(sessions.targetBinding(superSession), [heading, ...details].join('\n\n'),
           { id, projectEvents: batch.map(event => event.id),
-            ...(batch.some(event => event.type === 'needs-decision') && { superPriority: true }) });
+            ...(batch.some(event => ['needs-decision', 'decision-reminder', 'project-idle-urgent'].includes(event.type)) && { superPriority: true }),
+            ...(batch.every(event => event.retryRoute) && { idleAlarm: true }) });
         return superSession.addr;
       }
-    }, desktop);
+    }, desktop, idleAlarm.routeFilter(history));
   }
 
   const watcher = createWatcher({
@@ -328,10 +346,10 @@ ${details}`, {
       if (other) {
         const proof = replyForDelivery(project, done.body, 0);
         saved(sessions.targetBinding(other), [
-          `请核对 ${row.role} ${row.addr} 的首报，核对 HEAD、分支、基线、WIP 和裁决编号。`,
+          `请核对 ${row.role} ${row.addr} 的首报。`,
           proof,
-          `用 "$LOOM_BIN" rotation-policy verify --target ${row.addr} --verdict pass|fail --detail TEXT --evidence FILE[:LINE] 登记原件和结论。`,
-        ].join('\n'), { id: batchDeliveryId(message.id, 'v2-verification'), rotationVerification: true });
+        ].join('\n'), { id: batchDeliveryId(message.id, 'v2-verification'), rotationVerification: true,
+          rotationVerifier: true });
       }
       return;
     }
@@ -439,7 +457,7 @@ ${details}`, {
       if (view?.state !== 'idle' || view.active || view.userPrompt) continue;
       const text = `交接里有待办：${clip(remaining.join(' · '), 400)}`;
       if (!nudge) {
-        saved(target, text, { id });
+        saved(target, text, { id, handoverWorkReminder: true });
       } else {
         notifications.add({ id: escalationId, project: row.project, addr: row.addr, at: now(),
           type: 'needs-decision', reason: 'handover-work-unstarted', text, deliveryId: nudge.id,
@@ -485,12 +503,13 @@ ${details}`, {
         const completion = message?.completion;
         const mismatch = job.firstReportCheck?.status === 'mismatch' && job.firstReportCheck.mismatches;
         const settled = completion?.body || completion?.noReply || row.endedAt !== null || deliveryFailed(message);
-        const unconfirmed = completion?.unconfirmed;
+        const unconfirmed = Boolean(completion?.unconfirmed ||
+          job.retention?.resultUnconfirmedAt != null && (job.retention.resultUnconfirmedFor ?? job.firstId) === job.firstId);
         const reply = settled ? {
           key: job.firstId, at: completion?.at ?? row.endedAt ?? now(),
           body: mismatch ? `BLOCKED ${row.task}\nWorker first-report mismatch: ${mismatch.join(', ')}` :
-            completion?.body ?? (unconfirmed ? `UNCONFIRMED ${row.task} 未确认正文\n${completion.unconfirmedBody ?? ''}` :
-            `FAILED ${row.task}\n${job.error ?? message?.issue ?? '无原生最终回复'}`),
+            unconfirmed ? `UNCONFIRMED ${row.task} 未确认正文\n${completion?.body ?? completion?.unconfirmedBody ?? ''}` :
+            completion?.body ?? `FAILED ${row.task}\n${job.error ?? message?.issue ?? '无原生最终回复'}`,
           source: completion?.source ?? 'loom inbox', failed: !mismatch && !unconfirmed && !completion?.body,
           unconfirmed, sessionId: row.sessionId,
           evidenceInput: !mismatch && { cwd: row.cwd, sessionId: row.sessionId, expectRed: job.expectRed, nativeTurnIndex: completion?.nativeTurnIndex ?? 1,
@@ -518,6 +537,7 @@ ${details}`, {
       const late = batch.lateWorker && sessions.rowFor(batch.lateWorker);
       if (late && superseded(late, workers())) return;
       saved(sessions.targetBinding(row), batch.message, { id: batchDeliveryId(batch.id, addr), waveBatch: batch.id, waveKey: batch.waveKey, waveKind: batch.waveKind,
+        ...(batch.failed && { workerResultsFailed: true }),
         ...(batch.resultWorkers?.length && { resultWorkers: batch.resultWorkers }),
         ...(batch.streamAt != null && { streamAt: batch.streamAt }),
         ...(late && { lateWorker: late.addr }), ...(batch.forcedSeal && { allowIdleWithoutEnd: true }) });
@@ -593,6 +613,9 @@ ${details}`, {
         sessions.rememberLiveness(row.addr, { ...result, observedAt: now() });
       }
       const roleStatus = {};
+      const event = snapshot?.events?.at(-1) ?? sessions.events(row.addr).at(-1);
+      roleStatus.activityAt = Math.max(row.startedAt, result?.lastProgressAt ?? 0, snapshot?.runtimeStatus?.lastEventAt ?? 0,
+        typeof event?.at === 'number' ? event.at : event?.receivedAt ?? 0);
       if (row.role === 'worker' && row.backend === 'headless') {
         roleStatus.workerContext = contextFor(row, snapshot);
         roleStatus.stalledSince = workerStalledSince(snapshot, result?.lastProgressAt, now());
@@ -602,7 +625,6 @@ ${details}`, {
         const root = events.filter(event => !event.agent_id && !event.isSidechain &&
           (!row.sessionId || (event.session_id ?? event.sessionId ?? event.conversationId) === row.sessionId));
         roleStatus.context = reportedContext(snapshot ?? {}, root, []);
-        roleStatus.activityAt = sessions.lastActivity(row, events.at(-1));
       }
       if (senior(row) || row.role === 'super') {
         const { compactions } = workerContext(snapshot?.events ?? sessions.events(row.addr), snapshot);
@@ -654,6 +676,7 @@ ${details}`, {
         project: row.project, addr: row.addr, at: row.endedAt });
     }
     for (const message of mail.messages) {
+      if (message.idleAlarm) continue;
       if (message.from?.external && message.from.addr === 'super') {
         const row = sessions.rowFor(message.target.addr);
         const identity = { project: row?.project ?? project, addr: message.target.addr, deliveryId: message.id,
@@ -696,6 +719,7 @@ ${details}`, {
     const byId = new Map(mail.messages.map(message => [message.id, message]));
     for (const delivery of stalledDeliveries(mail.messages, now())) {
       const message = byId.get(delivery.id);
+      if (message.idleAlarm) continue;
       const row = sessions.rowFor(delivery.target);
       const promptEscalation = row && senior(row) && delivery.reason === 'target-awaiting-user';
       const briefing = message.startup && sessions.jobs.get(delivery.target)?.handoverAck || sessions.holdsForHandover(message);
@@ -788,6 +812,8 @@ ${details}`, {
         // Retry publication from the durable delivery if interrupted between the two writes.
         const record = saved(target, text, { id: delivery, continuationBatch: id, continuationKind: kind,
           continuationMembers: selected.map(message => message.id), continuationEvents: events,
+          ...(selected.some(message => !message.completion?.unconfirmed &&
+            (!message.completion?.body || replyConclusion(message.completion.body).tag === 'FAILED')) && { workerResultsFailed: true }),
           ...(first.streamContinuation && { streamAt: selected.length ? Math.min(...selected.map(settledAt)) : deadline }),
           ...(kind === 'timeout' && { allowIdleWithoutEnd: true }) });
         notifications.add(...(record.continuationEvents ?? []));
@@ -822,8 +848,11 @@ ${details}`, {
   }
 
   function leaderSignals(name) {
+    const sent = new Set(mail.messages.filter(message => message.workerNoticeId && !deliveryFailed(message))
+      .map(message => message.workerNoticeId));
     return [...org.notices().filter(notice => notice.project === name), ...notifications.list(name, false, true)
       .filter(event => event.type === 'worker-handoff' ||
+        (event.type === 'worker-result-unconfirmed' || event.type === 'worker-release-timeout') && !sent.has(event.id) ||
         event.type === 'stuck' && sessions.rowFor(event.addr)?.role === 'worker')];
   }
 
@@ -868,7 +897,7 @@ ${details}`, {
     }
     if (row?.role !== 'auditor') return;
     const job = sessions.jobs.get(message.target.addr);
-    if (message.deliveryEscalations && message.projectEvents) return;
+    if ((message.deliveryEscalations || message.auditorNotice) && message.projectEvents) return;
     const request = message.replyKey && mail.messages.find(item => item.id === message.replyTo);
     if (request?.expectReply && request.completion?.relay?.deliveryId === message.id &&
         request.target.addr === message.from?.addr && parentFor(request.from?.addr) === row.addr) return;
@@ -923,8 +952,10 @@ ${details}`, {
     const draft = job.workerHandoff;
     const handoff = draft?.ready ? draft : pressure && (draft?.reason === pressure &&
       (draft.cardId == null || draft.cardId === currentCard(row, job)) ? draft : { reason: pressure, ready: false });
+    const details = workerDetails(deliveries(row.addr));
     return { state: retainedState(retention, idle, row.endedAt != null), retention,
-      ...(job?.firstReportCheck?.status === 'mismatch' ? { lastResultTag: 'BLOCKED' } : workerDetails(deliveries(row.addr))), ...context,
+      ...(job?.firstReportCheck?.status === 'mismatch' ? { lastResultTag: 'BLOCKED' } :
+        { lastResultTag: job?.retention?.resultUnconfirmedAt != null ? 'UNCONFIRMED' : details.lastResultTag }), ...context,
       ...(row.role === 'worker' && reuseStatus(job, row.endedAt != null, context, workerReuseLimits(policy), workerFindings(row, job))),
       ...(job?.firstReportCheck && { firstReportCheck: job.firstReportCheck }),
       ...(handoff && { handoff }) };
@@ -935,8 +966,12 @@ ${details}`, {
     const card = deliveries(row.addr).find(message => message.id === cardId);
     const handoff = await sessions.workerHandoff(job, reason, now(), { acceptance, card, evidence });
     notifications.add({ id: `worker-handoff:${row.addr}:${cardId}:${reason}:${handoff.ready ? 'ready' : 'draft'}`,
-      project: row.project, addr: row.addr, task: row.task, type: 'worker-handoff', at: handoff.at, logOnly: true,
+      project: row.project, addr: row.addr, task: row.task, type: 'worker-handoff', reason, at: handoff.at, logOnly: true,
       text: `Worker ${row.task} handoff ${handoff.ready ? 'ready' : 'draft'} · ${reason} · ${handoff.path}` });
+    if (reason === 'context-after-compaction' && !handoff.ready) {
+      saved(sessions.targetBinding(row), `Loom 交接提示：${handoff.path}。在步骤边界提交交接单。`,
+        { id: batchDeliveryId(cardId, 'worker-handoff'), workerHandoffReminder: true });
+    }
     return handoff;
   }
   async function seniorWorkerHandoff(args, caller, external) {
@@ -967,6 +1002,54 @@ ${details}`, {
     if (job.workerHandoff?.ready) return { handoff: job.workerHandoff };
     return { handoff: await publishWorkerHandoff(row, job, reason, { evidence }) };
   }
+  function notifyLeader(row, noticeId, text) {
+    const parent = row.parent && sessions.routeParent(row.parent);
+    const leader = parent?.role === 'leader' && parent.endedAt === null ? parent : liveRole(row.project, 'leader');
+    if (!leader || leader.endedAt !== null) return;
+    saved(sessions.targetBinding(leader), text, {
+      id: batchDeliveryId(noticeId, 'leader'),
+      workerNoticeId: noticeId,
+    });
+  }
+  function recordReleaseTimeout(row, job, idle, idleSince, at, detail) {
+    const ttl = retainMs(row);
+    if (!idle || !Number.isFinite(idleSince) || ttl <= 0 || at - idleSince < 2 * ttl ||
+        isReleased(job) || sessions.rowFor(row.addr)?.endedAt !== null ||
+        job.retention?.releaseTimeoutAt != null) return;
+    sessions.setRetention(job, { releaseTimeoutAt: at });
+    const noticeId = `worker-release-timeout:${row.addr}:${idleSince}`;
+    const state = retainedState(retentionFor(row, at), true, false);
+    const suffix = detail ? `（${detail}）` : '';
+    const text = `Worker ${row.task} ${row.addr} 处于 ${state} 超过 TTL 的 2 倍（已空闲 ${Math.round((at - idleSince) / 1000)}s，TTL ${Math.round(ttl / 1000)}s）仍未下线${suffix}，请 Leader 与 Super 介入处理。`;
+    notifications.add({ id: noticeId, project: row.project, addr: row.addr, task: row.task,
+      type: 'worker-release-timeout', at, reason: 'ttl-2x', batch: noticeId, text });
+    notifyLeader(row, noticeId, text);
+  }
+  async function backfillAdoptedRetention(at = now()) {
+    const conditions = releaseConditions(mail.messages);
+    for (const row of sessions.rows()) {
+      const job = sessions.jobs.get(row.addr);
+      if (!job || row.endedAt !== null || job.stopping || job.hostGrant || isReleased(job) ||
+          row.role !== 'worker' || row.backend !== 'headless' || job.retention?.idleSince != null) continue;
+      const view = await sessions.transport.inspect(sessions.targetBinding(row)).catch(() => undefined);
+      if (!idleForRelease(view)) continue;
+      const resultState = conditions.workerResultState(row, job, {
+        allowBlocked: true, allowUnconfirmed: true, at, receiptMs: workerResultReceiptMs,
+      });
+      const boundary = view.events?.findLast(event =>
+        (!view.streamId || !event.streamId || event.streamId === view.streamId) &&
+        ['turn-end', 'compaction_ended', 'turn-start'].includes(event.type));
+      if (resultState.pendingWithoutResult && !resultState.settled &&
+          boundary?.type !== 'turn-end' && boundary?.type !== 'compaction_ended') continue;
+      const revivedStream = Boolean(view.streamId && job.revivals?.some(item => item.streamId === view.streamId));
+      const fallbackAt = !revivedStream && Number.isFinite(resultState.resultAt) ? resultState.resultAt : undefined;
+      const idleSince = workerIdleSince(view, at, job.retention, fallbackAt);
+      const pending = resultState.unconfirmed || resultState.confirmed && !resultState.allReceipts ?
+        resultState.pendingWithoutResult : resultState.pending;
+      const eligible = Boolean(resultState.confirmed && !pending);
+      sessions.setRetention(job, { idleSince, idleStream: view.streamId, ...(eligible && { eligible: true }) });
+    }
+  }
   async function reapSessions() {
     const conditions = releaseConditions(mail.messages);
     const rows = sessions.rows();
@@ -985,41 +1068,82 @@ ${details}`, {
       const handoff = job.workerHandoff?.ready;
       const closingReason = mismatch ? 'first-report-mismatch' : handoff ? 'worker-handoff' : approved && 'gate-approved';
       if (isReleased(job) && (!closingReason || job.retention.resuming)) continue;
+      const resultState = mismatch ? undefined : conditions.workerResultState(row, job, {
+        allowBlocked: true, allowUnconfirmed: true, at, receiptMs: workerResultReceiptMs,
+      });
+      if (resultState?.confirmed && job.retention?.resultUnconfirmedAt != null) {
+        sessions.setRetention(job, { resultUnconfirmedAt: undefined, resultUnconfirmedFor: undefined });
+      }
+      const reportId = resultState?.final?.id ?? job.firstId;
+      if (resultState?.stale && (job.retention?.resultUnconfirmedAt == null ||
+          job.retention.resultUnconfirmedFor !== reportId)) {
+        sessions.setRetention(job, { resultUnconfirmedAt: at, resultUnconfirmedFor: reportId });
+        const noticeId = `worker-result-unconfirmed:${row.addr}:${reportId}`;
+        const minutes = Math.max(1, Math.round(workerResultReceiptMs / 60_000));
+        const text = `UNCONFIRMED ${row.task} ${row.addr}\nWorker 最终结果超过 ${minutes} 分钟未收到父级原生投递回执，已标为未确认；空闲 TTL 照常计时，到期后自动下线（保留原生会话可 resume）。`;
+        notifications.add({ id: noticeId, project: row.project, addr: row.addr, task: row.task,
+          type: 'worker-result-unconfirmed', at, reason: 'missing-result-receipt', text });
+        notifyLeader(row, noticeId, text);
+      }
       const resultDelivered = mismatch ? conditions.workerSummaryDelivered(row.addr) :
-        conditions.workerResult(row, job, { allowBlocked: handoff });
-      const eligible = Boolean(resultDelivered && !conditions.pending(row.addr));
-      if (!eligible) {
-        if (context && !isReleased(job) && !handoff && observations.get(row.addr)?.idle && !conditions.pending(row.addr)) {
-          const reason = handoffReason(context, workerHandoffLimits(policy));
-          const draft = job.workerHandoff;
-          if (reason && (draft?.cardId !== currentCard(row, job) || draft.reason !== reason) && !incidentFinding(row, job)) {
-            await publishWorkerHandoff(row, job, reason).catch(error => report(`${row.addr}: ${error.message}`));
-          }
+        Boolean(resultState?.confirmed || resultState?.unconfirmed);
+      const pending = resultState && (resultState.unconfirmed || resultState.confirmed && !resultState.allReceipts) ?
+        resultState.pendingWithoutResult : conditions.pending(row.addr);
+      const eligible = Boolean(resultDelivered && !pending);
+      if (isReleased(job)) {
+        if (eligible) {
+          try { await sessions.closeWorker(row, closingReason, at, context?.contextPercent); }
+          catch (error) { report(`${row.addr} release: ${error.message}`); }
         }
-        if (job.retention?.eligible) sessions.setRetention(job, { eligible: false, idleSince: undefined, idleStream: undefined });
         continue;
       }
+      if (!eligible && observations.has(row.addr) && !observations.get(row.addr).idle &&
+          !job.retention?.eligible && job.retention?.idleSince == null && job.retention?.releaseTimeoutAt == null) continue;
+      let idle = false;
+      let idleSince;
       try {
-        if (isReleased(job)) {
-          await sessions.closeWorker(row, closingReason, at, context?.contextPercent);
-          continue;
-        }
         const view = await sessions.transport.inspect(sessions.targetBinding(row));
-        const idle = idleForRelease(view);
-        const idleSince = idle ? workerIdleSince(view, at, job.retention) : undefined;
-        sessions.setRetention(job, { idleSince, idleStream: idle ? view.streamId : undefined, eligible: eligible && idle });
-        const finalContext = idle && contextFor(row, view);
-        if (idle && closingReason) {
-          if (row.backend === 'headless') await sessions.release(row, view, at, closingReason, finalContext);
-          await sessions.closeWorker(row, closingReason, at, finalContext.contextPercent);
-        } else if (idle && !job.retention.keep && !job.retention.keepWarm && at - idleSince >= retainMs(row)) {
-          if (row.backend === 'headless' && row.sessionId) {
-            await sessions.release(row, view, at, 'ttl', finalContext);
+        idle = idleForRelease(view);
+        const revivedStream = Boolean(view?.streamId && job.revivals?.some(item => item.streamId === view.streamId));
+        const fallbackAt = !revivedStream && Number.isFinite(resultState?.resultAt) ? resultState.resultAt : undefined;
+        const settledOrIdle = Boolean(resultState?.settled || mismatch || !conditions.pending(row.addr, { ignoreResult: true }));
+        idleSince = idle && (eligible || settledOrIdle) ? workerIdleSince(view, at, job.retention, fallbackAt) : undefined;
+        const idleStream = idle && idleSince != null ? view.streamId : undefined;
+        if (!eligible) {
+          if (context && !handoff && idle && !conditions.pending(row.addr)) {
+            const reason = handoffReason(context, workerHandoffLimits(policy));
+            const draft = job.workerHandoff;
+            if (reason && (draft?.cardId !== currentCard(row, job) || draft.reason !== reason) && !incidentFinding(row, job)) {
+              await publishWorkerHandoff(row, job, reason).catch(error => report(`${row.addr}: ${error.message}`));
+            }
           }
-          else if (row.backend === 'tui') await sessions.stop(row);
+          sessions.setRetention(job, {
+            eligible: false,
+            idleSince,
+            idleStream,
+            ...(!idle && { releaseTimeoutAt: undefined }),
+          });
+        } else {
+          sessions.setRetention(job, {
+            idleSince,
+            idleStream,
+            eligible: idle,
+            ...(!idle && { releaseTimeoutAt: undefined }),
+          });
+          const finalContext = idle && contextFor(row, view);
+          if (idle && closingReason) {
+            if (row.backend === 'headless') await sessions.release(row, view, at, closingReason, finalContext);
+            await sessions.closeWorker(row, closingReason, at, finalContext.contextPercent);
+          } else if (idle && !job.retention.keep && !job.retention.keepWarm && at - idleSince >= retainMs(row)) {
+            if (row.backend === 'headless' && row.sessionId) {
+              await sessions.release(row, view, at, 'ttl', finalContext);
+            } else if (row.backend === 'tui') await sessions.stop(row);
+          }
         }
+        recordReleaseTimeout(row, job, idle, idleSince, at);
       } catch (error) {
         sessions.setRetention(job, { eligible: false });
+        recordReleaseTimeout(row, job, idle, idleSince ?? job.retention?.idleSince, at, `释放异常：${error.message}`);
         report(`${row.addr} release: ${error.message}`);
       }
     }
@@ -1073,7 +1197,8 @@ ${details}`, {
     const retired = await sessions.retirePredecessor(job).catch(error => { retirementIssue = error.message; });
     const handoff = job.hostGrant ? undefined : codexHandoff(session);
     notifyProfile(session.project, session.addr, job.warnings);
-    return { session, deliveryId: job.firstId, requested: job.requested, ...sessions.runtimeSelection(session),
+    return { session, ...(job.firstId && { deliveryId: job.firstId }), ...(job.resumeNativeId && { resumedSessionId: job.resumeNativeId }),
+      requested: job.requested, ...sessions.runtimeSelection(session),
       ...(session.role === 'worker' && { dispatch: 'new', dispatchReason: args.reason ?? 'clean context',
         ...(job.checkpoint && { checkpoint: job.checkpoint }) }),
       ...(session.role === 'worker' && { workerTier: storedWorkerTier(job) }),
@@ -1100,12 +1225,135 @@ ${details}`, {
     }
   }
 
+  function idleHealth() {
+    const events = notifications.list(undefined, false, true);
+    return projectHealth(idleAlarm.status(events, now(), policy.idleAlarm), {
+      roles: healthRoles, events, deliveries: stalledDeliveries(mail.messages.filter(message => !message.idleAlarm), now())
+        .map(item => ({ ...item, project: sessions.rowFor(item.target)?.project ?? project })),
+    });
+  }
+
+  function recordDecision(event, at, by, reason) {
+    notifications.refresh(event.id, { resolvedAt: at, resolvedBy: by, resolution: reason });
+  }
+
+  function retireResolvedReminders() {
+    const queued = mail.messages.filter(message => message.idleAlarm && message.phase === 'queued' && message.projectEvents?.length === 1);
+    if (!queued.length) return;
+    const history = notifications.list(undefined, false, true);
+    const resolved = new Set(history.filter(event => event.type === 'needs-decision' && event.resolvedAt != null).map(event => event.id));
+    const retired = new Set(history.filter(event => event.decisionId && resolved.has(event.decisionId)).map(event => event.id));
+    for (const message of queued) {
+      if (retired.has(message.projectEvents[0])) mail.refuseQueued(message, 'decision-resolved');
+    }
+  }
+
+  async function checkIdleAlarm() {
+    const at = now();
+    const workRole = row => ['leader', 'auditor', 'worker'].includes(row.role);
+    if (at >= nextProcessSample) {
+      nextProcessSample = at + 15_000;
+      const roots = (await sessions.sessionProcesses(workRole)).filter(item => item.root);
+      if (roots.length) {
+        const table = await processTable(undefined, undefined, { cpu: true }).catch(() => null);
+        if (table) for (const [addr, when] of processActivity.sample(roots, table)) childActivity.set(addr, when);
+      }
+    }
+    const rows = sessions.rows();
+    const byAddr = new Map(rows.map(row => [row.addr, row]));
+    const active = row => row.endedAt === null && sessions.jobs.has(row.addr) && !isReleased(sessions.jobs.get(row.addr));
+    let events = notifications.list(undefined, false, true);
+    const pending = new Map(unresolvedDecisions(events).map(event => [event.id, event]));
+    if (pending.size) {
+      const ids = new Map(events.filter(event => event.decisionId).map(event => [event.id, event.decisionId]));
+      for (const message of mail.messages) {
+        if (!message.projectEvents || !message.completion) continue;
+        const id = noticeReply({ ...message, projectEvents: message.projectEvents.map(id => ids.get(id) ?? id) },
+          [...pending.values()], addr => byAddr.get(addr)?.role === 'super');
+        if (!id) continue;
+        recordDecision(pending.get(id), message.completion.at, message.target.addr, message.completion.body);
+        pending.delete(id);
+      }
+      events = notifications.list(undefined, false, true);
+    }
+    const grouped = Map.groupBy(rows, row => row.project);
+    const names = new Set([...grouped.keys(), ...events.map(event => event.project).filter(Boolean), ...idleAlarm.scopeNames()]);
+    if (!names.size) names.add(project);
+    const open = new Set();
+    const lastResult = new Map();
+    const lastDelivery = new Map();
+    const work = new Map([...names].map(name => [name, []]));
+    for (const message of mail.messages) {
+      const { target, from, createdAt, completion, received } = message;
+      const row = byAddr.get(target.addr);
+      if (!row || message.idleAlarm || message.projectEvents) continue;
+      if (completion?.body) lastResult.set(row.addr, completion.body);
+      const times = [createdAt, message.attemptAt, message.typedAt, received?.at, completion?.at].filter(Number.isFinite);
+      for (const addr of [row.addr, from?.addr].filter(Boolean)) {
+        const prior = lastDelivery.get(addr);
+        lastDelivery.set(addr, Math.max(prior ?? 0, ...times));
+      }
+      if (!deliveryFailed(message) && (!received || workPending(message) || completion?.unconfirmed)) {
+        work.get(row.project).push({ kind: row.role === 'worker' ? 'card' : 'delivery', addr: row.addr, at: createdAt });
+        open.add(row.addr);
+      }
+    }
+    for (const wave of stepRelay.openWaves()) {
+      for (const member of wave.members) {
+        if (wave.delivered.includes(member) || wave.timedOut?.includes(member)) continue;
+        const addr = member.slice(member.lastIndexOf('/') + 1);
+        const row = byAddr.get(addr);
+        if (!row || row.endedAt != null) continue;
+        work.get(row.project).push({ kind: 'card', addr, at: row.startedAt });
+        open.add(addr);
+      }
+    }
+    const activityFor = row => Math.max(row.startedAt ?? 0, observations.get(row.addr)?.activityAt ?? 0,
+      childActivity.get(row.addr) ?? 0, lastDelivery.get(row.addr) ?? 0);
+    healthRoles = rows.filter(row => !sessions.successorOf(row.addr)).map(row => {
+      const observed = observations.get(row.addr);
+      const result = lastResult.get(row.addr);
+      const blocked = result && isBlockedReply(result);
+      if (row.role === 'worker' && active(row) && blocked && !open.has(row.addr)) {
+        work.get(row.project).push({ kind: 'card', addr: row.addr, at: activityFor(row) });
+      }
+      return { ...row, state: observed?.state, awaitingUser: observed?.awaitingUser, health: progress.get(row.addr)?.health,
+        lastActivityAt: Math.max(activityFor(row), row.endedAt ?? 0), inFlight: open.has(row.addr) || active(row) && !observed?.idle,
+        ...(blocked && { lastResultTag: 'BLOCKED' }) };
+    });
+    const goals = charter();
+    const notices = Map.groupBy(events, event => event.project);
+    const scopes = [...names].map(name => {
+      const scoped = grouped.get(name) ?? [];
+      const history = notices.get(name) ?? [];
+      const live = scoped.filter(row => workRole(row) && active(row));
+      const waiting = new Set(unresolvedDecisions(history).map(event => event.addr));
+      const completedAt = history.findLast(event => event.type === 'project-completed' && event.phase === undefined)?.at;
+      const ownedGoals = name === project || names.size === 1 ? goals : undefined;
+      const covered = completedAt != null && (!ownedGoals?.at || completedAt >= ownedGoals.at);
+      if (ownedGoals?.open && !covered) work.get(name).push({ kind: 'charter',
+        addr: liveRole(name, 'leader')?.addr, at: ownedGoals.at });
+      const times = history.flatMap(event =>
+        [event.resolvedAt, ...(['needs-decision', 'project-completed', 'gate-completed'].includes(event.type) ? [event.at] : [])]);
+      return { project: name, work: work.get(name), completed: covered || ownedGoals?.count > 0 && !ownedGoals.open,
+        activityAt: Math.max(-Infinity, ...scoped.filter(workRole).map(activityFor),
+          ...times.filter(Number.isFinite), ...(ownedGoals?.at <= at ? [ownedGoals.at] : [])),
+        sessions: live.map(row => {
+          const observed = observations.get(row.addr);
+          return { addr: row.addr, health: progress.get(row.addr)?.health, waitingSince: observed?.awaitingUserAt,
+            waiting: observed?.awaitingUser || waiting.has(row.addr) && observed?.idle };
+        }) };
+    });
+    notifications.add(...idleAlarm.step(scopes, events, at, policy.idleAlarm));
+  }
+
   async function tick() {
     policy = policyForTick();
     await memory.prepareLibrary();
     await reconcileHostCards();
     grants.sweep();
     await sessions.refresh(mail);
+    retireResolvedReminders();
     if (v2.enabled()) v2.checkProtectedRefs();
     for (const job of sessions.jobs.values()) {
       await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
@@ -1169,8 +1417,8 @@ ${details}`, {
         // Defer delivery notices until after the compact TUI briefing.
         if (message.startup && sessions.jobs.get(message.target.addr)?.compactHandover) return;
         const row = sessions.rowFor(message.target.addr);
-        const rotationNotices = [...v2.decorate(message, row, v2.enabled() && senior(row ?? {}) ?
-          budget.freshContext(row) : budget.context(row?.addr)), ...rotation.decorate(message, row)];
+        const rotationContext = v2.enabled() && senior(row ?? {}) ? budget.freshContext(row) : budget.context(row?.addr);
+        const rotationNotices = [...v2.decorate(message, row, rotationContext), ...rotation.decorate(message, row)];
         const byId = new Map(mail.messages.map(item => [item.id, item]));
         const workerDigest = row?.role === 'leader' && await workerDigestFor(row, [message, ...peers], byId);
         const senderStalls = stalledDeliveries(mail.messages, now()).filter(delivery => {
@@ -1230,11 +1478,67 @@ ${details}`, {
         const shownRotationNotices = rotationNotices.filter(notice => visibleIds.has(notice.id))
           .flatMap(notice => [notice.id, ...notice.aliases ?? []]);
         const job = sessions.jobs.get(row?.addr);
+        const sessionEvents = row && row.cli === 'claude' && row.backend === 'tui' ?
+          withClaudeTranscriptStops(row, sessions.events(row.addr), row.sessionId) :
+          row ? sessions.events(row.addr) : [];
         const { text: memoryText, ...memoryReceipt } = job ?
-          await injection.decorate(job, sessionMemoryBinding(row, job), message, mail.messages,
-            row.cli === 'claude' ? [] : sessions.events(row.addr)) : {};
+          await injection.decorate(job, sessionMemoryBinding(row, job), message, mail.messages, sessionEvents) : {};
         if (memoryText) deliveryAppendix = [deliveryAppendix, memoryText].filter(Boolean).join('\n\n');
+        const related = [message, ...peers];
+        const resultAddrs = related.flatMap(item => [
+          ...item.resultWorkers ?? [], ...(item.continuationMembers ?? []).map(id => byId.get(id)?.target.addr),
+        ]);
+        const projectEvents = new Set(related.flatMap(item => item.projectEvents ?? []));
+        const prior = deliveries(row?.addr).filter(item => item.id !== message.id && item.payloadFrozen && !deliveryFailed(item));
+        const lastModules = prior.filter(item => item.skillDeferred).sort((a, b) => a.attemptAt - b.attemptAt).at(-1);
+        const ledger = projectEvents.size || row?.role === 'super' ? notifications.list(row.project, false, true) : [];
+        const seenRed = new Set(prior.flatMap(item => item.skillRedNotices ?? []));
+        const red = row?.role === 'super' ? ledger.filter(event => event.type === 'red-escalation' && event.logOnly &&
+          !seenRed.has(event.id)).slice(0, 4) : [];
+        if (red.length) deliveryAppendix = [deliveryAppendix, 'Loom 红色事实\n' + red.map(event =>
+          `${event.gate} · ${event.reason} · ${event.evidencePath}`).join('\n')].filter(Boolean).join('\n\n');
+        const lastWorkerTurn = row?.role === 'worker' && !message.startup && !message.nextCard &&
+          prior.findLast(item => item.completion);
+        const workerDenied = Boolean(lastWorkerTurn?.completion && !prior.some(item => item.skillDenialOf === lastWorkerTurn.id) &&
+          readArtifacts(project).cards(row.addr).some(({ data }) =>
+            data.endedAt === lastWorkerTurn.completion.at && data.verification?.sandboxDenials > 0));
+        const findings = resultAddrs.map(addr => sessions.jobs.get(addr)).filter(Boolean)
+          .map(resultJob => incidentFinding(resultJob.row, resultJob)).filter(Boolean);
+        const { names, gateRejection } = deliverySkillEvents({ role: row?.role, message, peers,
+          notices: [...red, ...ledger.filter(event => projectEvents.has(event.id))], senderStalls: senderStalls.length > 0,
+          observed: [...batch, ...findings], requestFor: item => byId.get(item.replyTo),
+          senderRole: item => sessions.rowFor(item.from?.addr)?.role,
+          resultTags: resultAddrs.map(addr => replyConclusion(deliveries(addr).findLast(item => item.completion?.body)?.completion.body).tag),
+          integrated: resultAddrs.some(addr => sessions.jobs.get(addr)?.integration), workerDenied });
+        const compact = row && !message.startup && sessionEvents.findLast(nativeCompaction);
+        const compactAt = compact?.at ?? compact?.receivedAt ?? rotationContext?.afterCompaction?.at(-1)?.at;
+        const newCompact = Number.isFinite(compactAt) && compactAt <= now() &&
+          !prior.some(item => item.skillCompactionAt >= compactAt);
+        let resumeCheckpoint;
+        if (message.workerResume && row?.role === 'worker') {
+          try { resumeCheckpoint = await workerCheckpoint(project, row, job.card ?? message.text); }
+          catch { resumeCheckpoint = null; }
+          const facts = resumeCheckpoint ? workerCheckpointText(resumeCheckpoint) : '无法读取续作基线。';
+          deliveryAppendix = [deliveryAppendix, `## 续作基线\n${facts}`].filter(Boolean).join('\n\n');
+        }
+        if (newCompact) {
+          names.unshift('post-compaction');
+          if (!rotationNotices.some(notice => visibleIds.has(notice.id) && notice.text.startsWith('## 当前事实卡'))) {
+            deliveryAppendix = [deliveryAppendix, v2.facts(row)].filter(Boolean).join('\n\n');
+          }
+        }
+        const modules = skillModules([...rotationNotices.filter(notice => visibleIds.has(notice.id)).map(notice => notice.skillModule),
+          ...names, ...lastModules?.skillDeferred ?? []]);
+        if (modules.deferred.length) report(`Loom skill modules deferred for ${message.id}: ${modules.deferred.join(', ')}`);
+        if (modules.text) deliveryAppendix = [deliveryAppendix, modules.text].filter(Boolean).join('\n\n');
         return { ...(deliveryAppendix && { deliveryAppendix }), ...(workerDigest && { resultContext: workerDigest }),
+          ...(modules.names.length && { skillModules: modules.names }),
+          ...(modules.deferred.length || lastModules ? { skillDeferred: modules.deferred } : {}),
+          ...(workerDenied && { skillDenialOf: lastWorkerTurn.id }),
+          ...(red.length && { skillRedNotices: red.map(event => event.id) }),
+          ...(newCompact && { skillCompactionAt: compactAt }),
+          ...(resumeCheckpoint !== undefined && { resumeCheckpoint }),
+          ...(gateRejection && { gateRejection }),
           ...(replySuppressionNotices.length && { replySuppressionNotices }),
           ...(shownRotationNotices.length && { rotationNotices: shownRotationNotices }),
           ...memoryReceipt,
@@ -1265,8 +1569,9 @@ ${details}`, {
     health = new Map((await watcher.poll()).map(row => [row.addr, row]));
     publishNotifications();
     accounts.publishWarnings();
-    await pushNotifications();
     await reapSessions();
+    await checkIdleAlarm();
+    await pushNotifications();
   }
 
   async function workerDigestFor(leader, messages, byId) {
@@ -1285,7 +1590,7 @@ ${details}`, {
       const { state, retention, contextPercent, lastResultTag, compactions, reuse, retirementReason, handoff, firstReportCheck } = status;
       const at = now();
       const onReceipt = idleForRelease(view) && addrs.has(row.addr) && lastResultTag &&
-        !['BLOCKED', 'UNCONFIRMED'].includes(lastResultTag) ?
+        lastResultTag !== 'UNCONFIRMED' ?
         Math.max(0, retainMs(row) - (at - workerIdleSince(view, at, retention))) : null;
       const remaining = retention.remainingMs ?? onReceipt;
       const warm = retention.keep || retention.keepWarm ? 'kept warm' :
@@ -1308,6 +1613,7 @@ ${details}`, {
     async reattach(expected) {
       await sessions.refresh(mail);
       const attached = await sessions.upgradeSessions();
+      await backfillAdoptedRetention();
       const represented = new Set(attached.map(session => session.addr));
       for (const binding of expected) {
         if (represented.has(binding.addr)) continue;
@@ -1328,20 +1634,54 @@ ${details}`, {
     async handle(command, args, caller, { external = false } = {}) {
       const rpcActor = caller && sessions.liveCaller(caller);
       if (v2.enabled() && (rpcActor || external)) v2.checkProtectedRefs();
-      if (command === 'rotation-policy') return v2.admin(args, rpcActor, external);
+      if (command === 'rotation-policy') {
+        const result = v2.admin(args, rpcActor, external);
+        if ((external || rpcActor?.role === 'super') && ['ruling', 'rule-change'].includes(args.action)) {
+          return { ...result, handoffReminder: superHandoffReminder() };
+        }
+        return result;
+      }
       const read = ['ls', 'status', 'state', 'board'].includes(command) ||
         command === 'audit-findings' && [args.id, args.category, args.evidence, args.regression].every(value => value === undefined) ||
-        command === 'notifications' && ![args.take, args.complete, args.gateComplete, args.decision].some(value => value != null && value !== false);
+        command === 'notifications' && ![args.take, args.complete, args.gateComplete, args.decision, args.resolveDecision].some(value => value != null && value !== false);
       if (caller && v2.restricted(caller) && !read && !(command === 'rotate' && v2.canRequest(caller))) {
         throw new CommandError('permission-denied', 'The role is in read-only verification');
       }
       if (rpcActor && v2.enabled() && command === 'switch') v2.ruleChange(rpcActor, 'budget');
       if (rpcActor && v2.enabled() && command === 'senior-override') v2.ruleChange(rpcActor, 'merge');
+      if (command === 'pause') {
+        if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Only authenticated Super can pause a project');
+        if (args.clear !== true && !validInput(args.reason) || args.clear === true && args.reason !== undefined) {
+          throw new CommandError('invalid-arguments', 'Supply a reason to pause, or clear the pause');
+        }
+        const names = new Set(sessions.rows().map(row => row.project));
+        const name = rpcActor?.project ?? (names.size === 1 ? names.values().next().value : project);
+        const pause = args.clear === true ? null : { at: now(), reason: args.reason.trim(), by: rpcActor?.addr ?? 'external-super' };
+        idleAlarm.pause(name, pause);
+        return { pause };
+      }
       if (command === 'mem') return memory.handle(args, rpcActor?.addr);
       if (['memory-proposals', 'memory-review', 'memory-index', 'memory-show'].includes(command)) {
         return extractor.handle(command, args, rpcActor?.addr);
       }
-      if (command === 'spawn') return spawnSession(args, caller);
+      if (command === 'spawn' || command === 'resume') {
+        try {
+          return await (command === 'spawn' ? spawnSession(args, caller) : sessions.resumeSession(args.target, args, mail));
+        } catch (error) {
+          if (error.code === 'ccp-required' || error.code === 'not-ready' && /\bvia CCP\b/.test(error.message)) {
+            const name = rpcActor?.project ?? sessions.rowFor(args.target)?.project ?? project;
+            const at = now();
+            const reason = error.code === 'ccp-required' ? error.code : 'ccp-not-ready';
+            notifications.add({ id: 'guard:' + batchDeliveryId(name, [reason, Math.floor(at / 60_000)].join(':')),
+              project: name, addr: rpcActor?.addr, at, type: 'ccp-guard', reason, text: 'CCP 守卫阻止了 Claude 会话操作。' });
+          }
+          throw error;
+        }
+      }
+      if (command === 'recover') {
+        const liveStatus = await this.handle('status', {}, caller, { external });
+        return recoverProject(project, { liveStatus, ccpBridge: sessionOptions?.ccpBridge });
+      }
       if (command === 'accounts-refresh') {
         const job = rpcActor?.role === 'worker' && sessions.jobs.get(rpcActor.addr);
         if (!external && rpcActor?.role !== 'super' && !(job?.hostGrant && grants.active(rpcActor, job.hostGrant.id))) {
@@ -1357,7 +1697,7 @@ ${details}`, {
         if (!requestOnly) {
           if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Only authenticated Super can grant host access');
           const grant = grants.grant(name, desired, rpcActor?.addr ?? 'external-super');
-          return { grant, warning: hostGrantWarning(grant) };
+          return { grant, warning: hostGrantWarning(grant), handoffReminder: superHandoffReminder() };
         }
         if (rpcActor?.role !== 'leader' || liveRole(name, 'leader')?.addr !== rpcActor.addr) {
           throw new CommandError('forbidden', 'Use the live authenticated Leader to request a host grant');
@@ -1379,6 +1719,16 @@ ${details}`, {
           throw new CommandError('invalid-arguments', 'This command requires the current live Worker');
         }
         if (command === 'worker-check') {
+          const resume = deliveries(actor.addr).findLast(message => message.workerResume &&
+            message.attemptAt && !message.completion && !deliveryFailed(message));
+          if (resume) {
+            const actual = await workerCheckpoint(project, actor, job.card ?? resume.text).catch(() => null);
+            const mismatches = actual && resume.resumeCheckpoint ? workerCheckpointMismatch(resume.resumeCheckpoint, actual) :
+              ['checkout-or-rulings-unavailable'];
+            if (mismatches.length) throw new CommandError('worker-first-report-mismatch',
+              `Stop work and report BLOCKED. Resume baseline mismatch: ${mismatches.join(', ')}`);
+            return { firstReportCheck: { status: 'verified', source: 'resume', deliveryId: resume.id, actual } };
+          }
           const check = await sessions.verifyWorkerStart(job, now(), 'worker');
           if (check?.status === 'mismatch') {
             throw new CommandError('worker-first-report-mismatch', `Stop work and report BLOCKED. Mismatch: ${check.mismatches.join(', ')}`);
@@ -1415,6 +1765,7 @@ ${details}`, {
           ...sessionFields(row), role: row.role, backend: row.backend,
           ...contextBoard(budget.context(row.addr), observations.get(row.addr)?.context),
           compactions: budget.context(row.addr)?.compactions ?? observations.get(row.addr)?.compactions,
+          ...(row.role === 'auditor' && budget.context(row.addr)?.callsPerTurn != null && { callsPerTurn: budget.context(row.addr).callsPerTurn }),
           ...(observations.get(row.addr)?.rotationDue && { rotationDue: true }),
           activityAt: observations.get(row.addr)?.activityAt ?? row.startedAt,
           awaitingUser: observations.get(row.addr)?.awaitingUser,
@@ -1430,8 +1781,9 @@ ${details}`, {
         const delivery = deliveryBoard(mail.messages, observations, now());
         return {
           layout: readLayout(project),
+          health: idleHealth(),
           accounts: accounts.read(),
-          roles, workers, delivery, gates,
+          roles, workers, releaseTimeoutCount: workers.filter(worker => worker.releaseTimedOut).length, delivery, gates,
           attention: attentionBoard(delivery, roles, workers, gates, events, roleFor),
           notifications: notificationBoard(events, roleFor),
           workerMetrics: metrics(rows),
@@ -1448,7 +1800,7 @@ ${details}`, {
       if (command === 'senior-override') {
         const rows = sessions.rows();
         const actor = caller && rows.find(row => row.addr === caller || row.pane === caller);
-        const { command: toolCommand, retryId, reason } = args;
+        const { command: toolCommand, retryId, reason, file, lines } = args;
         const hasCommand = retryId === undefined ? validInput(toolCommand) && toolCommand.length <= 16_000 :
           toolCommand === undefined && typeof retryId === 'string' && denialIdPattern.test(retryId);
         if (!actor || !senior(actor) || actor.endedAt !== null || !sessions.jobs.has(actor.addr) || !hasCommand) {
@@ -1461,7 +1813,7 @@ ${details}`, {
           rows.some(row => row.role === 'worker' && row.project === actor.project && row.startedAt >= since &&
             (sessions.jobs.get(row.addr)?.exit?.code > 0 || ['silent-hang', 'auth-expired', 'quota-wait'].includes(progress.get(row.addr)?.health?.status))) ||
           stalledDeliveries(mail.messages, at).some(delivery => sessions.rowFor(delivery.target)?.project === actor.project);
-        const permit = authorizeSeniorTool(project, actor, { command: toolCommand, retryId, reason, workerUnavailable, since, at });
+        const permit = authorizeSeniorTool(project, actor, { command: toolCommand, retryId, reason, file, lines, workerUnavailable, since, at });
         if (permit.category) {
           const count = rows.filter(row => row.role === actor.role && row.project === actor.project).flatMap(row => seniorToolEvents(project, row.addr))
             .filter(event => event.type === 'senior-override' && event.at >= since).length;
@@ -1501,6 +1853,17 @@ ${details}`, {
         }
         const gateWriter = name && (names.has(name) || name === project) && (external ||
           ['leader', 'super'].includes(actor?.role) && actor.endedAt === null && actor.project === name);
+        if (command === 'notifications' && args.resolveDecision !== undefined) {
+          if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Only authenticated Super can resolve a decision');
+          if (!name || !validInput(args.reason) || !validInput(args.resolveDecision)) {
+            throw new CommandError('invalid-arguments', 'Provide a decision ID and resolution reason');
+          }
+          const event = notifications.list(name, false, true).find(event => event.id === args.resolveDecision &&
+            event.type === 'needs-decision' && !event.logOnly && !event.auditor);
+          if (!event) throw new CommandError('not-found', 'No Super decision with that ID in this project');
+          if (event.resolvedAt == null) recordDecision(event, now(), rpcActor?.addr ?? 'external-super', args.reason.trim());
+          return { decision: notifications.list(name, false, true).find(item => item.id === event.id) };
+        }
         if (command !== 'notifications') {
           const escalation = command === 'escalate';
           if (!gateWriter || typeof args.gate !== 'string' || !gateId.test(args.gate) ||
@@ -1631,7 +1994,9 @@ ${details}`, {
           notifications.add({ id: randomUUID(), project: name, at: now(), type: 'needs-decision', text: args.decision,
             ...(plain && { kind: 'decision' }), addr: actor?.addr, reason: args.auditEscalation });
         }
-        return { notifications: notifications.list(name, args.take === true, args.history === true) };
+        const listed = notifications.list(name, args.take === true, args.history === true);
+        const tookDecision = args.take === true && listed.some(event => event.type === 'needs-decision');
+        return { notifications: listed, ...(tookDecision && { handoffReminder: superHandoffReminder() }) };
       }
       if (command === 'status' || command === 'ls') {
         const rows = sessions.rows();
@@ -1661,7 +2026,10 @@ ${details}`, {
             ...(row.role === 'worker' && { workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) }),
             ...status }] : [];
         });
-        if (command === 'status') return { sessions: [...live, ...closedWorkers], workerMetrics: metrics(rows),
+        if (command === 'status') return { sessions: [...live, ...closedWorkers],
+          health: idleHealth(),
+          releaseTimeoutCount: live.filter(row => row.retention?.releaseTimedOut).length,
+          workerMetrics: metrics(rows),
           ...(v2.enabled() && { rotationPolicy: [...new Set(rows.filter(row => row.endedAt === null).map(row => row.project))]
             .map(name => v2.snapshot(name)) }),
           memory: await sessions.sessionMemory(), exits: rows.flatMap(row => {
@@ -1699,7 +2067,12 @@ ${details}`, {
           await mail.observe(releaseConditions(mail.messages).relatedTargets(row.addr), at,
             policy.delivery?.stallMs ?? uncertainWindow ?? defaultStallMs);
           const conditions = releaseConditions(mail.messages);
-          if (conditions.pending(row.addr) || !conditions.workerResult(row, job)) {
+          const resultState = conditions.workerResultState(row, job, {
+            allowBlocked: true, allowUnconfirmed: true, at, receiptMs: workerResultReceiptMs,
+          });
+          const pending = resultState.unconfirmed || resultState.confirmed && !resultState.allReceipts ?
+            resultState.pendingWithoutResult : conditions.pending(row.addr);
+          if (pending || !(resultState.confirmed || resultState.unconfirmed)) {
             throw new CommandError('not-ready', 'Worker has pending deliveries or its final result has no native delivery receipt');
           }
           const view = await sessions.transport.inspect(sessions.targetBinding(row));
@@ -1764,7 +2137,7 @@ ${details}`, {
         }
         const closed = row.endedAt !== null ? row : row.role === 'worker' && retentionFor(row) ?
           await sessions.closeWorker(row, 'cancelled', now()) : await sessions.stop(row);
-        return { addr: row.addr, endedAt: closed.endedAt };
+        return { addr: row.addr, endedAt: closed.endedAt, ...(row.role === 'super' && { handoffReminder: superHandoffReminder() }) };
       }
       if (command !== 'send') throw new CommandError('invalid-arguments', 'Unknown loomd request');
       if (!validInput(args.text) || !validDispatchReason(args.reason) || !['queue', 'steer', 'interrupt'].includes(args.mode) ||
@@ -1859,18 +2232,25 @@ ${details}`, {
       if (effectiveMode === 'interrupt' && !active) throw new CommandError('not-ready', 'interrupt requires an active turn');
       const mode = sessions.requestedMode(target, effectiveMode, active);
       const continuation = mode === 'queue' && from?.role === 'leader' && row.role === 'worker' && from.project === row.project;
+      const lastWorkerReply = continuation && !args.nextCard &&
+        deliveries(row.addr).findLast(item => item.completion?.body)?.completion.body;
+      const rejected = continuation && /^(?:REJECT|REJECTED)$/.test(replyConclusion(args.text).tag ?? '');
+      const workerResume = !args.nextCard && (rejected || isBlockedReply(lastWorkerReply));
       const message = saved(target, args.text, { ...fields,
         ...(continuation && !args.batch && { implicitBatch: 'auto:' + randomUUID(), coalesceWindow: 0, streamContinuation: true }),
         ...(row.role === 'worker' && { dispatch: revived ? 'revived' : 'continued',
           dispatchReason: args.reason ?? (revived ? 'reuse task context' : 'continue in live context') }),
         ...(args.reason !== undefined && { requestedDispatchReason: args.reason }),
         ...(args.nextCard && { nextCard: true }),
+        ...(workerResume && { workerResume: rejected ? 'REJECT' : 'BLOCKED' }),
         mode, active, barrier: mode === 'queue' ? active : undefined });
       if (successor.role === 'worker') {
         const card = args.nextCard ? message.id : currentCard(successor, targetJob);
         v2.recordDispatch(actor, successor, message, args.text, card === targetJob.firstId ? successor.task : card);
       }
-      return { addr: row.addr, ...receiptFor(message) };
+      const superRuling = userWake && (durableUserMessage(args.text) ||
+        notifications.list(successor.project).some(event => event.type === 'needs-decision'));
+      return { addr: row.addr, ...receiptFor(message), ...(superRuling && { handoffReminder: superHandoffReminder() }) };
     },
   };
 }

@@ -92,7 +92,7 @@ export function socketCapabilities(project, env = process.env) {
 }
 
 const readCommands = new Set(['hello', 'daemon-status', 'upgrade-status', 'board', 'status', 'ls', 'state', 'session-memory']);
-const superCommands = new Set(['daemon-stop', 'upgrade-plan', 'upgrade-apply', 'upgrade-holder', 'layout-up', 'layout-adopt', 'switch']);
+const superCommands = new Set(['daemon-stop', 'upgrade-plan', 'upgrade-apply', 'upgrade-holder', 'layout-up', 'layout-adopt', 'switch', 'recover', 'resume', 'pause']);
 const memoryCommands = new Set(['mem', 'memory-proposals', 'memory-review', 'memory-index', 'memory-show']);
 export const mayUseLegacyCaller = command => !memoryCommands.has(command) &&
   (!readCommands.has(command) || command === 'state');
@@ -111,7 +111,8 @@ export function authorizeSocketCommand(command, args, actor) {
   else if (command === 'accounts-refresh') allowed = role === 'super' || role === 'worker';
   else if (command === 'grant') allowed = role === (args.request === true ? 'leader' : 'super');
   else if (command === 'spawn') {
-    allowed = ['super', 'leader', 'auditor', 'worker'].includes(args.role) && (role === 'super' || role === 'leader' &&
+    allowed = ['super', 'leader', 'auditor', 'worker'].includes(args.role) && (role === 'super' ||
+      args['resume-session'] === undefined && role === 'leader' &&
       (args.role === 'worker' && (args.parent === undefined || args.parent === actor.addr || args.parent === actor.pane || args.parent === 'leader') ||
         args.role === 'auditor' && typeof args['handover-from'] === 'string'));
   } else if (command === 'gate-pack' || command === 'handover' || command === 'stop') {
@@ -127,7 +128,7 @@ export function authorizeSocketCommand(command, args, actor) {
   }
   else if (command === 'senior-override') allowed = role === 'leader' || role === 'auditor';
   else if (command === 'notifications') {
-    allowed = (!args.take || role === 'super') &&
+    allowed = (!args.take || role === 'super') && (args.resolveDecision === undefined || role === 'super') &&
       (args.auditEscalation === undefined || role === 'auditor') &&
       (args.gateComplete === undefined || ['leader', 'super'].includes(role)) &&
       ([args.complete, args.phase, args.decision, args.kind].every(value => value === undefined) ||

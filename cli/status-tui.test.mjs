@@ -177,6 +177,49 @@ test('Board empty state and worker history expose the right scope', () => {
   assert.match(workers, /ended.*FAILED/);
 });
 
+test('project and global overview show the same health, with a single click opening a severity-ranked alert', { timeout: 3000 }, async t => {
+  const health = {
+    projects: [{ project, lastProgressAt: now - 7_200_000, stalledMs: 7_200_000, alertCount: 1, pendingCount: 1,
+      longestDecisionWaitMs: 7_200_000, pendingDecisions: [{ id: 'd1', waitingMs: 7_200_000, text: 'Choose a rollout' }] }],
+    roles: [{ project, role: 'auditor', addr: 'auditor-1', state: 'quota-wait', task: 'T1', cli: 'codex', model: 'sol',
+      lastActivityAt: now - 600_000, retryAt: now + 600_000 }],
+    alerts: [{ project, id: 'a1', kind: 'project-idle-urgent', severity: 0, text: 'No work activity', action: 'Review open cards.' }],
+  };
+  const current = { ...board, health };
+  const local = boardLines(project, { board: current }, { now, width: 88 }).join('\n');
+  assert.match(local, /待 Super 决定.*最长 2h/);
+  assert.match(local, /Auditor T1.*等额度.*重置.*codex\/sol/);
+  assert.match(local, /项目紧急停滞.*No work activity/);
+  assert.ok(local.split('\n').every(line => widthOf(line) <= 88));
+
+  const input = new PassThrough();
+  const output = new PassThrough();
+  Object.assign(input, { isTTY: true, isRaw: false, setRawMode(mode) { this.isRaw = mode; } });
+  Object.assign(output, { isTTY: true, columns: 120, rows: 22 });
+  let frames = '';
+  let connected;
+  const ready = new Promise(resolve => { connected = resolve; });
+  output.on('data', chunk => {
+    frames += chunk;
+    if (frames.includes('No work activity')) connected();
+  });
+  const closed = statusTui({}, { input, output, discover: () => [project], rpc: async () => current, now: () => now,
+    env: { NO_COLOR: '' } });
+  t.after(() => input.end());
+  await ready;
+  assert.match(frames, /待决 1（最长 2h）.*告警 1/);
+  assert.match(frames, /Auditor T1.*等额度/);
+  const terminalRows = frames.split(/\x1b\[(\d+);1H/);
+  const at = terminalRows.findIndex((part, index) => index % 2 === 0 && part.includes('No work activity'));
+  const y = Number(terminalRows[at - 1]);
+  assert.ok(y > 0);
+  frames = '';
+  input.write('\x1b[<0;7;' + y + 'M');
+  assert.match(frames, /Review open cards/);
+  input.write('q');
+  await closed;
+});
+
 test('fragmented mouse reports select tabs and rows, open details and scroll', { timeout: 3000 }, async t => {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -253,4 +296,76 @@ test('Status TUI highlights unconfined host workers on Board, Workers and detail
   const item = view.body.flatMap(line => line.items ?? []).find(entry => entry?.id === 'worker:oar-dead0002-0000-4000-8000-000000000002');
   assert.ok(item);
   assert.deepEqual(item.fields.find(([label]) => label === 'Tier'), ['Tier', 'host/unconfined']);
+});
+
+test('Status TUI displays auditor calls per turn against target <= 5 on Cost and Board views', async () => {
+  const { boardView } = await import('./status-view.mjs');
+  const over = structuredClone(board);
+  over.roles[1].callsPerTurn = 7.5;
+  over.pyramids[0].auditorCallsPerTurn = 7.5;
+  over.pyramids[0].auditorCallsPerTurnTarget = 5;
+  for (const width of [80, 120]) {
+    const costLines = boardLines(project, { board: over }, { page: 4, now, width });
+    assert.equal(costLines.every(line => widthOf(line) <= width), true);
+    assert.match(costLines.join('\n'), /Auditor calls\/turn · 7\.5 \(target ≤ 5\) · over target/);
+    const boardText = boardLines(project, { board: over }, { page: 0, now, width }).join('\n');
+    assert.match(boardText, /Calls\/turn 7\.5 \(target ≤ 5\)/);
+  }
+  const view = boardView(project, { board: over }, { page: 4, now, width: 120 });
+  const item = view.body.flatMap(line => line.items ?? []).find(entry => entry?.id === 'cost:' + project);
+  assert.deepEqual(item.fields.find(([label]) => label === 'Auditor calls/turn'), ['Auditor calls/turn', '7.5 (target ≤ 5)']);
+
+  const ok = structuredClone(board);
+  ok.roles[1].callsPerTurn = 3.2;
+  ok.pyramids[0].auditorCallsPerTurn = 3.2;
+  ok.pyramids[0].auditorCallsPerTurnTarget = 5;
+  const okCost = boardLines(project, { board: ok }, { page: 4, now, width: 120 }).join('\n');
+  assert.match(okCost, /Auditor calls\/turn · 3\.2 \(target ≤ 5\)/);
+  assert.doesNotMatch(okCost, /over target/);
+});
+
+test('Status TUI displays release timeout count on Board, Workers and detail views', async () => {
+  const { boardView } = await import('./status-view.mjs');
+  const timedOut = structuredClone(board);
+  timedOut.releaseTimeoutCount = 1;
+  timedOut.workers.push({
+    task: 'STUCK-IDLE', addr: 'oar-dead0003-0000-4000-8000-000000000003', state: 'idle-warm', wave: 'W-REAP',
+    cli: 'codex', model: 'sol', startedAt: now - 1_800_000, lastResultTag: 'UNCONFIRMED',
+    releaseTimedOut: true, releaseTimeoutAt: now - 60_000,
+    retention: { keep: false, idleSince: now - 1_500_000, remainingMs: 0, releaseTimedOut: true },
+  });
+  timedOut.attention = [...timedOut.attention, {
+    id: 'release-timeout:oar-dead0003-0000-4000-8000-000000000003', kind: 'release-timeout',
+    addr: 'oar-dead0003-0000-4000-8000-000000000003', area: 'workers', subject: 'STUCK-IDLE', at: now - 60_000,
+  }];
+  const summary = boardLines(project, { board: timedOut }, { page: 0, now, width: 120 }).join('\n');
+  assert.match(summary, /1 超时未释放/);
+  assert.match(summary, /超时未释放 · STUCK-IDLE/);
+  const workersPage = boardLines(project, { board: timedOut }, { page: 1, now, width: 120 }).join('\n');
+  assert.match(workersPage, /Workers · \d+ · 1 超时未释放/);
+  assert.match(workersPage, /\[UNCONFIRMED\]/);
+  const view = boardView(project, { board: timedOut }, { page: 1, now, width: 120 });
+  const item = view.body.flatMap(line => line.items ?? []).find(entry => entry?.id === 'worker:oar-dead0003-0000-4000-8000-000000000003');
+  assert.ok(item);
+  assert.deepEqual(item.fields.find(([label]) => label === 'Release timeout'), ['Release timeout', '超时未释放']);
+
+  const { printStatus } = await import('./status.mjs');
+  const lines = [];
+  const orig = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  try {
+    printStatus({
+      project, running: true, releaseTimeoutCount: 1, stalledDeliveries: [], awaitingUser: [],
+      sessionHealth: [], exits: [], suppressedReplies: [], accounts: [], waves: [], pendingContinuations: [],
+      cards: [], blocked: [], notices: [], merges: [], rotations: [], rotationsToday: {}, workerMetrics: [],
+      rotationNotices: [], seniorTools: [], routing: { filtered: [] },
+      cost: { rawTokens: 0, byRole: {}, usageByRole: {}, pyramid: { state: 'ok', inversions: [] }, missingSessions: 0 },
+      sessions: [{ role: 'worker', addr: 'oar-dead0003', cli: 'codex', task: 'STUCK-IDLE', state: 'idle-warm',
+        lastResultTag: 'UNCONFIRMED', compactions: 0, reuse: 'unmeasured',
+        retention: { keep: false, idleSince: now - 1_500_000, remainingMs: 0, releaseTimedOut: true } }],
+    });
+  } finally { console.log = orig; }
+  const printed = lines.join('\n');
+  assert.match(printed, /Release timeouts · 1 超时未释放/);
+  assert.match(printed, /STUCK-IDLE · idle-warm.*超时未释放/);
 });

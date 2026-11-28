@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { basename } from 'node:path';
 import { readArtifacts } from './artifacts.mjs';
-import { projectCost } from './cost.mjs';
+import { auditorCallsPerTurnTarget, projectCost } from './cost.mjs';
 import { request, daemonAbsent } from '../daemon/rpc.mjs';
 import { activeOrgNotices, readOrg, workerCardFindings } from '../daemon/org.mjs';
 import { summarizeAuditFindings } from '../daemon/audit-findings.mjs';
@@ -19,6 +19,9 @@ import { storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs'
 import { rotatingRoles } from '../index/index.mjs';
 import { rootEvents, sessionContext } from '../lib/session-context.mjs';
 import { historyReader } from './history.mjs';
+import { unresolvedDecisions } from '../daemon/idle-alarm.mjs';
+import { readOfflineHealth } from '../daemon/project-health.mjs';
+import { decisionSummary, scopeSummary } from './status-health.mjs';
 import { readPolicy, workerReuseLimits, workerWarmMs } from './policy.mjs';
 import { retainedState, retentionStatus, reuseStatus, workerCardId, workerContext, workerDetails, workerMetrics } from '../daemon/worker-retention.mjs';
 
@@ -33,6 +36,11 @@ export async function sessionMemory(project) {
 export function memoryLabel({ rssKiB, unavailableSessions }) {
   return `${rssKiB == null ? 'unavailable' : (rssKiB / 1024).toFixed(1) + ' MiB RSS'}` +
     (unavailableSessions ? ` · ${unavailableSessions} unmeasured` : '');
+}
+
+export function auditorCallsPerTurnLabel(value, target = auditorCallsPerTurnTarget) {
+  if (!Number.isFinite(value)) return `— (target ≤ ${target})`;
+  return `${value.toFixed(1)} (target ≤ ${target})` + (value > target ? ' · over target' : '');
 }
 
 export const workerMetricsLabel = ({ gate, newSpawns, revives, coldRevives, coldRevivesMeasured, coldReviveTokens,
@@ -55,8 +63,10 @@ export async function projectStatus(project, { now = Date.now() } = {}) {
   let rotationPolicy;
   let memory;
   let metrics;
+  let releaseTimeoutCount;
+  let health;
   if (managedProject(project)) {
-    try { ({ sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics } = await request(project, 'status')); }
+    try { ({ sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, releaseTimeoutCount, health } = await request(project, 'status')); }
     catch (error) { if (!daemonAbsent(error)) throw error; }
   }
   const rotations = projectIndex(project).rotations();
@@ -92,12 +102,13 @@ export async function projectStatus(project, { now = Date.now() } = {}) {
     const handoff = draft?.ready || draft?.reason !== 'no-progress' && (draft?.cardId == null || draft.cardId === cardId) ?
       draft : undefined;
     return { ...(job?.firstReportCheck?.status === 'mismatch' ? { lastResultTag: 'BLOCKED' } :
-      workerDetails(inputs)), ...context,
+      job?.retention?.resultUnconfirmedAt != null ? { lastResultTag: 'UNCONFIRMED' } : workerDetails(inputs)), ...context,
       ...(row.role === 'worker' && reuseStatus(job, row.endedAt != null, context, workerReuseLimits(policy), findings)),
       ...((handoff || incident && row.endedAt == null) && { handoff: handoff ?? { reason: incident.kind, ready: false } }),
       ...(job?.firstReportCheck && { firstReportCheck: job.firstReportCheck }) };
   };
   const notifications = readNotifications(project);
+  health ??= readOfflineHealth(project, now, notifications, policy.idleAlarm);
   const auditFindings = [...Map.groupBy(notifications, event => event.project)].flatMap(([name, events]) =>
     [...new Set(events.filter(event => event.type === 'audit-finding').map(event => event.phase))]
       .map(phase => ({ project: name, ...summarizeAuditFindings(events, phase) })));
@@ -142,7 +153,7 @@ export async function projectStatus(project, { now = Date.now() } = {}) {
         ...(isStartupBlocker(card.runtimeState) && { reason: card.task + ' ' + card.runtimeState }) })),
     ...rows.filter(row => row.role !== 'worker' && (runtimeState(row) === 'stuck' || isStartupBlocker(runtimeState(row))))
       .map(row => ({ addr: row.addr, reason: row.role + ' ' + runtimeState(row) })),
-    ...notifications.filter(event => event.type === 'needs-decision' && event.takenAt == null)
+    ...unresolvedDecisions(notifications)
       .map(event => ({ addr: event.addr, reason: event.text })),
   ];
   const workers = new Set(rows.filter(row => row.role === 'worker').map(row => row.addr));
@@ -172,7 +183,7 @@ export async function projectStatus(project, { now = Date.now() } = {}) {
   const merges = [...new Map([...history, ...verified].filter(merge => merge.sha).map(merge => [merge.sha, merge])).values()]
     .sort((a, b) => b.at - a.at).slice(0, 5);
   const reader = historyReader(project);
-  const { byRole, rawTokens, missing, pyramid, memoryExtractor, memoryPilot } =
+  const { byRole, rawTokens, missing, pyramid, memoryExtractor, memoryPilot, auditorCallsPerTurn, auditorCallsPerTurnTarget: target } =
     projectCost(project, rows, { includeAcceptance: false, now, reader });
   const activeAddresses = new Set(rows.filter(row => row.endedAt === null).map(row => row.addr));
   const rotationNotices = notifications.filter(event => event.type === 'leader-handover-failed' ||
@@ -222,7 +233,10 @@ export async function projectStatus(project, { now = Date.now() } = {}) {
   const deliveryAlerts = stalledDeliveries(messages).map(item =>
     ({ ...item, role: byAddress.get(item.target)?.role, since: item.stalledAt }));
   const { accounts, diagnostics, snapshotUnavailable } = readAccounts(project);
-  return { ok: true, accounts, ...(diagnostics.length && { accountDiagnostics: diagnostics }),
+  releaseTimeoutCount ??= rows.filter(row => row.role === 'worker' && row.endedAt == null &&
+    jobs.get(row.addr)?.retention?.releaseTimeoutAt != null &&
+    jobs.get(row.addr)?.retention?.releasedAt == null).length;
+  return { ok: true, accounts, releaseTimeoutCount, health, ...(diagnostics.length && { accountDiagnostics: diagnostics }),
     ...(snapshotUnavailable && { accountSnapshotUnavailable: true }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
     suppressedReplies: suppressedReplies(messages).sort((a, b) => b.at - a.at),
     sessions: rows.filter(row => row.endedAt == null || retentionFor(row)).map(row => {
@@ -250,7 +264,7 @@ export async function projectStatus(project, { now = Date.now() } = {}) {
     blocked, notices, auditFindings, merges, ...(rotationPolicy && { rotationPolicy }), rotations: rotationDetails, rotationsToday, seniorSessions, rotationNotices, seniorTools, memoryExtractor, memoryPilot, routing: { filtered },
     memory: memory ?? null, workerMetrics: metrics ?? workerMetrics(rows, addr => jobs.get(addr), artifacts.journal, messages),
     cost: { rawTokens, byRole: Object.fromEntries(Object.entries(byRole).map(([role, value]) => [role, value.rawTokens])),
-      usageByRole: byRole, pyramid, missingSessions: missing.length },
+      usageByRole: byRole, auditorCallsPerTurn, auditorCallsPerTurnTarget: target, pyramid, missingSessions: missing.length },
   };
 }
 
@@ -265,6 +279,10 @@ export function printStatus(result) {
   const incident = row => [row.role ?? 'unassigned', row.addr, row.status ?? row.kind, stamp(row.since),
     row.reason ?? row.summary, ...(row.retryAt != null ? [`retry ${stamp(row.retryAt)}`] : [])].join(' · ');
   console.log('Loom · ' + safe(result.project) + (result.running ? ' · online' : ' · offline'));
+  for (const scope of result.health?.projects ?? []) {
+    console.log(safe([basename(scope.project), scopeSummary(scope)].join(' · ')));
+    for (const decision of scope.pendingDecisions) console.log('  ' + safe(decisionSummary(decision)));
+  }
   if (result.layout) {
     const { space, tabs } = result.layout;
     console.log('Herdr space · ' + safe(space.name) + ' · ' + safe(space.id));
@@ -312,10 +330,12 @@ export function printStatus(result) {
     compactions, reuse, retirementReason, handoff, firstReportCheck }) =>
     [task ?? addr, state, retention.keep || retention.keepWarm ? 'kept warm' :
       retention.remainingMs != null ? `warm for ${Math.ceil(retention.remainingMs / 1000)}s` : undefined,
+    retention.releaseTimedOut && '超时未释放',
     contextPercent == null ? 'context unknown' : `context ${Math.round(contextPercent)}%`, lastResultTag,
     `${compactions ?? 0} compactions`, reuse === 'same-card-only' ? `same card only (${retirementReason})` : reuse,
     firstReportCheck && `baseline ${firstReportCheck.status}`,
     handoff && `handoff ${handoff.reason}${handoff.path ? ' · ' + handoff.path : ''}`].filter(Boolean).join(' · '), 12);
+  if (result.releaseTimeoutCount) console.log(`Release timeouts · ${result.releaseTimeoutCount} 超时未释放`);
   section('Worker metrics by gate', result.workerMetrics, workerMetricsLabel, 8);
   section('Hook gaps', result.sessions.filter(row => row.hookGap),
     row => [row.role, row.addr, 'hook-gap', row.hookGap.source].join(' '), Infinity);
@@ -352,5 +372,6 @@ export function printStatus(result) {
     console.log(`  ${role} · ${usage.modelCalls} calls · ${usage.rawTokens} raw (${share}) · ${usage.freshInputTokens} fresh input · ${usage.outputTokens} output`);
   }
   const { state, inversions } = result.cost.pyramid;
+  console.log('Auditor calls/turn · ' + auditorCallsPerTurnLabel(result.cost.auditorCallsPerTurn, result.cost.auditorCallsPerTurnTarget));
   console.log('Pyramid (1h) · ' + state + inversions.map(item => ` · ${item.higher} > ${item.lower} (${item.metric})`).join(''));
 }

@@ -1,9 +1,10 @@
 import { basename } from 'node:path';
 import { attentionBoard, newestNoticeFirst, routineSuperReceipt } from '../daemon/status-board.mjs';
-import { pyramidSampleReady } from './cost.mjs';
+import { auditorCallsPerTurnTarget, pyramidSampleReady } from './cost.mjs';
 import { accountRows, duration } from './status-accounts.mjs';
-import { memoryLabel, workerMetricsLabel } from './status.mjs';
+import { auditorCallsPerTurnLabel, memoryLabel, workerMetricsLabel } from './status.mjs';
 import { box, columns, inside, meter, pad, row, safe, table, theme, truncate, widthOf, wrap } from './status-layout.mjs';
+import { healthAlertRows, healthDecisionRows, healthRoleRows, scopeSummary } from './status-health.mjs';
 
 export const pages = ['Board', 'Workers', 'Gates', 'Notices', 'Cost'];
 export const footer = '↑↓ select  Enter detail  h hist  g grep  m mem  r refresh  q quit  ? help';
@@ -19,7 +20,7 @@ const itemFor = (id, title, fields) => ({ id, title, fields });
 const age = (at, now) => duration(at == null ? NaN : now - at);
 const tones = new Map([
   ...['idle', 'idle-warm', 'working', 'ready', 'running', 'busy', 'completed', 'PASS', 'DONE'].map(state => [state, 'good']),
-  ...['starting', 'stalled', 'awaiting-user', 'quota-wait', 'BLOCKED'].map(state => [state, 'warn']),
+  ...['starting', 'stalled', 'awaiting-user', 'quota-wait', 'BLOCKED', 'UNCONFIRMED'].map(state => [state, 'warn']),
   ...['stuck', 'refused', 'auth-expired', 'silent-hang', 'REJECT', 'FAILED'].map(state => [state, 'bad']),
 ]);
 const badge = (state, paint) => paint(tones.get(state) ?? 'muted', '[' + show(state) + ']');
@@ -28,6 +29,7 @@ const clickLine = (text, item) => ({ ...row(text), hits: [{ from: 1, to: widthOf
 const attentionLabels = {
   stalled: '投递停滞', refused: '投递被拒', 'awaiting-user': '等待用户', 'needs-decision': '需要决定',
   'quota-wait': '额度受限', 'auth-expired': '认证过期', 'rotation-overdue': '换班逾期', 'gate-wait': '门禁待处理',
+  'release-timeout': '超时未释放',
 };
 const noticeLabels = {
   'needs-decision': '需要决定', 'session-liveness': '会话异常', 'session-exited': '会话结束',
@@ -37,10 +39,11 @@ const noticeLabels = {
   'senior-override-budget': '工具预算', 'project-completed': '项目完成',
   'leader-rotation-completed': '换班完成', 'auditor-rotation-completed': '换班完成',
   'audit-escalation': '审核升级', 'blocked-escalation': '阻塞升级', 'wave-timeout': '波次超时',
+  'worker-result-unconfirmed': 'Worker 结果未确认', 'worker-release-timeout': 'Worker 释放超时',
 };
 const alerts = new Set(['session-liveness', 'session-exited', 'leader-exited', 'target-awaiting-user', 'delivery-stalled',
   'super-delivery-receipt', 'consumption-pyramid', 'senior-tool-output-share', 'senior-override-budget',
-  'audit-escalation', 'blocked-escalation', 'wave-timeout']);
+  'audit-escalation', 'blocked-escalation', 'wave-timeout', 'worker-result-unconfirmed', 'worker-release-timeout']);
 const details = fields => fields.filter(([, value]) => value != null && value !== '');
 
 export function overlayRows(view, width, height, paint) {
@@ -58,8 +61,9 @@ export function overlayRows(view, width, height, paint) {
     ...block.map(line => row(x + line.text))] };
 }
 
-export function boardView(project, { board, error, offlineAccounts } = {}, { width = 80, now = Date.now(),
+export function boardView(project, { board: liveBoard, error, offlineAccounts, offlineHealth } = {}, { width = 80, now = Date.now(),
   page = 0, selected, showEnded = false, interactive = false, depth = 1 } = {}) {
+  const board = liveBoard ?? (offlineHealth && { health: offlineHealth });
   const paint = theme(depth);
   const marker = (item, text) => interactive && selected === item.id ? paint('selected', '› ' + text) : text;
   const tableLabel = (item, text) => interactive && selected !== item.id ? '  ' + text : marker(item, text);
@@ -109,13 +113,18 @@ export function boardView(project, { board, error, offlineAccounts } = {}, { wid
         ['Transcript path', role.transcriptPath], ['Context input tokens', role.contextTokens],
         ['Model window', role.contextWindow != null && role.contextWindow > 0 ?
           (role.contextEstimated ? '≈' : '') + tokenCount.format(role.contextWindow) + ' tokens' : undefined],
+        ['Auditor calls/turn', kind === 'auditor' && Number.isFinite(role.callsPerTurn) ?
+          `${role.callsPerTurn.toFixed(1)} (target ≤ ${auditorCallsPerTurnTarget})` : undefined],
       ]);
       let ctx = '—';
       if (Number.isFinite(role.contextPercent)) ctx = `${role.contextEstimated ? '≈' : ''}${Math.round(role.contextPercent)}%`;
       else if (Number.isFinite(role.contextTokens)) ctx = `${tokenCount.format(role.contextTokens)} tokens`;
       const context = clickLine(`Context ${ctx} · activity ${age(role.activityAt, now)} · ${shortAddress(role.addr)}`, item);
+      const callsLine = kind === 'auditor' && Number.isFinite(role.callsPerTurn) ? [row(paint(
+        role.callsPerTurn > auditorCallsPerTurnTarget ? 'warn' : 'good',
+        `Calls/turn ${role.callsPerTurn.toFixed(1)} (target ≤ ${auditorCallsPerTurnTarget})`))] : [];
       return [row(marker(item, [show(role.cli), role.model && show(role.model)].filter(Boolean).join('·')) +
-        '  ' + badge(role.state, paint), item), context,
+        '  ' + badge(role.state, paint), item), context, ...callsLine,
       ...(role.rotationDue ? [row(paint('warn', 'Rotate at card boundary'))] : []),
       ...(role.awaitingHandover ? [row(paint('warn', 'Awaiting handover'))] : [])];
     });
@@ -133,12 +142,15 @@ export function boardView(project, { board, error, offlineAccounts } = {}, { wid
   const liveWorkers = workers.filter(worker => worker.endedAt == null && !['ended', 'released', 'offline', 'closed'].includes(worker.state));
   const openGates = gates.filter(gate => !gate.superseded && gate.completedAt == null && gate.waitingOn !== null)
     .map(gate => gate.waitingOn ? gate : { ...gate, waitingOn: 'auditor' });
-  const attention = board.attention ?? attentionBoard({ counts: delivery?.counts ?? {}, allTime: deliveryTotals ?? { counts: {} } },
-    roles, liveWorkers, openGates, notices, () => undefined);
+  const attention = (board.attention ?? attentionBoard({ counts: delivery?.counts ?? {}, allTime: deliveryTotals ?? { counts: {} } },
+    roles, liveWorkers, openGates, notices, () => undefined)).filter(issue => !board.health ||
+    !['stalled', 'awaiting-user', 'quota-wait', 'auth-expired', 'needs-decision'].includes(issue.kind));
 
   function boardSummary() {
-    const severity = attention.length ? 'warn' : 'good';
-    const health = paint(severity, 'Health · ' + (attention.length ? `${attention.length} 项待处理` : '正常'));
+    const snapshot = board.health;
+    const issueCount = attention.length + (snapshot?.alerts.length ?? 0);
+    const severity = issueCount ? 'warn' : 'good';
+    const health = paint(severity, 'Health · ' + (issueCount ? issueCount + ' 项待处理' : '正常'));
     const issues = attention.length ? attention.map(issue => {
       const label = attentionLabels[issue.kind] ?? show(issue.kind);
       const subject = issue.area === 'roles' ? roleName(issue.subject) : issue.subject && show(issue.subject);
@@ -156,16 +168,28 @@ export function boardView(project, { board, error, offlineAccounts } = {}, { wid
     const released = workers.filter(worker => ['released', 'offline'].includes(worker.state) || worker.releasedAt != null).length;
     const ended = workers.length - liveWorkers.length - released;
     const unconfined = liveWorkers.filter(worker => worker.unconfined).length;
+    const releaseTimeouts = board.releaseTimeoutCount ?? workers.filter(worker => worker.releaseTimedOut).length;
     const links = [
-      [1, 'Workers', `${liveWorkers.length - idle} active · ${idle} idle · ${released} released${ended ? ' · ' + ended + ' ended' : ''}${unconfined ? ' · ' + unconfined + ' unconfined' : ''}`],
+      [1, 'Workers', `${liveWorkers.length - idle} active · ${idle} idle · ${released} released${ended ? ' · ' + ended + ' ended' : ''}${releaseTimeouts ? ' · ' + releaseTimeouts + ' 超时未释放' : ''}${unconfined ? ' · ' + unconfined + ' unconfined' : ''}`],
       [2, 'Gates', `${openGates.length} open`],
       [3, 'Notices', `${notifications?.count ?? 0} unread`],
     ].map(([page, title, counts]) => {
       const item = { id: 'area:' + page, page };
       return row(marker(item, paint('accent', title) + ' · ' + counts), item);
     });
-    return [row(health), ...panel(width, 'Needs attention', issues),
-      ...columns(width, w => roleCard(w, 'leader'), w => roleCard(w, 'auditor')),
+    const otherRoles = new Map([...roles, ...workers].map(role => [role.addr, role]));
+    const progress = snapshot ? snapshot.projects.flatMap(scope => wrap(scopeSummary(scope), inside(width)).map(line => row(line))) : [];
+    const roleRows = snapshot ? healthRoleRows(snapshot.roles.map(role => ({ ...otherRoles.get(role.addr), ...role })),
+      inside(width), paint, selected) : [];
+    const attentionPanel = snapshot && !attention.length ? [] : panel(width, 'Needs attention', issues);
+    return [row(health), ...(snapshot ? [
+      ...panel(width, '项目进展', progress),
+      ...panel(width, '告警 · 按严重度', healthAlertRows(snapshot.alerts, inside(width), paint, selected)),
+      ...(snapshot.projects.some(scope => scope.pendingCount) ? panel(width, '待 Super 决定',
+        healthDecisionRows(snapshot.projects.flatMap(scope => scope.pendingDecisions), inside(width), paint, selected)) : []),
+      ...panel(width, '角色状态', roleRows),
+      ...attentionPanel,
+    ] : [...attentionPanel, ...columns(width, w => roleCard(w, 'leader'), w => roleCard(w, 'auditor'))]),
       ...panel(width, 'Areas', links),
       ...panel(width, 'Delivery · last hour', labels.length ? [row(marker(deliveryItem, labels.join(' · ')), deliveryItem)] : []),
       ...releaseLine()];
@@ -200,6 +224,7 @@ export function boardView(project, { board, error, offlineAccounts } = {}, { wid
         ['Check mismatch', worker.firstReportCheck?.mismatches?.join(', ')],
         ['Handoff reason', worker.handoff?.reason], ['Handoff sheet', worker.handoff?.path],
         ['Closure', retention?.closeReason], ['Release', retention?.releasedBy],
+        ['Release timeout', worker.releaseTimedOut ? '超时未释放' : undefined],
       ]);
       let state = show(worker.state);
       if (state === 'idle' && Number.isFinite(worker.releaseAt)) {
@@ -212,9 +237,10 @@ export function boardView(project, { board, error, offlineAccounts } = {}, { wid
         ...(showRetention ? [context] : []), (worker.lastResultTag ?? worker.lastResult) ? badge(worker.lastResultTag ?? worker.lastResult, paint) : '—',
         ...(showRetention ? [show(worker.compactions), show(reuse)] : [])] };
     });
+    const releaseTimeouts = board.releaseTimeoutCount ?? workers.filter(worker => worker.releaseTimedOut).length;
     const toggle = { id: 'workers:filter', toggle: true };
     const label = showEnded ? 'All workers · a Show live only' : `Live workers · a Show all (${workers.length - liveWorkers.length} inactive)`;
-    return panel(w, `Workers · ${records.length}`, [row(marker(toggle, paint('accent', label)), toggle),
+    return panel(w, `Workers · ${records.length}${releaseTimeouts ? ' · ' + releaseTimeouts + ' 超时未释放' : ''}`, [row(marker(toggle, paint('accent', label)), toggle),
       ...entries.length ? table(inside(w), columns, entries, paint) : [row(paint('muted', 'No workers in this view'))]]);
   }
 
@@ -273,8 +299,15 @@ export function boardView(project, { board, error, offlineAccounts } = {}, { wid
       });
       const peak = Math.max(1, ...totals.map(total => total.rawTokens ?? 0));
       const size = Math.max(3, Math.min(20, inside(w) - 12 - Math.max(...totals.map(total => widthOf(total.caption)))));
+      const hasAuditorCalls = Object.hasOwn(pyramid, 'auditorCallsPerTurn');
+      const target = pyramid.auditorCallsPerTurnTarget ?? auditorCallsPerTurnTarget;
+      const callsValue = pyramid.auditorCallsPerTurn;
+      const callsDetail = hasAuditorCalls ?
+        (Number.isFinite(callsValue) ? `${callsValue.toFixed(1)} (target ≤ ${target})` : `— (target ≤ ${target})`) : undefined;
+      const callsTone = !Number.isFinite(callsValue) ? 'muted' : callsValue > target ? 'warn' : 'good';
       const item = itemFor('cost:' + pyramid.project, 'Cost pyramid · ' + show(pyramid.project), [
         ['Window', '1 hour'], ['State', label],
+        ['Auditor calls/turn', callsDetail],
         ['Sampled at', pyramid.sampledAt == null ? undefined : new Date(pyramid.sampledAt).toISOString()],
         ['Inversions', ready ? pyramid.inversions?.map(({ higher, lower, metric }) =>
           `${higher} > ${lower} (${metric})`).join('\n') : undefined],
@@ -282,7 +315,8 @@ export function boardView(project, { board, error, offlineAccounts } = {}, { wid
       return [row(marker(item, (pyramids.length > 1 ? safe(basename(pyramid.project)) + ' · ' : '') +
         paint(ready ? label === 'inverted' ? 'warn' : 'good' : 'muted', label)), item),
       ...totals.map(({ role, rawTokens, caption }) => row(pad(role, 7) + ' ' +
-        meter(100 * (rawTokens ?? 0) / peak, size, paint) + '  ' + caption))];
+        meter(100 * (rawTokens ?? 0) / peak, size, paint) + '  ' + caption)),
+      ...(hasAuditorCalls ? [row(paint(callsTone, 'Auditor calls/turn · ' + auditorCallsPerTurnLabel(callsValue, target)))] : [])];
     });
     for (const entry of memory ?? []) {
       lines.push(row([(memory.length > 1 ? safe(basename(entry.project)) : 'Session memory'), memoryLabel(entry)].join(' · ')));

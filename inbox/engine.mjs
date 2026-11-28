@@ -5,6 +5,7 @@ import { refusals } from './tui.mjs';
 import { checksDeliveryIntegrity, combinedDeliveryText, deliveryFailed, payloadDigest, replyConclusion, wireText } from './message.mjs';
 import { replyForDelivery } from './reply-file.mjs';
 import { defaultReplyBytes } from '../cli/policy.mjs';
+import { maxSkillModules } from '../lib/role-skill.mjs';
 
 export const defaultStallMs = 120_000;
 const awaitingDelivery = message => !message.received && !deliveryFailed(message);
@@ -100,7 +101,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   const store = openStore(project);
   const { messages, save } = store;
   const integrityScanned = new Set();
-  function legacyAgyDigests(message) {
+  function legacyAgyBatchDigests(message) {
     if (message.target.provider !== 'agy' || !message.combinedWaves?.length ||
         message.waveSeparator || message.wireBody !== undefined || message.orgAppendix) return;
     const peers = message.combinedWaves.map(id => messages.find(item => item.id === id));
@@ -116,9 +117,24 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     return peers.map((_, index) => payloadDigest(parts.slice(0, index + 1).join('\n\n') +
       '\n' + parts.slice(index + 1).join('\n\n')));
   }
+  function legacyAgySkillDigests({ wireBody, payloadFrozen, payloadDigest: expected, skillModules: names }) {
+    if (!payloadFrozen || typeof wireBody !== 'string' || !Array.isArray(names) || !names.length || names.length > maxSkillModules ||
+        payloadDigest(wireBody) !== expected) return [];
+    // The recorded module names identify appended headers at the end of the frozen input.
+    // Permit losing one LF at each of those separators while hashing every other byte.
+    const headers = [...wireBody.matchAll(/\n\n\[loom-skill:([a-z0-9-]+)\]\n/g)].slice(-names.length);
+    if (headers.length !== names.length || headers.some((header, index) => header[1] !== names[index])) return [];
+    const variants = [wireBody];
+    for (const { index } of headers.reverse()) {
+      variants.push(...variants.map(body => body.slice(0, index) + body.slice(index + 1)));
+    }
+    return variants.slice(1).map(payloadDigest);
+  }
+  const agyCompatibleDigests = message => message.target.provider === 'agy' ?
+    [...(legacyAgyBatchDigests(message) ?? []), ...legacyAgySkillDigests(message)] : [];
   const legacyCorruption = message => message.phase === 'corrupted' && message.corruption &&
     (message.target.provider === 'claude' && !message.corruption.digestVersion ||
-      legacyAgyDigests(message)?.includes(message.corruption.observed));
+      agyCompatibleDigests(message).includes(message.corruption.observed));
   const needsIntegrity = message => checksDeliveryIntegrity(message.target) && !integrityScanned.has(message.id) &&
     (legacyCorruption(message) || isDone(message) && !message.payloadVerified);
   const recovering = messages.filter(message =>
@@ -162,8 +178,8 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       message.partialWrite = { written, total, reason };
       return failRequest(message, 'holder-partial-write');
     }
-    const compatibleDigests = legacyAgyDigests(message);
-    const native = transport.nativeDelivery(compatibleDigests ? { ...message, compatibleDigests } : message, observation);
+    const compatibleDigests = agyCompatibleDigests(message);
+    const native = transport.nativeDelivery(compatibleDigests.length ? { ...message, compatibleDigests } : message, observation);
     if (complete) integrityScanned.add(message.id);
     if (!native) return;
     if (native.failed) {
@@ -333,9 +349,9 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const combined = combinedDeliveryText(decorated, waves);
     const automatic = message.replyKey || message.waveBatch || message.continuationBatch || message.projectEvents;
     let text = combined;
-    if (automatic) {
+    if (!message.payloadFrozen && automatic) {
       const limit = replyLimit?.() ?? defaultReplyBytes;
-      const options = { attachFile: Boolean(message.reviewerResult) };
+      const options = { attachFile: Boolean(message.reviewerResult || decorated.gateRejection) };
       const overflow = Buffer.byteLength(combined) > limit;
       text = replyForDelivery(project, resultContext && overflow ? resultContext + '\n\n' + combined : combined, limit, options);
       if (resultContext) {
@@ -347,7 +363,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         }
         if (preview !== heading) text += '\n\n' + preview;
       }
-    } else if (waves.length && message.wireBody === undefined) {
+    } else if (!message.payloadFrozen && waves.length && message.wireBody === undefined) {
       const batch = waves.map(wave => wave.text).join('\n\n');
       const brief = replyForDelivery(project, batch, replyLimit?.());
       if (brief !== batch) text = combinedDeliveryText(decorated, [{ text: brief }]);
@@ -692,7 +708,8 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       message.phase = 'queued';
       if (message.memoryRecipient && message.memoryRecipient !== target.addr) {
         for (const key of ['wireBody', 'payloadFrozen', 'payloadDigest', 'memoryRecipient',
-          'memoryAccess', 'memoryCursor', 'memoryCompaction']) delete message[key];
+          'memoryAccess', 'memoryCursor', 'memoryCompaction', 'skillModules', 'skillDeferred',
+          'skillDenialOf', 'skillRedNotices', 'skillCompactionAt', 'resumeCheckpoint', 'gateRejection']) delete message[key];
       }
       for (const key of ['active', 'barrier', 'issue', 'refusedAt', 'waitingForWritable']) delete message[key];
       changed = true;
@@ -798,5 +815,54 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     }
   }
 
-  return { step, observe, routesForTurn, enqueue, refuseQueued, handoverMessages, messages };
+  function replayForResume(addr, target, { firstId, confirmedIds = new Set(), hadNativeTurns = false } = {}) {
+    const affected = messages.filter(message => message.target?.addr === addr);
+    if (!affected.length) return { replayed: [], deduplicated: [] };
+    const before = affected.map(message => structuredClone(message));
+    const replayed = [];
+    const deduplicated = [];
+    let changed = false;
+    const clearFields = [
+      'active', 'barrier', 'issue', 'refusedAt', 'attemptAt', 'typedAt', 'stopAttemptAt', 'stopKeySent',
+      'stoppedAt', 'hostAttempt', 'hostStopAttempt', 'nativeAttempt', 'providerPendingUntil',
+      'waitingForWritable', 'pendingReason', 'stalledAt',
+    ];
+    for (const message of affected) {
+      if (message.received) continue;
+      if (confirmedIds.has(message.id)) {
+        message.received = { at: message.attemptAt ?? Date.now(), sessionId: target.sessionId ?? null, recovered: true };
+        message.phase = 'received';
+        for (const field of ['issue', 'refusedAt', 'pendingReason', 'waitingForWritable']) delete message[field];
+        deduplicated.push(message.id);
+        changed = true;
+        continue;
+      }
+      if (message.id === firstId && hadNativeTurns) {
+        deduplicated.push(message.id);
+        continue;
+      }
+      const replayable = ['queued', 'target-ended', 'sending', 'stopping', 'stopped'].includes(message.phase) ||
+        message.phase === 'refused' && message.issue === 'target-exited';
+      if (!replayable) continue;
+      message.target = target;
+      if (!message.combinedInto) {
+        message.phase = 'queued';
+        for (const field of clearFields) delete message[field];
+        replayed.push(message.id);
+      }
+      changed = true;
+    }
+    if (changed) {
+      try { save(); } catch (error) {
+        for (const [i, message] of affected.entries()) {
+          for (const field of Object.keys(message)) delete message[field];
+          Object.assign(message, before[i]);
+        }
+        throw error;
+      }
+    }
+    return { replayed, deduplicated };
+  }
+
+  return { step, observe, routesForTurn, enqueue, refuseQueued, handoverMessages, replayForResume, messages };
 }

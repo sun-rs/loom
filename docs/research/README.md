@@ -28,3 +28,13 @@
 | 2026-11-24 | Orca TUI 调度体系复刻 | [tasks/TUI-ORCA-1/RESULT.md](../../tasks/TUI-ORCA-1/RESULT.md) |
 - [2026-11-27 cell 容器与沙箱项目调研](2026-11-27-cell-container-projects.md) — srt/bwrap/Seatbelt/Podman/sbx/apple container/Claude-Cage 等，含维护证据
 - [2026-11-27 cell 底层 PK：Podman / Docker / srt / blackwall](2026-11-27-cell-substrate-pk.md) — 含“容器包 srt”核查与组合判定
+- [2026-11-27 启动与恢复流程设计（草案）](2026-11-27-lifecycle-design.md) — L1 全局只管 Super，Super 决定项目恢复；待用户决定 Super 由什么管理
+- [2026-11-27 Orca bot 会话连续性](2026-11-27-orca-bot-session-continuity.md) — 默认新开+带上限播种，原生续接默认关、只提供给用户选
+- [2026-11-27 Claude 出网硬保证](2026-11-27-claude-egress-guarantee.md) — Mac 上用 Seatbelt 只放行 127.0.0.1:17891 是最便宜的内核级保证；pf 需专用用户、VPN 进程规则会 fail-open
+- [2026-11-27 DeepSeek / Kimi API key 余额查询](2026-11-27-apikey-balance-deepseek-kimi.md) — DeepSeek GET /user/balance、Kimi GET /v1/users/me/balance（只有金额）；Kimi Code 订阅 /coding/v1/usages（5h/7d 比例，社区资料）
+- [2026-11-27 账号用量协议 v1 草案](2026-11-27-account-usage-protocol.md) — loom.account-usage/1：windows[]+balances[]、适配器接口、被动优先合并；参考 T3/CodexBar/Orca（均 MIT）
+- [2026-11-27 cc-switch / Magpie 如何切换 Codex 账号](2026-11-27-account-switch-ccswitch-magpie.md) — 两者都经手并覆盖 auth.json（cc-switch 明文多副本，已有 refresh_token_reused 事故）；不持有 token 的替代：每账号一个 CODEX_HOME
+- [2026-11-27 智能体身份与指令遵循：他人做法](2026-11-27-agent-identity-adherence.md) — Orca 哈希版本化规则+替换声明、live block 数据非指令、格式靠代码校验、压缩后重发核心；漂移文献
+- [2026-11-27 三层换班与重启恢复设计 v2](2026-11-27-lifecycle-design-v2.md) — 综合 t17g/t17w/t4c：别名地址+收件箱屏障+单实例锁+首轮机器题；Super 交接拆裁决账本/机器实况/工作台；恢复中冻结、链式核对
+- [2026-11-27 agy 多账号与令牌存储：外部做法](2026-11-27-agy-accounts-external.md) — AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 + 每账号 GEMINI_HOME（t3code 做法）；agy-swap/agy-auth 等拷贝类工具；CodexBar 直调额度端点不稳
+- [2026-11-27 agy 切号工具 agy-auth / agy-swap 源码分析](2026-11-27-agy-switch-tools.md) — 登录按 OS 用户全局；隔离要换 HOME + keyring-unavailable 标记 + 强制文件存储；用量走 loadCodeAssist/retrieveUserQuotaSummary

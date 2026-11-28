@@ -18,6 +18,7 @@ import { readArtifacts } from '../cli/artifacts.mjs';
 import { recordSeniorToolDenial } from '../lib/senior-tool-guard.mjs';
 import { seniorToolLog } from './senior-tools.mjs';
 import { authorizeSocketCommand, socketCapabilities } from './socket-auth.mjs';
+import { projectNotifications } from './notifications.mjs';
 
 function fixture(t, options) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loomd-test-'));
@@ -136,6 +137,75 @@ function fixture(t, options) {
   return { daemon, spawn, barrier, read, policy, git, sessions, prompts, resumes, project };
 }
 
+test('module overflow is journaled and the next ordinary delivery drains it', async t => {
+  const log = [];
+  const f = fixture(t, { report: line => log.push(line) });
+  mkdirSync(join(f.project, '.project/loomd'), { recursive: true });
+  const notices = projectNotifications(f.project);
+  for (const type of ['needs-decision', 'blocked-escalation', 'delivery-uncertain']) {
+    notices.add({ id: type, project: f.project, type, at: Date.now(), text: type });
+  }
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session } = await f.spawn(d, 'super', 'S');
+  for (let i = 0; i < 3; i++) await d.tick();
+  const inbox = () => f.read('inbox/state.json').messages;
+  const original = inbox().find(message => message.projectEvents?.includes('delivery-uncertain'));
+  assert.deepEqual(original.skillModules, ['needs-decision', 'escalation']);
+  assert.deepEqual(original.skillDeferred, ['delivery-uncertain']);
+  assert.match(original.wireBody, /另有模块 delivery-uncertain 未附/);
+  assert.equal(log.filter(line => line.includes(`modules deferred for ${original.id}`)).length, 1);
+  for (const expected of [['delivery-uncertain'], undefined]) {
+    const { id } = await d.handle('send', { target: session.addr, mode: 'queue', text: 'ordinary turn' });
+    await d.tick();
+    const message = inbox().find(item => item.id === id);
+    assert.deepEqual(message.skillModules, expected);
+    assert.deepEqual(message.skillDeferred, []);
+  }
+});
+
+test('continuing a blocked Worker records and rechecks the resume baseline', async t => {
+  const f = fixture(t);
+  f.git('init', '-q');
+  f.git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '--allow-empty', '-qm', 'baseline');
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  const { session: worker, deliveryId: startup } = await f.spawn(d, 'worker', 'RESUME', leader.addr,
+    { prompt: 'RETURN BLOCKED RESUME\nMissing approval.' });
+  for (let i = 0; i < 3; i++) await d.tick();
+  const messages = () => f.read('inbox/state.json').messages;
+  const prior = messages().find(message => message.id === startup);
+  assert.match(prior.completion.body, /^BLOCKED RESUME/);
+  mkdirSync(join(f.project, '.project/evidence'), { recursive: true });
+  writeFileSync(join(f.project, '.project/evidence/phase3-denial.json'), JSON.stringify({
+    addr: worker.addr, endedAt: prior.completion.at, verification: { sandboxDenials: 1 },
+  }));
+  const { id } = await d.handle('send', { target: worker.addr, mode: 'queue', text: 'HOLD approval granted' }, leader.addr);
+  await d.tick();
+  const resumed = messages().find(message => message.id === id);
+  assert.deepEqual(resumed.skillModules, ['worker-resume', 'worker-denied']);
+  assert.match(resumed.wireBody, /续作基线.*\[loom-skill:worker-resume\]/s);
+  const check = await d.handle('worker-check', {}, worker.addr);
+  assert.deepEqual([check.firstReportCheck.source, check.firstReportCheck.deliveryId], ['resume', id]);
+  writeFileSync(join(f.project, 'changed.txt'), 'unexpected WIP');
+  await assert.rejects(d.handle('worker-check', {}, worker.addr), { code: 'worker-first-report-mismatch' });
+});
+
+test('an authenticated Auditor can attach reject routing through an active send', async t => {
+  const f = fixture(t);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  const { session: auditor } = await f.spawn(d, 'auditor', 'A');
+  await d.tick();
+  f.sessions.get(leader.addr).finish('DONE');
+  const { id } = await d.handle('send', { target: 'leader', mode: 'queue', text: 'REJECT\nCARD-7 loses its evidence.' }, auditor.addr);
+  await d.tick();
+  const delivered = f.read('inbox/state.json').messages.find(message => message.id === id);
+  assert.match(delivered.wireBody, /\[loom-skill:reject-routing\]/);
+});
+
 test('only Leader and Auditor get a bounded project memory block on spawn', async t => {
   const f = fixture(t);
   writeFileSync(join(f.project, 'proof.txt'), 'proof');
@@ -150,8 +220,8 @@ test('only Leader and Auditor get a bounded project memory block on spawn', asyn
   const { session: auditor } = await f.spawn(daemon, 'auditor', 'A');
   const { session: worker } = await f.spawn(daemon, 'worker', 'W', leader.addr);
   await daemon.tick();
-  const guidance = [/Make decisions.*dispatch Workers.*integration Worker supplies fixed-candidate and full-suite evidence.*reply file path.*poll loom state/,
-    /Decide the gate verdict.*Ask for the integration Worker evidence.*phase boundaries.*Worker to reproduce/];
+  const guidance = [/# Leader.*派卡.*原 Worker.*固定候选/s,
+    /# Auditor.*门禁包.*固定候选.*阶段边界.*交给 Worker/s];
   for (const [{ addr }, rule] of [[leader, guidance[0]], [auditor, guidance[1]]]) {
     const prompt = f.prompts.find(item => item.addr === addr).input;
     assert.ok(prompt.endsWith('\n\n## Startup request\nstart'));
@@ -161,6 +231,9 @@ test('only Leader and Auditor get a bounded project memory block on spawn', asyn
     assert.match(memory, /charter\.md.*Require approval.*rulings\.md.*items\/fact-0\.md/s);
     assert.doesNotMatch(memory, /fact-5\.md/);
   }
+  const auditorPrompt = f.prompts.find(item => item.addr === auditor.addr).input;
+  assert.match(auditorPrompt, /Allowed actions:\n- /);
+  assert.match(auditorPrompt, /Forbidden actions:\n- /);
   assert.doesNotMatch(f.prompts.find(item => item.addr === worker.addr).input, /项目记忆|memory\/items/);
 });
 
@@ -198,13 +271,21 @@ test('senior overrides cap output, keep reasons, and permit emergency retries pa
   const cli = await cliFor(t, f, () => d, leader.addr);
   await d.tick();
   const command = '/usr/bin/seq 1 65';
-  const retry = () => cli('senior-tool', '--reason', 'inspect candidate during this exception', '--', `/usr/bin/seq  "1" '65'`);
+  writeFileSync(join(f.project, 'sample.txt'), 'line1\nline2\n');
+  const target = ['--file', 'sample.txt', '--lines', '1-65'];
+  const retry = () => cli('senior-tool', ...target, '--reason', 'inspect candidate during this exception', '--', `/usr/bin/seq  "1" '65'`);
   const requiresDenial = error => JSON.parse(error.stdout).error.code === 'senior-override-needs-denial';
   await assert.rejects(retry(), requiresDenial);
   const log = seniorToolLog(f.project, leader.addr);
-  assert.match(recordSeniorToolDenial(log, f.project, f.project, 'Bash', { command }), /带理由重试/);
+  const receipt = recordSeniorToolDenial(log, f.project, f.project, 'Bash', { command });
+  assert.equal(receipt.includes('\n'), false);
+  assert.match(receipt, /^禁止：.+；改为：.+$/);
+  await assert.rejects(cli('senior-tool', '--reason', 'inspect candidate during this exception', '--', command),
+    error => JSON.parse(error.stdout).error.code === 'invalid-arguments');
+  await assert.rejects(cli('senior-tool', '--file', 'sample.txt', '--lines', '1-201', '--reason', 'inspect candidate during this exception', '--', command),
+    error => JSON.parse(error.stdout).error.code === 'senior-override-range-exceeded');
   for (const reason of ['', 'probe', 'true', 'just checking']) {
-    await assert.rejects(cli('senior-tool', '--reason', reason, '--', command),
+    await assert.rejects(cli('senior-tool', ...target, '--reason', reason, '--', command),
       error => JSON.parse(error.stdout).error.code === 'senior-override-required');
   }
   const { stdout } = await retry();
@@ -215,16 +296,18 @@ test('senior overrides cap output, keep reasons, and permit emergency retries pa
   await d.handle('send', { target: leader.addr, mode: 'queue', text: 'HOLD for an SLA test' });
   advance = 100;
   await d.tick();
-  for (let i = 0; i < 4; i++) await cli('senior-tool', '--', `/usr/bin/seq ${i + 1} 2`);
+  for (let i = 0; i < 4; i++) await cli('senior-tool', ...target, '--', `/usr/bin/seq ${i + 1} 2`);
   const history = (await d.handle('notifications', { history: true })).notifications;
   assert.equal(history.filter(event => event.type === 'senior-override-budget').length, 1);
   const status = JSON.parse((await cli('status', '--json')).stdout);
   assert.deepEqual(status.seniorTools.map(item => [item.type, item.count]), [['senior-tool-denied', 1], ['senior-override', 5]]);
   assert.equal(status.seniorTools[1].reasons.at(-1).reason, 'worker-unavailable');
+  assert.equal(status.seniorTools[1].reasons.at(-1).file, 'sample.txt');
+  assert.equal(status.seniorTools[1].reasons.at(-1).lines, '1-65');
   f.sessions.get(leader.addr).finish('DONE');
   await d.tick();
   const nativeHistory = JSON.parse((await cli('hist', '--role', 'leader', '--json')).stdout);
-  assert.ok(nativeHistory.turns[0].seniorTools.some(event => event.reason === 'inspect candidate during this exception'));
+  assert.ok(nativeHistory.turns[0].seniorTools.some(event => event.reason === 'inspect candidate during this exception' && event.file === 'sample.txt' && event.lines === '1-65'));
 });
 
 test('senior denial receipts bind one exact command and its work directory to the issuing session and gate', async t => {
@@ -238,20 +321,31 @@ test('senior denial receipts bind one exact command and its work directory to th
   const cwd = join(f.project, 'nested');
   mkdirSync(cwd);
   writeFileSync(join(cwd, 'proof file.txt'), 'local proof\n');
+  writeFileSync(join(cwd, 'other.txt'), 'other\n');
   const command = '/bin/cat "proof file.txt" | /usr/bin/head -n 1';
   const deny = () => recordSeniorToolDenial(seniorToolLog(f.project, leader.addr), f.project, f.project, 'exec_command',
     { command: ['/bin/sh', '-lc', command], workdir: 'nested' });
   const receipt = deny();
-  const [, id, reason] = /^"\$LOOM_BIN" senior-tool --retry ([a-f0-9-]+) --reason "([^"]+)"$/m.exec(receipt);
+  assert.equal(receipt.includes('\n'), false);
+  assert.match(receipt, /^禁止：.+；改为：.+$/);
+  const [, id] = /--retry ([a-f0-9-]+)/.exec(receipt);
+  const reason = 'verify single file candidate proof line';
   assert.ok(!receipt.includes('proof file.txt'));
-  const args = { retryId: id, reason };
+  const args = { retryId: id, reason, file: 'proof file.txt', lines: '1-1' };
   await assert.rejects(d.handle('senior-override', args, auditor.addr), { code: 'senior-override-needs-denial' });
-  await assert.rejects(cli('senior-tool', '--retry', id, '--reason', 'probe'),
+  await assert.rejects(d.handle('senior-override', { retryId: id, reason }, leader.addr), { code: 'senior-override-target-required' });
+  await assert.rejects(d.handle('senior-override', { ...args, lines: '1-201' }, leader.addr), { code: 'senior-override-range-exceeded' });
+  await assert.rejects(d.handle('senior-override', { ...args, file: 'other.txt' }, leader.addr), { code: 'senior-override-target-required' });
+  await assert.rejects(cli('senior-tool', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', 'probe'),
     error => JSON.parse(error.stdout).error.code === 'senior-override-required');
-  await assert.rejects(cli('senior-tool', '--retry', id, '--reason', reason, '--', '/bin/pwd'),
+  await assert.rejects(cli('senior-tool', '--retry', id, '--file', 'proof file.txt', '--file', 'other.txt', '--lines', '1-1', '--reason', reason),
     error => JSON.parse(error.stdout).error.code === 'invalid-arguments');
-  const results = await Promise.allSettled([cli('senior-tool', '--retry', id, '--reason', reason),
-    cli('senior-tool', '--retry', id, '--reason', reason)]);
+  await assert.rejects(cli('senior-tool', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason, '--', '/bin/pwd'),
+    error => JSON.parse(error.stdout).error.code === 'invalid-arguments');
+  const results = await Promise.allSettled([
+    cli('senior-tool', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason),
+    cli('senior-tool', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason),
+  ]);
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
   assert.equal(results.find(result => result.status === 'fulfilled').value.stdout, 'local proof\n');
   assert.equal(JSON.parse(results.find(result => result.status === 'rejected').reason.stdout).error.code, 'senior-override-needs-denial');
@@ -450,7 +544,7 @@ test('an explicit window threshold waits for the native turn and in-flight card 
 });
 
 test('gate pack snapshots scoped evidence into one compact file and enqueues one pointer across restart', async t => {
-  const f = fixture(t);
+  const f = fixture(t, { auditVerdict: () => 'REJECT\n\nThe candidate loses its evidence.' });
   const commit = name => f.git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '-qm', name);
   f.git('init', '-q');
   writeFileSync(join(f.project, 'fixture.mjs'), 'old\n');
@@ -502,9 +596,13 @@ test('gate pack snapshots scoped evidence into one compact file and enqueues one
   await assert.rejects(f.spawn(d, 'reviewer', 'RETIRED', auditor.addr, { wave: 'GATE' }), { code: 'invalid-arguments' });
   const auditMessages = f.read('inbox/state.json').messages.filter(message => message.target.addr === auditor.addr && !message.startup);
   assert.deepEqual(auditMessages.map(message => message.text), [`Read gate packet ${packet.path}`]);
+  assert.deepEqual(auditMessages[0].skillModules, ['gate-judgment']);
+  assert.equal(auditMessages[0].wireBody.split('[loom-skill:gate-judgment]').length, 2);
   assert.equal(f.prompts.filter(message => message.addr === auditor.addr && message.input.includes(packet.path)).length, 1);
   const related = f.read('inbox/state.json').messages.filter(message => message.replyTo === packet.deliveryId);
   assert.deepEqual(related.map(message => message.target.addr), [leader.addr]);
+  assert.deepEqual(related[0].skillModules, ['reject-routing']);
+  assert.match(related[0].wireBody, /Read \.project\/replies\/.*\[loom-skill:reject-routing\]/s);
   const budget = await d.handle('notifications', { gateComplete: 'GATE', history: true }, leader.addr);
   assert.equal(budget.notifications.find(event => event.type === 'auditor-budget-exceeded').usage.wakes, 2);
   assert.ok(budget.notifications.some(event => event.gate === 'GATE' && event.type === 'gate-completed'));
@@ -665,6 +763,12 @@ test('Auditor dispatch admits only user messages and one Leader gate or red esca
   assert.match(digestPrompts[0].input, /Loom Auditor next-wake digest/);
   assert.equal(messages.some(message => message.replyTo === user.deliveryId), false);
   assert.equal((await d.handle('notifications', { history: true })).notifications.filter(event => event.type === 'red-escalation').length, 2);
+  assert.equal(messages.some(message => message.target.addr === superSession.addr && message.skillRedNotices), false);
+  const { id: wake } = await d.handle('send', { target: superSession.addr, mode: 'queue', text: 'HOLD current status' });
+  await d.tick();
+  const redWake = f.read('inbox/state.json').messages.find(message => message.id === wake);
+  assert.deepEqual(redWake.skillModules, ['escalation']);
+  assert.match(redWake.wireBody, /Loom 红色事实[\s\S]*G2 · protected-file/);
   const { projectStatus } = await import('../cli/status.mjs');
   const status = await projectStatus(f.project);
   assert.deepEqual(status.routing.filtered.map(item => item.id), [invalid.deliveryId, legacy]);
@@ -1088,6 +1192,7 @@ test('a sealed wave whose BLOCKED members and final result arrive within the win
   const received = f.read('inbox/state.json').messages.filter(message => message.waveBatch);
   assert.equal(received.length, 1);
   assert.match(received[0].text, /BLOCKED B1.*BLOCKED B2.*DONE FAST/s);
+  assert.deepEqual(received[0].skillModules, ['needs-decision']);
   assert.equal(f.prompts.filter(row => row.addr === leader && row.input.includes('波次 W')).length, 1);
 });
 
@@ -1354,7 +1459,8 @@ for (const cli of ['claude', 'agy', 'codex', 'opencode']) test(`a long ${cli} TU
   f.prompts.push({ addr: next.addr, input: text });
   const { brief } = handoverBrief(f, next.addr);
   assert.ok(brief.includes(prompt));
-  assert.match(brief, /Loom role guidance.*Decide the gate verdict/s);
+  assert.match(brief, /Loom role guidance.*# Auditor.*门禁包/s);
+  assert.match(text, /\[loom-skill:successor\].*首行原样写 HANDOVER-ACK/s);
   assert.ok(brief.includes(old.addr));
 });
 
@@ -1397,7 +1503,7 @@ for (const [role, cli] of [['leader', 'agy'], ['auditor', 'claude']]) test(`${ro
   f.sessions.get(old.addr).finish('Startup finished.');
   await d.tick();
   let wire = f.prompts.find(item => deliveryId(item.input) === existing.id);
-  assert.match(wire.input, /换班提示.*rotate --self/s);
+  assert.match(wire.input, /换班提示.*\[loom-skill:rotation\].*rotate --self/s);
   await assert.rejects(d.handle('rotate', { self: true, model: 'override' }, old.addr), { code: 'invalid-arguments' });
   const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, old.addr);
   const note = 'Keep the accepted gate. Review only the next candidate.';
@@ -1608,13 +1714,15 @@ for (const [role, startsWork] of [['auditor', true], ['auditor', false], ['leade
   assert.match(brief, /## Do now\n- Register completion for phase `goal5`\.[\s\S]*## Background\nAccepted evidence/);
   assert.equal(brief.match(/^## Do now$/gm).length, 1);
   const startup = f.prompts.find(item => item.addr === next).input;
-  assert.match(startup, /When Loom sends 接管生效, start the Do now items/);
+  assert.match(startup, /\[loom-skill:successor\].*接管生效/s);
   assert.equal(f.read('inbox/state.json').messages.some(message => message.target.addr === next && message.rotationActivation), false);
   f.sessions.get(next).finish(ack);
   await d.tick();
   await d.tick();
   const activation = f.read('inbox/state.json').messages.find(message => message.target.addr === next && message.rotationActivation);
   assert.match(activation.text, /接管生效[\s\S]*goal5/);
+  assert.deepEqual(activation.skillModules, ['rotation-activation']);
+  assert.match(activation.wireBody, /\[loom-skill:rotation-activation\].*Do now/s);
   assert.ok(f.prompts.some(item => deliveryId(item.input) === activation.id));
   if (f.sessions.get(next).session.status().value.kind === 'running') f.sessions.get(next).finish('Ready to continue.');
   if (startsWork) await d.handle('notifications', { complete: 'Goal 5 checked.', phase: 'goal5' }, next);
@@ -1677,6 +1785,7 @@ test('external Super sends to the live role and receives project notification re
 
 test('integration is a headless worker profile and Loom records the suite in the evidence card', async t => {
   const f = fixture(t);
+  f.policy({ delivery: { coalesceMs: 0 } });
   const d = f.daemon();
   t.after(d.shutdown);
   const { session: leader } = await f.spawn(d, 'leader', 'L');
@@ -1688,12 +1797,17 @@ test('integration is a headless worker profile and Loom records the suite in the
   assert.equal(workerProfile, 'integration');
   assert.equal(f.read(`loomd/sessions/${worker.addr}.json`).integration, true);
   await d.tick();
-  assert.match(f.prompts.find(item => item.addr === worker.addr).input, /Integration profile.*\$TMPDIR.*evidence card/s);
+  assert.match(f.prompts.find(item => item.addr === worker.addr).input, /\[loom-skill:worker-integration\].*TMPDIR.*制品记录/s);
+  f.sessions.get(leader.addr).finish('Ready for integration evidence.');
   f.sessions.get(worker.addr).check('npm test', 10, 0);
   f.sessions.get(worker.addr).finish('DONE INTEGRATE\nnpm test exited 0');
   await d.tick();
   const checks = readArtifacts(f.project).cards(worker.addr).flatMap(card => card.data.verification.commands);
   assert.ok(checks.some(check => check.command === 'npm test' && check.result === 'passed'));
+  await d.tick();
+  const result = f.read('inbox/state.json').messages.find(message => message.resultWorkers?.includes(worker.addr));
+  assert.deepEqual(result?.skillModules, ['gate-pack']);
+  assert.match(result.wireBody, /\[loom-skill:gate-pack\].*--candidate/s);
 });
 
 test('named worker tiers preserve the existing launch profiles across providers', async t => {
@@ -2049,6 +2163,221 @@ test('delivered workers release by Leader or TTL and resume Codex, agy, Claude a
   await assert.rejects(release(codex), { code: 'not-ready' });
   assert.equal(f.prompts.filter(item => deliveryId(item.input) === id).length, 1);
   for (const worker of workers) assert.equal(f.resumes.filter(id => id === worker.sessionId).length, 1);
+});
+
+test('starts retention for a BLOCKED result after the parent reads the result and allows release and resume', async t => {
+  let advance = 0;
+  const f = fixture(t, { now: () => Date.now() + advance });
+  f.policy({ workers: { idleRetainMs: 60_000 }, delivery: { coalesceMs: 0 } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const { session: worker } = await f.spawn(d, 'worker', 'BLOCKED', leader.addr, { prompt: 'HOLD worker' });
+  const { session: released } = await f.spawn(d, 'worker', 'BLOCKED-REL', leader.addr, { prompt: 'HOLD worker release' });
+  await d.tick();
+  f.sessions.get(leader.addr).finish('dispatch ended');
+  f.sessions.get(worker.addr).finish('BLOCKED cannot continue');
+  f.sessions.get(released.addr).finish('BLOCKED release directly');
+  await d.tick();
+  await d.tick();
+  const result = await d.handle('state', { target: worker.addr });
+  assert.equal(result.lastResultTag, 'BLOCKED');
+  assert.equal(result.retention.eligible, true);
+  assert.ok(result.retention.idleSince != null);
+  assert.ok(result.retention.remainingMs > 0);
+  assert.equal((await d.handle('release', { target: released.addr }, leader.addr)).state, 'offline');
+  advance = 61_000;
+  await d.tick();
+  const offline = await d.handle('state', { target: worker.addr });
+  assert.equal(offline.state, 'offline');
+  assert.equal(offline.retention.resumable, true);
+  const revived = await d.handle('assign', { target: worker.task }, leader.addr);
+  assert.equal(revived.dispatch, 'revived');
+  assert.equal(revived.session.sessionId, worker.sessionId);
+});
+
+test('starts retention, reports UNCONFIRMED to Leader, and releases on TTL when the parent result receipt is missing', async t => {
+  let advance = 0;
+  const f = fixture(t, { now: () => Date.now() + advance });
+  f.policy({ workers: { idleRetainMs: 1_200_000 }, delivery: { coalesceMs: 0 } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const { session: worker } = await f.spawn(d, 'worker', 'UNCONFIRMED', leader.addr, { prompt: 'HOLD worker' });
+  await d.tick();
+  // Keep Leader busy on its startup turn so the worker's wave delivery cannot obtain a native receipt.
+  f.sessions.get(worker.addr).finish('DONE worker');
+  await d.tick();
+  await d.tick();
+  advance = 300_000;
+  await d.tick();
+  const waiting = await d.handle('state', { target: worker.addr });
+  assert.equal(waiting.lastResultTag, 'DONE');
+  assert.equal(waiting.retention.remainingMs, null);
+  await assert.rejects(d.handle('release', { target: worker.addr }, leader.addr), { code: 'not-ready' });
+
+  advance = 601_000;
+  await d.tick();
+  const result = await d.handle('state', { target: worker.addr });
+  assert.equal(result.lastResultTag, 'UNCONFIRMED');
+  assert.equal(result.retention.eligible, true);
+  assert.ok(result.retention.idleSince != null);
+  assert.ok(result.retention.remainingMs > 0);
+  const messages = f.read('inbox/state.json').messages;
+  assert.ok(messages.some(message => message.target.addr === leader.addr &&
+    message.workerNoticeId?.startsWith(`worker-result-unconfirmed:${worker.addr}:`) &&
+    /UNCONFIRMED/.test(message.text)));
+  assert.ok((await d.handle('notifications', { history: true })).notifications.some(event =>
+    event.type === 'worker-result-unconfirmed' && event.addr === worker.addr));
+
+  advance = 1_201_000;
+  await d.tick();
+  const offline = await d.handle('state', { target: worker.addr });
+  assert.equal(offline.state, 'offline');
+  assert.equal(offline.retention.resumable, true);
+  const revived = await d.handle('assign', { target: worker.task }, leader.addr);
+  assert.equal(revived.dispatch, 'revived');
+  assert.equal(revived.session.sessionId, worker.sessionId);
+});
+
+test('backfills idleSince on hot-upgrade reattach for adopted legacy workers without retention metadata', async t => {
+  let advance = 0;
+  const f = fixture(t, { now: () => Date.now() + advance });
+  f.policy({ workers: { idleRetainMs: 60_000 }, delivery: { coalesceMs: 0 } });
+  let d = f.daemon();
+  t.after(() => d.shutdown());
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const { session: doneWorker } = await f.spawn(d, 'worker', 'LEGACY-DONE', leader.addr, { prompt: 'HOLD done' });
+  const { session: blockedWorker } = await f.spawn(d, 'worker', 'LEGACY-BLOCKED', leader.addr, { prompt: 'HOLD blocked' });
+  await d.tick();
+  f.sessions.get(leader.addr).finish('dispatch ended');
+  f.sessions.get(doneWorker.addr).finish('DONE legacy');
+  f.sessions.get(blockedWorker.addr).finish('BLOCKED legacy');
+  for (let i = 0; i < 3; i++) await d.tick();
+  const doneEnd = readArtifacts(f.project).journal(doneWorker.addr).findLast(event => event.type === 'turn-end').at;
+  const blockedEnd = readArtifacts(f.project).journal(blockedWorker.addr).findLast(event => event.type === 'turn-end').at;
+  await d.shutdown();
+  // Simulate pre-WORKER-REAP-1 stored session files that have no retention metadata.
+  for (const addr of [doneWorker.addr, blockedWorker.addr]) {
+    const path = join(f.project, '.project', 'loomd', 'sessions', `${addr}.json`);
+    const job = JSON.parse(readFileSync(path, 'utf8'));
+    delete job.retention;
+    writeFileSync(path, JSON.stringify(job) + '\n');
+  }
+  d = f.daemon();
+  await d.reattach([]);
+  const adoptedDone = await d.handle('state', { target: doneWorker.addr });
+  const adoptedBlocked = await d.handle('state', { target: blockedWorker.addr });
+  assert.equal(adoptedDone.retention.idleSince, doneEnd);
+  assert.ok(adoptedDone.retention.remainingMs > 0);
+  assert.equal(adoptedBlocked.retention.idleSince, blockedEnd);
+  assert.ok(adoptedBlocked.retention.remainingMs > 0);
+  advance = 61_000;
+  await d.tick();
+  assert.equal((await d.handle('state', { target: doneWorker.addr })).state, 'offline');
+  assert.equal((await d.handle('state', { target: blockedWorker.addr })).state, 'offline');
+});
+
+test('alerts Leader and Super explicitly when idle workers survive twice their TTL and clears counts on release', async t => {
+  let advance = 0;
+  const external = [];
+  const f = fixture(t, { now: () => Date.now() + advance, externalNotification: async (name, batch) => { external.push({ name, batch }); } });
+  f.policy({ workers: { idleRetainMs: 1_000 }, delivery: { coalesceMs: 0 } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: superSession } = await f.spawn(d, 'super', 'S');
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const { session: kept } = await f.spawn(d, 'worker', 'TIMEOUT-KEEP', leader.addr, { prompt: 'HOLD worker', 'keep-warm': true });
+  await d.tick();
+  f.sessions.get(leader.addr).finish('dispatch ended');
+  f.sessions.get(kept.addr).finish('DONE worker');
+  await d.tick();
+  await d.tick();
+  // Also spawn a worker whose result has no parent receipt yet (ineligible for TTL release).
+  const { session: stuck } = await f.spawn(d, 'worker', 'TIMEOUT-INELIGIBLE', leader.addr, { prompt: 'HOLD stuck' });
+  await d.tick();
+  await d.handle('send', { target: leader.addr, mode: 'queue', text: 'HOLD leader busy' });
+  await d.tick();
+  f.sessions.get(stuck.addr).finish('DONE without receipt');
+  await d.tick();
+  advance = 2_500;
+  await d.tick();
+  const board = await d.handle('board', {});
+  const status = await d.handle('status', {});
+  assert.equal(board.releaseTimeoutCount, 2);
+  assert.equal(status.releaseTimeoutCount, 2);
+  assert.ok(board.workers.find(row => row.addr === kept.addr).releaseTimedOut);
+  assert.ok(board.workers.find(row => row.addr === stuck.addr).releaseTimedOut);
+  assert.equal(board.attention.filter(item => item.kind === 'release-timeout').length, 2);
+  const notices = (await d.handle('notifications', { history: true })).notifications
+    .filter(event => event.type === 'worker-release-timeout');
+  assert.equal(notices.length, 2);
+  assert.ok(notices.every(event => event.pushRoute === superSession.addr));
+  const messages = f.read('inbox/state.json').messages;
+  assert.equal(messages.filter(message => message.target.addr === leader.addr &&
+    message.workerNoticeId?.startsWith('worker-release-timeout:')).length, 2);
+  assert.ok(messages.some(message => message.target.addr === superSession.addr &&
+    message.projectEvents?.some(id => id.startsWith(`worker-release-timeout:${kept.addr}:`))));
+  // Releasing one timed-out worker must clear its timeout flag and decrement the count.
+  await d.handle('keep', { target: kept.addr, keep: false }, leader.addr);
+  await d.tick();
+  assert.equal((await d.handle('state', { target: kept.addr })).state, 'offline');
+  assert.equal((await d.handle('board', {})).releaseTimeoutCount, 1);
+  assert.equal((await d.handle('status', {})).releaseTimeoutCount, 1);
+  assert.equal(external.length, 0);
+});
+
+test('invariant [persistence] retention unconfirmed and release-timeout alerts persist once across restart', async t => {
+  let advance = 0;
+  const f = fixture(t, { now: () => Date.now() + advance });
+  f.policy({ workers: { idleRetainMs: 1_200_000 }, delivery: { coalesceMs: 0 } });
+  let d = f.daemon();
+  t.after(() => d.shutdown());
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const { session: worker } = await f.spawn(d, 'worker', 'PERSIST', leader.addr, { prompt: 'HOLD worker', 'keep-warm': true });
+  await d.tick();
+  f.sessions.get(worker.addr).finish('DONE worker');
+  await d.tick();
+  // Simulate a missing native delivery receipt on the parent wave delivery (e.g. refused/lost receipt).
+  const inboxPath = join(f.project, '.project', 'inbox', 'state.json');
+  const inboxState = JSON.parse(readFileSync(inboxPath, 'utf8'));
+  for (const message of inboxState.messages) {
+    if (message.resultWorkers?.includes(worker.addr)) {
+      message.phase = 'refused';
+      message.issue = 'input-refused';
+      message.refusedAt = Date.now();
+    }
+  }
+  writeFileSync(inboxPath, JSON.stringify(inboxState) + '\n');
+  await d.shutdown();
+  d = f.daemon();
+  advance = 601_000;
+  await d.tick();
+  advance = 2_401_000;
+  await d.tick();
+  const before = await d.handle('state', { target: worker.addr });
+  assert.equal(before.lastResultTag, 'UNCONFIRMED');
+  assert.equal(before.retention.releaseTimedOut, true);
+  await d.shutdown();
+  d = f.daemon();
+  await d.reattach([]);
+  await d.tick();
+  await d.tick();
+  const after = await d.handle('state', { target: worker.addr });
+  assert.equal(after.retention.idleSince, before.retention.idleSince);
+  assert.equal(after.retention.resultUnconfirmedAt, before.retention.resultUnconfirmedAt);
+  assert.equal(after.retention.releaseTimeoutAt, before.retention.releaseTimeoutAt);
+  const notices = (await d.handle('notifications', { history: true })).notifications;
+  assert.equal(notices.filter(event => event.type === 'worker-result-unconfirmed' && event.addr === worker.addr).length, 1);
+  assert.equal(notices.filter(event => event.type === 'worker-release-timeout' && event.addr === worker.addr).length, 1);
+  const messages = f.read('inbox/state.json').messages;
+  assert.equal(messages.filter(message => message.workerNoticeId?.startsWith(`worker-result-unconfirmed:${worker.addr}:`)).length, 1);
+  assert.equal(messages.filter(message => message.workerNoticeId?.startsWith(`worker-release-timeout:${worker.addr}:`)).length, 1);
 });
 
 test('keeps a planned follow-up warm and closes only approved waves after pending work settles', async t => {
@@ -2665,6 +2994,46 @@ test('worker switch affects only new spawns and a quota failure keeps the select
   assert.equal(next.model, 'after');
 });
 
+test('a queued delivery to a hookless resumed Claude Auditor raises delivery and project idle alerts', async t => {
+  const minute = 60_000;
+  let at = Date.now();
+  let pane;
+  const desktop = [];
+  const f = fixture(t, { now: () => at, externalNotification: async (_, events) => desktop.push(...events), sessionOptions: {
+    async openPane(job, row) {
+      pane = { address: 't1', cwd: row.cwd, pid: 101, created_ms: at, status_ms: at,
+        state: 'live', status: { state: 'done' } };
+      return { terminal: pane, nativeId: job.resumeNativeId };
+    },
+    getPane: async () => pane,
+    async callHc(command) {
+      if (command === 'get') return pane;
+      assert.equal(command, 'read');
+      return { text: '❯', complete: true, how: 'screen' };
+    },
+  } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: auditor } = await f.spawn(d, 'auditor', 'A', undefined,
+    { cli: 'claude', mode: 'tui', 'resume-session': randomUUID(), prompt: undefined });
+  at = Date.now();
+  const { id } = await d.handle('send', { target: auditor.addr, text: 'queued work', mode: 'queue' });
+  await d.tick();
+  const health = async () => (await d.handle('status', {})).health;
+  assert.ok(!(await health()).alerts.some(alert => alert.id === id));
+  at += 2 * minute;
+  await d.tick();
+  assert.equal((await health()).alerts.find(alert => alert.id === id)?.text, 'waiting-writable');
+  assert.ok(desktop.some(event => event.type === 'delivery-stalled' && event.deliveryId === id));
+  at += 28 * minute;
+  await d.tick();
+  assert.equal((await health()).projects[0].severity, 'warning');
+  at += 90 * minute;
+  await d.tick();
+  assert.equal((await health()).projects[0].severity, 'urgent');
+  assert.ok(desktop.some(event => event.type === 'project-idle-urgent'));
+});
+
 test('overdue pilot-shaped holds reach Auditor once, are shown on worker cards, and follow the sender on its next wake', async t => {
   const pilotId = '57883071-cae2-a796-329c-d9354090c345';
   const handoverId = '5b58581e-f9a6-4b2d-bfe8-508056c06c1f';
@@ -2793,6 +3162,7 @@ async function v2Fixture(t, options) {
     const item = delivery();
     assert.ok(item?.received, JSON.stringify({ review: state().noteReviews?.[id],
       delivery: item && { phase: item.phase, issue: item.issue, pending: item.pendingReason, target: item.target.addr } }));
+    assert.match(item.wireBody, /\[loom-skill:rotation-verify\]/);
     return command('verify-note', { target: row.addr, id, verdict, ...evidence }, row.role === 'leader' ? auditor : leader);
   };
   const rotate = async row => {
@@ -2977,6 +3347,22 @@ test('v2 attaches facts to a long-wait wake without making the wait a rotation r
   assert.match(prompt, /当前事实卡[\s\S]*Branch: main/);
   assert.doesNotMatch(prompt, /换班提示/);
   assert.deepEqual(state().sessions[leader.addr].reasons, {});
+});
+
+test('the first ordinary wake after compaction includes one fact card and the red lines', async t => {
+  const { f, d, leader, superRole } = await v2Fixture(t);
+  f.sessions.get(leader.addr).compact();
+  await d.tick();
+  for (const expected of [true, false]) {
+    const { id } = await d.handle('send', { target: leader.addr, mode: 'queue', text: 'HOLD next work' }, superRole.addr);
+    await d.tick();
+    const input = f.prompts.find(item => deliveryId(item.input) === id).input;
+    assert.equal(input.match(/当前事实卡/g)?.length ?? 0, Number(expected));
+    assert.equal(input.includes('[loom-skill:post-compaction]'), expected);
+    if (expected) assert.match(input, /凭据红线/);
+    f.sessions.get(leader.addr).finish('DONE');
+    await d.tick();
+  }
 });
 
 test('v2 counts audit return streaks, user corrections and absolute live context independently', async t => {
