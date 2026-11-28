@@ -11,7 +11,7 @@ import { recordWorkerExecutable } from './worker-executables.mjs';
 import { eventPath, readText, writeState } from './io.mjs';
 import { codexEnvironmentArgs, runtimeDirectory } from '../cli/project.mjs';
 import { codexHomeEnvironment } from './codex-launch.mjs';
-import { allowNativeQuestions, claudeIdleCompaction } from '../cli/policy.mjs';
+import { allowNativeQuestions } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
 import { accountEnvironment, claudeSecureStorageConfigDir, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
