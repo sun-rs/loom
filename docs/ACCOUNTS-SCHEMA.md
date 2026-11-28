@@ -178,7 +178,7 @@
 6. **C44 停刷与默认关闭**：
    - `/usage` 出现 `num_turns`、token、`total_cost_usd` 或 API 耗时等非零计费迹象时，结果使用独立原因 `billed-usage-detected`，不归入 `unsupported-version`。
    - 自动刷新立即将该 CLI 的 `halted`、`reason`、`haltedAt` 与 `notifiedSuper` 写入 `.project/loomd/account-auto-refresh-state.json`，重启后继续停刷，且仅向 Super 通知一次，永不自动恢复。
-   - loomd 生产默认不启动自动刷新。仅 `LOOM_ACCOUNT_AUTO_REFRESH=1` 或 policy 中 `accounts.autoRefresh.enabled === true` 显式开启。
+   - loomd 生产默认不启动自动刷新，因为同机各项目共用同一套 CLI 登录，各刷一遍是重复查询。仅 `LOOM_ACCOUNT_AUTO_REFRESH=1` 或 policy 中 `accounts.autoRefresh.enabled === true` 显式开启。
 5. **不覆盖实时故障状态**：
    - `mergeAccountStatus` 与存储层事件模型保证：活跃的 `quota-wait`（`now < resetsAt`）与 `auth-expired` 状态不会被普通刷新或较旧快照覆盖；仅在收到明确 `recovered` 事件或 `quota-wait` 重置时间到期后恢复正常展示。
 

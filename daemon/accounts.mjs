@@ -440,12 +440,15 @@ function schedulingView(rawState, at, staleMs) {
   return { snapshots, incidents };
 }
 
-export function readAccounts(project, { now = Date.now, staleMs = accountStaleMs } = {}) {
+const clockFunction = now => typeof now === 'function' ? now : () => now ?? Date.now();
+
+export function readAccounts(project, { now = () => Date.now(), staleMs = accountStaleMs } = {}) {
+  const clock = clockFunction(now);
   const allAliases = readAccountAliases(project, { includeProfiles: true });
   const publicAliases = readAccountAliases(project, { includeProfiles: false });
   const aliasPart = Object.keys(publicAliases).length ? { aliases: publicAliases } : {};
-  try { return { ...projectView(load(project), now(), staleMs, allAliases), ...aliasPart }; }
-  catch { return { ...projectView(empty(), now(), staleMs, allAliases), ...aliasPart, snapshotUnavailable: true }; }
+  try { return { ...projectView(load(project), clock(), staleMs, allAliases), ...aliasPart }; }
+  catch { return { ...projectView(empty(), clock(), staleMs, allAliases), ...aliasPart, snapshotUnavailable: true }; }
 }
 
 export function readLatestObservedAt(project, cli, profile = null) {
@@ -464,7 +467,8 @@ export function readLatestObservedAt(project, cli, profile = null) {
   }
 }
 
-export function createAccountStore(project, { now = Date.now, staleMs = accountStaleMs, secret, aliases } = {}) {
+export function createAccountStore(project, { now = () => Date.now(), staleMs = accountStaleMs, secret, aliases } = {}) {
+  now = clockFunction(now);
   const path = accountsPath(project);
   // A validation failure must not replace the last file with an empty store.
   let state;
