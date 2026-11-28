@@ -71,11 +71,9 @@ const durableMessageSignals = [
   /^stop\s+using\b.+/iu,
   /^(?:(?:以后|今后|从现在起)[，,\s]*)?我(?:更?喜欢|更?偏好|倾向于|习惯于)|^我希望[^。！？]*(?:以后|今后|一律|每次)/u,
   /^(?:(?:from now on|going forward)[,\s]+)?i\s+(?:prefer|would prefer|would rather|always want)\b/iu,
-  /^(?:以后|今后|从现在起|自即日起)[^。！？]*(?:一律|必须|不得|禁止|始终|统一|每次|不要|都要|优先|先写|先列|我希望)/u,
-  /^(?:from now on|going forward)[,\s]+(?:(?:always|never|must|should always|prefer)\b|.*\b(?:always|never|must|should always|in every|for all future)\b|(?:put|keep|use|follow|write|include|list)\b.*\b(?:first|every|all)\b)/iu,
+  /^(?:以后|今后|从现在起|自即日起)[，,\s]*\S/u,
+  /^(?:from now on|going forward)[,\s]+\S/iu,
 ];
-
-const oneOffQualifiers = /(?:先试一次|试一次|这次|本次|今天|今晚|先别动|等我|等\s*CI|先等|再说|有空再|暂时|临时)|\b(?:this time|for now|just this once|tonight|today|wait(?:ing)?\s+(?:for|until))\b/iu;
 
 function durableUserMessage(text) {
   const conclusion = replyConclusion(text);
@@ -90,7 +88,7 @@ function durableUserMessage(text) {
     }
     if (fence || /^\s*>/u.test(raw)) continue;
     const line = raw.replace(/^[#*_\s+-]+/u, '').replace(/^(?:super|user|用户)\s*[:：]\s*/iu, '').trimEnd();
-    if (!/[?？]$/u.test(line) && !oneOffQualifiers.test(line) && durableMessageSignals.some(pattern => pattern.test(line))) return true;
+    if (!/[?？]$/u.test(line) && durableMessageSignals.some(pattern => pattern.test(line))) return true;
   }
   return false;
 }
