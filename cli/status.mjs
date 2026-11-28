@@ -65,22 +65,23 @@ export function scheduleQueueLines(queue = []) {
 }
 
 export async function projectStatus(project, { rpc = request, now: clock = Date.now, timeZone } = {}) {
+  const now = typeof clock === 'function' ? clock() : clock;
   let remote;
   if (managedProject(project)) {
     try { remote = await rpc(project, 'status'); }
     catch (error) { if (!daemonAbsent(error)) throw error; }
   }
   const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics } = remote ?? {};
+  let releaseTimeoutCount = remote?.releaseTimeoutCount;
   const scheduleQueue = remote ? remote.scheduleQueue ?? [] : await offlineScheduleQueue(project);
   const rotations = projectIndex(project).rotations();
   const rows = projectSessions(project);
   const states = new Map((live ?? []).map(row => [row.addr, row]));
   const artifacts = readArtifacts(project);
   const jobs = new Map(rows.map(row => [row.addr, artifacts.job(row.addr)]));
-  const at = Date.now();
   let policy = {};
   try { policy = readPolicy(project, { optional: true }); } catch {}
-  const retentionFor = row => states.get(row.addr)?.retention ?? retentionStatus(jobs.get(row.addr), at, workerWarmMs(policy, row.cli));
+  const retentionFor = row => states.get(row.addr)?.retention ?? retentionStatus(jobs.get(row.addr), now, workerWarmMs(policy, row.cli));
   const lifecycle = row => {
     const retention = retentionFor(row);
     return states.get(row.addr)?.state ?? (retention ? retainedState(retention, false, row.endedAt != null) :
@@ -106,7 +107,7 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
     const handoff = draft?.ready || draft?.reason !== 'no-progress' && (draft?.cardId == null || draft.cardId === cardId) ?
       draft : undefined;
     return { ...(job?.firstReportCheck?.status === 'mismatch' ? { lastResultTag: 'BLOCKED' } :
-      workerDetails(inputs)), ...context,
+      job?.retention?.resultUnconfirmedAt != null ? { lastResultTag: 'UNCONFIRMED' } : workerDetails(inputs)), ...context,
       ...(row.role === 'worker' && reuseStatus(job, row.endedAt != null, context, workerReuseLimits(policy), findings)),
       ...((handoff || incident && row.endedAt == null) && { handoff: handoff ?? { reason: incident.kind, ready: false } }),
       ...(job?.firstReportCheck && { firstReportCheck: job.firstReportCheck }) };
@@ -186,11 +187,11 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
   const merges = [...new Map([...history, ...verified].filter(merge => merge.sha).map(merge => [merge.sha, merge])).values()]
     .sort((a, b) => b.at - a.at).slice(0, 5);
   const reader = historyReader(project);
-  const { byRole, rawTokens, missing, pyramid } = projectCost(project, rows, { includeAcceptance: false, reader });
+  const { byRole, rawTokens, missing, pyramid, memoryExtractor, memoryPilot } =
+    projectCost(project, rows, { includeAcceptance: false, now, reader });
   const activeAddresses = new Set(rows.filter(row => row.endedAt === null).map(row => row.addr));
   const rotationNotices = notifications.filter(event => event.type === 'leader-handover-failed' ||
     ['leader-rotation-proposed', 'auditor-rotation-proposed'].includes(event.type) && activeAddresses.has(event.addr)).slice(-6).reverse();
-  const now = Date.now();
   const startOfDay = new Date(now).setHours(0, 0, 0, 0);
   const rotationDetails = rotations.map(rotation => ({ ...rotation,
     reason: artifacts.job(rotation.successor)?.rotationReason ??
@@ -218,7 +219,7 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
   const sessionHealth = rows.flatMap(row => {
     const health = states.get(row.addr)?.liveness ?? (!live && row.endedAt == null && jobs.get(row.addr)?.liveness?.health);
     return health ? [{ addr: row.addr, role: row.role, ...health,
-      ...(health.status === 'waiting-poll' && { zeroProgressMs: health.zeroProgressMs ?? Math.max(0, Date.now() - health.since) }) }] : [];
+      ...(health.status === 'waiting-poll' && { zeroProgressMs: health.zeroProgressMs ?? Math.max(0, now - health.since) }) }] : [];
   });
   const crashed = exits ?? rows.flatMap(row => {
     const exit = row.endedAt != null && jobs.get(row.addr)?.exit;
@@ -242,7 +243,10 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
     aliases: readAccountAliases(project, { includeProfiles: false }),
   });
   const { accounts, diagnostics = [], snapshotUnavailable } = accountsView;
-  return { ok: true, accounts, scheduleQueue, ...(diagnostics.length && { accountDiagnostics: diagnostics }),
+  releaseTimeoutCount ??= rows.filter(row => row.role === 'worker' && row.endedAt == null &&
+    jobs.get(row.addr)?.retention?.releaseTimeoutAt != null &&
+    jobs.get(row.addr)?.retention?.releasedAt == null).length;
+  return { ok: true, accounts, scheduleQueue, releaseTimeoutCount, ...(diagnostics.length && { accountDiagnostics: diagnostics }),
     ...(snapshotUnavailable && { accountSnapshotUnavailable: true }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
     suppressedReplies: suppressedReplies(messages).sort((a, b) => b.at - a.at),
     sessions: rows.filter(row => row.endedAt == null || retentionFor(row)).map(row => {
@@ -261,12 +265,13 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
         ...(states.get(row.addr)?.userPrompt && { userPrompt: states.get(row.addr).userPrompt }),
         ...(states.get(row.addr)?.lastProgressAt != null && { lastProgressAt: states.get(row.addr).lastProgressAt }),
         ...(states.get(row.addr)?.pathWarnings && { pathWarnings: states.get(row.addr).pathWarnings }),
+        ...(states.get(row.addr)?.memoryIsolation && { memoryIsolation: states.get(row.addr).memoryIsolation }),
         ...(states.get(row.addr)?.hookGap && { hookGap: states.get(row.addr).hookGap }),
         ...(rotating.has(row.addr) && { awaitingVerifiedReport: true }),
         ...(awaitingAck.has(row.addr) && { awaitingHandoverAck: true }) };
     }),
     waves, pendingContinuations, cards: cards.filter(card => card.active || ['blocked', 'result-undelivered'].includes(card.state)),
-    blocked, notices, auditFindings, merges, ...(rotationPolicy && { rotationPolicy }), rotations: rotationDetails, rotationsToday, seniorSessions, rotationNotices, seniorTools, routing: { filtered },
+    blocked, notices, auditFindings, merges, ...(rotationPolicy && { rotationPolicy }), rotations: rotationDetails, rotationsToday, seniorSessions, rotationNotices, seniorTools, memoryExtractor, memoryPilot, routing: { filtered },
     memory: memory ?? null, workerMetrics: metrics ?? workerMetrics(rows, addr => jobs.get(addr), artifacts.journal, messages),
     cost: { rawTokens, byRole: Object.fromEntries(Object.entries(byRole).map(([role, value]) => [role, value.rawTokens])),
       usageByRole: byRole, pyramid, missingSessions: missing.length },
@@ -339,13 +344,17 @@ export function printStatus(result, { now, timeZone } = {}) {
     compactions, reuse, retirementReason, handoff, firstReportCheck }) =>
     [task ?? addr, state, retention.keep || retention.keepWarm ? 'kept warm' :
       retention.remainingMs != null ? `warm for ${Math.ceil(retention.remainingMs / 1000)}s` : undefined,
+    retention.releaseTimedOut && '超时未释放',
     contextPercent == null ? 'context unknown' : `context ${Math.round(contextPercent)}%`, lastResultTag,
     `${compactions ?? 0} compactions`, reuse === 'same-card-only' ? `same card only (${retirementReason})` : reuse,
     firstReportCheck && `baseline ${firstReportCheck.status}`,
     handoff && `handoff ${handoff.reason}${handoff.path ? ' · ' + handoff.path : ''}`].filter(Boolean).join(' · '), 12);
+  if (result.releaseTimeoutCount) console.log(`Release timeouts · ${result.releaseTimeoutCount} 超时未释放`);
   section('Worker metrics by gate', result.workerMetrics, workerMetricsLabel, 8);
   section('Hook gaps', result.sessions.filter(row => row.hookGap),
     row => [row.role, row.addr, 'hook-gap', row.hookGap.source].join(' '), Infinity);
+  section('Native memory isolation', result.sessions.filter(row => row.memoryIsolation && row.memoryIsolation !== 'covered'),
+    row => [row.role, row.cli, row.addr, row.memoryIsolation].join(' · '), Infinity);
   section('Waves and cards', [...result.waves, ...result.pendingContinuations, ...result.cards], row => row.members ?
     [row.wave, row.state, row.members.length + ' cards'].join(' ') : row.batch ?
       ['continuation', row.batch, row.pending.length + ' pending'].join(' ') : [row.task, row.wave, row.state].join(' '), 6);
@@ -358,6 +367,16 @@ export function printStatus(result, { now, timeZone } = {}) {
       `${category} ${counts.reviewOnly} (${counts.open} open)`).join(' · '), 6);
   if (result.routing.filtered.length) console.log(`Auditor routing · ${result.routing.filtered.length} filtered deliveries in --json`);
   section('Last merges', result.merges, row => [row.sha.slice(0, 12), row.subject].join(' '), 3);
+  const extractor = result.memoryExtractor;
+  if (extractor) console.log('Memory extractor · ' + extractor.calls + ' turn calls · ' + extractor.tokens + ' tokens · ' +
+    extractor.stageCalls + ' stage calls · ' + extractor.stageTokens + ' stage tokens' +
+    (extractor.stopReason ? ' · stopped at ' + extractor.stopReason : ''));
+  if (extractor?.diagnostics) {
+    const { emptyResults, filteredCandidates, queuedProposals, filterReasons } = extractor.diagnostics;
+    const reasons = Object.entries(filterReasons).map(([reason, count]) => `${reason} ${count}`).join(', ');
+    console.log(`  ${emptyResults} empty results · ${filteredCandidates} filtered candidates` +
+      (reasons ? ` (${reasons})` : '') + ` · ${queuedProposals} queued proposals`);
+  }
   console.log('Cost · ' + result.cost.rawTokens.toLocaleString() + ' recorded tokens' +
     (result.cost.missingSessions ? ' · ' + result.cost.missingSessions + ' sessions with transcript gaps' : ''));
   section('Session memory', result.memory ?? [], row => `${basename(row.project)} · ${memoryLabel(row)}`, Infinity);

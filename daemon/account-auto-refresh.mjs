@@ -1,8 +1,12 @@
+import { dirname } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { readText, writeState } from './io.mjs';
+
 export const DEFAULT_PROVIDERS = Object.freeze(['codex', 'claude', 'agy', 'opencode']);
 export const DEFAULT_STALE_THRESHOLD_MS = 15 * 60_000;
 export const DEFAULT_POLL_INTERVAL_MS = 60_000;
-export const DEFAULT_BACKOFF_BASE_MS = 60_000;
-export const DEFAULT_BACKOFF_MAX_MS = 15 * 60_000;
+export const DEFAULT_BACKOFF_BASE_MS = 15 * 60_000;
+export const DEFAULT_BACKOFF_MAX_MS = 4 * 60 * 60_000;
 export const LIVE_INCIDENT_STATUSES = Object.freeze(['quota-wait', 'auth-expired']);
 
 const liveStatuses = new Set(LIVE_INCIDENT_STATUSES);
@@ -108,6 +112,8 @@ export function createAccountAutoRefresh({
   onObservations,
   onError = () => {},
   autoStart = false,
+  statePath,
+  onHalted = () => {},
 } = {}) {
   const configuredProviders = [...new Set(providers)].filter(Boolean);
   const threshold = Number.isFinite(staleThresholdMs) && staleThresholdMs > 0 ? staleThresholdMs : DEFAULT_STALE_THRESHOLD_MS;
@@ -116,6 +122,19 @@ export function createAccountAutoRefresh({
   const backoffMax = Number.isFinite(backoffMaxMs) && backoffMaxMs >= backoffBase ? backoffMaxMs : Math.max(backoffBase, DEFAULT_BACKOFF_MAX_MS);
 
   const states = new Map();
+  function loadPersisted() {
+    if (!statePath) return;
+    try {
+      const saved = JSON.parse(readText(statePath, '{}'));
+      for (const [cli, value] of Object.entries(saved)) if (value?.halted === true) states.set(cli, { halted: true, reason: value.reason, haltedAt: value.haltedAt, notifiedSuper: value.notifiedSuper === true });
+    } catch {}
+  }
+  function persist() {
+    if (!statePath) return;
+    const saved = Object.fromEntries([...states].filter(([, state]) => state.halted).map(([cli, state]) => [cli, { halted: true, reason: state.reason, haltedAt: state.haltedAt, notifiedSuper: state.notifiedSuper === true }]));
+    try { mkdirSync(dirname(statePath), { recursive: true }); writeState(statePath, JSON.stringify(saved) + '\n'); } catch {}
+  }
+  loadPersisted();
   const inFlight = new Map();
   let timer;
   let running = false;
@@ -133,6 +152,10 @@ export function createAccountAutoRefresh({
         lastFailureAt: null,
         lastError: null,
         liveIncident: null,
+        halted: false,
+        reason: null,
+        haltedAt: null,
+        notifiedSuper: false,
       };
       states.set(cli, entry);
     }
@@ -224,6 +247,7 @@ export function createAccountAutoRefresh({
 
     const state = stateFor(cli);
     const at = now();
+    if (state.halted) return Promise.resolve({ cli, status: 'halted', reason: state.reason, haltedAt: state.haltedAt });
     if (!force && state.backoffUntil != null && at < state.backoffUntil) {
       return Promise.resolve({
         cli,
@@ -254,8 +278,18 @@ export function createAccountAutoRefresh({
         const providerOutcome = result?.outcomes?.[cli] ?? result;
         const status = providerOutcome?.status ?? (result?.ok === false ? 'error' : 'ok');
         const preservedStatus = activeLiveStatus(cli, doneAt);
+        if (providerOutcome?.reason === 'billed-usage-detected') {
+          state.halted = true;
+          state.reason = 'billed-usage-detected';
+          state.haltedAt = new Date(doneAt).toISOString();
+          if (!state.notifiedSuper) {
+            state.notifiedSuper = true;
+            persist();
+            onHalted(cli, { cli, reason: state.reason, haltedAt: state.haltedAt });
+          } else persist();
+        }
 
-        if (status === 'ok') {
+        if (status === 'ok' && !state.halted) {
           state.consecutiveFailures = 0;
           state.backoffMs = 0;
           state.backoffUntil = null;

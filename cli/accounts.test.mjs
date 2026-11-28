@@ -81,7 +81,7 @@ test('running cli/loom.mjs directly emits accounts refresh JSON', () => {
     assert.equal(output.ok, true);
     assert.equal(output.refreshUnavailable, undefined);
     assert.deepEqual(output.resolvedExecutables, {
-      codex: 'not-found', claude: 'not-found', agy: 'not-found', opencode: 'not-found',
+      codex: 'not-found', claude: 'rejected', agy: 'not-found', opencode: 'not-found',
     });
     assert.deepEqual(output.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
     assert.ok(output.accounts.every(a => a.windows.length === 0 && a.unknownReason === '刷新失败'));
@@ -97,11 +97,24 @@ test('accounts --refresh prints each resolved executable in JSON and text only o
   const { socketPath } = await import('./project.mjs');
   const executables = {};
   const expected = {};
+  const ccpDir = join(project, 'ccp', 'bin');
+  const localBin = join(project, '.local', 'bin');
+  mkdirSync(ccpDir, { recursive: true });
+  mkdirSync(localBin, { recursive: true });
   for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
-    expected[cli] = join(project, cli + '-stub');
-    executables[cli] = join(project, cli);
-    writeFileSync(expected[cli], '#!/bin/sh\nexit 2\n', { mode: 0o755 });
-    symlinkSync(expected[cli], executables[cli]);
+    if (cli === 'claude') {
+      const target = join(ccpDir, 'claude-protected');
+      writeFileSync(target, '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+      const entry = join(localBin, 'claude');
+      symlinkSync(target, entry);
+      executables.claude = entry;
+      expected.claude = entry;
+    } else {
+      expected[cli] = join(project, cli + '-stub');
+      executables[cli] = join(project, cli);
+      writeFileSync(expected[cli], '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+      symlinkSync(expected[cli], executables[cli]);
+    }
   }
   const refresh = await refreshAccounts({ executables, env: { HOME: project, PATH: '' } });
   const server = createServer(socket => socket.once('data', () => {

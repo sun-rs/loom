@@ -7,16 +7,20 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { prepareJournal, readText, syncDirectory } from '../../daemon/io.mjs';
 import { releaseRoot } from '../../daemon/release.mjs';
-import { missingExecutable, resolveNativeExecutable } from '../../daemon/executables.mjs';
+import { missingExecutable, nativeClaude, resolveClaudeExecutable, resolveNativeExecutable } from '../../daemon/executables.mjs';
 import { holderAsset } from '../../holder/assets.mjs';
 import { hcWrappedBackend } from '../../tui/backends.mjs';
 import { holderClient } from '../../holder/protocol.mjs';
 import { requestControl } from '../../tui/pty-control.mjs';
 import { providers } from '../../tui/providers.mjs';
 import { startPane } from './hc.mjs';
-import { claudeApiEnvKeys } from '../../adapters/claude/launch.mjs';
+import { claudeApiEnvKeys, claudeNetworkEnvKeys } from '../../adapters/claude/launch.mjs';
+import { codexDeveloperArgs, memoryLaunch } from '../../memory/launch-config.mjs';
 
 export async function absoluteCommand(command, provider = basename(command)) {
+  if (provider === 'claude') {
+    return command === 'claude' ? nativeClaude() : resolveClaudeExecutable(command);
+  }
   const variable = `LOOM_${provider.toUpperCase()}_BIN`;
   const override = command === provider ? process.env[variable] : undefined;
   const candidates = isAbsolute(command) ? [command] : override ? [override] :
@@ -44,7 +48,7 @@ export function wrapperFailedStart(binding) {
 export async function openNativeTui({
   cli, cwd, command, hcCommand = 'hc', env = {}, unset = [], name, authMode,
   stateDir, hookSink, recordBinding = () => {}, previous, recordTemporary = () => {}, boundTranscript = true,
-  controllerPath, placementLabels, capabilityPath, recordExecutable, ...options
+  controllerPath, placementLabels, capabilityPath, recordExecutable, memory, ...options
 }) {
   const provider = Object.hasOwn(providers, cli) && providers[cli];
   if (!provider) throw new RangeError(`Unsupported TUI: ${cli}`);
@@ -59,10 +63,20 @@ export async function openNativeTui({
   const accountStatusline = options.accountStatusline;
   const versionedClaude = cli === 'claude' && /\/claude\/versions\/(\d+\.\d+\.\d+)$/.exec(executable)?.[1];
   const { argv, env: launchEnv, sessionId, promptSink } = await provider.start({
-    ...options, cwd, hookSink, boundTranscript,
+    ...options, cwd, hookSink, boundTranscript, captureCompaction: Boolean(memory),
     ...(accountStatusline && { accountStatusline: { ...accountStatusline,
       cliVersion: accountStatusline.cliVersion ?? (versionedClaude || undefined) } }),
   });
+  if (memory) {
+    const settings = cli === 'claude' ? argv.indexOf('--settings') : -1;
+    const config = memoryLaunch(cli, { ...memory, openCodeNative: true, openCodeConfig: launchEnv.OPENCODE_CONFIG_CONTENT,
+      claudeSettings: settings < 0 ? undefined : JSON.parse(argv[settings + 1]) });
+    if (settings >= 0) argv[settings + 1] = JSON.stringify(config.claudeSettings);
+    const separator = argv.indexOf('--');
+    argv.splice(cli === 'codex' ? 1 : separator < 0 ? argv.length : separator, 0, ...config.argv,
+      ...(cli === 'codex' ? codexDeveloperArgs(memory.indexText) : []));
+    Object.assign(launchEnv, config.env);
+  }
   argv[0] = executable;
   // hc retains its command arguments. Read the capability inside the native
   // process wrapper so the bearer value appears only in the session env.
@@ -72,8 +86,11 @@ export async function openNativeTui({
   if (cli === 'claude') {
     if (authMode !== 'api-key') unset = [...new Set([...unset, ...claudeApiEnvKeys])];
     // Opt in through inherited credentials, never via hc's command arguments.
-    env = Object.fromEntries([env, launchEnv].flatMap(source => Object.keys(source).filter(key => !claudeApiEnvKeys.includes(key))
+    // Never clear or rewrite proxy/egress variables for Claude; CCP owns them.
+    env = Object.fromEntries([env, launchEnv].flatMap(source => Object.keys(source)
+      .filter(key => !claudeApiEnvKeys.includes(key) && !claudeNetworkEnvKeys.includes(key))
       .map(key => [key, source[key]])));
+    unset = unset.filter(key => !claudeNetworkEnvKeys.includes(key));
   } else env = { ...env, ...launchEnv };
   const workspace = launchEnv.LOOM_AGY_HOOK_WORKSPACE;
   let staging;
@@ -100,6 +117,7 @@ export async function openNativeTui({
   };
   const evidence = {
     cwd, evidenceRoot: stateDir, hookSink, sessionId, ...(promptSink && { promptSink }), boundTranscript, requireNative: true,
+    ...(cli === 'claude' && env.CLAUDE_CONFIG_DIR && { configDir: env.CLAUDE_CONFIG_DIR }),
     autoTrustWorkspace: options.autoTrustWorkspace === true,
     bookPath: binding.bookPath, startPath: binding.startPath, exitPath: binding.exitPath, incarnation: binding.incarnation,
     ...(options.resume && { resumedAt: Date.now() }),

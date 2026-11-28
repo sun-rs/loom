@@ -177,7 +177,7 @@ test('coalesces concurrent triggers for the same CLI into a single in-flight ref
   assert.deepEqual(calls, ['codex', 'claude']);
 });
 
-test('applies exponential backoff on failure (1m -> 2m -> 4m -> 8m -> 15m cap), resets on success, and allows manual bypass', async t => {
+test('applies exponential backoff on failure (15m -> 30m -> 1h -> 2h -> 4h cap), resets on success, and allows manual bypass', async t => {
   const clock = createFakeClock();
   let mode = 'timeout';
   let calls = 0;
@@ -197,7 +197,7 @@ test('applies exponential backoff on failure (1m -> 2m -> 4m -> 8m -> 15m cap), 
   });
   t.after(() => controller.close());
 
-  const expectedBackoffs = [60_000, 120_000, 240_000, 480_000, 900_000, 900_000];
+  const expectedBackoffs = [900_000, 1_800_000, 3_600_000, 7_200_000, 14_400_000, 14_400_000];
   for (let i = 0; i < expectedBackoffs.length; i++) {
     mode = i === 2 ? 'throw' : 'timeout';
     const res = await controller.check({ reason: 'periodic' });
@@ -240,7 +240,7 @@ test('applies exponential backoff on failure (1m -> 2m -> 4m -> 8m -> 15m cap), 
   mode = 'error';
   await controller.check({ reason: 'periodic' });
   assert.equal(controller.getState('codex').consecutiveFailures, 1);
-  assert.equal(controller.getState('codex').backoffUntil, clock.now() + 60_000);
+  assert.equal(controller.getState('codex').backoffUntil, clock.now() + DEFAULT_BACKOFF_BASE_MS);
 });
 
 test('never overwrites live quota-wait or auth-expired status with older snapshots or ordinary refreshes', async t => {
@@ -273,7 +273,7 @@ test('never overwrites live quota-wait or auth-expired status with older snapsho
   assert.equal(mergedQuota.status, 'quota-wait');
 
   const liveAuth = { status: 'auth-expired', observedAt: clock.now(), resetsAt: null };
-  const mergedAuth = mergeAccountStatus(liveAuth, { status: 'ok', observedAt: clock.now() + 60_000, source: 'claude-cli' }, clock.now() + 60_000);
+  const mergedAuth = mergeAccountStatus(liveAuth, { status: 'ok', observedAt: clock.now() + 60_000, source: 'claude-cli' }, clock.now() + DEFAULT_BACKOFF_BASE_MS);
   assert.equal(mergedAuth.status, 'auth-expired');
 
   // After quota-wait resetsAt passes, ordinary status can take effect
@@ -434,4 +434,34 @@ test('exposes read-only getState() and snapshot() across fresh -> stale -> refre
   assert.equal(resetState.consecutiveFailures, 0);
   assert.equal(resetState.backoffMs, 0);
   assert.equal(resetState.lastError, null);
+});
+
+test('C44 persists billed-usage halts across controller reconstruction and notifies Super once', async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(process.cwd(), '.loom-auto-halt-'));
+  const statePath = join(dir, 'state.json');
+  let time = Date.parse('2026-11-27T12:00:00Z');
+  let calls = 0;
+  let notices = 0;
+  const make = () => createAccountAutoRefresh({
+    providers: ['claude'], statePath, now: () => time, refreshProvider: async () => {
+      calls += 1;
+      return { outcomes: { claude: { cli: 'claude', status: 'unsupported', reason: 'billed-usage-detected' } } };
+    }, onHalted: () => { notices += 1; },
+  });
+  const first = make();
+  await first.refresh({ providers: ['claude'], force: true });
+  assert.equal(calls, 1);
+  assert.equal(notices, 1);
+  const persisted = JSON.parse(readFileSync(statePath, 'utf8'));
+  assert.equal(persisted.claude.reason, 'billed-usage-detected');
+  await first.refresh({ providers: ['claude'], force: true });
+  assert.equal(calls, 1);
+  const second = make();
+  await second.refresh({ providers: ['claude'], force: true });
+  assert.equal(calls, 1);
+  assert.equal(notices, 1);
+  await first.close(); await second.close();
+  rmSync(dir, { recursive: true, force: true });
 });

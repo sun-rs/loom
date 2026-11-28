@@ -27,6 +27,21 @@ function isolatedEnv(dir) {
   return { HOME: dir, XDG_CONFIG_HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 }
 
+function makeClaudeCcpStub(home, jsBody) {
+  const ccpDir = join(home, 'ccp/bin');
+  const binDir = join(home, '.local/bin');
+  mkdirSync(ccpDir, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  const target = makeStub(ccpDir, 'claude-protected', `
+    if (process.argv.slice(2).join(' ') === '--version') { console.log(${JSON.stringify(fixtures.versions.claude)}); process.exit(0); }
+    ${jsBody}
+  `);
+  const entry = join(binDir, 'claude');
+  try { unlinkSync(entry); } catch {}
+  symlinkSync(target, entry);
+  return entry;
+}
+
 test('resolveCliExecutable accepts absolute executable paths and rejects relative paths', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'loom-acct-exec-'));
   try {
@@ -46,24 +61,20 @@ test('resolveCliExecutable accepts absolute executable paths and rejects relativ
   }
 });
 
-test('Claude resolution and refresh prefer the native version over a wrapper symlink', async t => {
-  const home = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-claude-native-'));
+test('Claude resolution and refresh require the CCP entry and never fall back to native versions', async t => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-claude-ccp-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const bin = join(home, '.local/bin');
   const versions = join(home, '.local/share/claude/versions');
-  const sentinel = join(home, 'wrapper-ran');
-  mkdirSync(bin, { recursive: true });
+  const sentinel = join(home, 'native-ran');
   mkdirSync(versions, { recursive: true });
-  const wrapper = makeStub(home, 'claude-wrapper', `
+  const native = makeStub(versions, '2.1.331', `
     require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, '');
     process.exit(2);
   `);
-  symlinkSync(wrapper, join(bin, 'claude'));
-  const native = makeStub(versions, '2.1.331', `
+  const entry = makeClaudeCcpStub(home, `
     const fx = ${JSON.stringify(fixtures.claude)};
     const command = process.argv[2];
-    console.log(command === '--version' ? ${JSON.stringify(fixtures.versions.claude)} :
-      JSON.stringify(command === 'auth' ? fx.authStatus : fx.usageJson));
+    console.log(JSON.stringify(command === 'auth' ? fx.authStatus : fx.usageJson));
   `);
 
   const { resolveCliExecutable } = await import('./executables.mjs');
@@ -71,46 +82,48 @@ test('Claude resolution and refresh prefer the native version over a wrapper sym
   const result = await refreshAccounts({ providers: ['claude'], env: isolatedEnv(home) });
   const resolved = resolveCliExecutable('claude', { home, env: isolatedEnv(home) });
   assert.deepEqual(
-    { resolved, status: result.outcomes.claude.status, wrapperRan: existsSync(sentinel) },
-    { resolved: native, status: 'ok', wrapperRan: false },
+    { resolved, status: result.outcomes.claude.status, nativeRan: existsSync(sentinel) },
+    { resolved: entry, status: 'ok', nativeRan: false },
   );
-  assert.equal(resolveCliExecutable('claude', { home, env: {} }), native);
+  assert.equal(resolveCliExecutable('claude', { home, env: {} }), entry);
+  assert.throws(() => resolveCliExecutable('claude', { home, env: { ...isolatedEnv(home), LOOM_CLAUDE_BIN: native } }),
+    { code: 'ccp-required' });
 });
 
-test('Claude resolution rejects a symlink outside the native versions directory', async t => {
-  const home = mkdtempSync(join(tmpdir(), 'loom-acct-claude-link-'));
+test('Claude resolution rejects direct native version symlinks and non-CCP overrides with ccp-required', async t => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-claude-link-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const bin = join(home, '.local/bin');
-  const wrapperDir = join(home, 'ccp/bin');
-  const sentinel = join(home, 'wrapper-ran');
+  const versions = join(home, '.local/share/claude/versions');
+  const sentinel = join(home, 'native-ran');
   mkdirSync(bin, { recursive: true });
-  mkdirSync(wrapperDir, { recursive: true });
-  const wrapper = makeStub(wrapperDir, 'claude-protected', `
+  mkdirSync(versions, { recursive: true });
+  const native = makeStub(versions, '2.1.331', `
     require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, '');
   `);
   const link = join(bin, 'claude');
-  symlinkSync(wrapper, link);
+  symlinkSync(native, link);
 
   const { resolveCliExecutable } = await import('./executables.mjs');
   const { refreshAccounts } = await import('./account-refresh.mjs');
   const result = await refreshAccounts({ providers: ['claude'], env: isolatedEnv(home) });
   assert.equal(result.outcomes.claude.reason, 'invalid-cli-executable');
+  assert.equal(result.resolvedExecutables.claude, 'rejected');
   assert.equal(existsSync(sentinel), false);
   assert.throws(() => resolveCliExecutable('claude', { home, env: isolatedEnv(home) }),
-    { code: 'protected-executable' });
+    { code: 'ccp-required' });
 
-  const external = makeStub(home, 'claude-wrapper', 'process.exit(2);');
+  const external = makeStub(home, 'claude-direct', 'process.exit(2);');
   unlinkSync(link);
-  symlinkSync(external, link);
-  assert.throws(() => resolveCliExecutable('claude', { home, env: isolatedEnv(home) }),
-    /symlink.*outside.*versions directory/i);
+  assert.throws(() => resolveCliExecutable('claude', { home, env: { ...isolatedEnv(home), LOOM_CLAUDE_BIN: external } }),
+    { code: 'ccp-required' });
 });
 
-test('all refresh providers reject protected realpaths before launching', async t => {
+test('non-Claude refresh providers reject protected CCP realpaths while Claude rejects native versions', async t => {
   const { resolveCliExecutable } = await import('./executables.mjs');
   const { refreshAccounts } = await import('./account-refresh.mjs');
   const { readProvider } = await import('./account-refresh/providers.mjs');
-  for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
+  for (const cli of ['codex', 'agy', 'opencode']) {
     for (const target of ['CcP/stub', 'ClAuDe-PrOtEcTeD']) {
       await t.test(cli + ' rejects ' + target, async t => {
         const home = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-guard-'));
@@ -146,6 +159,26 @@ test('all refresh providers reject protected realpaths before launching', async 
       });
     }
   }
+  await t.test('claude rejects native version binary and requires CCP entry', async t => {
+    const home = mkdtempSync(join(realpathSync(tmpdir()), 'loom-acct-claude-guard-'));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const versions = join(home, '.local/share/claude/versions');
+    const sentinel = join(home, 'invocations');
+    mkdirSync(versions, { recursive: true });
+    const native = makeStub(versions, '2.1.331', `
+      require('node:fs').appendFileSync(${JSON.stringify(sentinel)}, 'ran\\n');
+      process.exit(2);
+    `);
+    const env = isolatedEnv(home);
+    const override = { ...env, LOOM_CLAUDE_BIN: native };
+    for (const options of [{ env: override }, { env, executables: { claude: native } }]) {
+      const result = await refreshAccounts({ providers: ['claude'], ...options });
+      assert.equal(existsSync(sentinel), false);
+      assert.equal(result.outcomes.claude.reason, 'invalid-cli-executable');
+      assert.equal(result.resolvedExecutables?.claude, 'rejected');
+    }
+    assert.throws(() => resolveCliExecutable('claude', { env: override }), { code: 'ccp-required' });
+  });
 });
 
 test('refreshAccounts gives a provider at least 45 seconds by default', async t => {
@@ -277,7 +310,7 @@ test('refreshAccounts calls each B-class CLI once with absolute paths, zero poll
       });
     `);
 
-    const claudeStub = makeStub(dir, 'claude', `
+    const claudeStub = makeClaudeCcpStub(dir, `
       const fs = require('node:fs');
       const fx = ${JSON.stringify(fixtures.claude)};
       const args = process.argv.slice(2);
@@ -423,7 +456,7 @@ test('refreshAccounts isolates partial provider failures and rejects non-zero mo
 
     const badCodex = makeStub(dir, 'codex', 'process.stderr.write("SYNTHETIC_STDERR_MARKER"); process.exit(1);');
     const goodAgy = makeStub(dir, 'agy', `process.stdout.write(${JSON.stringify(JSON.stringify(fixtures.agy.usageJson))} + '\\n');`);
-    const badTurnClaude = makeStub(dir, 'claude', `
+    const badTurnClaude = makeClaudeCcpStub(dir, `
       const args = process.argv.slice(2);
       if (args[0] === 'auth') process.stdout.write(${JSON.stringify(JSON.stringify(fixtures.claude.authStatus))} + '\\n');
       else process.stdout.write(JSON.stringify({ ...${JSON.stringify(fixtures.claude.usageJson)}, num_turns: 1 }) + '\\n');
@@ -455,15 +488,13 @@ test('refreshAccounts reads independent login directories and cools down each ac
     return { cli: 'claude', accountRef, configDir, active: index === 0 };
   });
   const log = join(dir, 'calls.jsonl');
-  const claude = makeStub(dir, 'profile-claude', `
+  const claude = makeClaudeCcpStub(dir, `
     const { appendFileSync } = require('node:fs');
     const args = process.argv.slice(2);
     const config = process.env.CLAUDE_CONFIG_DIR;
     const fx = ${JSON.stringify(fixtures.claude)};
     appendFileSync(${JSON.stringify(log)}, JSON.stringify({ config, args }) + '\\n');
-    if (args.join(' ') === '--version') {
-      console.log(${JSON.stringify(fixtures.versions.claude)});
-    } else if (args.join(' ') === 'auth status --json') {
+    if (args.join(' ') === 'auth status --json') {
       console.log(JSON.stringify(fx.authStatus));
     } else if (args.includes('/usage') && args.includes('--no-session-persistence')) {
       console.log(JSON.stringify(fx.usageJson));
@@ -565,7 +596,7 @@ test('refreshAccounts preserves Claude’s native login selectors for the defaul
   const dir = mkdtempSync(join(tmpdir(), 'loom-acct-claude-env-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = { ...isolatedEnv(dir), USER: 'fixture-user', CLAUDE_SECURESTORAGE_CONFIG_DIR: dir };
-  const claude = makeStub(dir, 'claude', `
+  const claude = makeClaudeCcpStub(dir, `
     const fx = ${JSON.stringify(fixtures.claude)};
     if (process.env.USER !== 'fixture-user' || process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR !== ${JSON.stringify(dir)}) {
       console.log(JSON.stringify(fx.authLoggedOut));
@@ -583,7 +614,7 @@ test('refreshAccounts reports a signed-out Claude without attempting usage', asy
   const dir = mkdtempSync(join(tmpdir(), 'loom-acct-signed-out-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const log = join(dir, 'calls.jsonl');
-  const claude = makeStub(dir, 'claude', `
+  const claude = makeClaudeCcpStub(dir, `
     const args = process.argv.slice(2);
     require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
     if (args.join(' ') !== 'auth status --json') process.exit(2);
@@ -706,7 +737,7 @@ test('refreshAccounts returns structured Chinese reason for OpenCode unsupported
 test('refreshAccounts enforces zero-token model guard on Claude and agy and parses optional agy account metadata', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'loom-acct-zero-model-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const claudeTokenLeak = makeStub(dir, 'claude', `
+  const claudeTokenLeak = makeClaudeCcpStub(dir, `
     const fx = ${JSON.stringify(fixtures.claude)};
     if (process.argv[2] === 'auth') console.log(JSON.stringify(fx.authStatus));
     else console.log(JSON.stringify({ ...fx.usageJson, usage: { ...fx.usageJson.usage, input_tokens: 12 } }));
@@ -726,9 +757,9 @@ test('refreshAccounts enforces zero-token model guard on Claude and agy and pars
     now: () => Date.parse(fixtures.recordedAt),
   });
   assert.equal(leaked.outcomes.claude.status, 'unsupported');
-  assert.equal(leaked.outcomes.claude.reason, 'unsupported-version-shape');
+  assert.equal(leaked.outcomes.claude.reason, 'billed-usage-detected');
   assert.equal(leaked.outcomes.agy.status, 'unsupported');
-  assert.equal(leaked.outcomes.agy.reason, 'unsupported-version-shape');
+  assert.equal(leaked.outcomes.agy.reason, 'billed-usage-detected');
   assert.deepEqual(leaked.observations, []);
 
   const enriched = await refreshAccounts({
@@ -767,13 +798,13 @@ test('refreshAccounts handles version mismatch (unverified vs incompatible shape
       if (method === 'account/rateLimits/read') console.log(JSON.stringify({ id, result: { rateLimits: {} } }));
     });
   `);
-  const claudeNew = makeStub(dir, 'claude-new', `
+  const claudeNew = makeClaudeCcpStub(dir, `
     const fx = ${JSON.stringify(fixtures.claude)};
     if (process.argv.includes('--version')) console.log('9.9.9 (Claude Code)');
     else if (process.argv[2] === 'auth') console.log(JSON.stringify(fx.authStatus));
     else console.log(JSON.stringify(fx.usageJson));
   `);
-  const claudeBad = makeStub(dir, 'claude-bad', `
+  const claudeBad = makeClaudeCcpStub(dir, `
     const fx = ${JSON.stringify(fixtures.claude)};
     if (process.argv.includes('--version')) console.log('9.9.9 (Claude Code)');
     else if (process.argv[2] === 'auth') console.log(JSON.stringify(fx.authStatus));
@@ -794,7 +825,7 @@ test('refreshAccounts handles version mismatch (unverified vs incompatible shape
     env: isolatedEnv(dir),
     now: () => Date.parse(fixtures.recordedAt),
   });
-  for (const cli of ['codex', 'claude', 'opencode']) {
+  for (const cli of ['codex', 'opencode']) {
     assert.equal(unverified.outcomes[cli].status, 'ok');
     assert.equal(unverified.outcomes[cli].versionStatus, 'unverified');
     assert.ok(unverified.observations.some(row => row.cli === cli && row.version_status === 'unverified'));
@@ -877,10 +908,10 @@ test('refreshAccounts returns structured Chinese diagnostics and executable path
   });
   for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
     assert.equal(missing.outcomes[cli].status, 'error');
-    assert.equal(missing.outcomes[cli].reason, 'cli-not-found');
+    assert.equal(missing.outcomes[cli].reason, cli === 'claude' ? 'invalid-cli-executable' : 'cli-not-found');
     assert.equal(missing.outcomes[cli].executable, null);
-    assert.equal(missing.resolvedExecutables[cli], 'not-found');
-    assert.match(missing.outcomes[cli].message ?? '', /未找到|可执行文件/);
+    assert.equal(missing.resolvedExecutables[cli], cli === 'claude' ? 'rejected' : 'not-found');
+    assert.match(missing.outcomes[cli].message ?? '', cli === 'claude' ? /拒绝|可执行文件/ : /未找到|可执行文件/);
   }
 
   // 2. Timeout + non-zero exit code
@@ -914,13 +945,13 @@ test('refreshAccounts returns structured Chinese diagnostics and executable path
   symlinkSync(ccpTarget, join(ccpHome, '.local/bin/claude'));
   const ccpRes = await refreshAccounts({ providers: ['claude'], env: isolatedEnv(ccpHome) });
   assert.equal(ccpRes.outcomes.claude.status, 'error');
-  assert.equal(ccpRes.outcomes.claude.reason, 'invalid-cli-executable');
-  assert.equal(ccpRes.outcomes.claude.executable, null);
-  assert.equal(ccpRes.resolvedExecutables.claude, 'rejected');
-  assert.match(ccpRes.outcomes.claude.message ?? '', /CCP|受保护|非原生/);
+  assert.equal(ccpRes.outcomes.claude.reason, 'cli-process-failed');
+  assert.equal(ccpRes.outcomes.claude.executable, join(ccpHome, '.local/bin/claude'));
+  assert.equal(ccpRes.resolvedExecutables.claude, join(ccpHome, '.local/bin/claude'));
+  assert.match(ccpRes.outcomes.claude.message ?? '', /CCP|受保护|非原生|进程/);
 
   // 4. C26 (1) zero-token model guard on Claude & agy includes Chinese diagnostic + executable path
-  const claudeLeak = makeStub(dir, 'claude-leak', `
+  const claudeLeak = makeClaudeCcpStub(dir, `
     const fx = ${JSON.stringify(fixtures.claude)};
     if (process.argv[2] === 'auth') console.log(JSON.stringify(fx.authStatus));
     else console.log(JSON.stringify({ ...fx.usageJson, usage: { ...fx.usageJson.usage, output_tokens: 7 } }));
@@ -935,9 +966,9 @@ test('refreshAccounts returns structured Chinese diagnostics and executable path
   });
   for (const [cli, bin] of [['claude', claudeLeak], ['agy', agyLeak]]) {
     assert.equal(leakRes.outcomes[cli].status, 'unsupported');
-    assert.equal(leakRes.outcomes[cli].reason, 'unsupported-version-shape');
+    assert.equal(leakRes.outcomes[cli].reason, 'billed-usage-detected');
     assert.equal(leakRes.outcomes[cli].executable, bin);
-    assert.match(leakRes.outcomes[cli].message ?? '', /C26|零模型|token/);
+    assert.match(leakRes.outcomes[cli].message ?? '', /计费|模型|token/);
   }
 
   // 5. Not-signed-in across all 4 CLIs includes Chinese diagnostic + executable path
@@ -951,7 +982,7 @@ test('refreshAccounts returns structured Chinese diagnostics and executable path
       if (method === 'account/rateLimits/read') console.log(JSON.stringify({ id, error: fx.unauthenticatedRateLimitsError }));
     });
   `);
-  const claudeUnsigned = makeStub(dir, 'claude-u', `
+  const claudeUnsigned = makeClaudeCcpStub(dir, `
     console.log(${JSON.stringify(JSON.stringify(fixtures.claude.authLoggedOut))});
     process.exit(1);
   `);
@@ -994,4 +1025,20 @@ test('refreshAccounts returns structured Chinese diagnostics and executable path
   assert.equal(shapeRes.outcomes.agy.reason, 'unsupported-version-shape');
   assert.equal(shapeRes.outcomes.agy.executable, agyBadShape);
   assert.match(shapeRes.outcomes.agy.message ?? '', /结构|版本|不匹配/);
+});
+
+test('C44 billing evidence is a distinct durable halt reason for Claude and agy', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loom-acct-billed-'));
+  try {
+    const { refreshAccounts } = await import('./account-refresh.mjs');
+    const claude = makeClaudeCcpStub(dir, `
+      const args = process.argv.slice(2);
+      if (args[0] === 'auth') process.stdout.write(${JSON.stringify(JSON.stringify(fixtures.claude.authStatus))} + '\\n');
+      else process.stdout.write(JSON.stringify({ ...${JSON.stringify(fixtures.claude.usageJson)}, num_turns: 1, duration_api_ms: 4, total_cost_usd: 0.01 }) + '\\n');
+    `);
+    const agy = makeStub(dir, 'agy', `process.stdout.write(JSON.stringify({ status: 'SUCCESS', num_turns: 1, usage: { total_tokens: 9, input_tokens: 4, output_tokens: 5 }, command: { name: 'usage', data: { groups: [] } } }) + '\\n');`);
+    const result = await refreshAccounts({ executables: { claude, agy }, providers: ['claude', 'agy'], env: isolatedEnv(dir), timeoutMs: 10_000 });
+    assert.equal(result.outcomes.claude.reason, 'billed-usage-detected');
+    assert.equal(result.outcomes.agy.reason, 'billed-usage-detected');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
