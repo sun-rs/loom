@@ -40,3 +40,4 @@
 - [2026-11-27 agy 切号工具 agy-auth / agy-swap 源码分析](2026-11-27-agy-switch-tools.md) — 登录按 OS 用户全局；隔离要换 HOME + keyring-unavailable 标记 + 强制文件存储；用量走 loadCodeAssist/retrieveUserQuotaSummary
 - [2026-11-28 统一待办与环节时限提醒（OA 式）](2026-11-28-todo-sla-unified.md)
 - [2026-11-28 角色遵循深入研究与设计选项](2026-11-28-skill-adherence-deep.md)
+- [2026-11-28 loom 命令体系设计（待定稿）](2026-11-28-cli-surface.md)
