@@ -22,6 +22,7 @@ import { activeItems, searchMemory, writeMemory } from '../memory/project.mjs';
 import { memoryStartupPrompt, observationRules, renderMemoryPrompt } from '../memory/prompts.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { extractorStatePath, readExtractorState } from './memory-extractor-state.mjs';
+import { runOpenCodeStage } from './memory-stage.mjs';
 
 const keyRef = 'loom-memory-extractor-deepseek';
 const fixtureKey = 'synthetic-test-key';
@@ -632,11 +633,12 @@ test('5e OpenCode receives L1 only at gate and phase and routes valid staged pro
   assert.doesNotMatch(JSON.stringify(calls[1]), /tool-(?:output|argument)-sentinel|file-content-sentinel/);
 });
 
-function fakeOpenCode(t, root) {
+function fakeOpenCode(t, root, { stderr = '' } = {}) {
   const bin = join(root, 'stage-bin');
   const executable = join(root, 'stage-opencode');
   const trace = join(root, 'opencode-path.log');
   const capture = join(root, 'stage-exchange.json');
+  const exits = [];
   mkdirSync(bin);
   writeFileSync(join(bin, 'opencode'), `#!${process.execPath}
 require('node:fs').appendFileSync(${JSON.stringify(trace)}, 'opencode resolved via PATH\\n');
@@ -648,9 +650,13 @@ const input = JSON.parse(process.argv.at(-1));
 const wire = readFileSync(0, 'utf8');
 const content = wire.split('\\n').filter(line => line.startsWith('data: {'))
   .map(line => JSON.parse(line.slice(6)).choices[0].delta.content ?? '').join('');
-const stdout = JSON.stringify({ type: 'text', part: { text: content } });
+const stderr = ${JSON.stringify(stderr)};
+const stdout = stderr ? '' : JSON.stringify({ type: 'text', part: { text: content } });
 writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ input, wire, stdout }));
-console.log(stdout);
+if (stderr) {
+  console.error(stderr);
+  process.exitCode = 1;
+} else console.log(stdout);
 `, { mode: 0o700 });
   for (const [name, value] of Object.entries({
     PATH: [bin, process.env.PATH].filter(Boolean).join(':'),
@@ -688,6 +694,11 @@ console.log(stdout);
     const bridge = bridges.get(Number(url.port));
     assert.ok(bridge, 'the child uses its own fixture bridge');
     const result = spawn.call(this, { ...options, file: executable, args: [executable, ...options.args.slice(1)], envPairs });
+    if (stderr) {
+      let output = '';
+      this.stderr.setEncoding('utf8').on('data', chunk => { output += chunk; });
+      this.once('close', code => exits.push({ code, stderr: output.trimEnd() }));
+    }
     const stdin = this.stdin;
     bridge.emit('request', { method: 'POST', url: url.pathname, resume() {} }, {
       writeHead() { return this; },
@@ -695,7 +706,7 @@ console.log(stdout);
     });
     return result;
   });
-  return { bin, trace, exchange: () => JSON.parse(readFileSync(capture, 'utf8')) };
+  return { bin, trace, exits, exchange: () => JSON.parse(readFileSync(capture, 'utf8')) };
 }
 
 function seedLegacyStageMemory(project) {
@@ -2134,3 +2145,63 @@ test('T127 r2 case 4: transient 429, 5xx, and ECONNRESET errors across 3 ticks d
   assert.ok(!f.logs.some(line => /dead.?letter|poison/iu.test(line)),
     'transient failures must not log dead-letter poison skip');
 });
+
+for (const [stderr, upstream] of [
+  ['HTTP 401 Unauthorized', { failure: 'provider-http', status: 401 }],
+  ['HTTP 429 Too Many Requests', { failure: 'provider-http', status: 429 }],
+  ['HTTP 503 Service Unavailable', { failure: 'provider-http', status: 503 }],
+  ['read ECONNRESET', { failure: 'stage-provider' }],
+  ['Invalid proposal content', { failure: 'provider-output' }],
+]) {
+  const contentFailure = upstream.failure === 'provider-output';
+  test(`invariant [retry] a nonzero OpenCode exit for ${stderr} ${contentFailure ? 'dead-letters the batch on tick three' : 'retains the batch'}`, async t => {
+    const reset = () => {
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error('Connection reset by peer'), { code: 'ECONNRESET' }),
+      });
+    };
+    const networkFailure = upstream.failure === 'stage-provider';
+    const f = fixture(t, {
+      statusFor: attempt => attempt > 1 ? upstream.status ?? 200 : 200,
+      proposals: attempt => attempt > 1 && contentFailure ? null : [],
+      beforeResponse: () => { if (networkFailure && f.requests.length > 1) reset(); },
+    });
+    const runner = fakeOpenCode(t, f.root, { stderr });
+    seedLegacyStageMemory(f.project);
+    const leader = await f.spawn('leader', 'Prepare OpenCode failure fixture.');
+    const reply = 'This stage batch is retried after a nonzero child exit.';
+    await f.finish(leader, reply);
+    assert.equal(f.requests.length, 1, 'the turn request succeeds before staging');
+
+    const attempts = [];
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      f.advance(1000);
+      await f.daemon.handle('notifications', { gateComplete: `G-T150-${attempt}`, history: true }, leader);
+      await f.daemon.tick();
+      assert.equal(f.requests.length, attempt + 1, 'each tick sends one upstream stage request');
+      assert.equal(runner.exits.length, attempt, 'each tick waits for one child exit');
+      assert.deepEqual(runner.exits.at(-1), { code: 1, stderr });
+      assert.deepEqual(runner.exchange().input.history.map(turn => turn.reply), [reply], 'each attempt uses the same batch');
+      const { stageFailure, stageAt, stageTurns, diagnostics } = readExtractorState(f.project);
+      attempts.push({ failures: stageFailure?.count ?? 0, advanced: stageAt !== undefined,
+        stagedTurns: Object.keys(stageTurns ?? {}).length, discarded: diagnostics.stageSkippedBatches ?? 0 });
+    }
+
+    const status = await f.status();
+    const discarded = contentFailure ? 1 : 0;
+    let upstreamType;
+    if (!contentFailure) {
+      const result = await runOpenCodeStage({}, async () => networkFailure ? reset() : upstream);
+      upstreamType = { failure: result.failure, status: result.status };
+    }
+    assert.deepEqual({ attempts, reportedDiscards: status.memoryExtractor?.diagnostics?.stageSkippedBatches ?? 0, upstreamType }, {
+      attempts: [
+        { failures: discarded, advanced: false, stagedTurns: 0, discarded: 0 },
+        { failures: 2 * discarded, advanced: false, stagedTurns: 0, discarded: 0 },
+        { failures: 0, advanced: contentFailure, stagedTurns: discarded, discarded },
+      ],
+      reportedDiscards: discarded,
+      upstreamType: contentFailure ? undefined : { failure: upstream.failure, status: upstream.status },
+    });
+  });
+}
