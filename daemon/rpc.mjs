@@ -2,12 +2,13 @@ import { connectUnix } from '../lib/unix-socket.mjs';
 import { socketPath } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { clientCapability } from './socket-auth.mjs';
+import { manualCodexAction } from '../lib/accounts/codex-manual.mjs';
 
 export const maxLine = 1024 * 1024;
 export const daemonAbsent = error => ['ENOENT', 'ECONNREFUSED'].includes(error.code);
 
 export async function request(project, command, args = {}, { capability = clientCapability(project),
-  timeout = ['spawn', 'switch', 'assign', 'send', 'resume'].includes(command) ? 180_000 :
+  timeout = (manualCodexAction(command) || ['spawn', 'switch', 'assign', 'send', 'resume'].includes(command)) ? 180_000 :
   ['upgrade-plan', 'upgrade-apply', 'accounts-refresh'].includes(command) ? 60_000 : 30_000 } = {}) {
   return new Promise((resolve, reject) => {
     const socket = connectUnix(socketPath(project));

@@ -16,6 +16,15 @@ function makeProject() {
 
 const now = () => Date.parse('2026-11-26T15:00:00Z');
 
+test('Codex account info explains missing evidence', async () => {
+  const { formatAccountsText } = await import('./accounts.mjs');
+  const { buildAccountsView } = await import('../lib/accounts/view.mjs');
+  const missing = { accounts: [{ cli: 'codex', accountMasked: 'a***@example.com', active: false, windows: [] }] };
+  const info = buildAccountsView(missing, { now }).accounts[0];
+  assert.ok(info.unknownFields['5h'] && info.unknownFields.weekly && info.unknownFields.resetCards);
+  assert.match(formatAccountsText(missing, { now }), /5h 未知.*周 未知.*重置卡 未知/s);
+});
+
 test('invariant [persistence] Codex card IDs and expiry survive a fresh read of the quota cache', async t => {
   const project = makeProject();
   t.after(() => rmSync(project, { recursive: true, force: true }));
@@ -124,7 +133,9 @@ test('running cli/loom.mjs directly emits accounts refresh JSON', () => {
       codex: 'not-found', claude: 'rejected', agy: 'not-found', opencode: 'not-found',
     });
     assert.deepEqual(output.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
-    assert.ok(output.accounts.every(a => a.windows.length === 0 && a.unknownReason === '刷新失败'));
+    assert.ok(output.accounts.every(a => a.windows.length === 0));
+    assert.equal(output.accounts[0].unknownReason, '专用 Codex 登录不可读');
+    assert.ok(output.accounts.slice(1).every(a => a.unknownReason === '刷新失败'));
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
@@ -542,7 +553,7 @@ test('ACCT-4A: --refresh always produces non-empty stdout in JSON and text modes
   }
 });
 
-test('ACCT-4K: --cli filters offline standalone refresh, skips unselected CLIs, and persists snapshots for loom accounts and status', () => {
+test('ACCT-4K: --cli filters offline standalone refresh, skips unselected CLIs, and persists snapshots for loom accounts and status', async () => {
   const project = realpathSync(makeProject());
   try {
     const entry = fileURLToPath(new URL('./loom.mjs', import.meta.url));
@@ -551,31 +562,14 @@ test('ACCT-4K: --cli filters offline standalone refresh, skips unselected CLIs, 
     mkdirSync(binDir, { recursive: true });
 
     const codexBin = join(binDir, 'codex');
-    writeFileSync(codexBin, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
-    writeFileSync(codexBin + '.cjs', `
-      if (process.argv[2] === '--version') { console.log('codex-cli 0.118.0'); process.exit(0); }
-      let buf = '';
-      process.stdin.setEncoding('utf8');
-      process.stdin.on('data', chunk => {
-        buf += chunk;
-        for (const line of buf.split('\\n')) {
-          if (!line.trim()) continue;
-          let msg;
-          try { msg = JSON.parse(line); } catch { continue; }
-          if (msg.method === 'initialize') {
-            process.stdout.write(JSON.stringify({ id: msg.id, result: { userAgent: 'codex-app-server/0.118.0', capabilities: {} } }) + '\\n');
-          } else if (msg.method === 'account/read') {
-            process.stdout.write(JSON.stringify({ id: msg.id, result: { requiresOpenaiAuth: false, account: { type: 'chatgpt', email: 'alice@example.com', planType: 'pro' } } }) + '\\n');
-          } else if (msg.method === 'account/rateLimits/read') {
-            process.stdout.write(JSON.stringify({ id: msg.id, result: { rateLimits: {
-              limitId: 'codex',
-              primary: { usedPercent: 42, windowDurationMins: 300, resetsAt: Math.floor(Date.parse('2026-11-26T18:00:00Z') / 1000) },
-            } } }) + '\\n');
-          }
-        }
-        buf = '';
-      });
-    `);
+    const codexSentinel = join(project, 'codex-sentinel.log');
+    writeFileSync(codexBin, `#!/bin/sh
+echo called > "${codexSentinel}"
+exit 99
+`, { mode: 0o755 });
+    const { createAccountStore } = await import('../daemon/accounts.mjs');
+    createAccountStore(project).observe([{ cli: 'codex', source: 'codex-wham-direct', observed_at: new Date().toISOString(),
+      masked_account: 'a***@example.com', limit_id: 'codex', bucket: 'primary', used_percent: 42, window_minutes: 300 }]);
 
     const agyBin = join(binDir, 'agy');
     writeFileSync(agyBin, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
@@ -640,7 +634,9 @@ test('ACCT-4K: --cli filters offline standalone refresh, skips unselected CLIs, 
     assert.equal(parsed.resolvedExecutables.agy, realpathSync(agyBin));
     assert.equal(parsed.resolvedExecutables.claude, 'not-selected');
     assert.equal(parsed.resolvedExecutables.opencode, 'not-selected');
-    assert.equal(parsed.outcomes.codex.status, 'ok');
+    assert.equal(parsed.outcomes.codex.status, 'error');
+    assert.equal(parsed.outcomes.codex.reason, 'dedicated-auth-unavailable');
+    assert.equal(existsSync(codexSentinel), false);
     assert.equal(parsed.outcomes.agy.status, 'ok');
     assert.equal(parsed.outcomes.claude, undefined);
     assert.equal(parsed.outcomes.opencode, undefined);

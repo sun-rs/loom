@@ -139,6 +139,8 @@ export function createCodexHotswapCoordinator({
     targetAccount = null,
     drainTimeoutMs: overrideDrainTimeoutMs,
     swapAuth: overrideSwapAuth,
+    requireDaemonVerification = false,
+    confirmSwitch,
   } = {}) {
     const codexHome = normalizeCodexHome(rawCodexHome);
     const effectiveDrainTimeoutMs = overrideDrainTimeoutMs ?? drainTimeoutMs;
@@ -446,6 +448,7 @@ export function createCodexHotswapCoordinator({
 
       const fromAccount = swapResult?.fromAccount ?? swapResult?.from ?? null;
       const toAccount = swapResult?.toAccount ?? swapResult?.to ?? targetAccount;
+      const expectedAccount = swapResult?.expectedAccountId ?? toAccount;
       const identities = {
         ...(swapResult?.from && { from: { accountMasked: swapResult.from.accountMasked ?? null } }),
         ...(swapResult?.to && { to: { accountMasked: swapResult.to.accountMasked ?? null } }),
@@ -462,7 +465,8 @@ export function createCodexHotswapCoordinator({
             codexHome,
             fromAccount,
             targetAccount: toAccount,
-            expectedAccount: toAccount,
+            expectedAccount,
+            requireDaemonVerification,
             daemonWasStopped,
             tuiSessions,
             headlessSessions,
@@ -481,10 +485,16 @@ export function createCodexHotswapCoordinator({
             codexHome,
             fromAccount,
             targetAccount: toAccount,
-            expectedAccount: toAccount,
+            expectedAccount,
             daemon: daemonInfo,
           });
         }
+        if (requireDaemonVerification && (!daemonRestarted || verifiedAccount?.verified !== true ||
+            verifiedAccount.accountId !== expectedAccount)) {
+          throw Object.assign(new Error('The restarted app-server did not confirm the requested Codex account'),
+            { code: 'account-verification-failed' });
+        }
+        if (swapResult?.switchId) await confirmSwitch({ codexHome, switchId: swapResult.switchId, accountId: expectedAccount });
       } catch (restartError) {
         await releaseDeliveries({
           sessions: drainedSessions,

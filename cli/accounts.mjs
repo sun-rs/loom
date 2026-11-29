@@ -1,21 +1,13 @@
-import { join } from 'node:path';
-import { resolveCliExecutable } from '../daemon/executables.mjs';
 import {
   accountStaleMs, accountVersion, createAccountStore, readAccounts, readLatestObservedAt,
   redactAccountText, refreshAccountDiagnostic, refreshAccountSources,
 } from '../daemon/accounts.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
-import { auditCodexSwitch, requireManualCodexCaller } from '../lib/accounts/codex-manual.mjs';
-import { resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { ageLabel, buildAccountsView, outcomeReasonText } from '../lib/accounts/view.mjs';
 import { readAccountAliases, readAccountScheduling } from './policy.mjs';
-import { runtimeDirectory } from './project.mjs';
 import { CommandError } from './sessions.mjs';
-import { consumeCodexResetCard, previewCodexResetConsume, readCodexResetInput } from '../lib/accounts/codex-reset-consume.mjs';
-import { listResetsUsed, resetsUsedPath } from '../lib/accounts/codex-resets-used.mjs';
 import { formatResetCreditsWords } from '../lib/accounts/codex-direct-usage.mjs';
-import { withFileLock } from '../lib/accounts/file-lock.mjs';
 
 const validAccountClis = Object.keys(refreshAccountSources);
 
@@ -40,15 +32,6 @@ export function formatResetsUsedLines(rows = []) {
     return label(row?.user ?? '[account]', row?.at, row?.why ?? 'hand', row?.callerRole, row?.code,
       row?.cardId && formatCardDetail({ id: row.cardId, expiresAt: row.expiresAt }), windows && `${windows} windows`);
   });
-}
-
-// Ported from magpie internal/cli/quota_cli.go@3b7a657:quotaResetCmd.
-export async function runCodexResetCardConsume(input, {
-  env = process.env, confirm = false, cardId, consume = consumeCodexResetCard, preview = previewCodexResetConsume,
-} = {}) {
-  requireManualCodexCaller(env, 'Codex reset-card consume');
-  if (confirm !== true) return preview(cardId === undefined ? input : { ...input, cardId });
-  return consume(input, { confirm: true, cardId });
 }
 
 export function parseAccountClis(value) {
@@ -147,6 +130,13 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
       const stale = staleEvidence(date(sample?.observedAt));
       refresh ||= stale;
       parts.push(detail('重置卡 ' + account.resetCredits, sample, stale));
+    }
+    if (!summary && account.cli === 'codex') {
+      const labels = { '5h': '5h', weekly: '周', resetCards: '重置卡', cardExpiry: '重置卡到期',
+        '5hResetAt': '5h 重置', weeklyResetAt: '周重置', account: '账号', plan: '套餐' };
+      for (const [field, reason] of Object.entries(account.unknownFields ?? {})) {
+        if (labels[field]) parts.push(`${labels[field]} 未知（${reason}）`);
+      }
     }
     if (account.creditsBalance) {
       if (account.creditsBalance.unlimited) {
@@ -255,6 +245,7 @@ async function refreshOffline({ project, providers, viewOptions, deps }) {
       cli,
       status: outcome.status,
       ...(diagnostic && { reason: diagnostic.reason }),
+      ...(['dedicated-auth-unavailable', 'access-token-expired'].includes(outcome.reason) && { reason: outcome.reason }),
       ...(outcome.versionStatus === 'unverified' && { versionStatus: 'unverified' }),
       ...(version !== null && { version }),
     };
@@ -282,6 +273,7 @@ async function readVaultCodexEntries(deps = {}) {
       accountMasked: item.accountMasked ?? null,
       plan: item.plan ?? null,
       active: Boolean(item.active),
+      vaultActive: Boolean(item.active),
       windows: [],
     }));
   } catch {
@@ -359,27 +351,19 @@ export function formatCodexVaultText(action, result) {
 export async function runCodexVaultCommand(positionals, values = {}, deps = {}) {
   const [subcommand, ...rest] = positionals;
   const env = deps.env ?? process.env;
-  const makeVault = () => {
-    if (deps.codexVault) return deps.codexVault;
-    let codexBinary;
-    if (subcommand === 'add') {
-      try {
-        codexBinary = resolveCliExecutable('codex', { env });
-      } catch (error) {
-        throw new CommandError(
-          error?.code === 'protected-executable' ? 'invalid-arguments' : 'unavailable',
-          error?.message ?? '未找到原生 codex 可执行文件',
-        );
+  const codexHome = values['codex-home'];
+  const call = async (action, command, args = {}) => {
+    if (!values.project) throw new CommandError('daemon-required', 'Codex account operations require a loomd project');
+    try {
+      const result = await (deps.request ?? request)(values.project, command, { codexHome, offline: values.offline, ...args });
+      if (result?.ok === false) {
+        throw new CommandError(result.error?.code ?? 'codex-operation-failed', result.error?.message ?? 'Codex account operation failed');
       }
+      return { action, result };
+    } catch (error) {
+      if (!daemonAbsent(error)) throw error;
+      throw new CommandError('daemon-required', 'Codex account operations require a running authenticated loomd');
     }
-    return createCodexVault({
-      env,
-      codexHome: values['codex-home'],
-      lockDir: deps.lockDir,
-      codexBinary,
-      ...(deps.checkActiveSessions && { checkActiveSessions: deps.checkActiveSessions }),
-      ...(deps.runOfficialLogin && { runOfficialLogin: deps.runOfficialLogin }),
-    });
   };
 
   if (subcommand === 'list') {
@@ -388,7 +372,7 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
       throw new CommandError('invalid-arguments', 'Usage: loom accounts list [codex] [--json]');
     }
     if (cli === 'codex') {
-      const vault = makeVault();
+      const vault = deps.codexVault ?? createCodexVault({ env, codexHome });
       const accounts = await vault.listAccounts();
       return { action: 'list', result: { ok: true, cli: 'codex', codexHome: vault.codexHome, accounts } };
     }
@@ -396,98 +380,30 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
     return { action: 'overview', result: overview };
   }
 
-  if (subcommand === 'add') {
-    if (rest.length !== 1 || rest[0] !== 'codex') {
-      throw new CommandError('invalid-arguments', 'Usage: loom accounts add codex [--alias <name>] [--codex-home <dir>] [--json]');
-    }
-    requireManualCodexCaller(env, 'Codex account add');
-    const vault = makeVault();
-    const result = await vault.addAccount({
-      alias: values.alias,
-      codexHome: values['codex-home'],
-    });
-    return { action: 'add', result };
+  if (subcommand === 'add' && rest.length === 1 && rest[0] === 'codex') {
+    return call('add', 'accounts.codexAdd', { alias: values.alias, sourceHome: values['from-home'] });
   }
-
-  if (subcommand === 'switch') {
-    if (rest.length !== 2 || rest[0] !== 'codex') {
-      throw new CommandError('invalid-arguments', 'Usage: loom accounts switch codex <account|next> [--codex-home <dir>] [--offline] [--json]');
-    }
-    const callerRole = requireManualCodexCaller(env, 'Codex account switch');
-    const targetAccount = rest[1];
-    const targetCodexHome = resolveCodexHome({ codexHome: values['codex-home'], env });
-    if (!values.offline && values.project) {
-      try {
-        const response = await (deps.request ?? request)(values.project, 'accounts.codexHotswap', {
-          codexHome: targetCodexHome,
-          targetAccount,
-        });
-        if (response && response.ok === false) {
-          throw new CommandError(
-            response.error?.code ?? 'hotswap-failed',
-            response.error?.message ?? 'Codex 在线热切换失败',
-          );
-        }
-        return {
-          action: 'switch',
-          result: {
-            ...(response && typeof response === 'object' ? response : { ok: true }),
-            mode: response?.mode ?? 'online-rpc',
-          },
-        };
-      } catch (error) {
-        if (!daemonAbsent(error)) throw error;
-      }
-    }
-    const vault = makeVault();
-    const mode = 'offline-vault';
-    const path = values.project ? join(runtimeDirectory(values.project), 'codex-switch-audit.jsonl') :
-      join(resetsUsedPath({ dir: deps.auditDir, env }), '..', 'codex-switch-audit.jsonl');
-    const result = await auditCodexSwitch({ path, callerRole, mode, target: targetAccount, now: deps.now }, () =>
-      vault.switchAccount(targetAccount, { codexHome: values['codex-home'], requireStoppedDaemon: true }));
-    return { action: 'switch', result: { ...result, mode } };
+  if (subcommand === 'switch' && rest[0] === 'codex' && rest.length <= 2) {
+    return call('switch', 'accounts.codexHotswap', { targetAccount: rest[1] });
   }
-
-  if (subcommand === 'remove') {
-    if (rest.length !== 2 || rest[0] !== 'codex') {
-      throw new CommandError('invalid-arguments', 'Usage: loom accounts remove codex <account> [--json]');
-    }
-    requireManualCodexCaller(env, 'Codex account remove');
-    const vault = makeVault();
-    const result = await vault.removeAccount(rest[1], {
-      codexHome: values['codex-home'],
-    });
-    return { action: 'remove', result };
+  if (subcommand === 'remove' && rest[0] === 'codex' && rest.length === 2) {
+    return call('remove', 'accounts.codexRemove', { targetAccount: rest[1] });
   }
-
-  if (subcommand === 'codex') {
-    if (rest[0] !== 'reset-card' || !['consume', 'history'].includes(rest[1])) {
-      throw new CommandError('invalid-arguments', 'Usage: loom accounts codex reset-card consume [account] | history');
+  if (subcommand === 'codex' && rest[0] === 'reset-card') {
+    if (rest[1] === 'history' && rest.length === 2) {
+      return call('reset-history', 'accounts.codexReset', { history: true });
     }
-    requireManualCodexCaller(env, 'Codex reset-card ' + rest[1]);
-    if (rest[1] === 'history') return { action: 'reset-history', result: { ok: true, history: await listResetsUsed({ dir: deps.auditDir, env }) } };
-    if (rest.length > 3) throw new CommandError('invalid-arguments', 'Usage: loom accounts codex reset-card consume [account]');
-    if (values.card !== undefined && !values.card?.trim()) throw new CommandError('invalid-arguments', 'Supply a reset card ID');
-    const confirm = values.confirm === true;
-    const run = async () => {
-      const input = deps.resetInput ?? await readCodexResetInput({ vault: makeVault(), account: rest[2], env,
-        fetchImpl: deps.fetchImpl, now: deps.now });
-      const result = await runCodexResetCardConsume(input, {
-        env, confirm, cardId: values.card, preview: deps.previewCodexResetConsume,
-        consume: (target, options) => (deps.consumeCodexResetCard ?? consumeCodexResetCard)(target, {
-          ...options, env, auditDir: deps.auditDir, fetchImpl: deps.fetchImpl, now: deps.now,
-        }),
+    if (rest[1] === 'consume' && rest.length <= 3) {
+      const confirm = values.confirm === true;
+      return call(confirm ? 'reset-consume' : 'reset-preview', 'accounts.codexReset', {
+        account: rest[2], cardId: values.card, confirm,
       });
-      return confirm ? { action: 'reset-consume', result: { ok: true, ...result } } : { action: 'reset-preview', result };
-    };
-    return confirm && !deps.resetInput ? await withFileLock('refresh-codex', {
-      env, lockDir: deps.lockDir, deadline: performance.now() + 15_000,
-    }, run) : run();
+    }
   }
 
   throw new CommandError(
     'invalid-arguments',
-    'Unknown accounts subcommand. Use: loom accounts [list [codex] | add codex | switch codex <account|next> | remove codex <account>]',
+    'Unknown accounts subcommand. Use: loom accounts [list [codex] | add codex | switch codex <account> | remove codex <account>]',
   );
 }
 

@@ -18,7 +18,8 @@ for (const profile of ['Codex tools', 'native Seatbelt', 'host Seatbelt']) {
     const cwd = join(root, 'work');
     const login = { HOME: join(root, 'login') };
     const env = { HOME: join(root, 'isolated'), TMPDIR: join(root, 'tmp') };
-    const custom = { LOOM_CODEX_VAULT_DIR: join(root, 'vault'), LOOM_CODEX_HOME: join(root, 'managed'), CODEX_HOME: join(root, 'native-codex') };
+    const custom = { LOOM_CODEX_VAULT_DIR: join(root, 'vault'), LOOM_CODEX_HOME: join(root, 'managed'),
+      CODEX_HOME: join(root, 'native-codex'), XDG_STATE_HOME: join(root, 'privileged-state') };
     const policyHome = join(root, 'policy-codex');
     for (const path of [cwd, login.HOME, env.HOME, env.TMPDIR, join(root, '.project')]) mkdirSync(path);
     writeFileSync(join(root, '.project', 'policy.json'), JSON.stringify({ accounts: { codexAutoSwitch: { codexHome: policyHome } } }));
@@ -34,8 +35,10 @@ for (const profile of ['Codex tools', 'native Seatbelt', 'host Seatbelt']) {
       : hostWriteBoundary(root, nativeRow, env, '/bin/sh'), 'utf8');
     const defaults = [login.HOME, userInfo().homedir].flatMap(home => [
       [join(home, '.loom', 'accounts', 'codex'), 'subpath'], [join(home, '.loom', 'codex-home', 'auth.json'), 'literal'],
+      [join(home, '.local', 'state', 'loom', 'socket-auth'), 'subpath'],
     ]);
     for (const [path, scope] of [...defaults, [custom.LOOM_CODEX_VAULT_DIR, 'subpath'],
+      [join(custom.XDG_STATE_HOME, 'loom', 'socket-auth'), 'subpath'],
       ...[custom.LOOM_CODEX_HOME, custom.CODEX_HOME, policyHome, row.codexHome].map(home => [join(home, 'auth.json'), 'literal'])]) {
       const rule = profile === 'Codex tools' ? `${JSON.stringify(path)}="deny"` : `(deny file-read* (${scope} ${JSON.stringify(path)}))`;
       assert.ok(policy.includes(rule), `missing ${rule}`);

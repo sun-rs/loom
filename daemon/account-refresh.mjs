@@ -166,6 +166,9 @@ export async function refreshAccounts({
   const clis = [...new Set(providers ?? Object.keys(executables ?? sources))]
     .filter(cli => Object.hasOwn(sources, cli));
   const selected = selectAccounts(clis, accounts);
+  const manualCodexHome = codexDirectUsage === true && clis.includes('codex')
+    ? env.LOOM_CODEX_HOME || env.CODEX_HOME || resolveCodexHome({ env }) : null;
+  const manualCodexDir = manualCodexHome && loginDirectory(manualCodexHome);
   const selectedClis = new Set(selected.map(profile => profile.cli));
   const resolutions = new Map([...selectedClis].map(cli => [cli, resolveRefreshExecutable(cli, executables, env)]));
   const resolvedExecutables = Object.fromEntries(Object.keys(sources).map(cli => {
@@ -183,7 +186,8 @@ export async function refreshAccounts({
     const info = { cli, ...(accountRef && { accountRef }) };
     // C33 D2=A: Never run B-class refresh on inactive/archived Codex accounts
     // to avoid burning single-use rotating refresh_tokens.
-    if (cli === 'codex' && profile.active === false) {
+    if (cli === 'codex' && (profile.active === false ||
+        (manualCodexHome && accounts != null && profile.configDir !== manualCodexDir))) {
       return {
         outcome: {
           ...info,
@@ -211,7 +215,7 @@ export async function refreshAccounts({
       // C34 #5 + C37 ② + C33 D2=A: Read-only direct usage for active dedicated Loom CODEX_HOME only.
       // Never touches ~/.codex/auth.json, never refreshes inactive archives, never calls /oauth/token or /consume.
       const candidateCodexHome = cli === 'codex'
-        ? (profile.configDir || env.CODEX_HOME || env.LOOM_CODEX_HOME || (codexDirectUsage === true ? resolveCodexHome({ env }) : null))
+        ? (manualCodexHome || profile.configDir || env.CODEX_HOME || env.LOOM_CODEX_HOME || null)
         : null;
       let directCodexHome = null;
       if (cli === 'codex' && profile.active !== false && candidateCodexHome &&
@@ -220,7 +224,9 @@ export async function refreshAccounts({
           directCodexHome = assertNotSharedCodexHome(candidateCodexHome, { env });
         } catch { /* Never touch global ~/.codex or invalid/unreadable paths. */ }
       }
-      if (!binary && !directCodexHome) throw executableResolutionFailure(resolution);
+      if (!binary && !directCodexHome && !(cli === 'codex' && codexDirectUsage === true)) {
+        throw executableResolutionFailure(resolution);
+      }
       ctx.env = commandEnv(cli, env, profile);
       return await withCliRefreshLock(
         cli,
@@ -315,6 +321,9 @@ export async function refreshAccounts({
               throw executableResolutionFailure(resolution);
             }
             // Fall through to B-class codex app-server refresh on direct failure/expiry.
+          }
+          if (cli === 'codex' && codexDirectUsage === true) {
+            return { outcome: { ...info, status: 'error', reason: 'dedicated-auth-unavailable' }, observations: [] };
           }
           if (!binary) throw executableResolutionFailure(resolution);
           let data;

@@ -160,7 +160,12 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
           if (!actor && capability === undefined && legacy.size && mayUseLegacyCaller(command)) {
             actor = await supervisor.legacyPeerCaller(peers.ancestors(socket), legacy);
           }
-          authorizeSocketCommand(command, args, actor);
+          try {
+            authorizeSocketCommand(command, args, actor);
+          } catch (error) {
+            if (error.code === 'forbidden') await supervisor.auditDeniedCodex(command, args, actor);
+            throw error;
+          }
           return actor;
         };
         let result;

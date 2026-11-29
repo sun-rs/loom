@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { inDirectory, socketPath } from '../cli/project.mjs';
 import { connectUnix } from '../lib/unix-socket.mjs';
-import { authorizeSocketCommand, clientCapability, socketCapabilities } from './socket-auth.mjs';
+import { authorizeSocketCommand, clientCapability, mayUseLegacyCaller, socketCapabilities } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
 import { createSupervisor } from './supervisor.mjs';
 
@@ -20,12 +20,13 @@ const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/loom', import.meta.url));
 const daemon = fileURLToPath(new URL('../bin/loomd', import.meta.url));
 
-test('Codex switch socket routes require an authenticated Super', () => {
-  for (const command of ['accounts.codexHotswap', 'accounts-codex-hotswap']) {
+test('Codex mutation socket routes require a capability and an authenticated Super', () => {
+  for (const command of ['accounts.codexHotswap', 'accounts-codex-hotswap', 'accounts.codexReset', 'accounts.codexAdd', 'accounts.codexRemove']) {
     for (const actor of [undefined, ...['leader', 'auditor', 'worker'].map(role => ({ role }))]) {
       assert.throws(() => authorizeSocketCommand(command, {}, actor), { code: 'forbidden' });
     }
     assert.doesNotThrow(() => authorizeSocketCommand(command, {}, { role: 'super' }));
+    assert.equal(mayUseLegacyCaller(command), false);
   }
 });
 
@@ -138,6 +139,32 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
     assert.equal(result.ok, false, JSON.stringify(result));
     assert.equal(result.error.code, code);
   };
+  await t.test('Codex denied attempts leave masked audit receipts', async () => {
+    await denied('accounts.codexHotswap', { targetAccount: 'private@example.com' }, { capability: worker.token });
+    await denied('accounts.codexReset', { cardId: 'untrusted-credential', confirm: true }, { capability: auditor.token });
+    const switches = readFileSync(join(project, '.project', 'loomd', 'codex-switch-audit.jsonl'), 'utf8');
+    const resets = readFileSync(join(root, '.loom', 'codex-resets-used.json'), 'utf8');
+    assert.equal(switches.trim().split('\n').map(JSON.parse).at(-1).initiator, worker.addr);
+    assert.equal(JSON.parse(resets).at(-1).initiator, auditor.addr);
+    assert.doesNotMatch(switches + resets, /private@|untrusted-credential/);
+  });
+  await t.test('Codex vault RPCs accept an operator capability and a prepared login', async () => {
+    const sourceHome = join(root, 'prepared');
+    const codexHome = join(root, 'manual-home');
+    mkdirSync(sourceHome, { mode: 0o700 });
+    writeFileSync(join(sourceHome, ['auth', 'json'].join('.')), JSON.stringify({
+      tokens: { account_id: 'prepared-fixture', access_token: 'not-a-real-token' },
+    }), { mode: 0o600 });
+    await denied('accounts.codexAdd', { sourceHome, codexHome }, { capability: leader.token });
+    const added = await wire(project, 'accounts.codexAdd', { sourceHome, codexHome, alias: 'prepared' }, { capability: external });
+    assert.equal(added.ok, true, JSON.stringify(added));
+    assert.equal(added.account.alias, 'prepared');
+    await denied('accounts.codexRemove', { targetAccount: 'prepared', codexHome }, { capability: worker.token });
+    const removed = await wire(project, 'accounts.codexRemove', { targetAccount: 'prepared', codexHome }, { capability: external });
+    assert.equal(removed.ok, true, JSON.stringify(removed));
+    assert.equal(removed.removed.alias, 'prepared');
+    assert.doesNotMatch(JSON.stringify({ added, removed }), /not-a-real-token/);
+  });
   for (const identity of [{ caller: leader.addr }, { caller: leader.addr, capability: worker.token },
     { caller: leader.addr, capability: `${leader.addr}.${'0'.repeat(64)}` }]) {
     await denied('gate-pack', { gate: 'G1' }, identity);

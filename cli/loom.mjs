@@ -55,13 +55,13 @@ const help = {
   pause: ['loom pause --reason TEXT [--project DIR]', 'loom pause --clear [--project DIR]'],
   accounts: [
     'loom accounts [--project DIR] [--json] [--refresh] [--cli CLI[,CLI...]]',
-    'loom accounts add codex [--alias NAME] [--codex-home DIR] [--json]',
+    'loom accounts add codex --from-home DIR [--alias NAME] [--codex-home DIR] [--json]',
     'loom accounts list [codex] [--json]',
-    'loom accounts switch codex <account|next> [--codex-home DIR] [--offline] [--json]',
+    'loom accounts switch codex <account> [--codex-home DIR] [--json]',
     'loom accounts remove codex <account> [--json]',
     'loom accounts codex reset-card consume [account] [--card ID] [--confirm] [--codex-home DIR] [--json]',
     'loom accounts codex reset-card history [--json]',
-    'Omit --confirm to list available card IDs and expiry dates in a dry run.',
+    'Omit --confirm to list available card IDs and expiry dates in a dry run. To consume, supply both --card ID and --confirm.',
   ],
   up: [
     'loom up [--project DIR]',
@@ -127,7 +127,7 @@ const commands = {
   accounts: {
     ...projectArgs,
     ...flags('json', 'refresh', 'offline', 'confirm'),
-    ...strings('alias', 'codex-home', 'card'),
+    ...strings('alias', 'codex-home', 'card', 'from-home'),
     cli: { type: 'string', multiple: true },
   },
   up: { ...projectArgs, ...flags('resume', 'fresh', 'json'), ...strings('cli', 'model', 'effort', 'entry', 'account-dir', 'cwd', 'timeout-ms', 'cli-version') },

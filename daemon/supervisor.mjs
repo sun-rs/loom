@@ -4,9 +4,12 @@ import { appendFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { accountStaleMs, accountVersion, accountsPath, readAccounts, readLatestObservedAt, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
 import { createAccountAutoRefresh } from './account-auto-refresh.mjs';
-import { createCodexAutoSwitch } from './codex-autoswitch.mjs';
+import { createManualCodexRpc } from './codex-manual-rpc.mjs';
+import { readCodexDaemonAccount } from './account-refresh/process.mjs';
+import { resolveCliExecutable } from './executables.mjs';
 import { createCodexHotswapCoordinator } from './codex-hotswap.mjs';
-import { auditCodexSwitch } from '../lib/accounts/codex-manual.mjs';
+import { manualCodexAction } from '../lib/accounts/codex-manual.mjs';
+import { decodeJwtPayload } from '../lib/accounts/codex-direct-usage.mjs';
 import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
 import { ensureCodexHomeConfig, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { cleanStaleCodexDaemonFiles, restartCodexDaemon, stopCodexDaemon } from '../lib/accounts/codex-vault/codex-daemon.mjs';
@@ -34,7 +37,7 @@ import { bypassesTodoOwner, projectTodos, retiredTodoNotices } from './todos.mjs
 import { organization } from './org.mjs';
 import { clip } from '../evidence/checks.mjs';
 import { plannedCardPaths } from '../evidence/facts.mjs';
-import { defaultCoalesceMs, readAccountScheduling, readCodexAutoSwitch, readPolicy, setWorkerProfile, workerHandoffLimits,
+import { defaultCoalesceMs, readAccountScheduling, readPolicy, setWorkerProfile, workerHandoffLimits,
   workerLimit, workerReuseLimits, workerWarmMs } from '../cli/policy.mjs';
 import { isStartupBlocker } from '../tui/agent-status.mjs';
 import { recordAuditFinding, requireAuditRegressions } from './audit-findings.mjs';
@@ -162,9 +165,6 @@ export function createSupervisor(project, {
       for (const row of batch ?? []) {
         if (row?.cli) accountAutoRefresh.observePassive(row.cli, { observedAt: row.observed_at });
       }
-      if ((batch ?? []).some(row => row?.cli === 'codex')) {
-        codexAutoSwitch.evaluate({ observations: batch }).catch(() => {});
-      }
     },
   });
   const memory = createProjectMemory(project, { sessions, now, options: memoryOptions, report });
@@ -242,9 +242,6 @@ export function createSupervisor(project, {
       }
       if (diagnostics.length) accounts.collectors.observeAccountDiagnostics(diagnostics);
       accounts.publishWarnings();
-      if (result?.observations?.some(row => row?.cli === 'codex')) {
-        codexAutoSwitch.evaluate({ observations: result.observations }).catch(() => {});
-      }
     },
     onError: () => report('Could not auto-refresh project account evidence'),
   });
@@ -284,6 +281,7 @@ export function createSupervisor(project, {
           cli,
           status: item.status,
           ...(diagnostic && { reason: diagnostic.reason }),
+          ...(['dedicated-auth-unavailable', 'access-token-expired'].includes(item.reason) && { reason: item.reason }),
           ...(item.versionStatus === 'unverified' && { versionStatus: 'unverified' }),
           ...(version !== null && { version }),
           ...(outcome.preservedStatus && { preservedStatus: outcome.preservedStatus }),
@@ -319,9 +317,10 @@ export function createSupervisor(project, {
   });
   const defaultCodexSwapAuth = async ({ codexHome, targetAccount }) => {
     const vault = makeDefaultCodexVault(codexHome);
-    const switched = await vault.switchAccount(targetAccount ?? 'next', {
+    const switched = await vault.switchAccount(targetAccount, {
       codexHome,
       requireStoppedDaemon: true,
+      requireDaemonVerification: true,
       // The coordinator drains matching sessions and stops credential writers before the swap.
       checkActiveSessions: async () => ({ active: false, count: 0 }),
     });
@@ -329,6 +328,7 @@ export function createSupervisor(project, {
       ...switched,
       fromAccount: switched.from?.alias ?? switched.from?.id ?? null,
       toAccount: switched.to?.alias ?? switched.to?.id ?? targetAccount,
+      expectedAccountId: switched.to.id,
     };
   };
   const defaultCheckConfig = async ({ codexHome }) => {
@@ -347,14 +347,33 @@ export function createSupervisor(project, {
     env: codexVaultEnv,
     ...(accountOptions.codexDaemonOptions ?? {}),
   });
-  const defaultRestartDaemon = async ({ codexHome, expectedAccount, daemonWasStopped, tuiSessions }) => {
-    const shouldSpawn = Boolean(daemonWasStopped || (tuiSessions?.length ?? 0) > 0 || accountOptions.codexDaemonSpawn);
-    if (!shouldSpawn) {
+  async function verifyRestartedCodex({ codexHome, expectedAccount }) {
+    const vault = makeDefaultCodexVault(codexHome);
+    const raw = await vault.storage.readLiveAuth(codexHome);
+    const tokens = raw && JSON.parse(raw).tokens;
+    const claims = decodeJwtPayload(tokens?.id_token);
+    const access = decodeJwtPayload(tokens?.access_token);
+    const expectedEmail = claims?.email ?? claims?.['https://api.openai.com/profile']?.email ?? access?.email;
+    const observed = await readCodexDaemonAccount(resolveCliExecutable('codex', { env: codexVaultEnv }), {
+      env: { ...codexVaultEnv, CODEX_HOME: codexHome }, deadline: performance.now() + 8_000,
+    }).catch(() => null);
+    if (observed?.account?.type !== 'chatgpt') return null;
+    const reportedId = observed.account.accountId ?? observed.accountId;
+    if (reportedId != null) return reportedId === expectedAccount ? { accountId: expectedAccount, verified: true } : null;
+    if (typeof expectedEmail !== 'string' || typeof observed.account.email !== 'string' ||
+        observed.account.email.toLowerCase() !== expectedEmail.toLowerCase()) return null;
+    const known = await vault.listAccounts();
+    const target = known.find(row => row.id === expectedAccount);
+    if (!target?.accountMasked || known.some(row => row.id !== target.id && row.accountMasked === target.accountMasked)) return null;
+    return { accountId: expectedAccount, verified: true };
+  }
+  const defaultRestartDaemon = async ({ codexHome, expectedAccount, daemonWasStopped, tuiSessions, requireDaemonVerification }) => {
+    if (!daemonWasStopped && !tuiSessions?.length && !requireDaemonVerification && !accountOptions.codexDaemonSpawn) {
       return { restarted: false, skipped: true, codexHome };
     }
     return restartCodexDaemon(codexHome, {
-      env: codexVaultEnv,
-      expectedAccount,
+      env: codexVaultEnv, expectedAccount,
+      codexBinary: accountOptions.codexDaemonOptions?.codexBinary ?? resolveCliExecutable('codex', { env: codexVaultEnv }),
       ...(accountOptions.codexDaemonSpawn && { spawnDaemon: accountOptions.codexDaemonSpawn }),
       ...(accountOptions.codexDaemonOptions ?? {}),
     });
@@ -412,6 +431,7 @@ export function createSupervisor(project, {
     checkConfig: accountOptions.codexCheckConfig ?? defaultCheckConfig,
     stopDaemon: accountOptions.codexStopDaemon ?? defaultStopDaemon,
     restartDaemon: accountOptions.codexRestartDaemon ?? defaultRestartDaemon,
+    verifyAccount: accountOptions.codexVerifyAccount ?? (accountOptions.codexRestartDaemon ? undefined : verifyRestartedCodex),
     checkTuiAlive: async session => {
       const row = sessions.rowFor(session.addr);
       if (!row || row.endedAt !== null) return false;
@@ -422,18 +442,16 @@ export function createSupervisor(project, {
     now,
     ...(accountOptions.codexHotswapOptions ?? {}),
   });
-  const codexAutoSwitch = createCodexAutoSwitch({
-    readConfig: () => {
-      try { return readCodexAutoSwitch(project, { env: codexVaultEnv }); }
-      catch { return { enabled: false }; }
-    },
-    listVaultAccounts: async ({ codexHome }) => makeDefaultCodexVault(codexHome).listAccounts(),
-    switchCodexAccount: ({ codexHome, targetAccount }) => codexHotswap.switchCodexAccount({ codexHome, targetAccount }),
-    notifySuper: notice => notifications.add({ ...notice, project }),
-    now,
-    env: codexVaultEnv,
-    report,
-    ...(accountOptions.codexAutoSwitchOptions ?? {}),
+  const manualCodex = createManualCodexRpc(project, {
+    env: codexVaultEnv, lockDir: accountOptions.lockDir, fetchImpl: accountOptions.fetchImpl, now,
+    makeVault: makeDefaultCodexVault,
+    checkActiveSessions: async codexHome => ({
+      active: sessions.rows().some(row => row.endedAt === null && row.cli === 'codex' && sessions.sessionCodexHome(row) === codexHome),
+    }),
+    switchAccount: ({ codexHome, ...args }) => codexHotswap.switchCodexAccount({
+      ...args, codexHome: codexHome ?? resolveCodexHome({ env: codexVaultEnv }), requireDaemonVerification: true,
+      confirmSwitch: ({ codexHome: home, switchId, accountId }) => makeDefaultCodexVault(home).confirmDaemonSwitch(switchId, accountId),
+    }),
   });
   const org = organization(project, index, sessions, mail, now, report);
   const watchJournal = join(project, '.project', 'watch', 'events.jsonl');
@@ -964,18 +982,6 @@ export function createSupervisor(project, {
             observedAt: incident.since ?? now(),
             resetsAt: incident.retryAt,
           });
-          if (row.cli === 'codex' && incident.status === 'quota-wait') {
-            codexAutoSwitch.evaluate({
-              codexHome: sessions.sessionCodexHome(row),
-              model: row.model,
-              incidents: [{
-                cli: 'codex',
-                account_ref: job?.account?.accountRef ?? null,
-                status: 'quota-wait',
-                resetsAt: incident.retryAt ?? null,
-              }],
-            }).catch(() => {});
-          }
         } else if (healthOutcome === 'recovered') {
           accountAutoRefresh.clearLiveIncident(row.cli, { observedAt: now() });
         }
@@ -2364,6 +2370,7 @@ export function createSupervisor(project, {
     liveCaller: sessions.liveCaller,
     legacySessions: sessions.legacySessions,
     legacyPeerCaller: sessions.legacyPeerCaller,
+    auditDeniedCodex: manualCodex.denied,
     async handle(command, args, caller, { external = false } = {}) {
       const rpcActor = caller && sessions.liveCaller(caller);
       if (command === 'cli-alias') {
@@ -2383,6 +2390,7 @@ export function createSupervisor(project, {
         command === 'audit-findings' && [args.id, args.category, args.evidence, args.regression].every(value => value === undefined) ||
         command === 'notifications' && ![args.take, args.complete, args.gateComplete, args.decision, args.resolveDecision].some(value => value != null && value !== false);
       if (caller && v2.restricted(caller) && !read && !(command === 'rotate' && v2.canRequest(caller))) {
+        if (manualCodexAction(command)) await manualCodex.denied(command, args, rpcActor);
         throw new CommandError('permission-denied', 'The role is in read-only verification');
       }
       if (command === 'todo') {
@@ -2475,17 +2483,8 @@ export function createSupervisor(project, {
           : await accountAutoRefresh.refresh({ providers, force: true, reason: 'manual' });
         return formatRefreshResponse(batch);
       }
-      if (command === 'accounts.codexHotswap' || command === 'accounts-codex-hotswap') {
-        if (!external && rpcActor?.role !== 'super') {
-          throw new CommandError('forbidden', 'Codex account switch requires authenticated Super through loomd');
-        }
-        const targetAccount = args?.targetAccount ?? args?.account ?? null;
-        return auditCodexSwitch({ path: join(runtimeDirectory(project), 'codex-switch-audit.jsonl'),
-          callerRole: external ? 'operator' : 'super', mode: 'daemon-restart', target: targetAccount, now }, () =>
-          codexHotswap.switchCodexAccount({
-            codexHome: args?.codexHome ?? resolveCodexHome({ env: codexVaultEnv }),
-            targetAccount, drainTimeoutMs: args?.drainTimeoutMs,
-          }));
+      if (manualCodexAction(command)) {
+        return manualCodex.handle(command, args, external ? { role: 'super', external: true } : rpcActor);
       }
       if (command === 'grant') {
         const spec = hostGrantSpec(args);

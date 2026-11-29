@@ -102,7 +102,8 @@ function credentialPaths(project, row) {
   const env = process.env;
   const { accounts } = readPolicy(project, { optional: true });
   const homes = codexUserHomes(env);
-  const vaults = [...homes.map(home => join(home, '.loom', 'accounts', 'codex')), env.LOOM_CODEX_VAULT_DIR];
+  const vaults = [...homes.flatMap(home => [join(home, '.loom', 'accounts', 'codex'), join(home, '.local', 'state', 'loom', 'socket-auth')]),
+    env.LOOM_CODEX_VAULT_DIR, ...(env.XDG_STATE_HOME ? [join(env.XDG_STATE_HOME, 'loom', 'socket-auth')] : [])];
   const codexHomes = [
     ...homes.flatMap(home => [join(home, '.loom', 'codex-home'), join(home, '.codex')]),
     env.LOOM_CODEX_HOME, env.CODEX_HOME, row.codexHome,

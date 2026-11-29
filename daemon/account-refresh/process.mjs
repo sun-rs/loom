@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 
 const outputLimit = 1024 * 1024;
@@ -104,11 +105,22 @@ export function parseJson(stdout) {
 }
 
 export function readCodex(binary, options, verifyAgent) {
+  return readCodexFrames(binary, ['app-server', '--listen', 'stdio://'], options, verifyAgent, true);
+}
+
+export async function readCodexDaemonAccount(binary, options) {
+  const { account } = await readCodexFrames(binary, ['app-server', 'proxy'], options, (_, home) => {
+    if (typeof home !== 'string' || realpathSync(home) !== realpathSync(options.env.CODEX_HOME)) rejectShape();
+  }, false);
+  return account?.result;
+}
+
+function readCodexFrames(binary, args, options, verifyAgent, withLimits) {
   const decoder = new StringDecoder('utf8');
   let lineBuffer = '';
   let initialized = false;
   const responses = new Map();
-  return run(binary, ['app-server', '--listen', 'stdio://'], options, {
+  return run(binary, args, options, {
     start(send) {
       send({ id: 0, method: 'initialize', params: {
         clientInfo: { name: 'loom-account-refresh', version: '1.0.0' },
@@ -131,12 +143,12 @@ export function readCodex(binary, options, verifyAgent) {
           initialized = true;
           send({ method: 'initialized', params: {} });
           send({ id: 1, method: 'account/read', params: { refreshToken: false } });
-          send({ id: 2, method: 'account/rateLimits/read' });
+          if (withLimits) send({ id: 2, method: 'account/rateLimits/read' });
           continue;
         }
         if (!initialized || ![1, 2].includes(frame.id) || responses.has(frame.id)) continue;
         responses.set(frame.id, frame);
-        if (responses.size === 2) {
+        if (responses.has(1) && (!withLimits || responses.has(2))) {
           complete({ account: responses.get(1), limits: responses.get(2) });
           return;
         }

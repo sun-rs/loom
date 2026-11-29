@@ -119,6 +119,72 @@ test('default-off invariant: enabled=false or unset produces 0 switches even at 
   assert.equal(notifyCalls, 0);
 });
 
+test('C52 production paths never wire automatic Codex mutations', () => {
+  const supervisor = readFileSync(new URL('./supervisor.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(supervisor, /(?:create|read)CodexAutoSwitch|codexAutoSwitch\.evaluate/);
+  assert.equal([...supervisor.matchAll(/\.switchCodexAccount\(/g)].length, 1);
+  const cli = readFileSync(new URL('../cli/accounts.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(cli, /\.(?:switchAccount|addAccount|removeAccount)\(|codex-reset-consume\.mjs/);
+});
+
+test('invariant [egress] enabled legacy policy cannot trigger manual Codex mutations', async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'loom-disabled-switch-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, '.project'));
+  const codexHome = join(home, 'cx');
+  writeFileSync(join(home, '.project', 'policy.json'), JSON.stringify({
+    accounts: { codexAutoSwitch: { enabled: true, codexHome } }, accountScheduling: { enabled: true },
+  }));
+  let switches = 0;
+  const clock = () => Date.parse('2026-11-29T00:00:00Z');
+  const supervisor = createSupervisor(home, { now: clock, report: () => {}, accountOptions: {
+    env: { HOME: home }, autoRefresh: { enabled: false, providers: ['codex'] },
+    refresh: async () => ({ observations: [
+      { cli: 'codex', account_ref: 'alpha', source: 'codex-wham-direct', observed_at: new Date(clock()).toISOString(), used_percent: 99 },
+      { cli: 'codex', account_ref: 'beta', source: 'codex-wham-direct', observed_at: new Date(clock()).toISOString(), used_percent: 10 },
+    ], outcomes: { codex: { cli: 'codex', status: 'ok' } } }),
+    codexAutoSwitchOptions: {
+      listVaultAccounts: async () => [{ id: 'alpha', active: true, boundCodexHome: codexHome }, { id: 'beta', active: false }],
+      switchCodexAccount: async () => { switches++; return { ok: true }; },
+    },
+  } });
+  t.after(() => supervisor.shutdown());
+  await supervisor.accountAutoRefresh.refresh({ providers: ['codex'], force: true, reason: 'timer' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(switches, 0);
+});
+
+test('manual Codex info never starts a native fallback', async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'loom-read-only-info-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const binary = join(home, 'codex');
+  const log = join(home, 'called');
+  writeFileSync(binary, `#!/bin/sh\n: > '${log}'\n`, { mode: 0o700 });
+  const result = await refreshAccounts({ providers: ['codex'], executables: { codex: binary },
+    env: { HOME: home }, lockDir: join(home, 'locks'), codexDirectUsage: true, force: true });
+  assert.equal(existsSync(log), false);
+  assert.equal(result.outcomes.codex.reason, 'dedicated-auth-unavailable');
+});
+
+test('invariant [egress] manual Codex info probes only the designated active home', async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'loom-only-active-info-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const accounts = ['active', 'archived'].map(accountRef => {
+    const configDir = join(home, accountRef);
+    mkdirSync(configDir);
+    writeFileSync(join(configDir, AUTH_FILE), makeFakeAuth({ accountId: accountRef }), { mode: 0o600 });
+    return { cli: 'codex', accountRef, configDir };
+  });
+  const probed = [];
+  await refreshAccounts({ providers: ['codex'], accounts, env: { HOME: home, LOOM_CODEX_HOME: accounts[0].configDir },
+    now: () => Date.parse('2026-11-29T00:00:00Z'), force: true, codexDirectUsage: true,
+    executables: { codex: join(home, 'absent') }, fetchImpl: async (_, init) => {
+      probed.push(init.headers['ChatGPT-Account-Id'] ?? init.headers['chatgpt-account-id']);
+      return new Response('{"plan_type":"pro","rate_limit_reset_credits":{"available_count":0}}');
+    } });
+  assert.deepEqual(probed, ['active']);
+});
+
 test('enabled auto-switch selects healthy archived account B (skipping exhausted C) and never changes model (C5)', async () => {
   const switches = [];
   const currentTime = Date.parse('2026-11-27T10:30:00.000Z');
@@ -276,6 +342,9 @@ test('E2E 3-module integration: real FileVaultStorage + fake codex app-server st
 
   // Fake codex app-server stdio script
   const fakeAppServerScript = join(root, 'fake-app-server.cjs');
+  const fakeCodex = join(root, 'fake-codex');
+  writeFileSync(fakeCodex, '#!/bin/sh\nexec "' + process.execPath + '" "' + fakeAppServerScript + '" "$@"\n', { mode: 0o700 });
+  testEnv.LOOM_CODEX_BIN = fakeCodex;
   writeFileSync(fakeAppServerScript, `
     const fs = require('node:fs');
     const path = require('node:path');
@@ -286,7 +355,12 @@ test('E2E 3-module integration: real FileVaultStorage + fake codex app-server st
     rl.on('line', line => {
       if (!line.trim()) return;
       const msg = JSON.parse(line);
-      if (msg.method === 'thread/start') {
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ id: msg.id, result: { codexHome: process.env.CODEX_HOME } }) + '\\n');
+      } else if (msg.method === 'account/read') {
+        if (process.argv[3] !== 'proxy' || msg.params.refreshToken !== false) process.exit(3);
+        process.stdout.write(JSON.stringify({ id: msg.id, result: { account: { type: 'chatgpt', accountId: auth.tokens.account_id } } }) + '\\n');
+      } else if (msg.method === 'thread/start') {
         process.stdout.write(JSON.stringify({
           id: msg.id,
           result: { threadId: 'thr-e2e-1', accountId: auth.tokens.account_id, refreshToken: auth.tokens.refresh_token, pid: process.pid },
@@ -355,6 +429,7 @@ test('E2E 3-module integration: real FileVaultStorage + fake codex app-server st
       env: testEnv,
       codexVaultDir: vaultDir,
       lockDir,
+      codexDaemonOptions: { codexBinary: fakeCodex, isPidAlive: pid => pid === 31337, spawnDaemon: async () => ({ pid: 31337 }) },
     },
   });
   t.after(() => supervisor.shutdown());

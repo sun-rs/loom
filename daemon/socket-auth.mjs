@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { inDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { writeState } from './io.mjs';
+import { manualCodexAction } from '../lib/accounts/codex-manual.mjs';
 
 export const socketAuthVersion = 1;
 const externalSuper = Object.freeze({ role: 'super', external: true });
@@ -93,9 +94,9 @@ export function socketCapabilities(project, env = process.env) {
 
 const readCommands = new Set(['hello', 'daemon-status', 'upgrade-status', 'board', 'status', 'ls', 'state', 'session-memory']);
 const superCommands = new Set(['daemon-stop', 'upgrade-plan', 'upgrade-apply', 'upgrade-holder', 'layout-up', 'layout-adopt',
-  'switch', 'recover', 'resume', 'pause', 'accounts.codexHotswap', 'accounts-codex-hotswap']);
+  'switch', 'recover', 'resume', 'pause']);
 const memoryCommands = new Set(['mem', 'memory-proposals', 'memory-review', 'memory-index', 'memory-show']);
-export const mayUseLegacyCaller = command => !memoryCommands.has(command) &&
+export const mayUseLegacyCaller = command => !manualCodexAction(command) && !memoryCommands.has(command) &&
   (!readCommands.has(command) || command === 'state');
 
 export function authorizeSocketCommand(command, args, actor) {
@@ -106,7 +107,7 @@ export function authorizeSocketCommand(command, args, actor) {
     if (actor && !actor.external) return;
     throw new CommandError('forbidden', 'Only managed sessions report alias use');
   }
-  if (superCommands.has(command)) allowed = role === 'super';
+  if (superCommands.has(command) || manualCodexAction(command)) allowed = role === 'super';
   else if (memoryCommands.has(command) && actor?.external) allowed = false;
   else if (command === 'mem') {
     allowed = ['leader', 'auditor', 'super'].includes(role) || role === 'worker' && args.action === 'show';

@@ -3,43 +3,34 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawnSync } from '../fixtures/test-process.mjs';
+import { createSupervisor } from '../daemon/supervisor.mjs';
 import { refreshAccounts } from '../daemon/account-refresh.mjs';
 import { formatCodexVaultText, runCodexVaultCommand } from './accounts.mjs';
 
 const AUTH_FILE = ['auth', 'json'].join('.');
 
-for (const [positionals, valueSets] of [
-  [['codex', 'reset-card', 'consume'], [{ confirm: true }]],
-  [['switch', 'codex', 'next'], [{ project: '/fixture-project' }, { offline: true }]],
-  [['add', 'codex'], [{}]], [['remove', 'codex', 'fixture'], [{}]],
-]) {
-  test(`account CLI gates ${positionals.join(' ')} before side effects`, async t => {
-    const auditDir = realpathSync(mkdtempSync(join(tmpdir(), 'loom-account-cli-audit-')));
-    t.after(() => rmSync(auditDir, { recursive: true, force: true }));
-    let calls = 0;
-    const execute = async () => { calls++; return { ok: true }; };
-    const deps = { auditDir, resetInput: { cards: [] }, consumeCodexResetCard: execute, request: execute,
-      codexVault: { switchAccount: execute, addAccount: execute, removeAccount: execute } };
-    const forbidden = ['leader', 'auditor', 'worker'].map(LOOM_ROLE => ({ LOOM_ROLE })).concat(
-      { LOOM_ADDR: 'loom-fixture' }, { OAR_SESSION_ID: 'oar-fixture' }, { LOOM_CAPABILITY: '' },
-      { LOOM_ROLE: 'worker', LOOM_EXTERNAL_SUPER: '1' });
-    for (const values of valueSets) {
-      for (const env of forbidden) {
-        await assert.rejects(runCodexVaultCommand(positionals, values, { ...deps, env }), { code: 'forbidden' });
-        assert.equal(calls, 0);
-      }
-    }
-    for (const values of valueSets) {
-      for (const env of [{}, { LOOM_ROLE: 'super', LOOM_ADDR: 'loom-fixture' }, { LOOM_EXTERNAL_SUPER: '1' }]) {
-        const before = calls;
-        await runCodexVaultCommand(positionals, values, { ...deps, env });
-        assert.equal(calls, before + 1);
-      }
-    }
-  });
-}
+test('Codex mutation CLI requires loomd and rejects offline', async () => {
+  const cases = [
+    [['add', 'codex'], { 'from-home': '/tmp/fixture-login' }, 'accounts.codexAdd'],
+    [['remove', 'codex', 'beta'], {}, 'accounts.codexRemove'],
+    [['switch', 'codex', 'beta'], { offline: true }, 'accounts.codexHotswap'],
+    [['codex', 'reset-card', 'consume'], { confirm: true, card: 'card-1' }, 'accounts.codexReset'],
+  ];
+  const calls = [];
+  for (const [positionals, values, expected] of cases) {
+    await assert.rejects(runCodexVaultCommand(positionals, { ...values, project: '/fixture-project' }, {
+      env: { LOOM_ROLE: 'super' },
+      request: async (_, command, args) => {
+        calls.push(command);
+        assert.equal(Boolean(args.offline), Boolean(values.offline));
+        throw Object.assign(new Error('socket unavailable'), { code: 'ENOENT' });
+      },
+      codexVault: new Proxy({}, { get: () => assert.fail('local vault mutation') }),
+      resetInput: { cards: [] }, consumeCodexResetCard: () => assert.fail('local reset'),
+    }), { code: 'daemon-required' });
+    assert.equal(calls.at(-1), expected);
+  }
+});
 
 function makeJwt(payload) {
   const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
@@ -72,16 +63,18 @@ test('invariant [egress] reset CLI previews available cards and submits only the
   const expiry = '2026-12-20T00:00:00.000Z';
   const positionals = ['codex', 'reset-card', 'consume'];
   const calls = [];
-  const deps = { env: { HOME: root }, auditDir: root, now: () => Date.parse('2026-11-29T00:00:00Z'),
-    fetchImpl: async (url, init) => {
+  const supervisor = createSupervisor(root, { report: () => {}, now: () => Date.parse('2026-11-29T00:00:00Z'),
+    accountOptions: { env: { HOME: root }, autoRefresh: { enabled: false }, fetchImpl: async (url, init) => {
       calls.push([init.method, url, init.body]);
       return new Response(JSON.stringify(url.endsWith('/usage') ? { rate_limit_reset_credits: { available_count: 2 } } :
         init.method === 'POST' ? { code: 'reset', windows_reset: 1 } : { credits: [
           { id: 'soon', status: 'available', expires_at: '2026-12-10T00:00:00Z' },
           { id: 'later', status: 'available', expires_at: expiry },
         ] }));
-    } };
-  const values = { 'codex-home': root, card: 'later' };
+    } } });
+  t.after(() => supervisor.shutdown());
+  const deps = { request: (_, command, args) => supervisor.handle(command, args, undefined, { external: true }) };
+  const values = { project: root, 'codex-home': root, card: 'later' };
   await assert.rejects(runCodexVaultCommand([...positionals, 'inactive'], values, deps), { code: 'account-not-active' });
   assert.equal(calls.length, 0);
   const preview = await runCodexVaultCommand([...positionals, 'active'], values, deps);
@@ -92,125 +85,37 @@ test('invariant [egress] reset CLI previews available cards and submits only the
   const consumed = await runCodexVaultCommand(positionals, { ...values, confirm: true }, deps);
   assert.equal(consumed.result.code, 'reset');
   assert.deepEqual(calls.filter(([method]) => method === 'POST').map(([, , body]) => JSON.parse(body).credit_id), ['later']);
-  const { result: { history } } = await runCodexVaultCommand(['codex', 'reset-card', 'history'], {}, deps);
+  const { result: { history } } = await runCodexVaultCommand(['codex', 'reset-card', 'history'], { project: root }, deps);
   assert.deepEqual(history.map(({ cardId, expiresAt, user, callerRole, code }) => [cardId, expiresAt, user, callerRole, code]),
     [['later', expiry, 'a***@example.com', 'operator', 'reset']]);
   assert.doesNotMatch(JSON.stringify(history), /alice@|fixture-secret/);
 });
 
-test('invariant [persistence] offline Codex switch refuses a live app-server credential writer', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-switch-writer-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, 'app-server-daemon'));
-  writeFileSync(join(root, 'app-server-daemon', 'app-server.pid'), String(process.pid));
-  await assert.rejects(runCodexVaultCommand(['switch', 'codex', 'beta'], { 'codex-home': root, project: root, offline: true },
-    { env: { HOME: root } }), { code: 'active-codex-daemon' });
-});
-
-test('CLI accounts add/list/switch/remove codex works end-to-end with zero secret leaks', t => {
+test('invariant [persistence] authenticated CLI imports and removes prepared Codex accounts', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-codex-cli-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const project = join(root, 'proj');
-  const home = join(root, 'home');
-  const vaultDir = join(root, 'vault');
-  const codexHome = join(root, 'codex-home');
-  const lockDir = join(root, 'locks');
-  const binDir = join(root, 'bin');
-  mkdirSync(join(project, '.project', 'loomd'), { recursive: true });
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  mkdirSync(binDir, { recursive: true });
-
-  // Fake codex binary that handles `codex login` by writing auth into CODEX_HOME
-  const fakeCodex = join(binDir, 'codex');
-  writeFileSync(fakeCodex, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
-  writeFileSync(fakeCodex + '.cjs', `
-    const fs = require('node:fs');
-    const path = require('node:path');
-    if (process.argv[2] === 'login') {
-      const payload = process.env.TEST_FAKE_LOGIN_PAYLOAD;
-      const target = path.join(process.env.CODEX_HOME, ${JSON.stringify(AUTH_FILE)});
-      fs.writeFileSync(target, payload, { mode: 0o600 });
-      process.exit(0);
-    }
-    process.exit(2);
-  `);
-
-  const entry = fileURLToPath(new URL('./loom.mjs', import.meta.url));
-  const baseEnv = {
-    HOME: home,
-    PATH: '',
-    LOOM_CODEX_BIN: fakeCodex,
-    LOOM_CODEX_VAULT_DIR: vaultDir,
-    LOOM_CODEX_HOME: codexHome,
-    LOOM_ACCOUNT_LOCK_DIR: lockDir,
-  };
-  const run = (args, extraEnv = {}) => spawnSync(process.execPath, [entry, ...args, '--project', project], {
-    encoding: 'utf8',
-    env: { ...baseEnv, ...extraEnv },
-    timeout: 15_000,
+  const codexHome = join(root, 'live');
+  const sourceHome = join(root, 'prepared');
+  const env = { HOME: root, LOOM_CODEX_HOME: codexHome };
+  mkdirSync(sourceHome, { mode: 0o700 });
+  const supervisor = createSupervisor(root, { report: () => {}, accountOptions: { env, autoRefresh: { enabled: false } } });
+  t.after(() => supervisor.shutdown());
+  const run = (positionals, values) => runCodexVaultCommand(positionals, { project: root, ...values }, {
+    env, request: (_, command, args) => supervisor.handle(command, args, undefined, { external: true }),
   });
-
-  const secrets = ['rt_cli_alpha_secret', 'rt_cli_beta_secret', 'alpha.cli@example.com', 'beta.cli@example.com'];
-
-  // 1. add alpha
-  const add1 = run(['accounts', 'add', 'codex', '--alias', 'alpha', '--json'], {
-    TEST_FAKE_LOGIN_PAYLOAD: makeFakeAuth({ accountId: 'acct_cli_1', email: 'alpha.cli@example.com', plan: 'pro', refreshToken: 'rt_cli_alpha_secret' }),
-  });
-  assert.equal(add1.status, 0, add1.stderr || add1.stdout);
-  const add1Json = JSON.parse(add1.stdout);
-  assert.equal(add1Json.ok, true);
-  assert.equal(add1Json.account.alias, 'alpha');
-  assert.equal(add1Json.account.active, true);
-  for (const s of secrets) assert.equal(add1.stdout.includes(s), false);
-
-  // 2. add beta
-  const add2 = run(['accounts', 'add', 'codex', '--alias', 'beta', '--json'], {
-    TEST_FAKE_LOGIN_PAYLOAD: makeFakeAuth({ accountId: 'acct_cli_2', email: 'beta.cli@example.com', plan: 'plus', refreshToken: 'rt_cli_beta_secret' }),
-  });
-  assert.equal(add2.status, 0, add2.stderr || add2.stdout);
-  const add2Json = JSON.parse(add2.stdout);
-  assert.equal(add2Json.account.active, false);
-
-  // 3. list codex (JSON and text)
-  const listJson = run(['accounts', 'list', 'codex', '--json']);
-  assert.equal(listJson.status, 0, listJson.stderr || listJson.stdout);
-  const listed = JSON.parse(listJson.stdout);
-  assert.equal(listed.ok, true);
-  assert.equal(listed.accounts.length, 2);
-  for (const s of secrets) assert.equal(listJson.stdout.includes(s), false);
-
-  const listText = run(['accounts', 'list', 'codex']);
-  assert.equal(listText.status, 0, listText.stderr || listText.stdout);
-  assert.match(listText.stdout, /alpha/);
-  assert.match(listText.stdout, /beta/);
-  assert.match(listText.stdout, /使用中/);
-  for (const s of secrets) assert.equal(listText.stdout.includes(s), false);
-
-  // 4. loom accounts overview includes vaulted codex accounts without breaking 4-CLI contract
-  const overview = run(['accounts', '--json']);
-  assert.equal(overview.status, 0, overview.stderr || overview.stdout);
-  const overviewJson = JSON.parse(overview.stdout);
-  assert.equal(overviewJson.accounts.filter(a => a.cli === 'codex').length, 2);
-  for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
-    assert.ok(overviewJson.accounts.some(a => a.cli === cli));
+  for (const accountId of ['alpha', 'beta']) {
+    writeFileSync(join(sourceHome, AUTH_FILE), makeFakeAuth({ accountId, email: accountId + '@example.com',
+      refreshToken: 'fixture-secret' }), { mode: 0o600 });
+    const added = await run(['add', 'codex'], { 'from-home': sourceHome, alias: accountId });
+    assert.equal(added.result.account.alias, accountId);
+    assert.equal(added.result.account.active, accountId === 'alpha');
   }
-  for (const s of secrets) assert.equal(overview.stdout.includes(s), false);
-
-  // 5. switch codex next
-  const sw = run(['accounts', 'switch', 'codex', 'next', '--json']);
-  assert.equal(sw.status, 0, sw.stderr || sw.stdout);
-  const swJson = JSON.parse(sw.stdout);
-  assert.equal(swJson.ok, true);
-  assert.equal(swJson.to.alias, 'beta');
-  for (const s of secrets) assert.equal(sw.stdout.includes(s), false);
-
-  // 6. remove inactive alpha
-  const rem = run(['accounts', 'remove', 'codex', 'alpha', '--json']);
-  assert.equal(rem.status, 0, rem.stderr || rem.stdout);
-  const remJson = JSON.parse(rem.stdout);
-  assert.equal(remJson.ok, true);
-  assert.equal(remJson.removed.alias, 'alpha');
-  assert.equal(JSON.parse(run(['accounts', 'list', 'codex', '--json']).stdout).accounts.length, 1);
+  assert.equal((await run(['list', 'codex'])).result.accounts.length, 2);
+  const removed = await run(['remove', 'codex', 'beta']);
+  assert.equal(removed.result.removed.alias, 'beta');
+  assert.equal((await run(['list', 'codex'])).result.accounts.length, 1);
+  const audit = readFileSync(join(root, '.project', 'loomd', 'codex-vault-audit.jsonl'), 'utf8');
+  assert.doesNotMatch(audit + JSON.stringify(removed), /fixture-secret|beta@/);
 });
 
 test('D2=A: B-class refreshAccounts skips inactive archived codex accounts with 0 CLI calls', async t => {
@@ -271,110 +176,16 @@ test('D2=A: B-class refreshAccounts skips inactive archived codex accounts with 
   assert.deepEqual(calledHomes, [activeDir], 'inactive archived codex account must receive 0 B-class refresh calls');
 });
 
-test('loom accounts switch codex uses online accounts.codexHotswap RPC when daemon is live and falls back offline', async t => {
-  const { runCodexVaultCommand } = await import('./accounts.mjs');
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-codex-switch-rpc-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const home = join(root, 'home');
-  const codexHome = join(root, 'codex-home');
-  mkdirSync(home, { recursive: true });
-  mkdirSync(codexHome, { recursive: true });
-
-  // 1. Online mode: calls accounts.codexHotswap RPC when project daemon is reachable
-  const rpcCalls = [];
-  const online = await runCodexVaultCommand(
-    ['switch', 'codex', 'beta'],
-    { project: root, 'codex-home': codexHome },
-    {
-      env: { HOME: home },
-      request: async (project, command, args) => {
-        rpcCalls.push({ project, command, args });
-        return {
-          ok: true,
-          switched: true,
-          codexHome,
-          fromAccount: 'alpha',
-          toAccount: 'beta',
-          resumedSessions: [{ addr: 'leader', sessionId: 'thr-1' }],
-        };
-      },
-      codexVault: {
-        switchAccount: async () => { throw new Error('local vault should not be called when online RPC succeeds'); },
-      },
+test('loom accounts switch codex preserves daemon restart metadata', async () => {
+  const result = await runCodexVaultCommand(['switch', 'codex', 'beta'], { project: '/fixture' }, {
+    request: async (_, command, args) => {
+      assert.equal(command, 'accounts.codexHotswap');
+      assert.equal(args.targetAccount, 'beta');
+      return { ok: true, mode: 'daemon-restart', daemonRestarted: true, tuiKeptAlive: true };
     },
-  );
-  assert.equal(online.action, 'switch');
-  assert.equal(online.result.ok, true);
-  assert.equal(online.result.mode, 'online-rpc');
-  assert.equal(rpcCalls.length, 1);
-  assert.equal(rpcCalls[0].command, 'accounts.codexHotswap');
-  assert.equal(rpcCalls[0].args.codexHome, codexHome);
-  assert.equal(rpcCalls[0].args.targetAccount, 'beta');
-
-  // 2. Offline fallback when daemon is absent (ENOENT / ECONNREFUSED)
-  let localCalls = 0;
-  const fallback = await runCodexVaultCommand(
-    ['switch', 'codex', 'next'],
-    { project: root, 'codex-home': codexHome },
-    {
-      env: { HOME: home },
-      request: async () => {
-        const err = new Error('connect ENOENT loomd.sock');
-        err.code = 'ENOENT';
-        throw err;
-      },
-      codexVault: {
-        switchAccount: async (selector, opts) => {
-          localCalls += 1;
-          return { ok: true, changed: true, codexHome: opts.codexHome, from: { alias: 'alpha' }, to: { alias: 'beta' }, selector };
-        },
-      },
-    },
-  );
-  assert.equal(fallback.result.ok, true);
-  assert.equal(fallback.result.mode, 'offline-vault');
-  assert.equal(localCalls, 1);
-  const audit = JSON.parse(readFileSync(join(root, '.project', 'loomd', 'codex-switch-audit.jsonl'), 'utf8').trim().split('\n').at(-1));
-  assert.equal(audit.mode, 'offline-vault');
-  assert.equal(audit.daemonRestarted, false);
-
-  // 3. Explicit --offline skips RPC and goes straight to local vault
-  let rpcCalledOnOffline = false;
-  const explicitOffline = await runCodexVaultCommand(
-    ['switch', 'codex', 'alpha'],
-    { project: root, 'codex-home': codexHome, offline: true },
-    {
-      env: { HOME: home },
-      request: async () => { rpcCalledOnOffline = true; return { ok: true }; },
-      codexVault: {
-        switchAccount: async () => ({ ok: true, changed: true, codexHome, from: { alias: 'beta' }, to: { alias: 'alpha' } }),
-      },
-    },
-  );
-  assert.equal(rpcCalledOnOffline, false);
-  assert.equal(explicitOffline.result.mode, 'offline-vault');
-
-  // 4. Online daemon-restart mode preserves C38 metadata and formats cleanly
-  const daemonRestart = await runCodexVaultCommand(
-    ['switch', 'codex', 'beta'],
-    { project: root, 'codex-home': codexHome },
-    {
-      env: { HOME: home },
-      request: async () => ({
-        ok: true,
-        switched: true,
-        mode: 'daemon-restart',
-        codexHome,
-        fromAccount: 'alpha',
-        toAccount: 'beta',
-        tuiKeptAlive: true,
-        daemonRestarted: true,
-        reconnectedTuiSessions: [{ addr: 'hc-tui-1' }],
-        resumedSessions: [],
-      }),
-    },
-  );
-  assert.equal(daemonRestart.result.mode, 'daemon-restart');
-  assert.equal(daemonRestart.result.tuiKeptAlive, true);
-  assert.equal(daemonRestart.result.daemonRestarted, true);
+  });
+  assert.equal(result.action, 'switch');
+  assert.equal(result.result.mode, 'daemon-restart');
+  assert.equal(result.result.tuiKeptAlive, true);
+  assert.equal(result.result.daemonRestarted, true);
 });

@@ -595,6 +595,7 @@ test('supervisor exposes accounts.codexHotswap RPC with injectable swapAuth', as
     externalNotification: async () => {},
     accountOptions: {
       autoRefresh: { enabled: false },
+      codexRestartDaemon: async ({ expectedAccount }) => ({ restarted: true, verifiedAccount: { accountId: expectedAccount, verified: true } }),
       codexSwapAuth: async ({ codexHome: home, targetAccount }) => {
         swaps.push({ home, targetAccount });
         return { ok: true, fromAccount: 'acct-a', toAccount: targetAccount };
@@ -612,6 +613,25 @@ test('supervisor exposes accounts.codexHotswap RPC with injectable swapAuth', as
   assert.equal(swaps[0].home, codexHome);
 });
 
+test('manual Codex switch requires an explicit target and verified app-server identity', async t => {
+  const { dir: codexHome } = makeTempCodexHome(t);
+  const project = mkdtempSync(join(tmpdir(), 'loom-verified-switch-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const supervisor = createSupervisor(project, { report: () => {}, accountOptions: {
+    autoRefresh: { enabled: false }, codexStopDaemon: async () => ({ stopped: true }),
+    codexSwapAuth: async () => ({ toAccount: 'beta', expectedAccountId: 'beta' }),
+    codexRestartDaemon: async () => ({ restarted: true, verifiedAccount: { verified: true, accountId: 'alpha' } }),
+  } });
+  t.after(() => supervisor.shutdown());
+  const invoke = targetAccount => supervisor.handle('accounts.codexHotswap', { codexHome, targetAccount }, undefined, { external: true });
+  await assert.rejects(invoke(), { code: 'invalid-arguments' });
+  const result = await invoke('beta');
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'account-verification-failed');
+  await assert.rejects(supervisor.handle('accounts.codexReset', { codexHome, confirm: true }, undefined, { external: true }),
+    { code: 'invalid-arguments' });
+});
+
 test('invariant [persistence] manual Codex switch audits masked outcomes and actual daemon restart status', async t => {
   const project = mkdtempSync(join(tmpdir(), 'loom-switch-audit-'));
   t.after(() => rmSync(project, { recursive: true, force: true }));
@@ -620,9 +640,9 @@ test('invariant [persistence] manual Codex switch audits masked outcomes and act
   let restarted = true;
   const supervisor = createSupervisor(project, { report: () => {}, now: () => Date.parse(at), accountOptions: {
     autoRefresh: { enabled: false }, codexStopDaemon: async () => ({ stopped: true }),
-    codexSwapAuth: async () => ({ ok: true, from: { accountMasked: 'alice@example.com', authSha256: 'fixture-secret' },
+    codexSwapAuth: async () => ({ ok: true, expectedAccountId: 'beta', from: { accountMasked: 'alice@example.com', authSha256: 'fixture-secret' },
       to: { accountMasked: 'bob@example.net' } }),
-    codexRestartDaemon: async () => ({ restarted }),
+    codexRestartDaemon: async () => ({ restarted, verifiedAccount: { accountId: 'beta', verified: true } }),
   } });
   t.after(() => supervisor.shutdown());
   const args = { codexHome, targetAccount: 'fixture-secret' };
@@ -699,6 +719,7 @@ test('supervisor accounts.codexHotswap suspends and resumes live headless codex 
     },
     accountOptions: {
       autoRefresh: { enabled: false },
+      codexRestartDaemon: async ({ expectedAccount }) => ({ restarted: true, verifiedAccount: { accountId: expectedAccount, verified: true } }),
       codexSwapAuth: async ({ codexHome: home, targetAccount }) => {
         assert.equal(sessionInstances.every(inst => inst.disposed), true);
         events.push(`swapAuth:${activeAccount}->${targetAccount}`);
