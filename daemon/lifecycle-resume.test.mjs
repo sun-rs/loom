@@ -1,18 +1,22 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from '../fixtures/test-process.mjs';
-import { projectIndex } from '../cli/project.mjs';
+import { promisify } from 'node:util';
+import { execFile, spawnSync } from '../fixtures/test-process.mjs';
+import { projectIndex, socketPath } from '../cli/project.mjs';
 import { deliveryId } from '../inbox/message.mjs';
+import { openNativeTui } from '../runtimes/tui/transport.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { authorizeSocketCommand } from './socket-auth.mjs';
 import { readGlobalRegistry, registerGlobalProject, resolveAccountDir, superHandoffPath } from './global-registry.mjs';
-import { recoverAllProjects, recoverProject, requireSuperCaller } from './recover.mjs';
-import { createClaudeCcpBridge, defaultCcpClaudeEntry } from './claude-ccp.mjs';
+import { formatRecoverText, recoverAllProjects, recoverProject, requireSuperCaller } from './recover.mjs';
+import { eventPath } from './io.mjs';
 import { superUp } from './super-up.mjs';
 import { roleCore } from '../lib/role-skill.mjs';
 
@@ -259,7 +263,7 @@ test('full restart flow: loom up -> Super -> loom recover --all-projects -> proj
   for (const id of firstIds) assert.equal(replayedPrompts.filter(p => p.id === id).length, 0);
 });
 
-test('loom resume enforces CLI/model/accountDir verification, 120s timeout abort, unsupported CLI hint, and Claude CCP stub', async t => {
+test('loom resume enforces CLI/model/accountDir verification, 120s timeout abort, unsupported CLI hint, and native Claude rejection', async t => {
   const f = restartFixture(t);
   writeFileSync(join(f.project, '.project', 'policy.json'), JSON.stringify({
     preferred: [
@@ -270,7 +274,7 @@ test('loom resume enforces CLI/model/accountDir verification, 120s timeout abort
     ],
     deny: [],
   }));
-  const d = f.startDaemon({ sessionOptions: { ccpBridge: createClaudeCcpBridge() } });
+  const d = f.startDaemon();
   t.after(() => d.shutdown());
 
   const { session: codex } = await d.handle('spawn', {
@@ -302,7 +306,7 @@ test('loom resume enforces CLI/model/accountDir verification, 120s timeout abort
     error => error.code === 'resume-unsupported' && /无法原生续接/.test(error.message) && /loom spawn auditor/.test(error.freshCommand ?? error.message),
   );
 
-  // Claude session calls CCP-ROUTE-1 interface -> returns not-ready (never spawns Claude); non-CCP entry -> ccp-required.
+  // A native Claude override must still be rejected before launch.
   const { session: claudeRow } = await d.handle('spawn', {
     role: 'worker', task: 'CLAUDE-T', wave: 'W1', cli: 'claude', model: 'claude-opus-5-5', effort: 'high',
     mode: 'headless', cwd: f.project, project: f.project, prompt: 'HOLD',
@@ -312,10 +316,188 @@ test('loom resume enforces CLI/model/accountDir verification, 120s timeout abort
   await d.tick();
 
   const resumesBefore = f.resumes.length;
-  await assert.rejects(d.handle('resume', { target: claudeRow.addr, entry: defaultCcpClaudeEntry(f.env) }), { code: 'not-ready' });
   await assert.rejects(d.handle('resume', { target: claudeRow.addr, entry: join(f.home, '.local/share/claude/versions/2.1.331') }),
     { code: 'ccp-required' });
   assert.equal(f.resumes.length, resumesBefore);
+});
+
+async function claudeResumeFixture(t) {
+  const f = restartFixture(t);
+  const model = 'claude-sonnet-5-5';
+  writeFileSync(join(f.project, '.project', 'policy.json'), JSON.stringify({
+    preferred: [{ cli: 'claude', model, effort: 'high', mode: 'tui' }],
+  }));
+  const entry = join(f.home, '.local/bin/claude');
+  const native = join(f.home, '.local/share/claude/versions/2.1.331');
+  const nativeLaunched = join(f.root, 'native-launched');
+  for (const executable of [entry, native]) mkdirSync(dirname(executable), { recursive: true });
+  writeFileSync(entry, '#!/bin/sh\nif [ "$1" = --version ]; then echo "2.1.331 (Claude Code)"; else exit 97; fi\n', { mode: 0o700 });
+  writeFileSync(native, `#!${process.execPath}
+import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(nativeLaunched)}, '1');
+process.exit(98);
+`, { mode: 0o700 });
+
+  const launches = [];
+  const requests = [];
+  const sessionId = randomUUID();
+  const idleScreen = readFileSync(new URL('../adapters/claude/fixtures/live-idle.txt', import.meta.url), 'utf8');
+  mkdirSync(join(f.project, '.project/relay/events'), { recursive: true });
+  const paneFile = join(f.root, 'pane.json');
+  const argvFile = join(f.root, 'argv.json');
+  const fakeHc = join(f.root, 'hc');
+  // Exercise the real launcher while the terminal fixture records argv and owns delivery.
+  writeFileSync(fakeHc, `#!${process.execPath}
+import { readFileSync, writeFileSync } from 'node:fs';
+const [command, ...args] = process.argv.slice(2);
+if (command === 'run') writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args.slice(args.indexOf('--') + 1)));
+else if (command !== 'get') process.exit(2);
+process.stdout.write(readFileSync(${JSON.stringify(paneFile)}));
+`, { mode: 0o700 });
+
+  let pane;
+  let owner;
+  function nativeEvent(hook_event_name, fields = {}) {
+    appendFileSync(eventPath(f.project, owner), JSON.stringify({
+      hook_event_name, session_id: sessionId, cwd: f.project, receivedAt: Date.now(), ...fields,
+    }) + '\n');
+  }
+  const d = f.startDaemon({ sessionOptions: {
+    async openPane(job, row) {
+      const name = `fixture-${launches.length + 1}`;
+      pane = { address: `t${launches.length + 1}`, name, cwd: row.cwd, state: 'live',
+        created_ms: Date.now(), pid: process.pid, status: { state: 'idle' } };
+      writeFileSync(paneFile, JSON.stringify(pane));
+      const host = await openNativeTui({
+        cli: row.cli, cwd: row.cwd, model: row.model, effort: row.effort, name, hcCommand: fakeHc,
+        stateDir: join(f.root, 'pty'), resume: job.resumeNativeId, previous: { transport: 'plain-hc' },
+      });
+      launches.push(JSON.parse(readFileSync(argvFile, 'utf8')));
+      owner = row.addr;
+      nativeEvent('SessionStart');
+      return { terminal: await host.status(), nativeId: host.sessionId };
+    },
+    async getPane() { return pane; },
+    async callHc(command, _address, prompt) {
+      if (command === 'get') return pane;
+      if (command === 'read') return { how: 'screen', complete: true, text: idleScreen };
+      assert.equal(command, 'send');
+      const id = deliveryId(prompt);
+      requests.push(id);
+      nativeEvent('UserPromptSubmit', { prompt, prompt_id: id });
+      nativeEvent('Stop', { prompt_id: id, last_assistant_message: 'NOREPLY' });
+      return { ok: true };
+    },
+  } });
+  t.after(() => d.shutdown());
+
+  const { session } = await d.handle('spawn', { role: 'auditor', cwd: f.project, 'resume-session': sessionId });
+  assert.equal(session.sessionId, sessionId);
+  const stop = async () => {
+    pane.state = 'finished';
+    pane.finished_ms = Date.now();
+    await d.tick();
+    assert.ok(projectIndex(f.project).query({ addr: session.addr })[0].endedAt);
+  };
+  return { ...f, d, session, entry, native, nativeLaunched, launches, requests, stop };
+}
+
+async function resumeCli(t, f) {
+  const server = createServer(socket => socket.once('data', async body => {
+    const { command, args } = JSON.parse(body);
+    try {
+      socket.end(JSON.stringify({ ok: true, ...await f.d.handle(command, args) }));
+    } catch ({ code, message }) {
+      socket.end(JSON.stringify({ ok: false, error: { code, message } }));
+    }
+  })).listen(socketPath(f.project));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, 'listening');
+  const loomBin = fileURLToPath(new URL('../bin/loom', import.meta.url));
+  return async (command, ...options) => {
+    const args = [loomBin, ...command, f.session.addr, '--project', f.project, '--json', ...options];
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, args, { cwd: f.project, timeout: 10_000 });
+      return { status: 0, body: JSON.parse(stdout) };
+    } catch (error) {
+      assert.equal(typeof error.code, 'number', error.stderr || error.message);
+      return { status: error.code, body: JSON.parse(error.stdout) };
+    }
+  };
+}
+
+for (const command of [['resume'], ['role', 'resume']]) {
+  test(`invariant [egress] loom ${command.join(' ')} uses the same Claude CCP launch as spawn --resume-session`, async t => {
+    const f = await claudeResumeFixture(t);
+    const run = await resumeCli(t, f);
+    await f.stop();
+
+    const rejected = await run(command, '--entry', f.native);
+    assert.notEqual(rejected.status, 0);
+    assert.equal(rejected.body.error?.code, 'ccp-required');
+    assert.equal(f.launches.length, 1, 'a direct native executable must not reach terminal launch');
+    assert.equal(existsSync(f.nativeLaunched), false);
+    const spawnArgv = f.launches[0].slice(f.launches[0].indexOf(f.entry));
+    assert.equal(spawnArgv[0], f.entry);
+    assert.equal(spawnArgv[spawnArgv.indexOf('--resume') + 1], f.session.sessionId);
+
+    const { status, body: resumed } = await run(command);
+    assert.equal(status, 0, resumed.error?.message);
+    assert.equal(resumed.ok, true);
+    assert.equal(resumed.resumed, true);
+    assert.equal(resumed.session.addr, f.session.addr);
+    assert.equal(resumed.session.sessionId, f.session.sessionId);
+    assert.equal(resumed.session.endedAt, null);
+    assert.equal(f.launches.length, 2);
+    const resumeArgv = f.launches[1].slice(f.launches[1].indexOf(f.entry));
+    assert.deepEqual(resumeArgv, spawnArgv);
+    await f.d.tick();
+    assert.equal(existsSync(f.nativeLaunched), false);
+    assert.deepEqual(f.requests, [], 'opening the resumed session does not submit a prompt');
+  });
+}
+
+test('recover advertises native Claude resume through CCP without the obsolete CCP-ROUTE-1 hint', async t => {
+  const f = await claudeResumeFixture(t);
+  await f.stop();
+  const report = await recoverProject(f.project, { checkDaemon: async () => false });
+  const recovered = report.sessions.find(item => item.addr === f.session.addr);
+  assert.equal(recovered?.sessionId, f.session.sessionId);
+  const formatted = formatRecoverText(report);
+  assert.doesNotMatch(formatted, /CCP-ROUTE-1|尚未交付|not yet delivered/i);
+  assert.equal(recovered.nativeResume.supported, true);
+  assert.equal(recovered.nativeResume.viaCcp, true);
+  assert.doesNotMatch(recovered.nativeResume.reason ?? '', /尚未交付|not yet delivered/i);
+  assert.match(recovered.nativeResume.resumeCommand, /^loom (?:role )?resume /);
+  assert.ok(formatted.includes(recovered.nativeResume.resumeCommand));
+});
+
+test('invariant [idempotency] repeated Claude resume delivers pending messages once with zero extra model requests', async t => {
+  const f = await claudeResumeFixture(t);
+  const { d, session: { addr } } = f;
+  const confirmed = await d.handle('send', { target: addr, text: 'Confirmed before exit', mode: 'queue' });
+  await d.tick();
+  await d.tick();
+  assert.deepEqual(f.requests, [confirmed.deliveryId]);
+  assert.ok(f.read('inbox/state.json').messages.find(item => item.id === confirmed.deliveryId)?.received);
+
+  const pending = await d.handle('send', { target: addr, text: 'Pending at exit', mode: 'queue' });
+  await f.stop();
+  assert.deepEqual(f.requests, [confirmed.deliveryId], 'the second message is pending when the session exits');
+  const resume = () => d.handle('resume', { target: addr });
+  const first = await resume();
+  assert.deepEqual(first.replayedDeliveries, [pending.deliveryId]);
+  await d.tick();
+  await d.tick();
+  assert.deepEqual(f.requests, [confirmed.deliveryId, pending.deliveryId], 'one native submission per message');
+  assert.ok(f.read('inbox/state.json').messages.find(item => item.id === pending.deliveryId)?.received);
+
+  await f.stop();
+  const second = await resume();
+  assert.deepEqual(second.replayedDeliveries, []);
+  await d.tick();
+  await d.tick();
+  assert.deepEqual(f.requests, [confirmed.deliveryId, pending.deliveryId], 'no prompts are submitted again');
 });
 
 test('Super handoff reminders attach a single line after rulings and before session close without extra requests', async t => {
