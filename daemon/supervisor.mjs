@@ -38,7 +38,7 @@ import { archiveNotifications, desktopEnabled, notifyExternal, projectNotificati
 import { bypassesTodoOwner, projectTodos, retiredTodoNotices } from './todos.mjs';
 import { organization } from './org.mjs';
 import { clip } from '../evidence/checks.mjs';
-import { plannedCardPaths } from '../evidence/facts.mjs';
+import { checkFacts, plannedCardPaths } from '../evidence/facts.mjs';
 import { defaultCoalesceMs, readAccountScheduling, readPolicy, setWorkerProfile, workerHandoffLimits,
   workerLimit, workerReuseLimits, workerWarmMs } from '../cli/policy.mjs';
 import { isStartupBlocker } from '../tui/agent-status.mjs';
@@ -67,7 +67,8 @@ import { approvedWaves, handoffReason, idleForRelease, isReleased, releaseCondit
   workerStalledSince } from './worker-retention.mjs';
 import { durationMs, hostGrantSpec, storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs';
 import { hostGrantWarning, hostGrants, hostWritePaths } from './host-grants.mjs';
-import { roleCore, roleSkillVersion, skillModules } from '../lib/role-skill.mjs';
+import { skillModules } from '../lib/role-skill.mjs';
+import { createRoleRules } from './role-rules.mjs';
 import { deliverySkillEvents } from './skill-events.mjs';
 import { workerCheckpoint, workerCheckpointMismatch, workerCheckpointText } from './worker-handoff.mjs';
 import { superHandoffReminder } from './global-registry.mjs';
@@ -93,7 +94,6 @@ const packetDeliveryId = (project, gate, round) => batchDeliveryId('gate-packet:
 const matchesGate = (message, project, gate) => message.gatePacket &&
   (message.gateId === gate && message.gateProject === project || message.id === packetDeliveryId(project, gate));
 const terminalText = text => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
-const handoverWorkWait = 3 * 60_000;
 
 const durableMessageSignals = [
   /^(?:纠正|更正|勘误|裁决|决议|决定|偏好|长期规则|correction|ruling|decision|preference|standing rule)[*\s]*[:：]\s*\S/iu,
@@ -148,6 +148,7 @@ export function createSupervisor(project, {
   const index = projectIndex(project);
   index.initialize();
   const todos = projectTodos(project, now);
+  let todoSampleAt = now();
   if (todos.fresh) archiveNotifications(project);
   const notifications = projectNotifications(project, now);
   let injection;
@@ -173,7 +174,7 @@ export function createSupervisor(project, {
     },
   });
   const memory = createProjectMemory(project, { sessions, now, options: memoryOptions, report });
-  injection = createMemoryInjection(project, sessionOptions?.memoryStore?.access ?? memory.access);
+  injection = createMemoryInjection(project, sessionOptions?.memoryStore?.access ?? memory.access, entry => !roleRules.ownsRuling(entry));
   const policyForTick = () => {
     try { return readPolicy(project, { optional: true }); }
     catch { return {}; }
@@ -513,6 +514,13 @@ export function createSupervisor(project, {
     observeRotation: (row, usage, snapshot, safe) => v2.observe(row, usage, { ...snapshot,
       health: progress.get(row.addr)?.health?.status }, safe), policyV2: v2.enabled });
   const parentFor = addr => sessions.routeParent(addr)?.addr ?? addr;
+  const roleRules = createRoleRules(project, { deliveries, scope: v2.activeScope, report,
+    events: row => row.cli === 'claude' && row.backend === 'tui' ?
+      withClaudeTranscriptStops(row, sessions.events(row.addr), row.sessionId) : sessions.events(row.addr) });
+  const ruleStatus = row => {
+    const job = sessions.jobs.get(row.addr);
+    return job && row.role !== 'reviewer' ? roleRules.status(row, job) : undefined;
+  };
   function scheduledSuccessor(row) {
     const visited = new Set();
     for (;;) {
@@ -657,14 +665,73 @@ export function createSupervisor(project, {
     return leaderHandoverState(project, { cards, pending, packets, gates });
   }
 
-  const activationId = job => batchDeliveryId(job.firstId, job.rotationV2 ? 'v2-confirmation' : 'handover-activation');
-  const outstandingLines = job => job.handoverItems?.length ?
-    ['### Do now', ...job.handoverItems.map(item => '- ' + item)] : [];
-  function activateOutstanding(job, row) {
-    if (!job.handoverItems?.length || !job.handoverBound || row?.endedAt !== null || job.stopping) return;
-    saved(sessions.targetBinding(row), ['接管生效。立即开始交接中的待办。', ...outstandingLines(job)].join('\n'),
-      { id: activationId(job), rotationVerification: true, superPriority: true, rotationActivation: true });
+  function reliableCompletion(row, message) {
+    const done = message?.completion;
+    const receipt = message?.received;
+    return done && !done.unconfirmed && (!done.outcome || done.outcome.kind === 'completed') &&
+      row.sessionId && receipt?.sessionId === row.sessionId && !receipt.recovered &&
+      done.sessionId === receipt.sessionId && done.turnId === receipt.turnId ? done : undefined;
   }
+
+  function ruleFields(body) {
+    return new Map(body.split(/\r?\n/).flatMap(line => {
+      const match = /^(Brief SHA-256|ruleVersion|rulingsVersion): (\S+)$/.exec(line);
+      return match ? [[match[1], match[2]]] : [];
+    }));
+  }
+
+  function versionsMatch(row, fields, deliveryId) {
+    const rules = ruleStatus(row);
+    return rules?.state === 'sent' && (!deliveryId || rules.deliveryId === deliveryId) &&
+      fields.get('ruleVersion') === rules.ruleVersion && fields.get('rulingsVersion') === rules.rulingsVersion;
+  }
+
+  function firstWorkReport(job, row, message) {
+    const done = reliableCompletion(row, message);
+    if (!done) return {};
+    const body = done.body?.trim();
+    if (!body || body.split(/\r?\n/, 1)[0] !== job.handoverAck) return { problem: 'first-turn-missing-acknowledgement' };
+    const fields = ruleFields(body);
+    if (fields.has('Brief SHA-256') && fields.get('Brief SHA-256') !== job.handoverDigest) {
+      return { problem: 'payload-mismatch' };
+    }
+    if (/^MISMATCH(?:\b|$)/im.test(body)) return { problem: 'first-report-mismatch' };
+    if (!job.handoverDigest || !fields.has('Brief SHA-256') ||
+        !fields.has('ruleVersion') || !fields.has('rulingsVersion')) return {};
+    if (!versionsMatch(row, fields, message.id)) return { problem: 'first-report-rules-mismatch' };
+    if (!v2.reportMatches(job, body)) return { problem: 'first-report-mismatch' };
+    const claims = body.split(/\r?\n/).filter(line =>
+      !/^(?:HANDOVER-ACK |Brief SHA-256: |ruleVersion: |rulingsVersion: )/.test(line)).join('\n');
+    if (checkFacts(claims, row.cwd, project, undefined, { locationsOnly: true }).misses.length) {
+      return { problem: 'first-report-mismatch' };
+    }
+    const completed = body.split(/\r?\n/).filter(line => /^DONE(?:\s|$)/.test(line));
+    if (!startedOutstanding(job.handoverItems[0], completed)) return {};
+    return { done };
+  }
+
+  async function settleClaudeRecovery() {
+    for (const job of sessions.jobs.values()) {
+      if (!job.claudeRecovery) continue;
+      const row = sessions.rowFor(job.row.addr);
+      if (row?.endedAt !== null) continue;
+      const first = deliveries(row.addr).find(message => message.recoveryCheck === job.claudeRecovery.after);
+      const done = reliableCompletion(row, first);
+      if (!done) continue;
+      const body = done.body?.trim() ?? '';
+      if (v2.reportMatches({ rotationFacts: job.claudeRecovery.facts }, body) &&
+          versionsMatch(row, ruleFields(body)) && /^DONE(?:\s|$)/m.test(body)) {
+        delete job.claudeRecovery;
+        sessions.persistJob(job);
+      } else {
+        await sessions.stop(row);
+      }
+    }
+  }
+
+  const handoverRestricted = addr => [...sessions.jobs.values()].some(job =>
+    job.handoverAck && !job.handoverBound && !job.handoverFailure && !job.stopping &&
+    sessions.rowFor(job.row.addr)?.endedAt === null && (job.row.addr === addr || job.handoverFrom === addr));
 
   async function settleV2Handover(job, row, message, rotation) {
     const record = v2.pending(row.addr) ?? v2.begin(sessions.rowFor(job.handoverFrom), job, job.rotationPhase);
@@ -672,42 +739,22 @@ export function createSupervisor(project, {
       if (!job.stopping || rotation.failedAt == null) await sessions.failSpawn(job, new Error(record.failed.reason));
       return;
     }
-    const done = message?.completion;
     const old = sessions.rowFor(record.predecessor);
     const verification = record.verification;
-    const confirmed = Boolean(message?.received && done?.body && !done.unconfirmed &&
-      (!done.outcome || done.outcome.kind === 'completed') &&
-      done.body.trimStart().split(/\r?\n/, 1)[0] === job.handoverAck);
-    const mismatch = /^MISMATCH(?:\b|$)/im.test(done?.body ?? '');
-    const observedMismatch = confirmed && !v2.reportMatches(job, done.body);
-    const reason = record.cancelled ? 'verification-cancelled' : mismatch || observedMismatch ? 'first-report-mismatch' :
-      verification?.verdict === 'fail' ? 'first-report-rejected' :
-      !confirmed && v2.firstReportExpired(record) ? 'first-report-timeout' :
-      job.error ?? (row.endedAt !== null ? 'successor-exited' : deliveryFailed(message) ? message.issue :
-      done && !done.unconfirmed && (done.body || done.noReply) && !confirmed ? 'first-turn-missing-acknowledgement' : undefined);
-    if (reason && rotation.verifiedAt == null) {
-      v2.fail(row, job, reason);
-      if (reason === 'first-report-mismatch') {
-        const other = liveRole(row.project, row.role === 'leader' ? 'auditor' : 'leader');
-        if (other) saved(sessions.targetBinding(other), `继任 ${row.addr} 首报与交接原件不符，已停止接管。请核对原件与 Super 处理。`,
-          { id: batchDeliveryId(job.firstId, 'v2-mismatch'), rotationVerification: true });
-      }
-      await sessions.failSpawn(job, new Error(reason));
+    const { done, problem } = firstWorkReport(job, row, message);
+    const reason = record.cancelled ? 'verification-cancelled' : problem ??
+      (verification?.verdict === 'fail' ? 'first-report-rejected' :
+        !done && v2.firstReportExpired(record) ? 'first-report-timeout' :
+        job.error ?? (row.endedAt !== null ? 'successor-exited' : deliveryFailed(message) ? message.issue : undefined));
+    if (reason) {
+      v2.fail(old, job, reason);
+      await failHandover(job, reason);
       return;
     }
-    if (!confirmed) return;
+    if (!done) return;
     if (!verification) {
       const announced = v2.ready(row, done.body, message.id);
       v2.verificationTimeout(row, announced);
-      const other = liveRole(row.project, row.role === 'leader' ? 'auditor' : 'leader');
-      if (other) {
-        const proof = replyForDelivery(project, done.body, 0);
-        saved(sessions.targetBinding(other), [
-          `请核对 ${row.role} ${row.addr} 的首报。`,
-          proof,
-        ].join('\n'), { id: batchDeliveryId(message.id, 'v2-verification'), rotationVerification: true,
-          rotationVerifier: true });
-      }
       return;
     }
     const target = sessions.targetBinding(row);
@@ -719,11 +766,6 @@ export function createSupervisor(project, {
       mail.handoverMessages(old.addr, target, true);
       v2.finish(row, plan);
     }
-    saved(target, v2.facts(row, [
-      `接管生效。另一方已核对首报（${verification.actor}，原件 ${verification.evidence}）。立即执行交接单中触发条件已满足的首个动作。`,
-      ...outstandingLines(job), '### 旧地址的在途消息', ...plan.map(item => `- ${item.id} ${item.action}`),
-    ]), { id: activationId(job), rotationVerification: true, superPriority: true,
-      rotationActivation: true });
     sessions.finalizeV2(job);
     await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
   }
@@ -748,78 +790,24 @@ export function createSupervisor(project, {
         if (row && !job.rotationV2Finalized) await settleV2Handover(job, row, mail.messages.find(item => item.id === job.firstId), rotation);
         continue;
       }
-      if (job.handoverBound) {
-        activateOutstanding(job, sessions.rowFor(rotation.successor));
-        if (job.herdr && sessions.rowFor(rotation.successor)?.endedAt === null &&
-            (!job.herdrPublished || sessions.rowFor(rotation.predecessor)?.endedAt === null)) {
-          await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
-        }
-        continue;
-      }
       const row = sessions.rowFor(rotation.successor);
       if (!row) continue;
+      if (job.handoverBound) {
+        if (row.endedAt === null) await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
+        continue;
+      }
       const message = mail.messages.find(item => item.id === job.firstId);
-      const done = message?.completion;
-      if (row.endedAt === null && !job.stopping && message?.received && done?.body && !done.unconfirmed &&
-          (!done.outcome || done.outcome.kind === 'completed') && done.body.trimStart().split(/\r?\n/, 1)[0] === job.handoverAck) {
+      const { done, problem } = firstWorkReport(job, row, message);
+      if (row.endedAt === null && !job.stopping && done) {
         const old = sessions.rowFor(job.handoverFrom);
-        if (job.selfRotationId && old?.endedAt === null) {
-          const view = await sessions.transport.inspect(sessions.targetBinding(old)).catch(() => undefined);
-          if (view?.state !== 'idle' || view.active || view.userPrompt) continue;
-        }
         sessions.bindSuccessor(old, row);
-        activateOutstanding(job, row);
+        index.reportRotation(row.addr, { at: done.at, turn: done.turnId, misses: 0 });
+        mail.handoverMessages(old.addr, sessions.targetBinding(row), true);
         await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
         continue;
       }
-      const reason = job.error ?? (row.endedAt !== null ? 'successor-exited' : deliveryFailed(message) ? message.issue :
-        done && !done.unconfirmed && (done.body || done.noReply) ? 'first-turn-missing-acknowledgement' : undefined);
-      if (!reason) continue;
-      await failHandover(job, reason);
-    }
-  }
-
-  async function followUpHandoverWork() {
-    for (const job of sessions.jobs.values()) {
-      if (!job.handoverItems?.length || job.handoverWorkStarted || !job.handoverBound || job.stopping) continue;
-      const activation = mail.messages.find(message => message.id === activationId(job));
-      const effectiveAt = activation?.received?.at;
-      if (effectiveAt == null || now() - effectiveAt < handoverWorkWait) continue;
-      const row = sessions.rowFor(job.row.addr);
-      if (row?.endedAt !== null || parentFor(row.addr) !== row.addr) continue;
-      const notices = notifications.list(row.project, false, true);
-      const escalationId = `handover-work:${job.firstId}`;
-      if (notices.some(event => event.id === escalationId)) continue;
-      const tools = sessions.events(row.addr).filter(event => (event.at ?? event.receivedAt) >= effectiveAt && !event.agent_id && !event.isSidechain &&
-        !event.parent_tool_use_id && !event.parentToolUseId &&
-        /^(?:PreToolUse|tool_call_started|tool_call_input|tool_use|function_call|custom_tool_call)$/
-          .test(event.hook_event_name ?? event.payload?.type ?? event.type));
-      const evidence = [
-        ...tools.map(event => JSON.stringify(event.tool_input ?? event.input ?? event.payload?.arguments ??
-          event.payload?.input ?? event.command ?? '')),
-        ...mail.messages.filter(message => message.from?.addr === row.addr && message.createdAt >= effectiveAt).map(message => message.text),
-        ...notices.filter(event => event.addr === row.addr && event.at >= effectiveAt && ['project-completed', 'gate-completed', 'needs-decision']
-          .includes(event.type)).map(event => [event.phase, event.gate, event.text].filter(Boolean).join(' ')),
-      ];
-      const remaining = job.handoverItems.filter(item => !startedOutstanding(item, evidence));
-      if (!remaining.length) {
-        sessions.markHandoverStarted(job);
-        continue;
-      }
-      const id = batchDeliveryId(job.firstId, 'handover-do-now');
-      const nudge = mail.messages.find(message => message.id === id);
-      if (nudge && now() - (nudge.received?.at ?? nudge.createdAt) < handoverWorkWait) continue;
-      const target = sessions.targetBinding(row);
-      const view = await sessions.transport.inspect(target).catch(() => undefined);
-      if (view?.state !== 'idle' || view.active || view.userPrompt) continue;
-      const text = `交接里有待办：${clip(remaining.join(' · '), 400)}`;
-      if (!nudge) {
-        saved(target, text, { id, handoverWorkReminder: true });
-      } else {
-        notifications.add({ id: escalationId, project: row.project, addr: row.addr, at: now(),
-          type: 'needs-decision', reason: 'handover-work-unstarted', text, deliveryId: nudge.id,
-          ...(row.role === 'leader' && { auditor: true, batch: 'leader-handover-work' }) });
-      }
+      const reason = job.error ?? (row.endedAt !== null ? 'successor-exited' : deliveryFailed(message) ? message.issue : problem);
+      if (reason) await failHandover(job, reason);
     }
   }
 
@@ -1710,6 +1698,10 @@ export function createSupervisor(project, {
   }
 
   async function spawnSession(args, caller, selfHandoff) {
+    if (args['resume-session'] && ['leader', 'auditor', 'super'].includes(args.role) &&
+        sessions.rows().some(row => row.cli === 'claude' && row.role === args.role && row.sessionId === args['resume-session'])) {
+      throw new CommandError('not-ready', 'Use loom role resume to check the managed Claude session’s recovery evidence.');
+    }
     const actor = caller && sessions.rows().find(row => row.addr === caller || row.pane === caller);
     if (args.role === 'auditor' && actor &&
         (actor.endedAt !== null || actor.role !== 'super' &&
@@ -1718,10 +1710,12 @@ export function createSupervisor(project, {
     }
     await memory.prepareLibrary();
     const old = sessions.rowFor(args['handover-from']);
-    const safety = old && v2.checkStart(old, selfHandoff);
-    const checkedHandoff = safety ? { ...selfHandoff, phase: safety.phase, expectedFacts: v2.repositoryFacts(old),
+    // A recorded exit permits a supervised fresh start without an active
+    // predecessor to schedule a note review. The same first-work barrier applies.
+    const safety = old && (selfHandoff || old.endedAt === null) && v2.checkStart(old, selfHandoff);
+    const checkedHandoff = old ? { ...selfHandoff, phase: safety?.phase, expectedFacts: v2.repositoryFacts(old),
       facts: v2.facts(old, [
-        ...(selfHandoff.urgent ? ['## Next action', '接管生效后向 Super 报告事故状态和待裁决事项。'] : []),
+        ...(selfHandoff?.urgent ? ['## Next action', '接管生效后向 Super 报告事故状态和待裁决事项。'] : []),
         '### 旧地址的在途消息（交接确认后处理）',
         ...mail.handoverMessages(old.addr).map(item => `- ${item.id} ${item.action}`),
       ]) } : selfHandoff;
@@ -1873,7 +1867,8 @@ export function createSupervisor(project, {
     if (message.startup && job?.handoverAck) result.push({ ...scope, id: 'handover:' + message.id,
       kind: 'handover-verify', stage: 'first-report', text: `核对 ${scope.owner} 换班首报`,
       close: job.handoverBound ? { at: done?.at ?? now(), reason: 'verified' } :
-        job.handoverFailure || failed ? { at: failedAt, reason: 'superseded' } : undefined });
+        sessions.successorOf(job.handoverFrom)?.handoverBoundAt != null ?
+          { at: sessions.successorOf(job.handoverFrom).handoverBoundAt, reason: 'superseded' } : undefined });
     return result;
   }
 
@@ -1914,6 +1909,11 @@ export function createSupervisor(project, {
         event.type === 'needs-decision' && !event.auditor && event.resolvedAt != null &&
         ['self-rotation-overdue', 'rotation-retry-exhausted'].includes(event.reason)).map(event => decisionTodo(event)),
       ...mail.messages.flatMap(message => messageTodos(message, sources)),
+      ...[...sessions.jobs.values()].filter(job => job.handoverAck && job.firstId &&
+        !mail.messages.some(message => message.id === job.firstId)).map(job => ({
+        id: 'handover:' + job.firstId, project: job.row.project, subject: job.firstId, owner: job.row.role,
+        createdAt: job.row.startedAt, kind: 'handover-verify', stage: 'first-report', text: `核对 ${job.row.role} 换班首报`,
+      })),
       ...hostRenewalTodos(),
       ...events.filter(event => event.type === 'host-tier-grant').map(event => ({
         id: 'host-run:' + event.grantId, kind: 'host-run', project: event.project, subject: event.grantId,
@@ -1940,6 +1940,7 @@ export function createSupervisor(project, {
   }
 
   function stepTodos() {
+    todoSampleAt = now();
     const history = notifications.list(undefined, false, true);
     const pauses = new Map(idleAlarm.status(history, now(), policy.idleAlarm).map(scope => [scope.project, scope.pause]));
     todos.step(todoSources(), todo => {
@@ -1962,7 +1963,7 @@ export function createSupervisor(project, {
     if (!message.startup && previous.some(item => item.todoReminderAt > now() - 3_600_000 &&
         sessions.rowFor(item.target.addr)?.role === row.role && sessions.rowFor(item.target.addr)?.project === row.project)) return;
     const sent = new Set(previous.flatMap(item => item.todoReminders ?? []));
-    const pending = todos.list({ all: false }, policy.todoSla).filter(item => item.project === row.project);
+    const pending = todos.list({ all: false }, policy.todoSla, todoSampleAt).filter(item => item.project === row.project);
     const selected = pending.filter(item => {
       const isOwner = item.owner === row.role;
       if (isOwner && bypassesTodoOwner(item)) return false;
@@ -2129,8 +2130,8 @@ export function createSupervisor(project, {
       async beforeDispatch() {
         await reconcileHostCards();
         await settleHandovers();
+        await settleClaudeRecovery();
         routed.clear();
-        await followUpHandoverWork();
         await org.collect(sessions.rows());
         await rotation.advance();
         await stepRelay(now());
@@ -2165,19 +2166,22 @@ export function createSupervisor(project, {
       canDispatchMessage(message) {
         if (hotswapPausedAddrs.has(message.target.addr) || waitingForSchedule(message.target.addr) ||
             sessions.holdsForHandover(message) || rotation.holds(message.target.addr) || !v2.deliverable(message)) return false;
-        const job = sessions.jobs.get(message.target.addr);
-        if (!job?.handoverItems?.length || !job.handoverBound || message.rotationActivation) return true;
-        return mail.messages.some(item => item.id === activationId(job) && item.received && !deliveryFailed(item));
+        return true;
       },
       stallMs: policy.delivery?.stallMs ?? uncertainWindow ?? defaultStallMs,
       coalesceMs: policy.delivery?.coalesceMs ?? defaultCoalesceMs,
       async decorate(message, peers) {
         const row = sessions.rowFor(message.target.addr);
+        const job = sessions.jobs.get(row?.addr);
+        const guidance = job && row.role !== 'reviewer' ? roleRules.decorate(row, job, message) : {};
         const previous = mail.messages.filter(item => item.id !== message.id && item.payloadFrozen && !deliveryFailed(item));
-        if (message.startup && sessions.jobs.get(message.target.addr)?.compactHandover) {
+        const handoverReceipt = message.startup && job?.handoverAck && guidance.roleRules ?
+          `首个动作完成后依简报回执。填写实际读到的 Brief SHA-256、事实卡及两项版本，末行 DONE 加完成的动作。\nruleVersion: ${guidance.roleRules.ruleVersion}\nrulingsVersion: ${guidance.roleRules.rulingsVersion}` : '';
+        if (message.startup && job?.compactHandover) {
           const digest = todoAppendix(row, message, previous);
-          if (digest) return { deliveryAppendix: digest.text, todoReminders: digest.ids };
-          return;
+          return { deliveryAppendix: [handoverReceipt, digest?.text].filter(Boolean).join('\n\n'),
+            ...(digest && { todoReminders: digest.ids }),
+            ...(guidance.roleRules && { roleRules: guidance.roleRules }) };
         }
         const rotationContext = v2.enabled() && senior(row ?? {}) ? budget.freshContext(row) : budget.context(row?.addr);
         const rotationNotices = [...v2.decorate(message, row, rotationContext), ...rotation.decorate(message, row)];
@@ -2239,7 +2243,6 @@ export function createSupervisor(project, {
         const replySuppressionNotices = senderSuppressions.filter(notice => visibleIds.has(notice.id)).map(notice => notice.id);
         const shownRotationNotices = rotationNotices.filter(notice => visibleIds.has(notice.id))
           .flatMap(notice => [notice.id, ...notice.aliases ?? []]);
-        const job = sessions.jobs.get(row?.addr);
         const sessionEvents = row && row.cli === 'claude' && row.backend === 'tui' ?
           withClaudeTranscriptStops(row, sessions.events(row.addr), row.sessionId) :
           row ? sessions.events(row.addr) : [];
@@ -2252,9 +2255,15 @@ export function createSupervisor(project, {
         ]);
         const projectEvents = new Set(related.flatMap(item => item.projectEvents ?? []));
         const prior = deliveries(row?.addr).filter(item => item.id !== message.id && item.payloadFrozen && !deliveryFailed(item));
-        const refreshCore = row && job && !message.startup && (job.roleSkillVersion ?? 1) < roleSkillVersion &&
-          !prior.some(item => item.roleSkillVersion === roleSkillVersion && item.roleSkillRecipient === row.addr);
-        if (refreshCore) deliveryAppendix = [deliveryAppendix, roleCore(row.role)].filter(Boolean).join('\n\n');
+        const recoveryCheck = job?.claudeRecovery && !message.startup &&
+          !prior.some(item => item.recoveryCheck === job.claudeRecovery.after) ? job.claudeRecovery : undefined;
+        if (recoveryCheck) {
+          const rules = ruleStatus(row);
+          const evidence = Object.entries(recoveryCheck.facts).map(([name, value]) => `${name}: ${value}`);
+          deliveryAppendix = [deliveryAppendix, ['续接首项：核对事实与版本，然后执行本条工作并报告 DONE。',
+            ...evidence, `ruleVersion: ${rules.ruleVersion}`, `rulingsVersion: ${rules.rulingsVersion}`].join('\n')].filter(Boolean).join('\n\n');
+        }
+        if (guidance.text || handoverReceipt) deliveryAppendix = [deliveryAppendix, guidance.text, handoverReceipt].filter(Boolean).join('\n\n');
         const lastModules = prior.filter(item => item.skillDeferred).sort((a, b) => a.attemptAt - b.attemptAt).at(-1);
         const ledger = projectEvents.size || row?.role === 'super' ? notifications.list(row.project, false, true) : [];
         const seenRed = new Set(prior.flatMap(item => item.skillRedNotices ?? []));
@@ -2299,7 +2308,8 @@ export function createSupervisor(project, {
         const todoDigest = todoAppendix(row, message, previous, deliveryAppendix);
         if (todoDigest) deliveryAppendix = [deliveryAppendix, todoDigest.text].filter(Boolean).join('\n\n');
         return { ...(deliveryAppendix && { deliveryAppendix }), ...(workerDigest && { resultContext: workerDigest }),
-          ...(refreshCore && { roleSkillVersion, roleSkillRecipient: row.addr }),
+          ...(guidance.roleRules && { roleRules: guidance.roleRules }),
+          ...(recoveryCheck && { recoveryCheck: recoveryCheck.after }),
           ...(todoDigest && { todoReminders: todoDigest.ids, ...(!message.startup && { todoReminderAt: now() }) }),
           ...(modules.names.length && { skillModules: modules.names }),
           ...(modules.deferred.length || lastModules ? { skillDeferred: modules.deferred } : {}),
@@ -2440,23 +2450,29 @@ export function createSupervisor(project, {
       }
       if (v2.enabled() && (rpcActor || external)) v2.checkProtectedRefs();
       if (command === 'rotation-policy') {
+        if (caller && (handoverRestricted(caller) || sessions.jobs.get(caller)?.claudeRecovery) &&
+            !['verify', 'verify-note', 'verify-decision'].includes(args.action)) {
+          throw new CommandError('permission-denied', 'The role is in read-only verification');
+        }
         const result = v2.admin(args, rpcActor, external);
         if ((external || rpcActor?.role === 'super') && ['ruling', 'rule-change'].includes(args.action)) {
           return { ...result, handoffReminder: superHandoffReminder() };
         }
         return result;
       }
-      const read = ['ls', 'status', 'state', 'board'].includes(command) || command === 'todo' && ['list', 'show'].includes(args.action) ||
+      const read = ['ls', 'status', 'rule-status', 'state', 'board'].includes(command) || command === 'todo' && ['list', 'show'].includes(args.action) ||
         command === 'audit-findings' && [args.id, args.category, args.evidence, args.regression].every(value => value === undefined) ||
         command === 'notifications' && ![args.take, args.complete, args.gateComplete, args.decision, args.resolveDecision].some(value => value != null && value !== false);
-      if (caller && v2.restricted(caller) && !read && !(command === 'rotate' && v2.canRequest(caller))) {
+      const handoverWrite = !read && !['send', 'stop'].includes(command) &&
+        (handoverRestricted(caller) || sessions.jobs.get(caller)?.claudeRecovery);
+      if (caller && (handoverWrite || v2.restricted(caller) && !read && !(command === 'rotate' && v2.canRequest(caller)))) {
         if (manualCodexAction(command)) await manualCodex.denied(command, args, rpcActor);
         throw new CommandError('permission-denied', 'The role is in read-only verification');
       }
       if (command === 'todo') {
         const { action, subject, owner, all, overdue, reason, due, kind = 'manual' } = args;
         if (args.project !== undefined && args.project !== project) throw new CommandError('forbidden', 'Choose your own project');
-        const list = filters => todos.list(filters, policy.todoSla).filter(item => item.project === project);
+        const list = filters => todos.list(filters, policy.todoSla, todoSampleAt).filter(item => item.project === project);
         if (action === 'list') return { todos: list({ owner, all: all === true, overdue: overdue === true }) };
         const find = id => {
           const rows = list();
@@ -2515,7 +2531,7 @@ export function createSupervisor(project, {
       }
       if (command === 'spawn' || command === 'resume') {
         try {
-          return await (command === 'spawn' ? spawnSession(args, caller) : sessions.resumeSession(args.target, args, mail));
+          return await (command === 'spawn' ? spawnSession(args, caller) : sessions.resumeSession(args.target, { ...args, recoveryFacts: v2.repositoryFacts }, mail));
         } catch (error) {
           if (error.code === 'ccp-required') {
             const name = rpcActor?.project ?? sessions.rowFor(args.target)?.project ?? project;
@@ -2623,6 +2639,16 @@ export function createSupervisor(project, {
         if (!reason) throw new CommandError('not-ready', 'Worker has not reached its mid-card handoff limit');
         return { handoff: await publishWorkerHandoff(actor, job, reason, { acceptance: { wip, passed, pending }, evidence: finding?.evidence }) };
       }
+      if (command === 'rule-status') {
+        if (args.role !== undefined && !['super', 'leader', 'auditor', 'worker'].includes(args.role)) {
+          throw new CommandError('invalid-arguments', 'Choose super, leader, auditor or worker');
+        }
+        return { sessions: sessions.rows().filter(row => row.endedAt === null && (!args.role || row.role === args.role))
+          .flatMap(row => {
+            const rules = ruleStatus(row);
+            return rules ? [{ addr: row.addr, role: row.role, rules }] : [];
+          }) };
+      }
       if (command === 'session-memory') return { memory: await sessions.sessionMemory() };
       if (command === 'rotate') return rotation.request(args, caller, external);
       if (command === 'layout-up') {
@@ -2640,7 +2666,7 @@ export function createSupervisor(project, {
         const sessionFields = ({ addr, cli, model, sessionId, cwd, transcriptPath, startedAt }) =>
           ({ addr, cli, model, sessionId, cwd, transcriptPath, startedAt, state: observations.get(addr)?.state ?? 'starting' });
         const roles = rows.filter(row => row.endedAt === null && ['super', 'leader', 'auditor'].includes(row.role)).map(row => ({
-          ...sessionFields(row), role: row.role, backend: row.backend,
+          ...sessionFields(row), role: row.role, backend: row.backend, rules: ruleStatus(row),
           ...contextBoard(budget.context(row.addr), observations.get(row.addr)?.context),
           compactions: budget.context(row.addr)?.compactions ?? observations.get(row.addr)?.compactions,
           ...(row.role === 'auditor' && budget.context(row.addr)?.callsPerTurn != null && { callsPerTurn: budget.context(row.addr).callsPerTurn }),
@@ -2651,7 +2677,7 @@ export function createSupervisor(project, {
         }));
         const workers = workerBoard(rows, mail.messages, sessions.jobs, observations, sessionFields).map(entry => {
           const job = sessions.jobs.get(entry.addr);
-          const worker = { ...entry, workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) };
+          const worker = { ...entry, rules: ruleStatus(sessions.rowFor(entry.addr)), workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) };
           const details = workerStatus(sessions.rowFor(worker.addr));
           return details ? { ...worker, ...details, releasedAt: details.retention.releasedAt ?? worker.releasedAt } : worker;
         });
@@ -2660,7 +2686,7 @@ export function createSupervisor(project, {
         return {
           layout: readLayout(project),
           scheduleQueue: scheduleQueue.list(),
-          todos: todos.list({}, policy.todoSla),
+          todos: todos.list({}, policy.todoSla, todoSampleAt),
           health: idleHealth(),
           accounts: accounts.read(),
           roles, workers, releaseTimeoutCount: workers.filter(worker => worker.releaseTimedOut).length, delivery, gates,
@@ -2717,7 +2743,7 @@ export function createSupervisor(project, {
         }
         const old = sessions.resolve(role, caller);
         return spawnSession({ role, cwd: old.cwd, 'handover-from': old.addr, profileChoice: to, defaultMode: old.backend,
-          prompt: 'Take over the resident role. In your first report, ground the current state in repository SHAs, paths and any test or metric names you rely on.' }, caller);
+          prompt: '## Do now\n- Reconcile the in-flight work with the current repository and identify the next card to advance.' }, caller);
       }
       if (['notifications', 'gate-pack', 'escalate', 'audit-findings'].includes(command)) {
         const rows = sessions.rows();
@@ -2894,7 +2920,7 @@ export function createSupervisor(project, {
           const runtimeState = userPrompt?.kind ?? liveness?.status ?? reportedState(snapshot, incident);
           const worker = workerStatus(row, snapshot);
           const job = sessions.jobs.get(row.addr);
-          return { addr: row.addr, state: runtimeState,
+          return { addr: row.addr, state: runtimeState, rules: ruleStatus(row),
             ...(row.role === 'worker' && { workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) }),
             ...(sessions.jobs.has(row.addr) && { memoryIsolation: memoryIsolationCoverage(row.cli) }),
             lastProgressAt: observed?.lastProgressAt ?? row.startedAt, ...(liveness && { liveness }),
@@ -2912,7 +2938,7 @@ export function createSupervisor(project, {
             ...status }] : [];
         });
         if (command === 'status') return { sessions: [...live, ...closedWorkers], aliasUsage: cliAliasUsage(project),
-          todos: todos.list({}, policy.todoSla),
+          todos: todos.list({}, policy.todoSla, todoSampleAt),
           standingHostGrants: grants.standingStatus(),
           health: idleHealth(),
           releaseTimeoutCount: live.filter(row => row.retention?.releaseTimedOut).length,
@@ -2984,7 +3010,7 @@ export function createSupervisor(project, {
         return { addr: row.addr, state: 'offline', retention: retentionFor(row) };
       }
       if (command === 'handover') {
-        if (v2.enabled() && senior(row)) throw new CommandError('rotation-note-required', 'Use loom rotate for a v2 handover');
+        if (senior(row) || row.role === 'super') throw new CommandError('rotation-note-required', 'Use a structured successor briefing with a first action.');
         const old = sessions.rowFor(args.from);
         if (!validInput(args.text)) throw new CommandError('invalid-arguments', 'Handover brief is required');
         const actor = caller && sessions.rows().find(item => item.addr === caller || item.pane === caller);

@@ -20,6 +20,13 @@ export function extractOutstanding(text = '') {
   return { items, background: background.join('\n').trim() };
 }
 
+// An explicit Do now block takes precedence, including an intentionally empty one.
+export function firstActions(text = '') {
+  if (text.split(/\r?\n/).some(line => doNow.test(line))) return extractOutstanding(text).items;
+  const action = text.match(/^#{1,6}\s+(?:Next action|首个动作)\s*$([\s\S]*?)(?=^#|$(?![\s\S]))/im)?.[1];
+  return action?.split(/\r?\n/).map(line => (bullet.exec(line)?.[1] ?? line).trim()).filter(Boolean) ?? [];
+}
+
 const normalize = word => word.toLowerCase().replace(/^\.\//, '').replace(/\.+$/, '');
 const words = text => new Set((text.match(/[./]*[\p{L}\p{N}][\p{L}\p{N}_./-]*/gu) ?? []).map(normalize));
 const ordinary = new Set(['loom', 'notifications', 'complete', 'start', 'send', 'file', 'read', 'reply', 'after', 'final']);

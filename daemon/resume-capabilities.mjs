@@ -1,6 +1,7 @@
 import { accountVersion } from '../adapters/accounts/versions.mjs';
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { nativeClaude } from './executables.mjs';
+import { claudeRecoveryProof, requiresClaudeRecoveryProof } from './claude-recovery.mjs';
 
 const fixedResumeVersions = {
   codex: new Set(['0.171.0', '0.172.0']),
@@ -24,8 +25,8 @@ export function freshHandoffCommand(project, row, job) {
     parts.push(shellQuote(prompt));
     return parts.join(' ');
   }
-  const prompt = `Read the latest handover brief for ${row.role} (${row.addr}) and take over.`;
-  parts.push(shellQuote(prompt));
+  if (row.addr) parts.push('--handover-from', shellQuote(row.addr));
+  parts.push("$'## Do now\\n- Reconcile outstanding work against the last verified handover evidence.'");
   return parts.join(' ');
 }
 
@@ -66,6 +67,7 @@ export function nativeResumeCapability({ cli, backend = 'tui', sessionId, cliVer
         supported = false;
       }
     }
+    if (supported && row && requiresClaudeRecoveryProof(row)) supported = claudeRecoveryProof(row, job, env);
     return {
       supported,
       status: supported ? 'supported' : 'not-ready',

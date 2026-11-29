@@ -61,7 +61,7 @@ export function numberedRulings(text, { continuations = false } = {}) {
         ...(continuation && { continuation }) };
       entries.push(current);
     } else if (title !== undefined) {
-      const number = /^(?:(?:裁决|ruling)\s*)?#?(\d+)(?=\s|[.·、:：)]|$)/i.exec(title)?.[1];
+      const number = /^(?:(?:裁决|ruling|R)\s*)?#?(\d+)(?=\s|[.·、:：)]|$)/i.exec(title)?.[1];
       current = number === undefined ? undefined : { number, title, quote: [] };
       if (current) entries.push(current);
     } else if (current && /^ {0,3}>/.test(line)) {

@@ -159,8 +159,7 @@ export function projectTodos(project, now) {
       }
       commit(next);
     },
-    list({ owner, overdue, all = true } = {}, policy) {
-      const at = now();
+    list({ owner, overdue, all = true } = {}, policy, at = now()) {
       return [...rows.values()].filter(row => (all || row.resolvedAt == null) && (owner === undefined || row.owner === owner))
         .map(row => view(row, at, policy)).filter(row => !overdue || row.overdue).sort(ranked);
     },

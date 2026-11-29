@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { execFile, spawnSync } from '../fixtures/test-process.mjs';
 import { projectIndex, socketPath } from '../cli/project.mjs';
 import { deliveryId } from '../inbox/message.mjs';
+import { encodeClaudeProjectPaths } from '../adapters/claude/locate.mjs';
 import { openNativeTui } from '../runtimes/tui/transport.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { authorizeSocketCommand } from './socket-auth.mjs';
@@ -322,7 +323,7 @@ test('loom resume enforces CLI/model/accountDir verification, 120s timeout abort
   assert.equal(f.resumes.length, resumesBefore);
 });
 
-async function claudeResumeFixture(t) {
+async function claudeResumeFixture(t, { eligible = false } = {}) {
   const f = restartFixture(t);
   const model = 'claude-sonnet-5-5';
   writeFileSync(join(f.project, '.project', 'policy.json'), JSON.stringify({
@@ -342,6 +343,20 @@ process.exit(98);
   const launches = [];
   const requests = [];
   const sessionId = randomUUID();
+  const [encoded] = encodeClaudeProjectPaths(f.project);
+  const transcript = join(f.env.CLAUDE_CONFIG_DIR, 'projects', encoded, sessionId + '.jsonl');
+  const recordTurn = (prompt, reply = 'NOREPLY') => {
+    const timestamp = new Date().toISOString();
+    const records = [
+      { type: 'user', uuid: randomUUID(), message: { role: 'user', content: prompt } },
+      { type: 'assistant', uuid: randomUUID(), message: { id: randomUUID(), role: 'assistant', model,
+        content: [{ type: 'text', text: reply }], stop_reason: 'end_turn', usage: { input_tokens: 2000, output_tokens: 5 } } },
+      { type: 'system', subtype: 'turn_duration', uuid: randomUUID(), durationMs: 40 },
+    ];
+    mkdirSync(dirname(transcript), { recursive: true });
+    appendFileSync(transcript, records.map(record => JSON.stringify({ ...record, sessionId, timestamp, cwd: f.project, version: '2.1.331' }) + '\n').join(''));
+  };
+  if (eligible) recordTurn('Verified previous business work.');
   const idleScreen = readFileSync(new URL('../adapters/claude/fixtures/live-idle.txt', import.meta.url), 'utf8');
   mkdirSync(join(f.project, '.project/relay/events'), { recursive: true });
   const paneFile = join(f.root, 'pane.json');
@@ -375,7 +390,7 @@ process.stdout.write(readFileSync(${JSON.stringify(paneFile)}));
       });
       launches.push(JSON.parse(readFileSync(argvFile, 'utf8')));
       owner = row.addr;
-      nativeEvent('SessionStart');
+      nativeEvent('SessionStart', eligible ? { transcript_path: transcript } : {});
       return { terminal: await host.status(), nativeId: host.sessionId };
     },
     async getPane() { return pane; },
@@ -386,7 +401,10 @@ process.stdout.write(readFileSync(${JSON.stringify(paneFile)}));
       const id = deliveryId(prompt);
       requests.push(id);
       nativeEvent('UserPromptSubmit', { prompt, prompt_id: id });
-      nativeEvent('Stop', { prompt_id: id, last_assistant_message: 'NOREPLY' });
+      const proof = prompt.split('\n').filter(line => /^(?:HEAD|Branch|Base SHA|WIP|Rulings|ruleVersion|rulingsVersion): /.test(line));
+      const reply = proof.length ? ['DONE Verified recovery work.', ...proof].join('\n') : 'NOREPLY';
+      if (eligible) recordTurn(prompt, reply);
+      nativeEvent('Stop', { prompt_id: id, last_assistant_message: reply });
       return { ok: true };
     },
   } });
@@ -429,7 +447,7 @@ async function resumeCli(t, f) {
 
 for (const command of [['resume'], ['role', 'resume']]) {
   test(`invariant [egress] loom ${command.join(' ')} uses the same Claude CCP launch as spawn --resume-session`, async t => {
-    const f = await claudeResumeFixture(t);
+    const f = await claudeResumeFixture(t, { eligible: true });
     const run = await resumeCli(t, f);
     await f.stop();
 
@@ -459,7 +477,7 @@ for (const command of [['resume'], ['role', 'resume']]) {
 }
 
 test('recover advertises native Claude resume through CCP without the obsolete CCP-ROUTE-1 hint', async t => {
-  const f = await claudeResumeFixture(t);
+  const f = await claudeResumeFixture(t, { eligible: true });
   await f.stop();
   const report = await recoverProject(f.project, { checkDaemon: async () => false });
   const recovered = report.sessions.find(item => item.addr === f.session.addr);
@@ -474,7 +492,7 @@ test('recover advertises native Claude resume through CCP without the obsolete C
 });
 
 test('invariant [idempotency] repeated Claude resume delivers pending messages once with zero extra model requests', async t => {
-  const f = await claudeResumeFixture(t);
+  const f = await claudeResumeFixture(t, { eligible: true });
   const { d, session: { addr } } = f;
   const confirmed = await d.handle('send', { target: addr, text: 'Confirmed before exit', mode: 'queue' });
   await d.tick();
@@ -584,9 +602,10 @@ test('invariant [egress] ROLE-TEXT-1 startup, native resume and compaction use e
   assert.deepEqual(sizes.map(size => size.modules), [0, 0, 1, 0]);
   const average = field => sizes.reduce((sum, size) => sum + size[field], 0) / sizes.length;
   const perTurn = { bytes: average('bytes'), tokens: average('tokens') };
-  // Approved Leader startup (2550 bytes / 866 tokens) and one compaction module
-  // (236 bytes / 83 tokens), with 10% headroom over the four deliveries.
-  const limit = { bytes: (2550 + 236) * 11 / 40, tokens: (866 + 83) * 11 / 40 };
+  // The approved ROLE-RULES-1 refresh adds one baseline Leader core and its
+  // separator. Keep the previous allowance for the startup and module.
+  const limit = { bytes: (2550 + 236) * 11 / 40 + (2567 + 2) / 4,
+    tokens: (866 + 83) * 11 / 40 + (868 + 2) / 4 };
   t.diagnostic(JSON.stringify({ startup: sizes[0], perTurn, limit }));
   assert.ok(startupVersion > 2, 'Startup must record a rule version newer than CLI-CONSOLIDATE-1.');
   assert.ok(perTurn.bytes <= limit.bytes && perTurn.tokens <= limit.tokens, 'Mean role guidance injection exceeds its budget.');

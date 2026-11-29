@@ -45,7 +45,7 @@ function cardAttachments(rows) {
   return selected;
 }
 
-export function createMemoryInjection(project, access) {
+export function createMemoryInjection(project, access, include) {
   const query = createIndexQuery({ access, maxTokens: Infinity, countTokens: () => 0 });
 
   const indexText = result => result.rows.length ? result.text : '';
@@ -68,7 +68,7 @@ export function createMemoryInjection(project, access) {
     },
     async launch(job, binding) {
       if (!binding) return {};
-      const text = indexText(await query.index(binding));
+      const text = indexText(await query.index(binding, { include }));
       return { indexText: memoryStartupPrompt(binding.role, text),
         ...(job.row.cli === 'claude' && { compactIndexPath: saveCompactIndex(job, text) }) };
     },
@@ -88,7 +88,7 @@ export function createMemoryInjection(project, access) {
         if (!taken.some(item => item.memoryCompaction === key)) memoryCompaction = key;
       }
       if (memoryCompaction || job.row.cli === 'agy' && message.startup) {
-        const index = await query.index(binding);
+        const index = await query.index(binding, { include });
         const text = indexText(index);
         appendices.push(job.row.cli === 'agy' && message.startup ? memoryStartupPrompt(binding.role, text) : text);
         if (index.rows.length) memoryAccess.index = index.rows.map(row => row.id);
@@ -101,7 +101,7 @@ export function createMemoryInjection(project, access) {
           memoryAccess.attachments = selected.map(row => row.id);
         }
       }
-      const delta = await access.delta(binding, { cursor, fits: batch => Array.from(renderMemoryDelta(batch)).length <= 3000 });
+      const delta = await access.delta(binding, { cursor, include, fits: batch => Array.from(renderMemoryDelta(batch)).length <= 3000 });
       if (delta.rows.length) {
         appendices.push(renderMemoryDelta(delta).trimStart());
         memoryAccess.publications = delta.rows.map(({ seq, id, revision, operation, withdrawalTitle }) =>
@@ -128,7 +128,7 @@ export function createMemoryInjection(project, access) {
       throw Object.assign(new Error('Delivery memory is no longer visible to the target'), { kind: 'input-refused' });
     },
     async refreshCompactIndex(job, binding) {
-      saveCompactIndex(job, indexText(await query.index(binding)));
+      saveCompactIndex(job, indexText(await query.index(binding, { include })));
     },
   };
 }

@@ -7,12 +7,13 @@ import { CommandError as ErrorCode, resolveTarget } from '../cli/sessions.mjs';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { roles, rotatingRoles } from '../index/index.mjs';
 import { hc, hcAt, tui, addressPattern } from '../inbox/tui.mjs';
-import { deliveryId, messageIdPattern, wireText } from '../inbox/message.mjs';
+import { deliveryId, messageIdPattern, payloadDigest, wireText } from '../inbox/message.mjs';
 import claude from '../adapters/claude/index.mjs';
 import { nativeClaude } from './executables.mjs';
+import { claudeRecoveryProfile, claudeRecoveryProof, requiresClaudeRecoveryProof } from './claude-recovery.mjs';
 import { recordLifecycle } from '../handover/index.mjs';
 import { generateBrief } from '../handover/brief.mjs';
-import { extractOutstanding } from '../handover/outstanding.mjs';
+import { extractOutstanding, firstActions } from '../handover/outstanding.mjs';
 import { replyForDelivery } from '../inbox/reply-file.mjs';
 import { eventPath, jsonRows, readText, syncDirectory, writeState } from './io.mjs';
 import { bindOarTranscript, checkedTranscript, oarControl, oarDelivery, oarEnd, oarSnapshot, trackOar } from './oar.mjs';
@@ -457,14 +458,14 @@ export function ownedSessions(project, index, report, {
   }
 
   function checkRotation(name, role, successor) {
-    if (!rotatingRoles.includes(role)) return;
+    if (temporaryRole(role)) return;
     const pending = index.rotations().find(item => item.project === name && item.successor !== successor &&
       item.verifiedAt === null && item.failedAt === null);
     if (pending) throw new ErrorCode('rotation-in-progress', `${pending.role} rotation to ${pending.successor} awaits a verified report`);
   }
 
   function beginRotation(job, old) {
-    if (!rotatingRoles.includes(job.row.role)) return;
+    if (!job.handoverAck) return;
     const { addr: successor, project: name, role } = job.row;
     const pending = index.beginRotation({ successor, predecessor: old.addr, project: name, role, startedAt: Date.now() });
     if (pending) throw new ErrorCode('rotation-in-progress', `${pending.role} rotation to ${pending.successor} awaits a verified report`);
@@ -496,7 +497,7 @@ export function ownedSessions(project, index, report, {
       throw error;
     }
     beginRotation(job, old);
-    if (rotatingRoles.includes(row.role)) index.bindRotation(row.addr, job.handoverBoundAt);
+    if (job.handoverAck) index.bindRotation(row.addr, job.handoverBoundAt);
   }
 
   function finalizeV2(job) {
@@ -627,21 +628,24 @@ export function ownedSessions(project, index, report, {
     }
     let prompt = input.prompt;
     let handoverAck;
+    let handoverDigest;
     let compactHandover;
     let handoverItems;
     if (predecessor) {
       const { brief } = await generateBrief({ role: input.role, project: name, projectDir: project, from: predecessor.addr,
         index, locate: false });
-      if (rotatingRoles.includes(input.role)) {
+      if (!temporaryRole(input.role)) {
         handoverAck = `HANDOVER-ACK ${randomUUID()}`;
         const state = input.role === 'leader' || selfHandoff ? `\n\n${handoverState(predecessor)}` : '';
         const note = extractOutstanding(selfHandoff?.urgent ? undefined : selfHandoff?.note);
         const startup = extractOutstanding(prompt);
-        handoverItems = [...new Set([...note.items, ...startup.items])];
-        const judgment = selfHandoff && !selfHandoff.urgent ?
+        handoverItems = [...new Set([...firstActions(selfHandoff?.note), ...firstActions(prompt)])];
+        if (!handoverItems.length) throw new ErrorCode('rotation-note-required', 'Write the first action in the handover brief.');
+        const judgment = selfHandoff?.notePath && !selfHandoff.urgent ?
           `\n\n## 交班判断\n${selfHandoff.notePath}\n原因：${rotationReasonText(selfHandoff.reason)}\n\n${note.background}` : '';
         const outstanding = handoverItems.length ? handoverItems.map(item => '- ' + item).join('\n') : '无';
         const complete = `## Do now\n${outstanding}\n\n${brief.trimEnd()}${state}${judgment}${selfHandoff?.facts ? '\n\n' + selfHandoff.facts : ''}\n\n## 启动指令\n${startup.background}\n\n## 交接确认\n${handoverAck}\n`;
+        handoverDigest = payloadDigest(complete);
         compactHandover = mode === 'tui';
         prompt = compactHandover ? complete : [
           `交接简报位于 ${project}。模式 ${selfHandoff?.v2 ? 'v2' : '旧模式'}。`,
@@ -673,6 +677,7 @@ export function ownedSessions(project, index, report, {
     if (compactHandover) {
       // Readers must open this briefing to verify its facts and acknowledgement.
       // Keep the dispatch itself compact even with a long role core or memory.
+      handoverDigest = payloadDigest(prompt);
       const pointer = replyForDelivery(project, prompt, 0);
       prompt = [`${pointer} ($LOOM_PROJECT, ${selfHandoff?.v2 ? 'v2' : 'legacy'})`,
         skillModules(['successor']).text].join('\n\n');
@@ -682,6 +687,7 @@ export function ownedSessions(project, index, report, {
     const job = { row, ...(prompt !== undefined && { firstId: randomUUID(), prompt }),
       ...(resumeSession === undefined && { roleSkillVersion }), gate, requested, deny, release: releaseId(),
       accountDir: resolveAccountDir(cli),
+      ...(requiresClaudeRecoveryProof(row) && { claudeRecoveryProfile: claudeRecoveryProfile(cwd) }),
       ...(resumeSession && { resumeNativeId: resumeSession }),
       ...(actor && jobs.has(actor.addr) && { sender: targetBinding(actor) }),
       ...(row.role === 'worker' && { isolatedWorkerHome: workerTier !== 'host', workerTier }),
@@ -695,10 +701,10 @@ export function ownedSessions(project, index, report, {
       ...(predecessor && { handoverFrom: predecessor.addr,
         rotationReason: selfHandoff?.reason ?? (input.profileChoice !== undefined ? 'switch' : 'handover') }),
       ...(herdr && { herdr }),
-      ...(handoverAck && { handoverAck }),
+      ...(handoverAck && { handoverAck, handoverDigest, rotationFacts: selfHandoff?.expectedFacts }),
       ...(handoverItems?.length && { handoverItems }),
-      ...(selfHandoff && { selfRotationId: selfHandoff.id }),
-      ...(selfHandoff?.v2 && { rotationV2: true, rotationPhase: selfHandoff.phase, rotationFacts: selfHandoff.expectedFacts,
+      ...(selfHandoff?.id && { selfRotationId: selfHandoff.id }),
+      ...(selfHandoff?.v2 && { rotationV2: true, rotationPhase: selfHandoff.phase,
         ...(selfHandoff.noteReview && { rotationNoteReview: selfHandoff.noteReview }) }),
       ...(compactHandover && { compactHandover }),
       ...(row.role === 'worker' && { cardStart: headAt(cwd), card: input.prompt, checkpoint }),
@@ -828,7 +834,7 @@ export function ownedSessions(project, index, report, {
 
   async function activate(job, mail) {
     if (job.handoverFrom && !job.handoverBound && !job.handoverFailure) beginRotation(job, rowFor(job.handoverFrom));
-    if (job.handoverBound && rotatingRoles.includes(job.row.role) &&
+    if (job.handoverBound && job.handoverAck &&
         !index.rotations().find(item => item.successor === job.row.addr)?.boundAt) {
       beginRotation(job, rowFor(job.handoverFrom));
       index.bindRotation(job.row.addr, job.handoverBoundAt ?? job.row.startedAt);
@@ -945,7 +951,7 @@ export function ownedSessions(project, index, report, {
     const row = rowFor(job.row.addr);
     if (row?.endedAt === null) await stop(row).catch(cleanup => report(cleanup.message));
     else releaseHostReservation(job);
-    if (job.handoverFrom && rotatingRoles.includes(job.row.role)) index.failRotation(job.row.addr, Date.now(), error.message);
+    if (job.handoverFrom && job.handoverAck) index.failRotation(job.row.addr, Date.now(), error.message);
   }
 
   async function closeFailedHandover(job, row) {
@@ -963,7 +969,7 @@ export function ownedSessions(project, index, report, {
   function holdsForHandover(message) {
     const { addr } = message.target;
     const job = jobs.get(addr);
-    if (!rotatingRoles.includes(job?.row.role)) return false;
+    if (!job || temporaryRole(job.row.role)) return false;
     if (awaitingBrief(job)) return message.id !== job.firstId;
     return message.mode === 'queue' && !message.startup && [...jobs.values()].some(candidate =>
       candidate.handoverAck && candidate.handoverFrom === addr &&
@@ -1337,6 +1343,12 @@ export function ownedSessions(project, index, report, {
 
     if (row.cli === 'claude') {
       checkClaudeLaunch(row.backend, options.entry ?? job.launchEntry);
+      if (requiresClaudeRecoveryProof(row) && (!claudeRecoveryProof(row, job) ||
+          options.cliVersion !== undefined && options.cliVersion !== job.claudeRecoveryProfile.version)) {
+        const freshCommand = freshHandoffCommand(project, row, job);
+        throw Object.assign(new ErrorCode('resume-unsupported', `Claude CCP recovery requires a verified idle session. ${freshCommand}`),
+          { freshCommand });
+      }
     } else {
       const cap = nativeResumeCapability({
         cli: row.cli, backend: row.backend, sessionId: row.sessionId,
@@ -1372,6 +1384,9 @@ export function ownedSessions(project, index, report, {
       delete job.retention.resuming;
     }
     job.resumingExplicit = true;
+    if (requiresClaudeRecoveryProof(row)) {
+      job.claudeRecovery = { after: Date.now(), facts: options.recoveryFacts(row) };
+    }
     if (row.backend === 'tui') {
       job.resumeNativeId = row.sessionId;
       job.resumeGeneration = (job.resumes?.length ?? 0) + 1;

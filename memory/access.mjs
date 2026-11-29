@@ -248,9 +248,9 @@ export function createAccess({ readState, commitState, serialize, entries = [], 
       const exact = state.entries.find(row => row.id === id && visible(row));
       return exact ? { item: exact } : resolveShortMemoryId(state.entries, id, visible);
     },
-    async index(binding, { project } = {}) {
+    async index(binding, { project, include } = {}) {
       const { visible, asOf } = await readIndex(binding, 'index', project);
-      return { rows: visible.sort(indexOrder(visible)).map(entry => indexRow(binding, entry, asOf, true)) };
+      return { rows: visible.filter(entry => !include || include(entry)).sort(indexOrder(visible)).map(entry => indexRow(binding, entry, asOf, true)) };
     },
 
     async search(binding, { query = '', limit = 50, cursor = 0, project } = {}) {
@@ -328,7 +328,7 @@ export function createAccess({ readState, commitState, serialize, entries = [], 
       return changes.reduce((cursor, change) => Math.max(cursor, change.seq), 0);
     },
 
-    async delta(binding, { cursor = 0, fits } = {}) {
+    async delta(binding, { cursor = 0, fits, include } = {}) {
       const state = await snapshot();
       const time = now();
       const currentById = new Map(state.entries.map(entry => [entry.id, entry]));
@@ -337,7 +337,7 @@ export function createAccess({ readState, commitState, serialize, entries = [], 
       for (const change of state.changes) {
         if (change.seq <= baseCursor) continue;
         const entry = visibleChange(binding, change, currentById, time, state.grants);
-        if (entry) visible.push({ change, entry });
+        if (entry && (!include || include(entry))) visible.push({ change, entry });
       }
       visible.sort((a, b) => a.change.seq - b.change.seq);
       const batch = [];

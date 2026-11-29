@@ -204,6 +204,9 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
       const text = `${todo.overdue ? '逾期 · ' : ''}${todo.owner} · ${duration(todo.waitingMs)} · ${title}`;
       return row(marker(item, paint(todo.overdue ? 'warn' : 'text', truncate(text, inside(width)))), item);
     });
+    const ruleRows = [...otherRoles.values()].filter(record => record.rules).flatMap(({ role, addr, rules }) =>
+      wrap(`${role ?? 'worker'} ${shortAddress(addr)} · ${rules.state} · ${rules.ruleVersion} · ${rules.rulingsVersion}`,
+        inside(width)).map(line => row(line)));
     return [row(health), ...(todos.length ? panel(width, '待办 · ' + todoSummary(todos), todoLines) : []), ...(snapshot ? [
       ...panel(width, '项目进展', progress),
       ...panel(width, '告警 · 按严重度', healthAlertRows(visibleAlerts, inside(width), paint, selected)),
@@ -212,6 +215,7 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
       ...panel(width, '角色状态', roleRows),
       ...attentionPanel,
     ] : [...attentionPanel, ...columns(width, w => roleCard(w, 'leader'), w => roleCard(w, 'auditor'))]),
+      ...(ruleRows.length ? panel(width, 'Rule receipts', ruleRows) : []),
       ...panel(width, 'Areas', links),
       ...panel(width, 'Delivery · last hour', labels.length ? [row(marker(deliveryItem, labels.join(' · ')), deliveryItem)] : []),
       ...releaseLine()];

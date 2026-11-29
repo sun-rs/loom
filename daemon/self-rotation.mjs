@@ -6,6 +6,7 @@ import { CommandError } from '../cli/sessions.mjs';
 import { spawnProfile } from '../cli/policy.mjs';
 import { rotatingRoles } from '../index/index.mjs';
 import { deliveryFailed } from '../inbox/message.mjs';
+import { firstActions } from '../handover/outstanding.mjs';
 import { clip, oneLine } from '../handover/sources.mjs';
 import { missingHandoverFields, rotationReasonText } from './rotation-policy.mjs';
 import { readText, writeState } from './io.mjs';
@@ -92,6 +93,7 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
       if (missingFacts.length) throw new CommandError('rotation-note-required',
         `Provide current Status values for: ${missingFacts.join(', ')}`);
     }
+    if (!firstActions(note).length) throw new CommandError('rotation-note-required', 'Write the first action in the handover note.');
     const missing = missingWork(row, note);
     if (missing.length) throw new CommandError('rotation-work-unlisted', `List in-flight work in ${details.notePath}: ${missing.map(item => item.task ?? item.addr).join(', ')}`);
     const profile = { cli: row.cli, model: row.model, effort: row.effort, mode: row.backend, ...overrides };
@@ -255,7 +257,7 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
         try {
           await spawn({ ...pending.profile, role: row.role, cwd: row.cwd, 'handover-from': row.addr,
             'trust-workspace': sessions.jobs.get(row.addr)?.autoTrustWorkspace,
-            prompt: pending.v2 ? '首轮只核对原件。收到另一方确认后，执行交接单的首个动作。' : 'Complete the handover verification.' }, undefined, { ...pending, noteReview });
+            prompt: '沿交接单执行首个动作，并在同一回合给出核对回执。' }, undefined, { ...pending, noteReview });
         } catch (error) {
           report(`Self rotation ${addr}: ${error.message}`);
           const recorded = [...sessions.jobs.values()].some(candidate => candidate.selfRotationId === pending.id);

@@ -69,7 +69,7 @@ function fixture(t, options) {
         const prompt = input.split('\n').slice(1).join('\n').split('\n\n## Loom task conventions', 1)[0]
           .split('\n\n## Startup request\n').at(-1);
         const body = prompt;
-        if (!/^(?:Loom Super message\n\n)?HOLD/.test(body) &&
+        if (!input.includes('HANDOVER-ACK') && !/^(?:Loom Super message\n\n)?HOLD/.test(body) &&
             !(row.role === 'auditor' && body.startsWith('Read gate packet') && body.includes('人工抽查')) &&
             (row.role !== 'leader' || body.includes('波次') || body.includes('续作批次') || body.endsWith('replacement')) &&
             (row.task != null || body.startsWith('RETURN '))) {
@@ -1406,6 +1406,17 @@ function handoverBrief(f, addr) {
   return { brief, ack };
 }
 
+async function acceptedHandover(f, d, addr, extra = '') {
+  const { brief, ack } = handoverBrief(f, addr);
+  const job = f.read(`loomd/sessions/${addr}.json`);
+  const { rules } = (await d.handle('status', {})).sessions.find(row => row.addr === addr);
+  const facts = Object.entries(job.rotationFacts).map(([name, value]) => `${name}: ${value}`);
+  return [ack, ...facts, `Brief SHA-256: ${payloadDigest(brief)}`, `ruleVersion: ${rules.ruleVersion}`,
+    `rulingsVersion: ${rules.rulingsVersion}`, `DONE ${job.handoverItems[0]}`, extra].filter(Boolean).join('\n');
+}
+
+const nextWork = '## Do now\n- Reconcile the pending work against the handover evidence.';
+
 test('holds queued input and worker results until the Leader’s native briefing turn acknowledges the complete file', async t => {
   const f = fixture(t);
   writeFileSync(join(f.project, '.project/charter.md'), '## 目标\n- 验证交接\n');
@@ -1420,7 +1431,7 @@ test('holds queued input and worker results until the Leader’s native briefing
   await d.handle('send', input);
   const tail = '交接剩余内容'.repeat(4000);
   const { session: successor, retired, deliveryId } = await f.spawn(d, 'leader', 'NEXT', undefined, {
-    'handover-from': leader.addr, prompt: 'start replacement\n' + tail,
+    'handover-from': leader.addr, prompt: 'start replacement\n' + tail + '\n\n' + nextWork,
   });
   assert.equal(retired, undefined);
   const during = { target: 'leader', text: 'queued by role during handover', mode: 'queue', id: randomUUID() };
@@ -1448,7 +1459,7 @@ test('holds queued input and worker results until the Leader’s native briefing
   assert.equal(waiting.typedAt, undefined);
   assert.equal(f.read('inbox/state.json').messages.find(message => message.id === urgent.id).typedAt, undefined);
   assert.equal((await d.handle('ls', {})).pendingContinuations[0]?.parent ?? leader.addr, leader.addr);
-  f.sessions.get(successor.addr).finish(ack);
+  f.sessions.get(successor.addr).finish(await acceptedHandover(f, d, successor.addr));
   await d.tick();
   assert.equal((await d.handle('state', { target: leader.addr })).state, 'exited');
   await d.tick();
@@ -1473,7 +1484,7 @@ for (const cli of ['claude', 'agy', 'codex', 'opencode']) test(`a long ${cli} TU
   const prompt = '交接内容。'.repeat(120);
   const { pasteChunk } = await import('../tui/holder-paste.mjs');
   const { session: next, deliveryId } = await f.spawn(d, 'auditor', 'NEXT', undefined, {
-    cli, mode: 'tui', 'handover-from': old.addr, prompt,
+    cli, mode: 'tui', 'handover-from': old.addr, prompt: prompt + '\n\n' + nextWork,
   });
   const { text } = f.read('inbox/state.json').messages.find(item => item.id === deliveryId);
   assert.ok(Buffer.byteLength('\x1b[200~' + wireText(deliveryId, text) + '\x1b[201~') <= pasteChunk);
@@ -1492,14 +1503,14 @@ test('a role delivery waits for the acknowledgement even if the predecessor has 
   t.after(d.shutdown);
   const { session: old } = await f.spawn(d, 'leader', 'L');
   await d.tick();
-  const { session: next } = await f.spawn(d, 'leader', 'NEXT', undefined, { 'handover-from': old.addr });
+  const { session: next } = await f.spawn(d, 'leader', 'NEXT', undefined, { 'handover-from': old.addr, prompt: nextWork });
   const delivery = await d.handle('send', { target: 'leader', mode: 'queue', text: 'Queued before the slot becomes vacant' });
   await d.handle('stop', { target: old.addr });
   await assert.rejects(d.handle('send', { target: 'leader', mode: 'queue', text: 'During the vacant slot' }), { code: 'not-found' });
   const saved = () => f.read('inbox/state.json').messages.find(message => message.id === delivery.id);
   await d.tick();
   assert.deepEqual([saved().target.addr, saved().phase, saved().typedAt], [old.addr, 'queued', undefined]);
-  f.sessions.get(next.addr).finish(handoverBrief(f, next.addr).ack);
+  f.sessions.get(next.addr).finish(await acceptedHandover(f, d, next.addr));
   await d.tick();
   await d.tick();
   assert.equal(saved().target.addr, next.addr);
@@ -1529,7 +1540,7 @@ for (const [role, cli] of [['leader', 'agy'], ['auditor', 'claude']]) test(`${ro
   await assert.rejects(d.handle('rotate', { self: true, model: 'override' }, old.addr), { code: 'invalid-arguments' });
   const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, old.addr);
   const note = 'Keep the accepted gate. Review only the next candidate.';
-  writeFileSync(notePath, note);
+  writeFileSync(notePath, note + '\n\n' + nextWork);
   const first = await d.handle('rotate', { self: true, reason: 'handoff readiness' }, old.addr);
   assert.equal((await d.handle('rotate', { self: true }, old.addr)).rotation.requestId, first.rotation.requestId);
   await d.tick();
@@ -1548,7 +1559,7 @@ for (const [role, cli] of [['leader', 'agy'], ['auditor', 'claude']]) test(`${ro
   assert.deepEqual([job.row.cli, job.row.model, job.row.effort, job.row.backend, job.row.cwd],
     [old.cli, old.model, old.effort, old.backend, old.cwd]);
   assert.equal((await d.handle('state', { target: role })).addr, old.addr);
-  f.sessions.get(next).finish(ack);
+  f.sessions.get(next).finish(await acceptedHandover(f, d, next));
   await d.tick();
   assert.equal(capabilities.identify(oldCapability, d.liveCaller), undefined);
   assert.equal(capabilities.identify(oldCapability, d.liveCaller), undefined);
@@ -1579,16 +1590,16 @@ test('Leader self-rotation lists active work and reports completion on the Audit
   f.sessions.get(leader.addr).finish('Ready to hand over.');
   const { rotation: { notePath, inFlight } } = await d.handle('rotate', { self: true, prepare: true }, leader.addr);
   assert.deepEqual(inFlight.map(item => item.addr), [worker.addr]);
-  writeFileSync(notePath, 'Wait for the integration result.');
+  writeFileSync(notePath, 'Wait for the integration result.\n\n' + nextWork);
   await assert.rejects(d.handle('rotate', { self: true }, leader.addr), { code: 'rotation-work-unlisted' });
-  writeFileSync(notePath, 'Wait for the integration result from OPEN-CARD.');
+  writeFileSync(notePath, 'Wait for the integration result from OPEN-CARD.\n\n' + nextWork);
   await d.handle('rotate', { self: true }, leader.addr);
   await d.tick();
   await d.tick();
   const next = (await d.handle('state', { target: leader.addr })).rotations[0].successor;
   const { brief, ack } = handoverBrief(f, next);
   assert.match(brief, /开放卡片和波次[\s\S]*OPEN-CARD/);
-  f.sessions.get(next).finish(ack);
+  f.sessions.get(next).finish(await acceptedHandover(f, d, next));
   await d.tick();
   assert.equal(f.read('inbox/state.json').messages.filter(item => item.target.addr === auditor.addr).length, 1);
   const sent = await d.handle('send', { target: 'auditor', mode: 'queue', text: 'HOLD next gate' });
@@ -1637,7 +1648,7 @@ test('invariant [retry] failed self-rotation stops overdue notices and hands off
   const { session: old } = await f.spawn(d, 'auditor', 'OLD');
   await d.tick();
   const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, old.addr);
-  writeFileSync(notePath, 'Keep the current gate and wait for the next candidate.');
+  writeFileSync(notePath, 'Keep the current gate and wait for the next candidate.\n\n' + nextWork);
   const overdueId = `self-rotation:${old.addr}:overdue`;
   const histories = async () => (await d.handle('notifications', { history: true })).notifications;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1704,7 +1715,7 @@ test('an overdue agy TUI handover closes only its successor pane and retries per
     conversationId: randomUUID(), hook_event_name: 'SessionStart' }) + '\n');
   await d.tick();
   const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, old.addr);
-  writeFileSync(notePath, 'Continue verification at the next project boundary.');
+  writeFileSync(notePath, 'Continue verification at the next project boundary.\n\n' + nextWork);
   await d.handle('rotate', { self: true }, old.addr);
   await d.tick();
   const next = (await d.handle('state', { target: old.addr })).rotations[0].successor;
@@ -1730,64 +1741,37 @@ test('an overdue agy TUI handover closes only its successor pane and retries per
   assert.equal((await d.handle('state', { target: 'leader' })).addr, old.addr);
 });
 
-for (const [role, startsWork] of [['auditor', true], ['auditor', false], ['leader', false]]) test(`handover Do now ${role} ${startsWork ? 'settles on its phase receipt' : 'nudges once then reports inactivity'}`, async t => {
-  let advance = 0;
-  const f = fixture(t, { now: () => Date.now() + advance });
-  const d = f.daemon();
-  t.after(d.shutdown);
-  const { session: upstream } = await f.spawn(d, role === 'leader' ? 'auditor' : 'super', 'UPSTREAM');
-  const { session: old } = await f.spawn(d, role, 'OLD', undefined, { prompt: 'HOLD old turn' });
-  await d.tick();
-  f.sessions.get(old.addr).finish('Ready');
-  const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, old.addr);
-  writeFileSync(notePath, '## Do now\n- Register completion for phase `goal5`.\n\n## Background\nAccepted evidence.');
-  await d.handle('rotate', { self: true }, old.addr);
-  await d.tick();
-  await d.tick();
-  const next = (await d.handle('state', { target: old.addr })).rotations[0].successor;
-  const { brief, ack } = handoverBrief(f, next);
-  assert.match(brief, /## Do now\n- Register completion for phase `goal5`\.[\s\S]*## Background\nAccepted evidence/);
-  assert.equal(brief.match(/^## Do now$/gm).length, 1);
-  const startup = f.prompts.find(item => item.addr === next).input;
-  assert.match(startup, /\[loom-skill:successor\].*接管生效/s);
-  assert.equal(f.read('inbox/state.json').messages.some(message => message.target.addr === next && message.rotationActivation), false);
-  f.sessions.get(next).finish(ack);
-  await d.tick();
-  await d.tick();
-  const activation = f.read('inbox/state.json').messages.find(message => message.target.addr === next && message.rotationActivation);
-  assert.match(activation.text, /接管生效[\s\S]*goal5/);
-  assert.deepEqual(activation.skillModules, ['rotation-activation']);
-  assert.match(activation.wireBody, /\[loom-skill:rotation-activation\].*Do now/s);
-  assert.ok(f.prompts.some(item => deliveryId(item.input) === activation.id));
-  if (f.sessions.get(next).session.status().value.kind === 'running') f.sessions.get(next).finish('Ready to continue.');
-  if (startsWork) await d.handle('notifications', { complete: 'Goal 5 checked.', phase: 'goal5' }, next);
-  else {
-    await d.handle('notifications', { complete: 'Unrelated completion.', phase: 'goal4' }, next);
-    f.sessions.get(next).check('git rev-parse HEAD', 10, 0);
-  }
-  await d.tick();
-  const nudges = () => f.read('inbox/state.json').messages.filter(message => message.target.addr === next && /^交接里有待办：/.test(message.text));
-  advance = 3 * 60_000 + 100;
-  await d.tick();
-  assert.equal(nudges().length, startsWork ? 0 : 1);
-  if (!startsWork) {
+for (const [role, startsWork] of [['auditor', true], ['auditor', false], ['leader', false]]) test(
+  `handover Do now ${role} ${startsWork ? 'settles on its first work receipt' : 'leaves verification open without a nudge'}`, async t => {
+    let advance = 0;
+    const f = fixture(t, { now: () => Date.now() + advance });
+    const d = f.daemon();
+    t.after(d.shutdown);
+    await f.spawn(d, role === 'leader' ? 'auditor' : 'super', 'UPSTREAM');
+    const { session: old } = await f.spawn(d, role, 'OLD', undefined, { prompt: 'HOLD old turn' });
     await d.tick();
-    assert.ok(f.prompts.some(item => deliveryId(item.input) === nudges()[0].id));
-    if (f.sessions.get(next).session.status().value.kind === 'running') f.sessions.get(next).finish('Acknowledged');
-  }
-  advance += 3 * 60_000 + 100;
-  await d.tick();
-  await d.tick();
-  const alerts = (await d.handle('notifications', { history: true })).notifications
-    .filter(event => event.reason === 'handover-work-unstarted');
-  assert.equal(alerts.length, startsWork ? 0 : 1);
-  assert.equal(nudges().length, startsWork ? 0 : 1);
-  if (!startsWork) {
-    assert.equal(alerts[0].pushRoute, upstream.addr);
-    assert.ok(f.read('inbox/state.json').messages.some(message =>
-      message.target.addr === upstream.addr && message.projectEvents?.includes(alerts[0].id)));
-  }
-});
+    f.sessions.get(old.addr).finish('Ready');
+    const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, old.addr);
+    writeFileSync(notePath, '## Do now\n- Verify completion for phase `goal5`.\n\n## Background\nAccepted evidence.');
+    await d.handle('rotate', { self: true }, old.addr);
+    await d.tick();
+    await d.tick();
+    const next = (await d.handle('state', { target: old.addr })).rotations[0].successor;
+    const { brief, ack } = handoverBrief(f, next);
+    assert.match(brief, /## Do now\n- Verify completion for phase `goal5`\.[\s\S]*## Background\nAccepted evidence/);
+    assert.equal(brief.match(/^## Do now$/gm).length, 1);
+    const startup = f.prompts.find(item => item.addr === next).input;
+    assert.match(startup, /\[loom-skill:successor\].*接管生效/s);
+    assert.equal(f.read('inbox/state.json').messages.some(message => message.target.addr === next && message.rotationActivation), false);
+    await assert.rejects(d.handle('notifications', { complete: 'Unverified.', phase: 'goal5' }, next), { code: 'permission-denied' });
+    f.sessions.get(next).finish(startsWork ? await acceptedHandover(f, d, next) : ack);
+    await d.tick();
+    advance += 6 * 60_000 + 100;
+    await d.tick();
+    assert.equal((await d.handle('state', { target: role })).addr, startsWork ? next : old.addr);
+    assert.deepEqual(f.prompts.filter(item => item.addr === next).map(item => item.input), [startup]);
+    assert.equal((await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null).length, startsWork ? 0 : 1);
+  });
 
 test('external Super sends to the live role and receives project notification receipts and replies', async t => {
   const f = fixture(t);
@@ -2385,7 +2369,7 @@ test('keeps the predecessor active and releases queued work when the first brief
   const { session: old } = await f.spawn(d, 'leader', 'OLD');
   await d.tick();
   f.sessions.get(old.addr).finish('Ready');
-  const { session: next } = await f.spawn(d, 'leader', 'NEXT', undefined, { 'handover-from': old.addr });
+  const { session: next } = await f.spawn(d, 'leader', 'NEXT', undefined, { 'handover-from': old.addr, prompt: nextWork });
   const queued = await d.handle('send', { target: old.addr, mode: 'queue', text: 'HOLD next work' });
   await d.tick();
   f.sessions.get(next.addr).finish('I received part of the brief');
@@ -2398,7 +2382,7 @@ test('keeps the predecessor active and releases queued work when the first brief
   const { exits } = await projectStatus(f.project);
   assert.equal(exits.find(item => item.addr === next.addr)?.reason, 'first-turn-missing-acknowledgement');
   assert.ok(!exits.some(item => item.addr === old.addr));
-  await f.spawn(d, 'leader', 'RETRY', undefined, { 'handover-from': old.addr });
+  await f.spawn(d, 'leader', 'RETRY', undefined, { 'handover-from': old.addr, prompt: nextWork });
 });
 
 test('loom status clears the legacy release path when the acknowledged Leader successor takes over', async t => {
@@ -2417,10 +2401,10 @@ test('loom status clears the legacy release path when the acknowledged Leader su
   const status = () => cli('status').then(result => result.stdout);
   assert.match(await status(), /Release paths · leader .*legacy CLI path/);
   await d.tick();
-  const { session: next } = await f.spawn(d, 'leader', 'NEW', undefined, { 'handover-from': old.addr });
+  const { session: next } = await f.spawn(d, 'leader', 'NEW', undefined, { 'handover-from': old.addr, prompt: nextWork });
   await d.tick();
   assert.match(await status(), /awaiting handover acknowledgement/);
-  f.sessions.get(next.addr).finish(handoverBrief(f, next.addr).ack);
+  f.sessions.get(next.addr).finish(await acceptedHandover(f, d, next.addr));
   await d.tick();
   assert.match(await status(), /Release paths · none/);
   assert.equal(f.read(`loomd/sessions/${next.addr}.json`).launchPaths.cli, join(f.project, '.project/loomd/bin/loom'));
@@ -3157,28 +3141,37 @@ test('switches Claude Leader to agy and agy Auditor to Codex under one durable s
   assert.equal(switched.session.cli, 'agy');
   assert.deepEqual(switched.warnings.map(warning => warning.code), ['preferred-fallback', 'fast-unsupported']);
   await assert.rejects(d.handle('notifications', { gateComplete: 'tests-v1' }, auditor.addr), { code: 'invalid-arguments' });
-  await d.handle('notifications', { gateComplete: 'tests-v1' }, switched.session.addr);
-  const gates = await d.handle('notifications', { gateComplete: 'tests-v1', history: true }, switched.session.addr);
-  assert.deepEqual(gates.notifications.filter(event => event.gate === 'tests-v1').map(event => event.type),
-    ['gate-completed']);
+  await assert.rejects(d.handle('notifications', { gateComplete: 'tests-v1' }, switched.session.addr), { code: 'permission-denied' });
   await assert.rejects(d.handle('switch', { role: 'auditor', to: '2' }), { code: 'rotation-in-progress' });
-  await d.tick();
-  const { ack } = handoverBrief(f, switched.session.addr);
-  f.sessions.get(switched.session.addr).finish(ack + '\nCurrent SHA deadbee. Missing file `./absent.mjs`.');
   await d.tick();
   const rotation = () => d.handle('state', { target: switched.session.addr }).then(value => value.rotations[0]);
-  assert.equal((await rotation()).firstReportMisses, 2);
   assert.equal((await rotation()).verifiedAt, null);
-  await assert.rejects(d.handle('switch', { role: 'auditor', to: '2' }), { code: 'rotation-in-progress' });
-  assert.equal(f.read('inbox/state.json').messages.filter(message => message.orgEvents).length, 0);
-  await d.handle('send', { target: switched.session.addr, mode: 'queue', text: 'Please correct the report' });
+  f.sessions.get(switched.session.addr).finish(await acceptedHandover(f, d, switched.session.addr));
   await d.tick();
-  const fact = f.read('inbox/state.json').messages.find(message => message.orgEvents);
+  assert.ok((await rotation()).verifiedAt);
+  await d.handle('notifications', { gateComplete: 'tests-v1' }, switched.session.addr);
+  const gates = await d.handle('notifications', { gateComplete: 'tests-v1', history: true }, switched.session.addr);
+  assert.deepEqual(gates.notifications.filter(event => event.gate === 'tests-v1' && event.type === 'gate-completed').map(event => event.type),
+    ['gate-completed']);
+  const review = await d.handle('send', { target: switched.session.addr, mode: 'queue', text: 'HOLD Review the next report.' });
+  await d.tick();
+  assert.ok(f.prompts.some(item => deliveryId(item.input) === review.id));
+  const noticeDeliveries = () => f.read('inbox/state.json').messages.filter(message => message.orgEvents).map(message => message.id);
+  const priorNotices = noticeDeliveries();
+  f.sessions.get(switched.session.addr).finish('Current SHA deadbee. Missing file `./absent.mjs`.');
+  await d.tick();
+  const misses = Object.values(f.read('loomd/org.json').notices).find(notice =>
+    notice.type === 'fact-miss' && notice.addr === switched.session.addr &&
+      notice.misses.some(miss => miss.value.endsWith('absent.mjs')));
+  assert.equal(misses?.count, 2);
+  assert.deepEqual(noticeDeliveries(), priorNotices, 'fact misses do not trigger an extra wake');
+  const correction = await d.handle('send', { target: switched.session.addr, mode: 'queue', text: 'HOLD Reconcile the report with actual.mjs.' });
+  await d.tick();
+  const fact = f.read('inbox/state.json').messages.find(message => message.id === correction.id);
   assert.equal(fact.target.addr, switched.session.addr);
   assert.match(fact.orgAppendix, /fact-miss.*absent\.mjs/);
   f.sessions.get(switched.session.addr).finish('SHA ' + sha + ' in `actual.mjs` with metric `accepted_metric`.');
   await d.tick();
-  assert.ok((await rotation()).verifiedAt);
   const nextAuditor = await d.handle('switch', { role: 'auditor', to: '2' });
   assert.equal(nextAuditor.handoverFrom, auditor.addr);
   assert.equal(nextAuditor.session.cli, 'codex');
@@ -3188,8 +3181,7 @@ test('switches Claude Leader to agy and agy Auditor to Codex under one durable s
   assert.equal(duringAuditor.addr, auditor.addr);
   await d.tick();
   assert.equal(f.read('inbox/state.json').messages.find(message => message.id === duringAuditor.id).phase, 'queued');
-  const auditorAck = handoverBrief(f, nextAuditor.session.addr).ack;
-  f.sessions.get(nextAuditor.session.addr).finish(auditorAck + '\nAuditor verified `actual.mjs`.');
+  f.sessions.get(nextAuditor.session.addr).finish(await acceptedHandover(f, d, nextAuditor.session.addr, 'Auditor verified `actual.mjs`.'));
   await d.tick();
   const state = await d.handle('state', { target: nextAuditor.session.addr });
   assert.deepEqual(state.rotations.map(item => [item.role, Boolean(item.verifiedAt)]), [['leader', true], ['auditor', true]]);
@@ -3623,7 +3615,7 @@ test('v2 holds the predecessor read-only until the other senior verifies, then r
   assert.match(brief, /当前事实卡[\s\S]*HEAD: [a-f0-9]{40}/);
   assert.match(brief, new RegExp(queued.id + ' reroute'));
   assert.match(brief, /^## Do now\n- Continue card `CARD-NEXT`\./);
-  f.sessions.get(next).finish(answer(next));
+  f.sessions.get(next).finish(await acceptedHandover(f, d, next));
   await d.tick();
   assert.equal((await d.handle('state', { target: 'leader' })).addr, leader.addr);
   assert.equal(f.read('inbox/state.json').messages.some(item => item.target.addr === next && item.rotationActivation), false);
@@ -3634,11 +3626,10 @@ test('v2 holds the predecessor read-only until the other senior verifies, then r
   assert.equal((await d.handle('state', { target: 'leader' })).addr, next);
   assert.equal((await d.handle('state', { target: leader.addr })).state, 'exited');
   assert.equal(f.read('inbox/state.json').messages.find(item => item.id === queued.id).target.addr, next);
-  const activation = f.read('inbox/state.json').messages.find(item => item.target.addr === next && item.rotationVerification);
-  assert.match(activation.text, /### Do now[\s\S]*CARD-NEXT/);
-  assert.ok(f.prompts.some(item => item.addr === next && item.input.includes('立即执行交接单中触发条件已满足的首个动作')),
-    JSON.stringify({ activation: activation && [activation.phase, activation.issue, activation.pendingReason, activation.typedAt],
-      sent: f.prompts.filter(item => item.addr === next).map(item => item.input.slice(0, 370)) }));
+  const firstWork = f.prompts.find(item => item.addr === next);
+  assert.match(brief, /## Do now[\s\S]*CARD-NEXT/);
+  assert.ok(firstWork.input.includes('首个动作完成后依简报回执'));
+  assert.ok(f.prompts.some(item => item.addr === next && deliveryId(item.input) === queued.id));
   await assert.rejects(note(auditor), { code: 'rotation-phase-locked' });
   await scope('next');
   await assert.rejects(note(auditor), { code: 'rotation-phase-locked' });
@@ -3666,7 +3657,7 @@ test('v2 counterpart timeout escalates without a phase failure and permits a Sup
   await d.tick();
   await d.tick();
   const next = (await d.handle('state', { target: auditor.addr })).rotations[0].successor;
-  f.sessions.get(next).finish(answer(next));
+  f.sessions.get(next).finish(await acceptedHandover(f, d, next));
   await d.tick();
   elapse(30 * 60_000 + 10);
   await d.tick();
@@ -3985,14 +3976,14 @@ test('T100 Auditor rotation resets wake budget without inheriting prior auditor 
   time += 5_000;
   for (let i = 1; i <= 4; i++) await nativeCost(f, first, time + i * 100, 10);
   const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, first.addr);
-  writeFileSync(notePath, 'Hand off active review without carrying over historical wakes.');
+  writeFileSync(notePath, 'Hand off active review without carrying over historical wakes.\n\n' + nextWork);
   await d.handle('rotate', { self: true, reason: 'shift handoff' }, first.addr);
   f.sessions.get(first.addr).finish('Ready to hand over.');
   await d.tick();
   await d.tick();
   const nextAddr = (await d.handle('state', { target: first.addr })).rotations[0].successor;
   const { ack } = handoverBrief(f, nextAddr);
-  f.sessions.get(nextAddr).finish(ack);
+  f.sessions.get(nextAddr).finish(await acceptedHandover(f, d, nextAddr));
   await d.tick();
   const history = (await d.handle('notifications', { history: true })).notifications;
   assert.ok(history.some(event => event.type === 'auditor-rotation-completed' && event.addr === nextAddr));
@@ -4075,14 +4066,14 @@ test('T103 Auditor wake budget re-alerts in a new cycle after rotation, phase co
   time += 5_000;
   for (let i = 1; i <= 4; i++) await nativeCost(f, first, time + i * 100, 10);
   const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, first.addr);
-  writeFileSync(notePath, 'Hand off active review cleanly.');
+  writeFileSync(notePath, 'Hand off active review cleanly.\n\n' + nextWork);
   await d.handle('rotate', { self: true, reason: 'shift handoff' }, first.addr);
   f.sessions.get(first.addr).finish('Ready to hand over.');
   await d.tick();
   await d.tick();
   const nextAddr = (await d.handle('state', { target: first.addr })).rotations[0].successor;
   const { ack } = handoverBrief(f, nextAddr);
-  f.sessions.get(nextAddr).finish(ack);
+  f.sessions.get(nextAddr).finish(await acceptedHandover(f, d, nextAddr));
   await d.tick();
 
   // Cycle 1 (after auditor-rotation-completed): 1 wake stays silent; 4 wakes triggers alert counting only new cycle.
@@ -4382,10 +4373,10 @@ test('invariant [persistence] a Leader handover preserves the pending reply stag
   const { id } = await d.handle('send', { target: 'leader', mode: 'queue', expectReply: true, text: 'HOLD answer' }, auditor.addr);
   const before = (await todoRows(d)).find(row => row.kind === 'expect-reply' && row.subject === id);
   now += 5 * todoMinute;
-  const { session: next } = await f.spawn(d, 'leader', 'NEW', undefined, { 'handover-from': old.addr });
+  const { session: next } = await f.spawn(d, 'leader', 'NEW', undefined, { 'handover-from': old.addr, prompt: nextWork });
   await d.tick();
   const verifying = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null);
-  f.sessions.get(next.addr).finish(handoverBrief(f, next.addr).ack);
+  f.sessions.get(next.addr).finish(await acceptedHandover(f, d, next.addr));
   await d.tick();
   const after = await todoRows(d);
   assert.ok(before, 'expect-reply is tracked before the role changes hands');

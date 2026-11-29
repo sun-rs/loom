@@ -267,6 +267,7 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
       const authMode = row.cli === 'claude' ? job?.authMode : undefined;
       const unconfined = states.get(row.addr)?.unconfined ?? storedHostUnconfined(job);
       return { role: row.role, addr: row.addr, cli: row.cli, task: row.task, state: lifecycle(row),
+        ...(states.get(row.addr)?.rules && { rules: states.get(row.addr).rules }),
         ...(seniorByAddress.has(row.addr) && { metrics: seniorByAddress.get(row.addr),
           rotationsToday: rotationsToday[row.role].length }),
         ...(retentionFor(row) && { retention: retentionFor(row), runtimeState: runtimeState(row), ...details(row) }),
@@ -305,6 +306,8 @@ export function printStatus(result, options = {}) {
   const incident = row => [row.role ?? 'unassigned', row.addr, row.status ?? row.kind, stamp(row.since),
     row.reason ?? row.summary, ...(row.retryAt != null ? [`retry ${stamp(row.retryAt)}`] : [])].join(' · ');
   print('Loom · ' + safe(result.project) + (result.running ? ' · online' : ' · offline'));
+  if (result.sessions.some(row => row.rules)) section('Rules', result.sessions.filter(row => row.rules), ({ role, rules }) =>
+    [role, rules.state, rules.ruleVersion, rules.rulingsVersion].join(' · '), 8);
   section('Roles', result.sessions, row => [row.role ?? 'unassigned', row.cli, row.state,
     row.awaitingHandoverAck ? 'awaiting handover acknowledgement' :
       row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? row.addr, row.rotationDue ? 'rotate at card boundary' : ''].join(' '), 6);

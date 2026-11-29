@@ -844,18 +844,14 @@ export function rotationPolicy(project, { now, sessions, mail, notifications, po
     }
   }
 
-  return { enabled, observe, sync, admin, passiveEligible: addr => Boolean(current(addr).handledBlock || current(addr).versionChange), authorizeGate, checkProtectedRefs,
+  return { enabled, observe, sync, admin, activeScope: name => data.projects[name]?.markers ?? {}, passiveEligible: addr => Boolean(current(addr).handledBlock || current(addr).versionChange), authorizeGate, checkProtectedRefs,
     verificationTimeout, repositoryFacts, missingStatus, reportMatches, recordDispatch,
     firstReportExpired: record => !record.report && now() - record.at >= config().firstReportTimeoutMs,
     canRequest: addr => Boolean(current(addr).highWater && !current(addr).holding && !current(addr).frozen),
     checkStart, begin, ready, pending, fail, finish, savePlan, restricted, facts, decorate, ruleChange, stageNote, closeNote, noteReviewExpired, recordDecision,
     deliverable: message => {
       const state = current(message.target.addr);
-      if (state.holding || state.frozen || state.retired) return false;
-      if (message.startup || message.rotationActivation) return true;
-      if (!pending(message.target.addr)?.completedAt) return true;
-      return mail.messages.some(item => item.target.addr === message.target.addr && item.rotationActivation &&
-        item.received && !deliveryFailed(item));
+      return !state.holding && !state.frozen && !state.retired;
     },
     checkAttempt: blocked, attemptFailed, snapshot: name => ({ project: name, phase: data.projects[name]?.phase ?? 0,
       spotChecks: Object.values(data.events).filter(item => item.project === name && item.kind === 'spot-check')

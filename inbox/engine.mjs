@@ -702,10 +702,11 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     message.target = target;
     message.phase = 'queued';
     if (message.memoryRecipient && message.memoryRecipient !== target.addr ||
-        message.roleSkillRecipient && message.roleSkillRecipient !== target.addr || message.todoReminders?.length) {
+        message.roleSkillRecipient && message.roleSkillRecipient !== target.addr ||
+        message.roleRules && message.roleRules.addr !== target.addr || message.todoReminders?.length) {
       for (const key of ['wireBody', 'payloadFrozen', 'payloadDigest', 'memoryRecipient',
         'memoryAccess', 'memoryCursor', 'memoryCompaction', 'skillModules', 'skillDeferred',
-        'roleSkillVersion', 'roleSkillRecipient', 'skillDenialOf', 'skillRedNotices', 'skillCompactionAt',
+        'roleSkillVersion', 'roleSkillRecipient', 'roleRules', 'recoveryCheck', 'skillDenialOf', 'skillRedNotices', 'skillCompactionAt',
         'resumeCheckpoint', 'gateRejection', 'todoReminders', 'todoReminderAt']) delete message[key];
     }
     for (const key of ['active', 'barrier', 'issue', 'refusedAt', 'waitingForWritable']) delete message[key];

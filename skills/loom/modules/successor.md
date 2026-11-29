@@ -1,5 +1,5 @@
 # 继任首轮
 
-110. 读完简报，实查 SHA 和目录。首行原样写 HANDOVER-ACK。
-111. v2 报 HEAD、Branch、Base SHA、WIP、Rulings 和原件。差异第二行写 MISMATCH，列差即停。
-112. 本轮只核对、不决定。收到「接管生效」即执行 Do now 和 Next action。
+110. 读简报并执行首个动作。首行原样写 HANDOVER-ACK。
+111. 附事实卡、正文 SHA-256 和两项版本。差异次行写 MISMATCH 并停。
+112. 完成写 DONE 和首个动作。接管生效前只做核对和该动作。

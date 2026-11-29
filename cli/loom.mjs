@@ -655,6 +655,13 @@ async function runCommand(routing, argv) {
       if (command === 'gate-placeholder' && (positionals.length !== 2 || (verb === 'reject' ? !values.reason?.trim() : values.reason !== undefined))) {
         invalid('Expected a gate ID and, for reject, --reason TEXT');
       }
+      if (command === 'rule' && verb === 'status') {
+        const result = await request(directory, 'rule-status', { role: values.role });
+        if (values.json) emit({ sessions: result.sessions ?? [] });
+        else render((result.sessions ?? []).map(({ role, addr, rules }) =>
+          `${role} ${addr} · ${rules.state} · ${rules.ruleVersion} · ${rules.rulingsVersion}`), 'rule status', values.all);
+        return 0;
+      }
       unavailable(command === 'rule' ? 'Rule query' : 'Gate ' + verb);
     }
     if (command === 'lint') {
