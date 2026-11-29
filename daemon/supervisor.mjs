@@ -14,6 +14,8 @@ import { buildAccountsView } from '../lib/accounts/view.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { createScheduleQueue } from '../lib/cell/queue.mjs';
 import { selectAccount } from '../lib/cell/scheduler.mjs';
+import { supportedAliases } from '../cli/surface.mjs';
+import { cliAliasUsage, recordCliAlias } from '../lib/cli-usage.mjs';
 import { accountService } from './account-service.mjs';
 import { projectIndex, runtimeDirectory } from '../cli/project.mjs';
 import { readArtifacts } from '../cli/artifacts.mjs';
@@ -58,7 +60,7 @@ import { approvedWaves, handoffReason, idleForRelease, isReleased, releaseCondit
   workerStalledSince } from './worker-retention.mjs';
 import { hostGrantSpec, storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs';
 import { hostGrantWarning, hostGrants, hostWritePaths } from './host-grants.mjs';
-import { skillModules } from '../lib/role-skill.mjs';
+import { roleCore, roleSkillVersion, skillModules } from '../lib/role-skill.mjs';
 import { deliverySkillEvents } from './skill-events.mjs';
 import { workerCheckpoint, workerCheckpointMismatch, workerCheckpointText } from './worker-handoff.mjs';
 import { superHandoffReminder } from './global-registry.mjs';
@@ -2030,6 +2032,9 @@ export function createSupervisor(project, {
         ]);
         const projectEvents = new Set(related.flatMap(item => item.projectEvents ?? []));
         const prior = deliveries(row?.addr).filter(item => item.id !== message.id && item.payloadFrozen && !deliveryFailed(item));
+        const refreshCore = row && job && !message.startup && (job.roleSkillVersion ?? 1) < roleSkillVersion &&
+          !prior.some(item => item.roleSkillVersion === roleSkillVersion && item.roleSkillRecipient === row.addr);
+        if (refreshCore) deliveryAppendix = [deliveryAppendix, roleCore(row.role)].filter(Boolean).join('\n\n');
         const lastModules = prior.filter(item => item.skillDeferred).sort((a, b) => a.attemptAt - b.attemptAt).at(-1);
         const ledger = projectEvents.size || row?.role === 'super' ? notifications.list(row.project, false, true) : [];
         const seenRed = new Set(prior.flatMap(item => item.skillRedNotices ?? []));
@@ -2072,6 +2077,7 @@ export function createSupervisor(project, {
         if (modules.deferred.length) report(`Loom skill modules deferred for ${message.id}: ${modules.deferred.join(', ')}`);
         if (modules.text) deliveryAppendix = [deliveryAppendix, modules.text].filter(Boolean).join('\n\n');
         return { ...(deliveryAppendix && { deliveryAppendix }), ...(workerDigest && { resultContext: workerDigest }),
+          ...(refreshCore && { roleSkillVersion, roleSkillRecipient: row.addr }),
           ...(modules.names.length && { skillModules: modules.names }),
           ...(modules.deferred.length || lastModules ? { skillDeferred: modules.deferred } : {}),
           ...(workerDenied && { skillDenialOf: lastWorkerTurn.id }),
@@ -2177,6 +2183,11 @@ export function createSupervisor(project, {
     legacyPeerCaller: sessions.legacyPeerCaller,
     async handle(command, args, caller, { external = false } = {}) {
       const rpcActor = caller && sessions.liveCaller(caller);
+      if (command === 'cli-alias') {
+        if (!supportedAliases.includes(args.alias)) throw new CommandError('invalid-arguments', 'Unknown CLI alias');
+        recordCliAlias(project, args.alias);
+        return {};
+      }
       if (v2.enabled() && (rpcActor || external)) v2.checkProtectedRefs();
       if (command === 'rotation-policy') {
         const result = v2.admin(args, rpcActor, external);
@@ -2586,7 +2597,7 @@ export function createSupervisor(project, {
             ...(row.role === 'worker' && { workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) }),
             ...status }] : [];
         });
-        if (command === 'status') return { sessions: [...live, ...closedWorkers],
+        if (command === 'status') return { sessions: [...live, ...closedWorkers], aliasUsage: cliAliasUsage(project),
           health: idleHealth(),
           releaseTimeoutCount: live.filter(row => row.retention?.releaseTimedOut).length,
           workerMetrics: metrics(rows), scheduleQueue: scheduleQueue.list(),

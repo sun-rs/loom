@@ -42,7 +42,7 @@ import { workerCheckpoint, workerCheckpointMismatch, workerCheckpointText, write
 import { requestedWorkerTier, storedWorkerTier } from '../lib/worker-tiers.mjs';
 import { recordHostEvidence } from '../evidence/host.mjs';
 import { accountCollector } from './account-collection.mjs';
-import { roleCore, skillModules } from '../lib/role-skill.mjs';
+import { roleCore, roleSkillVersion, skillModules } from '../lib/role-skill.mjs';
 
 const runtimeIds = { codex: 'codex', agy: 'antigravity', claude: 'claude', opencode: 'opencode' };
 const modes = new Set(['tui', 'headless']);
@@ -677,7 +677,8 @@ export function ownedSessions(project, index, report, {
     }
     const fast = selfHandoff?.inheritFast ? jobs.get(predecessor.addr)?.fast : selected.fast;
     const requestedFast = selfHandoff?.inheritFast ? jobs.get(predecessor.addr)?.fastRequested : fastRequested;
-    const job = { row, ...(prompt !== undefined && { firstId: randomUUID(), prompt }), gate, requested, deny, release: releaseId(),
+    const job = { row, ...(prompt !== undefined && { firstId: randomUUID(), prompt }),
+      ...(resumeSession === undefined && { roleSkillVersion }), gate, requested, deny, release: releaseId(),
       accountDir: resolveAccountDir(cli),
       ...(resumeSession && { resumeNativeId: resumeSession }),
       ...(actor && jobs.has(actor.addr) && { sender: targetBinding(actor) }),

@@ -681,7 +681,7 @@ test('pilot goal 3 and 4 unphased CLI completions each persist and enter Super�
   const complete = async text => JSON.parse((await cli('notifications', '--project', f.project, '--complete', text)).stdout);
   const accepted = [];
   for (const text of [first, goal3, goal4]) accepted.push(await complete(text));
-  const history = JSON.parse((await cli('notifications', '--project', f.project, '--history')).stdout);
+  const history = JSON.parse((await cli('notifications', '--project', f.project, '--history', '--json')).stdout);
   const events = history.notifications.filter(event => event.type === 'project-completed');
   assert.deepEqual(events.map(event => event.text), [first, goal3, goal4]);
   assert.deepEqual(accepted.map(result => result.completion.id), events.map(event => event.id));
@@ -1517,7 +1517,7 @@ for (const [role, cli] of [['leader', 'agy'], ['auditor', 'claude']]) test(`${ro
   f.sessions.get(old.addr).finish('Startup finished.');
   await d.tick();
   let wire = f.prompts.find(item => deliveryId(item.input) === existing.id);
-  assert.match(wire.input, /换班提示.*\[loom-skill:rotation\].*rotate --self/s);
+  assert.match(wire.input, /换班提示.*\[loom-skill:rotation\].*role rotate self/s);
   await assert.rejects(d.handle('rotate', { self: true, model: 'override' }, old.addr), { code: 'invalid-arguments' });
   const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, old.addr);
   const note = 'Keep the accepted gate. Review only the next candidate.';
@@ -1644,7 +1644,7 @@ test('failed self-rotation reports the first failure on a normal wake and escala
     const existing = await d.handle('send', { target: 'auditor', text: 'HOLD ordinary input', mode: 'queue' });
     await d.tick();
     assert.match(f.prompts.find(row => deliveryId(row.input) === existing.id).input,
-      /first-turn-missing-acknowledgement.*rotate --self/s);
+      /first-turn-missing-acknowledgement.*role rotate self/s);
     f.sessions.get(old.addr).finish('Preparing the retry.');
     await d.tick();
   }

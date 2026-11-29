@@ -251,9 +251,9 @@ test('failed verification restores the old writer and a successful upgrade prese
   const generation = read(join(runtime, 'generation.json'));
   const candidateUpgrade = join(candidate, 'daemon', 'upgrade.mjs');
   const candidateUpgradeCode = readFileSync(candidateUpgrade, 'utf8');
-  const marker = 'daemonProtocol, socketAuthVersion, hostProtocol';
+  const marker = 'daemonProtocol, socketAuthVersion, cliAliases: supportedAliases, hostProtocol';
   assert.ok(candidateUpgradeCode.includes(marker));
-  writeFileSync(candidateUpgrade, candidateUpgradeCode.replace(marker, 'daemonProtocol, hostProtocol'));
+  writeFileSync(candidateUpgrade, candidateUpgradeCode.replace(marker, marker.replace('socketAuthVersion, ', '')));
   const oldBuild = await run('upgrade', '--to', candidate, '--check');
   assert.match(oldBuild.error.message, /does not support Loom socket capabilities/);
   writeFileSync(candidateUpgrade, candidateUpgradeCode);
@@ -283,7 +283,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   assert.match(readFileSync(denied, 'utf8'), /blocked lookup/);
   rmSync(denyLookup);
   const follow = randomUUID();
-  assert.equal((await run('send', addr, '--id', follow, 'Delivered by the recovered daemon')).ok, true);
+  assert.equal((await run('send', addr, '--json', '--id', follow, 'Delivered by the recovered daemon')).ok, true);
   await answered(follow);
   const native = readFileSync(join(project, 'native-deliveries.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(native.filter(e => e.text.startsWith(`[loom:${follow}]\n`)).length, 1);
@@ -299,7 +299,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   assert.deepEqual(current.sessions[0], original);
   await checkCapabilities();
   const after = randomUUID();
-  assert.equal((await run('send', addr, '--id', after, 'Delivered after the successful hot upgrade')).ok, true);
+  assert.equal((await run('send', addr, '--json', '--id', after, 'Delivered after the successful hot upgrade')).ok, true);
   await answered(after);
   assert.equal((await run('doctor')).report.nodeRuntime.ok, true);
 });
@@ -462,7 +462,7 @@ test('live legacy rights, Worker TTL and Status TUI survive an authenticated hot
   assert.ok(attached.retention.remainingMs < ready.retention.remainingMs);
   const operations = [
     [worker, ['worker-check']],
-    [worker, ['send', leader, 'Worker proof']],
+    [worker, ['send', leader, '--json', 'Worker proof']],
     [leader, ['gate', 'pack', 'G1']],
     [leader, ['escalate', 'G1', '--reason', 'protected-file', '--evidence', 'fixture evidence']],
     [auditor, ['notifications', '--needs-decision', 'Auditor proof', '--kind', 'decision']],

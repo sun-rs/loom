@@ -709,10 +709,11 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       if (quota) message.reroutedFrom ??= message.originalTarget;
       message.target = target;
       message.phase = 'queued';
-      if (message.memoryRecipient && message.memoryRecipient !== target.addr) {
+      if (message.memoryRecipient && message.memoryRecipient !== target.addr ||
+          message.roleSkillRecipient && message.roleSkillRecipient !== target.addr) {
         for (const key of ['wireBody', 'payloadFrozen', 'payloadDigest', 'memoryRecipient',
           'memoryAccess', 'memoryCursor', 'memoryCompaction', 'skillModules', 'skillDeferred',
-          'skillDenialOf', 'skillRedNotices', 'skillCompactionAt', 'resumeCheckpoint', 'gateRejection']) delete message[key];
+          'roleSkillVersion', 'roleSkillRecipient', 'skillDenialOf', 'skillRedNotices', 'skillCompactionAt', 'resumeCheckpoint', 'gateRejection']) delete message[key];
       }
       for (const key of ['active', 'barrier', 'issue', 'refusedAt', 'waitingForWritable']) delete message[key];
       changed = true;

@@ -79,7 +79,7 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
     try { remote = await rpc(project, 'status'); }
     catch (error) { if (!daemonAbsent(error)) throw error; }
   }
-  const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics } = remote ?? {};
+  const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, aliasUsage } = remote ?? {};
   let releaseTimeoutCount = remote?.releaseTimeoutCount;
   const scheduleQueue = remote ? remote.scheduleQueue ?? [] : await offlineScheduleQueue(project);
   const rotations = projectIndex(project).rotations();
@@ -255,7 +255,8 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
   releaseTimeoutCount ??= rows.filter(row => row.role === 'worker' && row.endedAt == null &&
     jobs.get(row.addr)?.retention?.releaseTimeoutAt != null &&
     jobs.get(row.addr)?.retention?.releasedAt == null).length;
-  return { ok: true, accounts, scheduleQueue, releaseTimeoutCount, health, ...(diagnostics.length && { accountDiagnostics: diagnostics }),
+  return { ok: true, accounts, scheduleQueue, releaseTimeoutCount, health,
+    ...(aliasUsage && Object.keys(aliasUsage).length && { aliasUsage }), ...(diagnostics.length && { accountDiagnostics: diagnostics }),
     ...(snapshotUnavailable && { accountSnapshotUnavailable: true }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
     suppressedReplies: suppressedReplies(messages).sort((a, b) => b.at - a.at),
     sessions: rows.filter(row => row.endedAt == null || retentionFor(row)).map(row => {
@@ -288,31 +289,36 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
 }
 
 const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').slice(0, 180);
-export function printStatus(result, { now, timeZone } = {}) {
+export function printStatus(result, options = {}) {
+  const { now, timeZone } = options;
+  const print = typeof options === 'function' ? options : console.log;
   function section(label, rows, format, limit) {
     rows ??= [];
     const shown = rows.slice(0, limit).map(row => safe(format(row)));
     if (rows.length > limit) shown.push('… ' + (rows.length - limit) + ' more in --json');
-    console.log(label + ' · ' + (shown.join('  |  ') || 'none'));
+    print(label + ' · ' + (shown.join('  |  ') || 'none'));
   }
   const stamp = value => Number.isFinite(value) ? new Date(value).toISOString() : 'unknown time';
   const incident = row => [row.role ?? 'unassigned', row.addr, row.status ?? row.kind, stamp(row.since),
     row.reason ?? row.summary, ...(row.retryAt != null ? [`retry ${stamp(row.retryAt)}`] : [])].join(' · ');
-  console.log('Loom · ' + safe(result.project) + (result.running ? ' · online' : ' · offline'));
+  print('Loom · ' + safe(result.project) + (result.running ? ' · online' : ' · offline'));
+  section('Roles', result.sessions, row => [row.role ?? 'unassigned', row.cli, row.state,
+    row.awaitingHandoverAck ? 'awaiting handover acknowledgement' :
+      row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? row.addr, row.rotationDue ? 'rotate at card boundary' : ''].join(' '), 6);
   for (const scope of result.health?.projects ?? []) {
-    console.log(safe([basename(scope.project), scopeSummary(scope)].join(' · ')));
-    for (const decision of scope.pendingDecisions) console.log('  ' + safe(decisionSummary(decision)));
+    print(safe([basename(scope.project), scopeSummary(scope)].join(' · ')));
+    for (const decision of scope.pendingDecisions) print('  ' + safe(decisionSummary(decision)));
   }
   if (result.layout) {
     const { space, tabs } = result.layout;
-    console.log('Herdr space · ' + safe(space.name) + ' · ' + safe(space.id));
-    for (const tab of Object.values(tabs)) console.log('  ' + [tab.name, tab.id, tab.terminal ?? 'vacant', tab.hcName, tab.addr]
+    print('Herdr space · ' + safe(space.name) + ' · ' + safe(space.id));
+    for (const tab of Object.values(tabs)) print('  ' + [tab.name, tab.id, tab.terminal ?? 'vacant', tab.hcName, tab.addr]
       .filter(Boolean).map(safe).join(' · '));
   }
   section('Stalled deliveries', result.stalledDeliveries, row =>
     [row.role ?? 'unassigned', stamp(row.since), stallText(row)].join(' · '), Infinity);
   section('Awaiting user', result.awaitingUser, incident, Infinity);
-  console.log('Accounts · ' + accountSummaryLines({ accounts: result.accounts, diagnostics: result.accountDiagnostics,
+  print('Accounts · ' + accountSummaryLines({ accounts: result.accounts, diagnostics: result.accountDiagnostics,
     snapshotUnavailable: result.accountSnapshotUnavailable }, {
     ...(now !== undefined && { now }),
     ...(timeZone !== undefined && { timeZone }),
@@ -320,8 +326,8 @@ export function printStatus(result, { now, timeZone } = {}) {
   }).join('  |  '));
   const queueLines = scheduleQueueLines(result.scheduleQueue);
   if (queueLines.length) {
-    console.log('Schedule queue');
-    for (const line of queueLines) console.log('  ' + line);
+    print('Schedule queue');
+    for (const line of queueLines) print('  ' + line);
   }
   section('Quota and authentication', result.sessionHealth.filter(row => ['quota-wait', 'auth-expired'].includes(row.status)), incident, Infinity);
   section('Silent hangs', result.sessionHealth.filter(row => row.status === 'silent-hang'), incident, Infinity);
@@ -350,9 +356,6 @@ export function printStatus(result, { now, timeZone } = {}) {
   const elevated = result.sessions.filter(row => row.workerTier && row.workerTier !== 'sandbox');
   if (elevated.length) section('Elevated workers', elevated, row =>
     [row.unconfined ? `${row.workerTier}/unconfined` : row.workerTier, row.task, row.addr, row.state].join(' · '), Infinity);
-  section('Roles', result.sessions, row => [row.role ?? 'unassigned', row.cli, row.state,
-    row.awaitingHandoverAck ? 'awaiting handover acknowledgement' :
-      row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? row.addr, row.rotationDue ? 'rotate at card boundary' : ''].join(' '), 6);
   section('Workers', result.sessions.filter(row => row.retention), ({ task, addr, state, retention, contextPercent, lastResultTag,
     compactions, reuse, retirementReason, handoff, firstReportCheck }) =>
     [task ?? addr, state, retention.keep || retention.keepWarm ? 'kept warm' :
@@ -362,7 +365,7 @@ export function printStatus(result, { now, timeZone } = {}) {
     `${compactions ?? 0} compactions`, reuse === 'same-card-only' ? `same card only (${retirementReason})` : reuse,
     firstReportCheck && `baseline ${firstReportCheck.status}`,
     handoff && `handoff ${handoff.reason}${handoff.path ? ' · ' + handoff.path : ''}`].filter(Boolean).join(' · '), 12);
-  if (result.releaseTimeoutCount) console.log(`Release timeouts · ${result.releaseTimeoutCount} 超时未释放`);
+  if (result.releaseTimeoutCount) print(`Release timeouts · ${result.releaseTimeoutCount} 超时未释放`);
   section('Worker metrics by gate', result.workerMetrics, workerMetricsLabel, 8);
   section('Hook gaps', result.sessions.filter(row => row.hookGap),
     row => [row.role, row.addr, 'hook-gap', row.hookGap.source].join(' '), Infinity);
@@ -378,27 +381,27 @@ export function printStatus(result, { now, timeZone } = {}) {
   if (result.auditFindings?.length) section('Audit-only findings', result.auditFindings, row =>
     row.phase + ' · ' + Object.entries(row.byCategory).map(([category, counts]) =>
       `${category} ${counts.reviewOnly} (${counts.open} open)`).join(' · '), 6);
-  if (result.routing.filtered.length) console.log(`Auditor routing · ${result.routing.filtered.length} filtered deliveries in --json`);
+  if (result.routing.filtered.length) print(`Auditor routing · ${result.routing.filtered.length} filtered deliveries in --json`);
   section('Last merges', result.merges, row => [row.sha.slice(0, 12), row.subject].join(' '), 3);
   const extractor = result.memoryExtractor;
-  if (extractor) console.log('Memory extractor · ' + extractor.calls + ' turn calls · ' + extractor.tokens + ' tokens · ' +
+  if (extractor) print('Memory extractor · ' + extractor.calls + ' turn calls · ' + extractor.tokens + ' tokens · ' +
     extractor.stageCalls + ' stage calls · ' + extractor.stageTokens + ' stage tokens' +
     (extractor.stopReason ? ' · stopped at ' + extractor.stopReason : ''));
   if (extractor?.diagnostics) {
     const { emptyResults, filteredCandidates, queuedProposals, filterReasons, stageSkippedBatches } = extractor.diagnostics;
     const reasons = Object.entries(filterReasons).map(([reason, count]) => `${reason} ${count}`).join(', ');
-    console.log(`  ${emptyResults} empty results · ${filteredCandidates} filtered candidates` +
+    print(`  ${emptyResults} empty results · ${filteredCandidates} filtered candidates` +
       (reasons ? ` (${reasons})` : '') + ` · ${queuedProposals} queued proposals` +
       (stageSkippedBatches ? ` · ${stageSkippedBatches} skipped batches` : ''));
   }
-  console.log('Cost · ' + result.cost.rawTokens.toLocaleString() + ' recorded tokens' +
+  print('Cost · ' + result.cost.rawTokens.toLocaleString() + ' recorded tokens' +
     (result.cost.missingSessions ? ' · ' + result.cost.missingSessions + ' sessions with transcript gaps' : ''));
   section('Session memory', result.memory ?? [], row => `${basename(row.project)} · ${memoryLabel(row)}`, Infinity);
   for (const [role, usage] of Object.entries(result.cost.usageByRole)) {
     const share = result.cost.rawTokens ? (100 * usage.rawTokens / result.cost.rawTokens).toFixed(1) + '%' : '—';
-    console.log(`  ${role} · ${usage.modelCalls} calls · ${usage.rawTokens} raw (${share}) · ${usage.freshInputTokens} fresh input · ${usage.outputTokens} output`);
+    print(`  ${role} · ${usage.modelCalls} calls · ${usage.rawTokens} raw (${share}) · ${usage.freshInputTokens} fresh input · ${usage.outputTokens} output`);
   }
   const { state, inversions } = result.cost.pyramid;
-  console.log('Auditor calls/turn · ' + auditorCallsPerTurnLabel(result.cost.auditorCallsPerTurn, result.cost.auditorCallsPerTurnTarget));
-  console.log('Pyramid (1h) · ' + state + inversions.map(item => ` · ${item.higher} > ${item.lower} (${item.metric})`).join(''));
+  print('Auditor calls/turn · ' + auditorCallsPerTurnLabel(result.cost.auditorCallsPerTurn, result.cost.auditorCallsPerTurnTarget));
+  print('Pyramid (1h) · ' + state + inversions.map(item => ` · ${item.higher} > ${item.lower} (${item.metric})`).join(''));
 }
