@@ -4,7 +4,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { activeRelease, upgradeState } from '../daemon/release.mjs';
-import { checkUpgradeAttachments, liveHandoff } from '../daemon/upgrade.mjs';
+import { checkUpgradeAttachments, checkWorkerUpgrade, liveHandoff } from '../daemon/upgrade.mjs';
+import { crossProjectUpgradeProof } from '../daemon/socket-auth.mjs';
 import { projectDirectory, projectIndex, projectReceipt } from './project.mjs';
 import { CommandError } from './sessions.mjs';
 import { startDaemon } from './control.mjs';
@@ -38,7 +39,7 @@ export async function upgrade(args) {
   if (!daemon?.running) throw new CommandError('not-ready', 'loomd must be running to start an upgrade');
   const smoke = async () => {
     const { promptDoctor } = await import('./prompt-doctor.mjs');
-    const result = await promptDoctor(project, { changedOnly: true });
+    const result = await promptDoctor(project, { changedOnly: true, persist: false });
     for (const warning of result.warnings) console.error(`Warning: ${warning}`);
     return { promptSmoke: result };
   };
@@ -55,10 +56,12 @@ export async function upgrade(args) {
   }
   const plan = { target: values.to, rollback: values.rollback };
   if (values.check || !daemon.attachmentCheck) {
-    const checked = await request(project, 'upgrade-plan', plan);
-    const verified = daemon.attachmentCheck ? checked : await checkUpgradeAttachments(project, checked);
+    const proof = values.check && crossProjectUpgradeProof(project);
+    const checked = await request(project, 'upgrade-plan', { ...plan, ...(proof && { proof }) });
+    const verified = checked.preflight ? await checkWorkerUpgrade(project, plan, checked.preflight) :
+      daemon.attachmentCheck ? checked : await checkUpgradeAttachments(project, checked);
     const eligible = !verified.blockers?.length;
-    if (values.check) return { ...verified, ...context, eligible, ...await smoke() };
+    if (values.check) return { ok: true, ...verified, ...context, eligible, ...await smoke() };
     if (!eligible) throw new CommandError('not-ready', 'Some sessions could not be verified. Run loom upgrade --check for details.');
   }
   const upgradeId = randomUUID();

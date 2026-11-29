@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { inDirectory, socketPath } from '../cli/project.mjs';
 import { connectUnix } from '../lib/unix-socket.mjs';
-import { authorizeSocketCommand, clientCapability, mayUseLegacyCaller, socketCapabilities } from './socket-auth.mjs';
+import { authorizeSocketCommand, clientCapability, crossProjectUpgradeProof, mayUseLegacyCaller, socketCapabilities } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
 import { createSupervisor } from './supervisor.mjs';
 
@@ -77,6 +77,9 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
   const git = (...args) => exec('/usr/bin/git', args, { cwd: project, env });
   await git('init', '-q');
   await git('-c', 'user.name=Loom Fixture', '-c', 'user.email=loom@invalid', 'commit', '--allow-empty', '-qm', 'Fixture candidate');
+  // The native probes can write while a Worker is checking its starting WIP.
+  writeFileSync(join(project, '.git', 'info', 'exclude'),
+    '\n/.native/\n/*.probe\n/*.probe.tmp\n/runtime-pids.jsonl\n/native-deliveries.jsonl\n', { flag: 'a' });
   writeFileSync(join(metadata, 'policy.json'), JSON.stringify({ deny: [], preferred: [], delivery: { coalesceMs: 0 } }));
   const native = new URL('../tasks/PROTO-HARDEN-0/fixtures/native.mjs', import.meta.url);
   // The mock's own process calls the CLI with its inherited launch env. The
@@ -242,12 +245,17 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
         hostProtocol: 1, hostProtocols: [1, 2, 3], ptyProtocol: 3, ptyProtocols: [0, 1, 2, 3],
         storageVersions: [0, 1, 2], platform: process.platform, arch: process.arch, node: process.versions.node }));
     `);
+    const callerEnv = identity => ({ ...env, LOOM_PROJECT: project, LOOM_ADDR: identity.addr, LOOM_CAPABILITY: identity.token,
+      LOOM_PREFLIGHT_FIXTURE: '1', LOOM_AGY_BIN: codex, LOOM_OPENCODE_BIN: codex });
     const run = (identity, ...flags) => exec(process.execPath,
-      [cli, 'admin', 'upgrade', '--project', other, '--release', target, '--json', ...flags], {
-        cwd: project, env: { ...env, LOOM_PROJECT: project, LOOM_ADDR: identity.addr,
-          LOOM_CAPABILITY: identity.token, LOOM_PREFLIGHT_FIXTURE: '1' },
-      });
-    await denied('upgrade-plan', { target }, { capability: host.token });
+      [cli, 'admin', 'upgrade', '--project', other, '--release', target, '--json', ...flags],
+      { cwd: project, env: callerEnv(identity) });
+    const foreignBearer = await wire(other, 'upgrade-plan', { target }, { capability: host.token });
+    assert.equal(foreignBearer.error?.code, 'forbidden');
+    const proof = crossProjectUpgradeProof(other, callerEnv(host));
+    await denied('upgrade-plan', { target, proof }, {});
+    const crossApply = await wire(other, 'upgrade-apply', { target, proof });
+    assert.equal(crossApply.error?.code, 'forbidden');
     const result = await run(host, '--check').catch(error => assert.fail(error.stdout || error.message));
     const plan = JSON.parse(result.stdout);
     assert.equal(plan.eligible, true, result.stdout);
@@ -256,6 +264,8 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
     const forbidden = error => JSON.parse(error.stdout).error.code === 'forbidden';
     await assert.rejects(run(host), forbidden);
     await assert.rejects(run(worker, '--check'), forbidden);
+    assert.equal((await wire(project, 'grant', unconfinedGrant, { capability: external })).ok, true);
+    await assert.rejects(run(host, '--check'), forbidden);
     for (const file of ['upgrade.json', 'release.json', 'prompt-smoke.json']) {
       assert.equal(existsSync(join(other, '.project', 'loomd', file)), false);
     }

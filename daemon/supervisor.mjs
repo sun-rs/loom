@@ -2384,6 +2384,12 @@ export function createSupervisor(project, {
     },
     accountAutoRefresh,
     liveCaller: sessions.liveCaller,
+    workerMayPlanUpgrade(actor) {
+      if (actor?.role !== 'worker' || actor.backend !== 'headless') return false;
+      const job = sessions.jobs.get(actor.addr);
+      const tier = storedWorkerTier(job);
+      return tier === 'integration' || tier === 'host' && job.hostGrant && grants.active(actor, job.hostGrant.id);
+    },
     legacySessions: sessions.legacySessions,
     legacyPeerCaller: sessions.legacyPeerCaller,
     auditDeniedCodex: manualCodex.denied,
