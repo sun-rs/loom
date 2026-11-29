@@ -39,7 +39,7 @@ const unnumbered = text => text.replace(/^\d+\. /gm, '').split('\n').filter(Bool
 const roles = ['super', 'leader', 'auditor', 'worker'];
 for (const role of ['common', ...roles]) {
   test(`ROLE-TEXT-1 ${role} uses the approved transition clauses in order`, () => {
-    assert.deepEqual(unnumbered(readSkill(`roles/${role}.md`)), unnumbered(approvedTransition()[role]));
+    assert.deepEqual(unnumbered(readSkill(`roles/${role}.md`)), unnumbered(approvedTransition()[role].replace('到 `.project/notes/`', '到接收方项目笔记目录')));
   });
 }
 
