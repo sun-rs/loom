@@ -151,7 +151,7 @@ export function routeCommand(argv) {
     return route('super', replace(args, '--adopt', '--terminal'), 'up --adopt');
   }
   if (group === 'down') return route('super', ['--close', ...args], 'down');
-  if (group === 'grant' && action === 'host') return route('grant', [rest[0], 'host', ...rest.slice(1)], path);
+  if (group === 'grant' && action === 'host') return route('grant', [action, ...rest], path);
   if (group === 'grant' && action === 'tool') return route('senior-tool', rest, path);
   if (group === 'log') return route('hist', roles.includes(action) ? ['--role', ...args] : args, 'log', { combinedLog: true });
   if (group === 'card' && action === 'start') return route('card-start', rest, path);
