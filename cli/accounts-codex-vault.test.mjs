@@ -13,11 +13,12 @@ const AUTH_FILE = ['auth', 'json'].join('.');
 for (const [positionals, valueSets] of [
   [['codex', 'reset-card', 'consume'], [{ confirm: true }]],
   [['switch', 'codex', 'next'], [{ project: '/fixture-project' }, { offline: true }]],
+  [['add', 'codex'], [{}]], [['remove', 'codex', 'fixture'], [{}]],
 ]) {
   test(`account CLI gates ${positionals.join(' ')} before side effects`, async () => {
     let calls = 0;
     const execute = async () => { calls++; return { ok: true }; };
-    const deps = { consumeCodexResetCard: execute, request: execute, codexVault: { switchAccount: execute } };
+    const deps = { consumeCodexResetCard: execute, request: execute, codexVault: { switchAccount: execute, addAccount: execute, removeAccount: execute } };
     const forbidden = ['leader', 'auditor', 'worker'].map(LOOM_ROLE => ({ LOOM_ROLE })).concat(
       { LOOM_ADDR: 'loom-fixture' }, { OAR_SESSION_ID: 'oar-fixture' }, { LOOM_CAPABILITY: '' },
       { LOOM_ROLE: 'worker', LOOM_EXTERNAL_SUPER: '1' });

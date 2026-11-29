@@ -394,6 +394,7 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
     if (rest.length !== 1 || rest[0] !== 'codex') {
       throw new CommandError('invalid-arguments', 'Usage: loom accounts add codex [--alias <name>] [--codex-home <dir>] [--json]');
     }
+    requireManualCodexCaller(env, 'Codex account add');
     const vault = makeVault();
     const result = await vault.addAccount({
       alias: values.alias,
@@ -443,6 +444,7 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
     if (rest.length !== 2 || rest[0] !== 'codex') {
       throw new CommandError('invalid-arguments', 'Usage: loom accounts remove codex <account> [--json]');
     }
+    requireManualCodexCaller(env, 'Codex account remove');
     const vault = makeVault();
     const result = await vault.removeAccount(rest[1], {
       codexHome: values['codex-home'],
