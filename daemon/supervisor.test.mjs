@@ -2325,6 +2325,23 @@ test('GRANT-SELF-1 expiry alone triggers renewal within 24 hours with quota stil
   assert.equal((await f.status(standing.id)).remaining, 3);
 });
 
+test('invariant [persistence] standing host renewal todos survive restart and close on revocation or expiry', async t => {
+  const f = standingFixture(t);
+  const revoked = await f.issue({ ttl: '1h' });
+  const expired = await f.issue({ ttl: '1h' });
+  const lookup = async id => (await f.d.handle('board', {})).todos.find(item => item.subject === id);
+  const pending = await lookup(expired.id);
+  assert.equal(pending?.owner, 'super');
+  await f.restart();
+  assert.deepEqual(await lookup(expired.id), pending);
+  await f.d.handle('grant', { tier: 'host', revoke: revoked.id });
+  assert.equal((await lookup(revoked.id)).resolution, 'revoked');
+  f.advance(hourMs);
+  await f.restart();
+  const closed = await lookup(expired.id);
+  assert.deepEqual([closed.id, closed.resolvedAt, closed.resolution], [pending.id, expired.expiresAt, 'expired']);
+});
+
 test('keeps the predecessor active and releases queued work when the first briefing turn lacks the acknowledgement', async t => {
   const f = fixture(t);
   const d = f.daemon();

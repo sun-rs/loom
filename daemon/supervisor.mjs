@@ -149,7 +149,10 @@ export function createSupervisor(project, {
   if (todos.fresh) archiveNotifications(project);
   const notifications = projectNotifications(project, now);
   let injection;
-  const grants = hostGrants(project, { now, notify: (...events) => notifications.add(...events) });
+  const grants = hostGrants(project, { now, notify: (...events) => notifications.add(...events), running: addr => {
+    const row = sessions.rowFor(addr);
+    return row ? row.endedAt === null : sessions.jobs.has(addr);
+  } });
   const accounts = accountService(project, { now, report, notifications: { add: (...items) => notifications.add(...items) },
     rows: () => sessions.rows(), options: {
       profiles: () => {
@@ -1839,6 +1842,18 @@ export function createSupervisor(project, {
     return result;
   }
 
+  function hostRenewalTodos() {
+    const at = now();
+    // The renewal threshold adds a ledger item without enrolling it in model reminders.
+    return grants.renewals(at).map(({ id, project, remaining, renewalAt, expiresAt, closedAt }) => {
+      const end = Math.min(expiresAt, closedAt ?? Infinity);
+      return { id: `standing-host:${id}:renewal`, kind: 'host-renewal', project, subject: id, owner: 'super',
+        stage: 'renewal', createdAt: renewalAt,
+        text: `常设宿主机授权 ${id} 待续签 · 剩余 ${remaining} 次 · 到期 ${new Date(expiresAt).toISOString()}`,
+        close: end <= at ? { at: end, reason: end === closedAt ? 'revoked' : 'expired' } : undefined };
+    });
+  }
+
   function todoSources(events = notifications.list(undefined, false, true)) {
     const rows = new Map(sessions.rows().map(row => [row.addr, row]));
     const gateCompletions = Map.groupBy(events.filter(gateCompletion), event => gateKey(event.project, event.gate));
@@ -1861,6 +1876,7 @@ export function createSupervisor(project, {
     return [
       ...unresolvedDecisions(events).map(event => decisionTodo(event)),
       ...mail.messages.flatMap(message => messageTodos(message, sources)),
+      ...hostRenewalTodos(),
       ...events.filter(event => event.type === 'host-tier-grant').map(event => ({
         id: 'host-run:' + event.grantId, kind: 'host-run', project: event.project, subject: event.grantId,
         text: event.text, owner: 'super', stage: 'execution', createdAt: event.at,
@@ -2491,14 +2507,30 @@ export function createSupervisor(project, {
         const { request: requestOnly, ...desired } = spec;
         const names = new Set(sessions.rows().map(row => row.project));
         const name = rpcActor?.project ?? (names.size === 1 ? names.values().next().value : project);
-        if (!requestOnly) {
+        if (!requestOnly && spec.kind === undefined) {
           if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Only authenticated Super can grant host access');
+          if (spec.standing) {
+            const grant = grants.standing(spec, rpcActor?.addr ?? 'external-super');
+            todos.sync(hostRenewalTodos());
+            return { grant };
+          }
+          if (spec.revoke !== undefined) {
+            const revoked = grants.revoke(spec, rpcActor?.addr ?? 'external-super');
+            todos.sync(hostRenewalTodos());
+            await reconcileHostCards();
+            return { revoked };
+          }
           const grant = grants.grant(name, desired, rpcActor?.addr ?? 'external-super');
           todos.sync(todoSources());
           return { grant, warning: hostGrantWarning(grant), handoffReminder: superHandoffReminder() };
         }
         if (rpcActor?.role !== 'leader' || liveRole(name, 'leader')?.addr !== rpcActor.addr) {
-          throw new CommandError('forbidden', 'Use the live authenticated Leader to request a host grant');
+          throw new CommandError('forbidden', 'Use the live authenticated Leader to request or self-sign a host grant');
+        }
+        if (spec.kind !== undefined) {
+          const result = grants.selfSign(name, spec, rpcActor.addr);
+          todos.sync(hostRenewalTodos());
+          return result.grant ? { ...result, warning: hostGrantWarning(result.grant) } : result;
         }
         desired.write = hostWritePaths(project, desired.write);
         const id = randomUUID();
@@ -2834,6 +2866,7 @@ export function createSupervisor(project, {
         });
         if (command === 'status') return { sessions: [...live, ...closedWorkers], aliasUsage: cliAliasUsage(project),
           todos: todos.list({}, policy.todoSla),
+          standingHostGrants: grants.standingStatus(),
           health: idleHealth(),
           releaseTimeoutCount: live.filter(row => row.retention?.releaseTimedOut).length,
           workerMetrics: metrics(rows), scheduleQueue: scheduleQueue.list(),
