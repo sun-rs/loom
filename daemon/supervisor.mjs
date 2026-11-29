@@ -1785,7 +1785,8 @@ export function createSupervisor(project, {
     const failed = deliveryFailed(message);
     const failedAt = message.refusedAt ?? message.corruption?.at ?? row?.endedAt ?? now();
     const done = message.completion;
-    const finished = done?.body && !done.unconfirmed && !['noreply', 'acknowledgement'].includes(replyConclusion(done.body).reason);
+    const conclusion = done?.body && !done.unconfirmed ? replyConclusion(done.body) : undefined;
+    const finished = conclusion && !['noreply', 'acknowledgement'].includes(conclusion.reason);
     const key = message.gateId && gateKey(message.gateProject ?? scope.project, message.gateId);
     const latest = sources?.latestGates.get(key);
     const completed = sources?.gateCompletions.get(key)?.find(event =>
@@ -1805,8 +1806,12 @@ export function createSupervisor(project, {
           (failed ? { at: failedAt, reason: message.issue ?? message.phase } : undefined) });
     }
     if (message.gateId) {
+      const verdict = message.received && Number.isFinite(done?.at) && !done.noReply &&
+        done.relay?.status !== 'suppressed' && (!done.outcome || done.outcome.kind === 'completed') &&
+        ['PASS', 'APPROVE', 'REJECT', 'BLOCKED'].includes(conclusion?.tag);
+      const replied = verdict ? { at: done.at, reason: 'replied' } : undefined;
       result.push({ ...scope, id: 'gate:' + message.id, kind: 'gate', subject: message.gateId, text: message.gateId, stage: 'review',
-        close: gateClose ?? (failed ? { at: failedAt, reason: 'superseded' } : undefined) });
+        close: gateClose ?? (failed ? { at: failedAt, reason: 'superseded' } : replied) });
     }
     if (message.startup && job?.handoverAck) result.push({ ...scope, id: 'handover:' + message.id,
       kind: 'handover-verify', stage: 'first-report', text: `核对 ${scope.owner} 换班首报`,
