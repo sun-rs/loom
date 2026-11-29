@@ -51,10 +51,12 @@ test('resolves paths in the captured worktree and current filesystem without ope
   assert.equal(snapshot.status, 'ok');
   rmSync(join(project, 'created.md'));
   rmSync(join(project, 'committed.md'));
-  writeFileSync(join(project, 'on-disk.md'), 'current artifact');
+  const gate = './gate.r1.db8b48bc-69f6-4823-9c62-ff6bd387556e.md';
+  writeFileSync(join(project, gate), 'current artifact');
   assert.deepEqual(checkFacts(
-    '`./committed.md` `./created.md` `./on-disk.md` `./never-created.md`', project, project, snapshot,
-  ), { checked: 4, misses: [{ kind: 'path', value: './never-created.md' }] });
+    '`./committed.md` `./created.md` `./never-created.md`' + `\nEvidence: ${gate}\nEvidence: ${join(project, gate)}`,
+    project, project, snapshot,
+  ), { checked: 5, misses: [{ kind: 'path', value: './never-created.md' }] });
 });
 
 test('replays pilot-2 notice, delivery and planned-module references without hiding a new fact miss', () => {

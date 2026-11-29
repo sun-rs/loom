@@ -5,7 +5,8 @@ import { exclusions, isCredentialPath } from './git.mjs';
 import { skillRoot } from '../lib/role-skill.mjs';
 
 const sha = /(?<![\w-])(?:[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{7,39})(?![\w-])/gi;
-const opaqueReference = /\[loom:[^\]\r\n]+\]|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
+const deliveryMarker = /\[loom:[^\]\r\n]+\]/gi;
+const opaqueId = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
 const gitReference = /(?:\b(?:git\s+(?:show|rev-parse|checkout|merge|cherry-pick)|sha(?:-?[12])?|commit(?:ted)?|head)|提交(?:号|哈希)?|基线|合入(?:到|至)?)(?:\s*(?:是|为|为：|[:：=@#（(]|\b(?:is|at|to)\b))*\s*$/i;
 const noticeLine = /^\s*(?:[-*]\s+)?(?:Loom drift and fact checks|fact-miss\s+\S+\s+·\s+.+)\s*$/i;
 const pathToken = /(?<![\w/~@+-])(?:\/?[\w.@+-]+(?:\/[\w.@+-]+)+\/?|[\w.-]+\.[a-z][a-z0-9]{0,9})(?![\w/@+-])/gi;
@@ -106,7 +107,7 @@ export function checkFacts(body, cwd, project = cwd, snapshot,
   const roots = [...new Set([gitRoot, cwd, project].filter(Boolean))];
   const { checkable, found } = pathFacts(roots, gitRoot, snapshot, pathBoundary);
   const text = (body ?? '').split(/\r?\n/).filter(line => !/^\s*>/.test(line) && !noticeLine.test(line)).join('\n')
-    .replace(opaqueReference, '').replace(/\b(?:https?|file):\/\/[^\s\x60<>)]+/gi, '');
+    .replace(deliveryMarker, '').replace(/\b(?:https?|file):\/\/[^\s\x60<>)]+/gi, '');
   const facts = new Map();
   const ignore = new Set(quotedMisses.map(({ kind, value }) => JSON.stringify([kind, value])));
   const add = (kind, value) => {
@@ -158,6 +159,8 @@ export function checkFacts(body, cwd, project = cwd, snapshot,
     addPath(value, offset);
     return ' ';
   });
+  // Gate packet and artifact paths can contain UUIDs. Ignore bare IDs only after reading paths.
+  prose = prose.replace(opaqueId, '');
   for (const match of prose.matchAll(sha)) {
     const value = match[0].toLowerCase();
     if (noticeIds?.has(value)) continue;
