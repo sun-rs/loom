@@ -16,8 +16,10 @@ import { statusTui } from '../cli/status-tui.mjs';
 import { deliveryId, payloadDigest, wireText } from '../inbox/message.mjs';
 import { publish } from '../inbox/store.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
+import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { writeMemory } from '../memory/project.mjs';
 import { createSupervisor } from './supervisor.mjs';
+import { hostWorkerEnvironment } from './host-worker.mjs';
 import { projectIndex, socketPath } from '../cli/project.mjs';
 import { readArtifacts } from '../cli/artifacts.mjs';
 import { recordSeniorToolDenial } from '../lib/senior-tool-guard.mjs';
@@ -1978,6 +1980,349 @@ test('unconfined host grants require Super and surface unconfined in receipts, n
   }
   const evidence = f.read(`evidence/CELL-1-host-${spawned.session.addr}.json`);
   assert.equal(evidence.verification.host.unconfined, true);
+});
+
+const standingKinds = ['full-test', 'eval', 'proof'];
+const hourMs = 3_600_000;
+const renewStanding = { message: /向\s*Super\s*申请续签|renew.*Super|Super.*renew/i };
+
+function standingFixture(t, options) {
+  let time = Date.now();
+  const f = fixture(t, { ...options, now: () => time });
+  let d = f.daemon();
+  t.after(() => d.shutdown());
+  const spec = { tier: 'host', standing: true, project: f.project, kinds: standingKinds, ttl: '48h', uses: '3',
+    reason: 'Allow the pilot to run acceptance checks' };
+  const useSpec = (target, kind = 'full-test') => ({ tier: 'host', unconfined: true, target, kind, reason: 'Run acceptance checks' });
+  async function grant(caller, args) {
+    const actor = d.liveCaller(caller);
+    authorizeSocketCommand('grant', args, actor);
+    return d.handle('grant', args, actor?.addr);
+  }
+  return { ...f, get d() { return d; }, now: () => time, advance: ms => { time += ms; }, spec, useSpec, grant,
+    issue: overrides => d.handle('grant', { ...spec, ...overrides }).then(({ grant }) => grant),
+    use: (caller, target, kind, overrides) => grant(caller, { ...useSpec(target, kind), ...overrides }),
+    role: (role, parent) => f.spawn(d, role, role.toUpperCase(), parent).then(({ session }) => session.addr),
+    async restart() {
+      await d.shutdown();
+      d = f.daemon();
+      await d.reattach([]);
+    },
+    async status(id) {
+      const { standingHostGrants } = await d.handle('status', {});
+      assert.ok(Array.isArray(standingHostGrants), 'status must expose standing host grants');
+      const entry = standingHostGrants.find(grant => grant.id === id);
+      assert.ok(entry, `standing host grant ${id} is missing from status`);
+      return entry;
+    },
+  };
+}
+
+test('GRANT-SELF-1 Super issues a standing grant through the canonical CLI with explicit scope, TTL and quota', async t => {
+  const f = standingFixture(t);
+  const superAddr = await f.role('super');
+  const cli = await cliFor(t, f, () => f.d, superAddr);
+  const good = { '--kinds': standingKinds.join(','), '--project': f.project, '--ttl': '48h', '--uses': '3', '--reason': f.spec.reason };
+  const issue = flags => cli('grant', 'host', '--standing', ...Object.entries(flags).flat());
+  const result = await issue(good).catch(error => assert.fail(error.stdout || error.message));
+  const { grant } = JSON.parse(result.stdout);
+  assert.ok(grant.id);
+  assert.equal(grant.project, f.project);
+  assert.deepEqual(new Set(grant.kinds), new Set(standingKinds));
+  assert.equal(grant.expiresAt, f.now() + 48 * hourMs);
+  assert.equal(grant.remaining, 3);
+  for (const flag of Object.keys(good)) {
+    const { [flag]: omitted, ...incomplete } = good;
+    await assert.rejects(issue(incomplete), error => JSON.parse(error.stdout).error.code === 'invalid-arguments', `${flag} is required`);
+  }
+  for (const invalid of [{ '--kinds': 'full-test,development' }, { '--ttl': '0' }, { '--uses': '0' }, { '--reason': ' ' }]) {
+    await assert.rejects(issue({ ...good, ...invalid }), error => JSON.parse(error.stdout).error.code === 'invalid-arguments');
+  }
+});
+
+test('GRANT-SELF-1 standing issuance and revocation require Super, and self-signing requires a live Leader', async t => {
+  const f = standingFixture(t);
+  const superAddr = await f.role('super');
+  const leader = await f.role('leader');
+  const auditor = await f.role('auditor');
+  const worker = await f.role('worker', leader);
+  for (const caller of [leader, auditor, worker, undefined]) {
+    await assert.rejects(f.grant(caller, f.spec), { code: 'forbidden' });
+  }
+  const { grant } = await f.grant(superAddr, f.spec);
+  const revoke = { tier: 'host', revoke: grant.id };
+  for (const caller of [leader, auditor, worker, undefined]) {
+    await assert.rejects(f.grant(caller, revoke), { code: 'forbidden' });
+  }
+  for (const caller of [auditor, worker, undefined]) {
+    await assert.rejects(f.use(caller, 'ROLE-BOUNDARY'), { code: 'forbidden' });
+  }
+  await f.d.handle('stop', { target: leader }, superAddr);
+  await assert.rejects(f.use(leader, 'STALE-LEADER'), { code: 'forbidden' });
+  assert.equal((await f.status(grant.id)).remaining, 3);
+});
+
+test('GRANT-SELF-1 an authenticated Leader without a standing grant is directed to Super for renewal', async t => {
+  const f = standingFixture(t);
+  const leader = await f.role('leader');
+  await assert.rejects(f.use(leader, 'NO-STANDING-GRANT'), renewStanding);
+});
+
+test('GRANT-SELF-1 Leader can self-sign all three allowed card kinds with one-use receipts tied to the standing grant', async t => {
+  const f = standingFixture(t);
+  const standing = await f.issue();
+  const leader = await f.role('leader');
+  const cli = await cliFor(t, f, () => f.d, leader);
+  const ids = new Set();
+  await assert.rejects(f.spawn(f.d, 'worker', 'ACCEPT-FULL-TEST', leader, { tier: 'host' }), { code: 'host-grant-required' });
+  for (const [index, kind] of standingKinds.entries()) {
+    const card = `ACCEPT-${kind.toUpperCase()}`;
+    const result = await cli('grant', 'host', card, '--unconfined', '--kind', kind, '--reason', 'Run acceptance checks');
+    const { grant } = JSON.parse(result.stdout);
+    assert.equal(grant.target, card);
+    assert.equal(grant.unconfined, true);
+    assert.equal(grant.uses, 1);
+    assert.equal(grant.standingGrantId, standing.id);
+    assert.ok(grant.id && grant.id !== standing.id && !ids.has(grant.id));
+    ids.add(grant.id);
+    assert.equal((await f.status(standing.id)).remaining, 2 - index);
+    const spawned = await f.spawn(f.d, 'worker', card, leader, { tier: 'host', prompt: 'HOLD acceptance check' });
+    assert.equal(spawned.hostGrant.id, grant.id);
+    await assert.rejects(f.spawn(f.d, 'worker', card, leader, { tier: 'host' }), { code: 'host-grant-exhausted' });
+    await f.d.tick();
+    f.sessions.get(spawned.session.addr).finish(`DONE ${card}`);
+    await f.d.tick();
+  }
+  await assert.rejects(f.use(leader, 'NO-QUOTA', 'eval'), renewStanding);
+});
+
+test('GRANT-SELF-1 an out-of-scope purpose cannot spend quota or elevate a development card', async t => {
+  const f = standingFixture(t);
+  const standing = await f.issue({ kinds: ['eval'] });
+  const leader = await f.role('leader');
+  for (const [task, kind] of [['UNSCOPED-FULL', 'full-test'], ['UNSCOPED-PROOF', 'proof'], ['DEV', 'development']]) {
+    await assert.rejects(f.use(leader, task, kind), renewStanding);
+  }
+  for (const overrides of [{ kind: undefined }, { wave: true }, { uses: '2' }, { unconfined: false }]) {
+    await assert.rejects(f.use(leader, 'INVALID-SCOPE', 'eval', overrides), { code: 'invalid-arguments' });
+  }
+  await assert.rejects(f.spawn(f.d, 'worker', 'DEV', leader, { tier: 'host' }), { code: 'host-grant-required' });
+  const development = await f.spawn(f.d, 'worker', 'DEV', leader);
+  assert.equal(development.workerTier, 'sandbox');
+  assert.equal(development.hostGrant, undefined);
+  assert.equal(f.read(`loomd/sessions/${development.session.addr}.json`).isolatedWorkerHome, true);
+  assert.equal((await f.status(standing.id)).remaining, 3);
+});
+
+test('GRANT-SELF-1 standing use and full-test queues are scoped to the project', async t => {
+  const a = standingFixture(t);
+  const b = standingFixture(t);
+  const standing = await a.issue();
+  const aLeader = await a.role('leader');
+  const bLeader = await b.role('leader');
+  await assert.rejects(b.use(bLeader, 'FULL-B'), renewStanding);
+  await assert.rejects(a.use(aLeader, 'FULL-B', 'full-test', { project: b.project }), renewStanding);
+  assert.equal((await a.status(standing.id)).remaining, 3);
+  await a.use(aLeader, 'FULL-A');
+  const other = await b.issue();
+  const { grant, queued } = await b.use(bLeader, 'FULL-B');
+  assert.equal(queued, undefined);
+  assert.equal(grant.standingGrantId, other.id);
+  assert.equal((await a.status(standing.id)).remaining, 2);
+  assert.equal((await b.status(other.id)).remaining, 2);
+});
+
+test('GRANT-SELF-1 expiry excludes new self-signs and bounds the lifetime of a derived receipt', async t => {
+  const f = standingFixture(t);
+  const standing = await f.issue({ ttl: '10s' });
+  const leader = await f.role('leader');
+  f.advance(9_999);
+  const { grant } = await f.use(leader, 'BEFORE-EXPIRY', 'eval', { ttl: '1h' });
+  assert.ok(grant.expiresAt > f.now() && grant.expiresAt <= standing.expiresAt);
+  f.advance(1);
+  await assert.rejects(f.use(leader, 'AT-EXPIRY', 'eval'), renewStanding);
+  await assert.rejects(f.spawn(f.d, 'worker', 'BEFORE-EXPIRY', leader, { tier: 'host' }), { code: 'host-grant-expired' });
+});
+
+test('invariant [persistence] GRANT-SELF-1 revocation survives restart and rejects outstanding and later use', async t => {
+  const f = standingFixture(t);
+  const standing = await f.issue();
+  const leader = await f.role('leader');
+  const superAddr = await f.role('super');
+  const cli = await cliFor(t, f, () => f.d, superAddr);
+  const { grant } = await f.use(leader, 'BEFORE-REVOKE', 'proof');
+  await f.use(leader, 'ACTIVE-AT-REVOKE', 'eval');
+  const { session } = await f.spawn(f.d, 'worker', 'ACTIVE-AT-REVOKE', leader, { tier: 'host', prompt: 'HOLD acceptance check' });
+  await cli('grant', 'host', '--revoke', standing.id, '--project', f.project);
+  await assert.rejects(f.use(leader, 'AFTER-REVOKE', 'proof'), renewStanding);
+  await assert.rejects(f.spawn(f.d, 'worker', grant.target, leader, { tier: 'host' }), { code: 'host-grant-expired' });
+  await f.d.tick();
+  assert.equal((await f.d.handle('state', { target: session.addr })).state, 'closed');
+  await f.restart();
+  await assert.rejects(f.use(leader, 'AFTER-RESTART', 'proof'), renewStanding);
+  await assert.rejects(f.spawn(f.d, 'worker', grant.target, leader, { tier: 'host' }), { code: 'host-grant-expired' });
+});
+
+test('invariant [retry] GRANT-SELF-1 queues a concurrent full-test request until the active card finishes', async t => {
+  const f = standingFixture(t);
+  const standing = await f.issue();
+  const leader = await f.role('leader');
+  const targets = ['FULL-FIRST', 'FULL-SECOND'];
+  const results = await Promise.all(targets.map(target => f.use(leader, target)));
+  const admitted = results.findIndex(result => result.grant);
+  assert.notEqual(admitted, -1, 'one request must receive a grant');
+  const { grant } = results[admitted];
+  const queuedTarget = targets[1 - admitted];
+  const { queued, grant: premature } = results[1 - admitted];
+  assert.equal(premature, undefined);
+  assert.equal(queued.target, queuedTarget);
+  assert.ok(Number.isFinite(queued.waitMs) && queued.waitMs > 0 && queued.waitMs <= grant.expiresAt - f.now());
+  assert.equal((await f.status(standing.id)).remaining, 2);
+  await assert.rejects(f.spawn(f.d, 'worker', queuedTarget, leader, { tier: 'host' }), { code: 'host-grant-required' });
+  const { session } = await f.spawn(f.d, 'worker', grant.target, leader, { tier: 'host', prompt: 'HOLD full suite' });
+  await f.d.tick();
+  f.sessions.get(session.addr).finish(`DONE ${grant.target}`);
+  await f.d.tick();
+  const retry = await f.use(leader, queuedTarget);
+  assert.equal(retry.grant.target, queuedTarget);
+  assert.equal(retry.grant.standingGrantId, standing.id);
+  assert.equal((await f.status(standing.id)).remaining, 1);
+});
+
+test('invariant [persistence] GRANT-SELF-1 queued full tests keep their place after restart and advance at expiry', async t => {
+  const f = standingFixture(t);
+  const standing = await f.issue();
+  const leader = await f.role('leader');
+  const { grant } = await f.use(leader, 'RUNNING', 'full-test', { ttl: '10s' });
+  const { queued } = await f.use(leader, 'WAITING');
+  assert.equal(queued.target, 'WAITING');
+  assert.equal((await f.status(standing.id)).remaining, 2);
+  await f.restart();
+  const later = await f.use(leader, 'LATER');
+  assert.equal(later.queued.target, 'LATER');
+  assert.equal((await f.status(standing.id)).remaining, 2);
+  f.advance(grant.expiresAt - f.now());
+  await f.d.tick();
+  const retry = await f.use(leader, 'WAITING');
+  assert.equal(retry.grant.target, 'WAITING');
+  assert.equal(retry.grant.standingGrantId, standing.id);
+  assert.equal((await f.use(leader, 'LATER')).queued.target, 'LATER');
+  assert.equal((await f.status(standing.id)).remaining, 1);
+});
+
+test('invariant [idempotency] GRANT-SELF-1 concurrent and restarted retries recover the original receipt without a second debit', async t => {
+  const f = standingFixture(t);
+  const standing = await f.issue({ uses: '1' });
+  const leader = await f.role('leader');
+  const redeem = () => f.use(leader, 'ONCE', 'eval').then(({ grant }) => grant);
+  const [first, concurrent] = await Promise.all([redeem(), redeem()]);
+  assert.equal(concurrent.id, first.id);
+  assert.equal((await f.status(standing.id)).remaining, 0);
+  await f.restart();
+  const retry = await redeem();
+  assert.equal(retry.id, first.id);
+  assert.equal(retry.standingGrantId, standing.id);
+  const saved = await f.status(standing.id);
+  assert.equal(saved.remaining, 0);
+  assert.equal(saved.expiresAt, standing.expiresAt);
+  assert.deepEqual(saved.recentUses.map(use => [use.target, use.receiptId]), [['ONCE', first.id]]);
+  await assert.rejects(f.use(leader, 'OTHER', 'eval'), renewStanding);
+});
+
+test('invariant [egress] GRANT-SELF-1 self-signed receipts preserve credential, network and CCP restrictions', async t => {
+  const f = standingFixture(t);
+  const standing = await f.issue();
+  const leader = await f.role('leader');
+  for (const path of ['.ssh', 'ccp', 'solars']) {
+    await assert.rejects(f.use(leader, 'PROTECTED', 'proof', { write: [join(f.project, path)] }), { code: 'invalid-arguments' });
+  }
+  assert.equal((await f.status(standing.id)).remaining, 3);
+  const { grant } = await f.use(leader, 'GUARDED', 'proof');
+  const { session, hostGrant } = await f.spawn(f.d, 'worker', grant.target, leader, { tier: 'host', prompt: 'HOLD guard check' });
+  assert.deepEqual(hostGrant.write, []);
+  const env = hostWorkerEnvironment(f.project, { ...session, hostGrant });
+  const deny = command => hostToolDenial('exec_command', { command }, env);
+  assert.match(deny('cat /fixture/.ssh/private'), /excludes credentials/i);
+  assert.match(deny('curl https://example.invalid'), /host egress/i);
+  assert.match(deny('/fixture/.local/share/claude/versions/1.2.3 -p fixture'), /through the CCP entry/i);
+  assert.equal(deny('/usr/bin/true'), undefined);
+});
+
+test('GRANT-SELF-1 status shows the deadline, remaining quota and most recent consumption in CLI output', async t => {
+  const f = standingFixture(t);
+  const standing = await f.issue();
+  const leader = await f.role('leader');
+  const cli = await cliFor(t, f, () => f.d, leader);
+  await f.use(leader, 'OLDER-PROBE', 'eval');
+  f.advance(1_000);
+  const { grant } = await f.use(leader, 'RECENT-PROBE', 'proof');
+  const json = JSON.parse((await cli('status', '--json')).stdout);
+  const entry = json.standingHostGrants.find(item => item.id === standing.id);
+  assert.equal(entry.remaining, 1);
+  assert.equal(entry.expiresAt, standing.expiresAt);
+  const latest = entry.recentUses.toSorted((a, b) => b.at - a.at)[0];
+  assert.deepEqual([latest.target, latest.receiptId, latest.at], ['RECENT-PROBE', grant.id, f.now()]);
+  const { stdout } = await cli('status');
+  assert.match(stdout, /RECENT-PROBE/);
+  assert.ok(stdout.includes(new Date(standing.expiresAt).toISOString().slice(0, 16)), 'text status must show the UTC deadline');
+  assert.match(stdout, /(?:remaining\D*1\b|\b1\s+(?:use\s+)?remaining|剩余\s*1)/i);
+});
+
+async function standingRenewals(f, id, superAddr) {
+  const { todos } = await f.d.handle('status', {});
+  const { notifications } = await f.d.handle('notifications', { history: true }, superAddr);
+  const legacy = notifications.filter(event => event.standingGrantId === id && event.audience === 'super');
+  if (todos === undefined) return legacy;
+  assert.deepEqual(legacy, [], 'TODO-SLA-1 replaces the separate renewal reminder');
+  return todos.filter(item => item.subject === id && item.owner === 'super' && item.resolvedAt == null);
+}
+
+test('GRANT-SELF-1 Super receives one renewal reminder for low quota and expiry without extra model turns', async t => {
+  const f = standingFixture(t);
+  const superAddr = await f.role('super');
+  const leader = await f.role('leader');
+  const ordinary = async () => {
+    const { id } = await f.d.handle('send', { target: superAddr, mode: 'queue', text: 'Routine status check' }, leader);
+    await f.d.tick();
+    const matching = f.prompts.filter(({ input }) => deliveryId(input) === id);
+    assert.equal(matching.length, 1);
+    return Buffer.byteLength(matching[0].input);
+  };
+  await f.d.tick();
+  const baselineBytes = await ordinary();
+  t.diagnostic(`Ordinary Super delivery is ${baselineBytes} bytes before a standing grant exists`);
+  const baselineTurns = f.prompts.length;
+  const standing = await f.issue({ ttl: '86401s' });
+  const reminders = () => standingRenewals(f, standing.id, superAddr);
+  await f.use(leader, 'FIRST-CHECK', 'eval');
+  await f.d.tick();
+  assert.equal((await reminders()).length, 0, 'two uses left and over 24 hours remaining');
+  await f.use(leader, 'SECOND-CHECK', 'eval');
+  await f.d.tick();
+  assert.equal((await reminders()).length, 1, 'one use left triggers renewal');
+  f.advance(1_000);
+  await f.d.tick();
+  await f.d.tick();
+  assert.equal((await reminders()).length, 1, 'both thresholds share the same renewal reminder');
+  assert.equal(f.prompts.length, baselineTurns, 'renewal events schedule zero model turns');
+  // Use the existing delivery-notice cap when a renewal shares the ordinary delivery.
+  assert.ok(await ordinary() <= baselineBytes + 1200, `ordinary prompt exceeds the ${baselineBytes}-byte baseline plus 1200 bytes`);
+  assert.equal(f.prompts.length, baselineTurns + 1);
+});
+
+test('GRANT-SELF-1 expiry alone triggers renewal within 24 hours with quota still available', async t => {
+  const f = standingFixture(t);
+  const standing = await f.issue({ ttl: '86401s' });
+  const superAddr = await f.role('super');
+  const reminders = () => standingRenewals(f, standing.id, superAddr);
+  f.advance(999);
+  await f.d.tick();
+  assert.equal((await reminders()).length, 0);
+  f.advance(1);
+  await f.d.tick();
+  await f.d.tick();
+  assert.equal((await reminders()).length, 1);
+  assert.equal((await f.status(standing.id)).remaining, 3);
 });
 
 test('keeps the predecessor active and releases queued work when the first briefing turn lacks the acknowledgement', async t => {
