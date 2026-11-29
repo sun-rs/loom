@@ -117,8 +117,8 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
   assert.equal(lstatSync(authDir).mode & 0o777, 0o700);
   const spawnArgs = role => ({ role, cwd: project, cli: 'codex', mode: 'headless', model: 'fixture', effort: 'high',
     prompt: 'start', ...(role === 'worker' && { task: 'CARD', wave: 'G1' }) });
-  const spawnRole = async (role, capability) => {
-    const response = await wire(project, 'spawn', spawnArgs(role), { capability });
+  const spawnRole = async (role, capability, overrides = {}) => {
+    const response = await wire(project, 'spawn', { ...spawnArgs(role), ...overrides }, { capability });
     assert.equal(response.ok, true, JSON.stringify(response));
     const { addr } = response.session;
     const path = join(authDir, addr);
@@ -203,6 +203,63 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
   const issuedUnconfined = await wire(project, 'grant', unconfinedGrant, { capability: external });
   assert.equal(issuedUnconfined.grant.unconfined, true);
   assert.match(issuedUnconfined.warning, /unconfined/i);
+  await t.test('host and integration Workers can preflight but cannot apply an upgrade', async () => {
+    const host = await spawnRole('worker', leader.token, { task: hostGrant.target, tier: 'host' });
+    const integration = await spawnRole('worker', leader.token, { task: 'INTEGRATION', tier: 'integration' });
+    const target = join(root, 'candidate');
+    const args = { target };
+    await denied('upgrade-plan', { ...args, tier: 'host' }, { capability: worker.token });
+    for (const elevated of [host, integration]) {
+      const plan = await wire(project, 'upgrade-plan', args, { capability: elevated.token });
+      assert.equal(plan.ok, true, JSON.stringify(plan));
+      assert.ok(plan.preflight.sessions.some(session => session.addr === elevated.addr));
+      for (const command of ['upgrade', 'upgrade-apply', 'upgrade-holder']) {
+        await denied(command, args, { capability: elevated.token });
+      }
+    }
+    const replacement = await wire(project, 'grant', hostGrant, { capability: external });
+    assert.equal(replacement.ok, true, JSON.stringify(replacement));
+    await denied('upgrade-plan', args, { capability: host.token });
+  });
+  await t.test('cross-project upgrade check keeps Worker credentials and candidate execution in scope', async t => {
+    const other = join(root, 'q');
+    mkdirSync(other);
+    const child = spawn(process.execPath, [daemon, '--project', other], { cwd: other, env, stdio: 'ignore' });
+    const exited = once(child, 'exit');
+    t.after(async () => { child.kill('SIGTERM'); await exited; });
+    await until(() => wire(other, 'daemon-status', {}).catch(() => undefined));
+    const host = await spawnRole('worker', leader.token, { task: unconfinedGrant.target, tier: 'host' });
+    const target = join(root, 'candidate');
+    for (const name of 'adapters bin cli daemon evidence handover inbox index lib memory relay runtimes schema tui watch'.split(' ')) {
+      mkdirSync(join(target, name), { recursive: true });
+    }
+    for (const file of ['package.json', 'package-lock.json']) writeFileSync(join(target, file), '{}');
+    writeFileSync(join(target, 'bin', 'loomd'), `
+      import { releaseDigest } from ${JSON.stringify(new URL('./release.mjs', import.meta.url).href)};
+      const root = process.cwd();
+      if (!process.env.LOOM_PREFLIGHT_FIXTURE || process.env.LOOM_CAPABILITY) process.exit(1);
+      console.log(JSON.stringify({ root, digest: releaseDigest(root), daemonProtocol: 1, socketAuthVersion: 1,
+        hostProtocol: 1, hostProtocols: [1, 2, 3], ptyProtocol: 3, ptyProtocols: [0, 1, 2, 3],
+        storageVersions: [0, 1, 2], platform: process.platform, arch: process.arch, node: process.versions.node }));
+    `);
+    const run = (identity, ...flags) => exec(process.execPath,
+      [cli, 'admin', 'upgrade', '--project', other, '--release', target, '--json', ...flags], {
+        cwd: project, env: { ...env, LOOM_PROJECT: project, LOOM_ADDR: identity.addr,
+          LOOM_CAPABILITY: identity.token, LOOM_PREFLIGHT_FIXTURE: '1' },
+      });
+    await denied('upgrade-plan', { target }, { capability: host.token });
+    const result = await run(host, '--check').catch(error => assert.fail(error.stdout || error.message));
+    const plan = JSON.parse(result.stdout);
+    assert.equal(plan.eligible, true, result.stdout);
+    assert.equal(plan.project, other);
+    assert.equal(plan.target.root, target);
+    const forbidden = error => JSON.parse(error.stdout).error.code === 'forbidden';
+    await assert.rejects(run(host), forbidden);
+    await assert.rejects(run(worker, '--check'), forbidden);
+    for (const file of ['upgrade.json', 'release.json', 'prompt-smoke.json']) {
+      assert.equal(existsSync(join(other, '.project', 'loomd', file)), false);
+    }
+  });
   await denied('accounts-refresh', {}, { caller: 'super' });
   await denied('accounts-refresh', {}, { capability: leader.token });
   await denied('accounts-refresh', {}, { capability: worker.token });
