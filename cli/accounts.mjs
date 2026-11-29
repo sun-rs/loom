@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { resolveCliExecutable } from '../daemon/executables.mjs';
 import {
   accountStaleMs, accountVersion, createAccountStore, readAccounts, readLatestObservedAt,
@@ -5,13 +6,16 @@ import {
 } from '../daemon/accounts.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
+import { auditCodexSwitch, requireManualCodexCaller } from '../lib/accounts/codex-manual.mjs';
 import { resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { ageLabel, buildAccountsView, outcomeReasonText } from '../lib/accounts/view.mjs';
 import { readAccountAliases, readAccountScheduling } from './policy.mjs';
+import { runtimeDirectory } from './project.mjs';
 import { CommandError } from './sessions.mjs';
-import { consumeCodexResetCard, previewCodexResetConsume } from '../lib/accounts/codex-reset-consume.mjs';
-import { listResetsUsed } from '../lib/accounts/codex-resets-used.mjs';
+import { consumeCodexResetCard, previewCodexResetConsume, readCodexResetInput } from '../lib/accounts/codex-reset-consume.mjs';
+import { listResetsUsed, resetsUsedPath } from '../lib/accounts/codex-resets-used.mjs';
 import { formatResetCreditsWords } from '../lib/accounts/codex-direct-usage.mjs';
+import { withFileLock } from '../lib/accounts/file-lock.mjs';
 
 const validAccountClis = Object.keys(refreshAccountSources);
 
@@ -25,19 +29,17 @@ export function formatResetCardsCell(resetCards = {}) {
   return `重置卡 ${formatResetCreditsWords({ count })}${suffix}`;
 }
 
+function formatCardDetail(card) {
+  return label(card.id, card.expiresAt ?? card.until ?? '到期时间未知');
+}
+
 // Ported from magpie internal/cli/quota_cli.go@3b7a657:printResetsUsed.
 export function formatResetsUsedLines(rows = []) {
   return (Array.isArray(rows) ? rows : []).map(row => {
     const windows = Number(row?.windows) || 0;
-    return `${row?.user ?? '[account]'} · ${row?.at ?? ''} · ${row?.why ?? 'hand'}${windows ? ` · ${windows} windows` : ''}`;
+    return label(row?.user ?? '[account]', row?.at, row?.why ?? 'hand', row?.callerRole, row?.code,
+      row?.cardId && formatCardDetail({ id: row.cardId, expiresAt: row.expiresAt }), windows && `${windows} windows`);
   });
-}
-
-function requireManualCodexCaller(env, action) {
-  const role = env.LOOM_ROLE;
-  const managed = env.LOOM_ADDR || env.OAR_SESSION_ID || env.LOOM_HOST_ADDR || env.LOOM_CAPABILITY !== undefined;
-  if (role === 'super' || (!role && (env.LOOM_EXTERNAL_SUPER === '1' || !managed))) return;
-  throw new CommandError('forbidden', `${action} requires a local operator shell or a Super session`);
 }
 
 // Ported from magpie internal/cli/quota_cli.go@3b7a657:quotaResetCmd.
@@ -45,7 +47,7 @@ export async function runCodexResetCardConsume(input, {
   env = process.env, confirm = false, cardId, consume = consumeCodexResetCard, preview = previewCodexResetConsume,
 } = {}) {
   requireManualCodexCaller(env, 'Codex reset-card consume');
-  if (confirm !== true) return preview(input);
+  if (confirm !== true) return preview(cardId === undefined ? input : { ...input, cardId });
   return consume(input, { confirm: true, cardId });
 }
 
@@ -139,6 +141,7 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
         ? `重置卡 ${availableCount} 张（${canUse ? '可用' : reason === 'nothing-to-reset' ? '当前无需重置' : '不可用'}）`
         : '重置卡 0 张';
       parts.push(detail(cardText, sample, stale));
+      if (!summary) parts.push(...account.resetCards.cards.map(formatCardDetail));
     } else if (Number.isSafeInteger(account.resetCredits) && account.resetCredits >= 0) {
       const sample = account.resetCreditsEvidence;
       const stale = staleEvidence(date(sample?.observedAt));
@@ -229,6 +232,7 @@ async function refreshOffline({ project, providers, viewOptions, deps }) {
     now: viewOptions.now,
     secret,
     force: true,
+    codexDirectUsage: true,
     ...(deps.lockDir && { lockDir: deps.lockDir }),
     readLatestObservedAt: deps.readLatestObservedAt ??
       ((targetCli, profile) => readLatestObservedAt(project, targetCli, profile)),
@@ -295,7 +299,9 @@ function mergeVaultCodexIntoDoc(doc, vaultEntries) {
 }
 
 export function formatCodexVaultText(action, result) {
-  if (action === 'reset-preview') return `codex · ${result.message ?? 'dry-run only; add --confirm to consume a reset card'}`;
+  if (action === 'reset-preview') return [label('codex', result.user, result.message),
+    result.card && label('Selected', formatCardDetail(result.card)),
+    ...(result.cards ?? []).map(formatCardDetail)].filter(Boolean).join('\n');
   if (action === 'reset-consume') return `codex · ${result.code ?? 'reset'}${result.windows ? ` · ${result.windows} windows started again` : ''}`;
   if (action === 'reset-history') return formatResetsUsedLines(result.history ?? []).join('\n') || 'codex · 暂无重置卡消费记录';
   if (action === 'list') {
@@ -325,16 +331,16 @@ export function formatCodexVaultText(action, result) {
     const fromName = typeof from === 'string'
       ? from
       : from
-        ? (from.alias ?? from.accountMasked ?? from.id)
+        ? (from.alias ?? from.accountMasked ?? from.id ?? result.fromAccount ?? '无')
         : (result.fromAccount ?? '无');
     const toName = typeof to === 'string'
       ? to
       : to
-        ? (to.alias ?? to.accountMasked ?? to.id)
+        ? (to.alias ?? to.accountMasked ?? to.id ?? result.toAccount ?? '未知')
         : (result.toAccount ?? '未知');
     const resumedCount = Array.isArray(result.resumedSessions) ? result.resumedSessions.length : 0;
     const reconnectedTuiCount = Array.isArray(result.reconnectedTuiSessions) ? result.reconnectedTuiSessions.length : 0;
-    const suffix = result.mode === 'daemon-restart'
+    const suffix = result.mode === 'daemon-restart' && result.daemonRestarted
       ? `（守护进程重启热切换${reconnectedTuiCount ? `，已重连 ${reconnectedTuiCount} 个 TUI` : ''}${resumedCount ? `，已恢复 ${resumedCount} 个会话` : ''}）`
       : result.mode === 'online-rpc'
         ? `（在线热切换${resumedCount ? `，已恢复 ${resumedCount} 个会话` : ''}）`
@@ -407,7 +413,7 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
     if (rest.length !== 2 || rest[0] !== 'codex') {
       throw new CommandError('invalid-arguments', 'Usage: loom accounts switch codex <account|next> [--codex-home <dir>] [--offline] [--json]');
     }
-    requireManualCodexCaller(env, 'Codex account switch');
+    const callerRole = requireManualCodexCaller(env, 'Codex account switch');
     const targetAccount = rest[1];
     const targetCodexHome = resolveCodexHome({ codexHome: values['codex-home'], env });
     if (!values.offline && values.project) {
@@ -434,10 +440,12 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
       }
     }
     const vault = makeVault();
-    const result = await vault.switchAccount(targetAccount, {
-      codexHome: values['codex-home'],
-    });
-    return { action: 'switch', result: { ...result, mode: 'offline-vault' } };
+    const mode = 'offline-vault';
+    const path = values.project ? join(runtimeDirectory(values.project), 'codex-switch-audit.jsonl') :
+      join(resetsUsedPath({ dir: deps.auditDir, env }), '..', 'codex-switch-audit.jsonl');
+    const result = await auditCodexSwitch({ path, callerRole, mode, target: targetAccount, now: deps.now }, () =>
+      vault.switchAccount(targetAccount, { codexHome: values['codex-home'], requireStoppedDaemon: true }));
+    return { action: 'switch', result: { ...result, mode } };
   }
 
   if (subcommand === 'remove') {
@@ -456,25 +464,25 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
     if (rest[0] !== 'reset-card' || !['consume', 'history'].includes(rest[1])) {
       throw new CommandError('invalid-arguments', 'Usage: loom accounts codex reset-card consume [account] | history');
     }
-    if (rest[1] === 'history') return { action: 'reset-history', result: { ok: true, history: await listResetsUsed({ dir: deps.auditDir }) } };
+    requireManualCodexCaller(env, 'Codex reset-card ' + rest[1]);
+    if (rest[1] === 'history') return { action: 'reset-history', result: { ok: true, history: await listResetsUsed({ dir: deps.auditDir, env }) } };
     if (rest.length > 3) throw new CommandError('invalid-arguments', 'Usage: loom accounts codex reset-card consume [account]');
-    const input = deps.resetInput ?? { user: rest[2] ?? null, cards: [], windows: [] };
-    if (!values.confirm) return { action: 'reset-preview', result: await runCodexResetCardConsume(input, {
-      env,
-      confirm: false,
-      preview: deps.previewCodexResetConsume ?? previewCodexResetConsume,
-    }) };
-    const result = await runCodexResetCardConsume(input, {
-      env,
-      confirm: true,
-      cardId: values.card,
-      consume: (target, options) => (deps.consumeCodexResetCard ?? consumeCodexResetCard)(target, {
-        ...values,
-        ...options,
-        auditDir: deps.auditDir,
-      }),
-    });
-    return { action: 'reset-consume', result: { ok: true, ...result } };
+    if (values.card !== undefined && !values.card?.trim()) throw new CommandError('invalid-arguments', 'Supply a reset card ID');
+    const confirm = values.confirm === true;
+    const run = async () => {
+      const input = deps.resetInput ?? await readCodexResetInput({ vault: makeVault(), account: rest[2], env,
+        fetchImpl: deps.fetchImpl, now: deps.now });
+      const result = await runCodexResetCardConsume(input, {
+        env, confirm, cardId: values.card, preview: deps.previewCodexResetConsume,
+        consume: (target, options) => (deps.consumeCodexResetCard ?? consumeCodexResetCard)(target, {
+          ...options, env, auditDir: deps.auditDir, fetchImpl: deps.fetchImpl, now: deps.now,
+        }),
+      });
+      return confirm ? { action: 'reset-consume', result: { ok: true, ...result } } : { action: 'reset-preview', result };
+    };
+    return confirm && !deps.resetInput ? await withFileLock('refresh-codex', {
+      env, lockDir: deps.lockDir, deadline: performance.now() + 15_000,
+    }, run) : run();
   }
 
   throw new CommandError(

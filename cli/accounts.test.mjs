@@ -15,6 +15,46 @@ function makeProject() {
 }
 
 const now = () => Date.parse('2026-11-26T15:00:00Z');
+
+test('invariant [persistence] Codex card IDs and expiry survive a fresh read of the quota cache', async t => {
+  const project = makeProject();
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { refreshCodexDirectUsage } = await import('../lib/accounts/codex-direct-usage.mjs');
+  const { createAccountStore } = await import('../daemon/accounts.mjs');
+  const { formatAccountsText, runAccounts } = await import('./accounts.mjs');
+  const expiresAt = '2026-12-05T00:00:00.000Z';
+  const weeklyReset = '2026-12-03T15:00:00.000Z';
+  const { observations } = await refreshCodexDirectUsage({
+    now, auth: { tokens: { access_token: 'fixture-token' } }, accountRef: 'fixture', active: true,
+    fetchImpl: async url => new Response(JSON.stringify(url.endsWith('/usage') ? {
+      plan_type: 'pro', rate_limit_reset_credits: { available_count: 1 }, rate_limit: {
+        primary_window: { used_percent: 12, limit_window_seconds: 18000 },
+        secondary_window: { used_percent: 34, limit_window_seconds: 604800, reset_at: Date.parse(weeklyReset) / 1000 },
+      },
+    } : { credits: [{ id: 'selected-card', status: 'available', expires_at: expiresAt }] })),
+  });
+  createAccountStore(project, { now }).observe(observations);
+  const result = await runAccounts({ project, cli: 'codex' }, { now, codexVault: { listAccounts: async () => [] } });
+  const [account] = result.accounts;
+  assert.deepEqual(account.resetCards.cards.map(({ id, expiresAt }) => [id, expiresAt]), [['selected-card', expiresAt]]);
+  assert.equal(account.resetCards.availableCount, 1);
+  assert.deepEqual(account.windows.map(w => w.kind), ['5h', 'weekly']);
+  assert.equal(account.windows[1].resetsAt, weeklyReset);
+  assert.match(formatAccountsText(result, { now }), /selected-card.*2026-12-05/);
+});
+
+test('manual Codex account refresh opts into the dedicated-home GET lookup', async t => {
+  const project = makeProject();
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { runAccounts } = await import('./accounts.mjs');
+  let direct;
+  await runAccounts({ project, cli: 'codex', refresh: true }, {
+    env: { HOME: project }, codexVault: { listAccounts: async () => [] },
+    request: async () => { throw Object.assign(new Error('offline'), { code: 'ENOENT' }); },
+    refresh: async options => { direct = options.codexDirectUsage; return { observations: [] }; },
+  });
+  assert.equal(direct, true);
+});
 const sampleWindow = {
   id: 'codex-weekly',
   label: 'Weekly',

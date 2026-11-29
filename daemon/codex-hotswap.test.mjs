@@ -612,6 +612,51 @@ test('supervisor exposes accounts.codexHotswap RPC with injectable swapAuth', as
   assert.equal(swaps[0].home, codexHome);
 });
 
+test('invariant [persistence] manual Codex switch audits masked outcomes and actual daemon restart status', async t => {
+  const project = mkdtempSync(join(tmpdir(), 'loom-switch-audit-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { dir: codexHome } = makeTempCodexHome(t);
+  const at = '2026-11-29T12:00:00.000Z';
+  let restarted = true;
+  const supervisor = createSupervisor(project, { report: () => {}, now: () => Date.parse(at), accountOptions: {
+    autoRefresh: { enabled: false }, codexStopDaemon: async () => ({ stopped: true }),
+    codexSwapAuth: async () => ({ ok: true, from: { accountMasked: 'alice@example.com', authSha256: 'fixture-secret' },
+      to: { accountMasked: 'bob@example.net' } }),
+    codexRestartDaemon: async () => ({ restarted }),
+  } });
+  t.after(() => supervisor.shutdown());
+  const args = { codexHome, targetAccount: 'fixture-secret' };
+  const invoke = () => supervisor.handle('accounts.codexHotswap', args, undefined, { external: true });
+  assert.equal((await invoke()).ok, true);
+  restarted = false;
+  const failure = await invoke();
+  const audit = readFileSync(join(project, '.project', 'loomd', 'codex-switch-audit.jsonl'), 'utf8');
+  assert.doesNotMatch(audit, /alice@|bob@|fixture-secret/);
+  const outcomes = audit.trim().split('\n').map(JSON.parse).filter(row => row.result !== 'pending');
+  assert.deepEqual(outcomes.map(row => [row.fromAccount, row.toAccount, row.at, row.result, row.daemonRestarted]), [
+    ['a***@example.com', 'b***@example.net', at, 'success', true],
+    ['a***@example.com', 'b***@example.net', at, 'failure', false],
+  ]);
+  assert.equal(failure.ok, false);
+  await assert.rejects(supervisor.handle('accounts.codexHotswap', args), { code: 'forbidden' });
+});
+
+test('invariant [persistence] supervisor aborts the swap when a credential writer remains after stop', async t => {
+  const project = mkdtempSync(join(tmpdir(), 'loom-switch-residual-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { dir: codexHome } = makeTempCodexHome(t);
+  mkdirSync(join(codexHome, 'app-server-daemon'));
+  writeFileSync(join(codexHome, 'app-server-daemon', 'app-server.pid'), String(process.pid));
+  const supervisor = createSupervisor(project, { report: () => {}, accountOptions: {
+    autoRefresh: { enabled: false }, codexStopDaemon: async () => ({ stopped: false }),
+    codexSwapAuth: async () => assert.fail('A live app-server can still write credentials'),
+  } });
+  t.after(() => supervisor.shutdown());
+  const result = await supervisor.handle('accounts.codexHotswap', { codexHome, targetAccount: 'beta' }, undefined, { external: true });
+  assert.equal(result.error.code, 'active-codex-daemon');
+  assert.equal(result.switched, false);
+});
+
 test('supervisor accounts.codexHotswap suspends and resumes live headless codex session without ending it', async t => {
   const project = mkdtempSync(join(tmpdir(), 'loom-sup-live-hotswap-'));
   t.after(() => rmSync(project, { recursive: true, force: true }));

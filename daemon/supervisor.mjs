@@ -6,6 +6,7 @@ import { accountStaleMs, accountVersion, accountsPath, readAccounts, readLatestO
 import { createAccountAutoRefresh } from './account-auto-refresh.mjs';
 import { createCodexAutoSwitch } from './codex-autoswitch.mjs';
 import { createCodexHotswapCoordinator } from './codex-hotswap.mjs';
+import { auditCodexSwitch } from '../lib/accounts/codex-manual.mjs';
 import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
 import { ensureCodexHomeConfig, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { cleanStaleCodexDaemonFiles, restartCodexDaemon, stopCodexDaemon } from '../lib/accounts/codex-vault/codex-daemon.mjs';
@@ -201,7 +202,7 @@ export function createSupervisor(project, {
     onHalted: (cli, event) => notifications.add({ id: `account-auto-refresh-halted:${cli}`, type: 'account-auto-refresh-halted', project, cli, reason: event.reason, haltedAt: event.haltedAt, batch: 'account-evidence' }),
     now,
     readSnapshot: () => readAccounts(project, { now }),
-    refreshProvider: async (cli, { signal }) => {
+    refreshProvider: async (cli, { signal, reason }) => {
       const refresh = accountOptions.refresh ?? (await import('./account-refresh.mjs')).refreshAccounts;
       const profiles = checkedProfiles(readSchedulingConfig().profiles);
       return refresh({
@@ -209,6 +210,8 @@ export function createSupervisor(project, {
         executables: accountOptions.executables,
         accounts: profiles.length ? profiles : undefined,
         providers: [cli],
+        env: accountOptions.env ?? process.env,
+        ...(reason === 'manual' && cli === 'codex' && { codexDirectUsage: true, fetchImpl: accountOptions.fetchImpl }),
         now,
         secret: persistedAccountSecret(),
         lastAttempts: autoRefreshLastAttempts,
@@ -311,7 +314,8 @@ export function createSupervisor(project, {
     const vault = makeDefaultCodexVault(codexHome);
     const switched = await vault.switchAccount(targetAccount ?? 'next', {
       codexHome,
-      // Hotswap coordinator already enforced D3=A TUI guard and drained/stopped all headless sessions.
+      requireStoppedDaemon: true,
+      // The coordinator drains matching sessions and stops credential writers before the swap.
       checkActiveSessions: async () => ({ active: false, count: 0 }),
     });
     return {
@@ -339,7 +343,7 @@ export function createSupervisor(project, {
   const defaultRestartDaemon = async ({ codexHome, expectedAccount, daemonWasStopped, tuiSessions }) => {
     const shouldSpawn = Boolean(daemonWasStopped || (tuiSessions?.length ?? 0) > 0 || accountOptions.codexDaemonSpawn);
     if (!shouldSpawn) {
-      return { restarted: true, codexHome, pid: null, verifiedAccount: null };
+      return { restarted: false, skipped: true, codexHome };
     }
     return restartCodexDaemon(codexHome, {
       env: codexVaultEnv,
@@ -349,10 +353,13 @@ export function createSupervisor(project, {
     });
   };
   const defaultCheckResidualDaemon = async ({ codexHome }) => {
-    await cleanStaleCodexDaemonFiles(codexHome, {
+    const { livePids } = await cleanStaleCodexDaemonFiles(codexHome, {
       env: codexVaultEnv,
       ...(accountOptions.codexDaemonOptions ?? {}),
     });
+    if (livePids.length) {
+      return { ok: false, code: 'active-codex-daemon', message: 'A Codex app-server is still running after stop' };
+    }
     return { ok: true };
   };
   const codexHotswap = createCodexHotswapCoordinator({
@@ -398,6 +405,12 @@ export function createSupervisor(project, {
     checkConfig: accountOptions.codexCheckConfig ?? defaultCheckConfig,
     stopDaemon: accountOptions.codexStopDaemon ?? defaultStopDaemon,
     restartDaemon: accountOptions.codexRestartDaemon ?? defaultRestartDaemon,
+    checkTuiAlive: async session => {
+      const row = sessions.rowFor(session.addr);
+      if (!row || row.endedAt !== null) return false;
+      const snapshot = await sessions.transport.inspect(sessions.targetBinding(row)).catch(() => null);
+      return Boolean(snapshot?.state && snapshot.state !== 'finished' && snapshot.state !== 'missing');
+    },
     checkResidualDaemon: accountOptions.checkResidualDaemon ?? sessionOptions?.checkResidualDaemon ?? defaultCheckResidualDaemon,
     now,
     ...(accountOptions.codexHotswapOptions ?? {}),
@@ -2424,14 +2437,16 @@ export function createSupervisor(project, {
         return formatRefreshResponse(batch);
       }
       if (command === 'accounts.codexHotswap' || command === 'accounts-codex-hotswap') {
-        if ((sessionOptions?.capabilities || caller) && !external && rpcActor?.role !== 'super') {
+        if (!external && rpcActor?.role !== 'super') {
           throw new CommandError('forbidden', 'Codex account switch requires authenticated Super through loomd');
         }
-        return codexHotswap.switchCodexAccount({
-          codexHome: args?.codexHome ?? resolveCodexHome({ env: codexVaultEnv }),
-          targetAccount: args?.targetAccount ?? args?.account ?? null,
-          drainTimeoutMs: args?.drainTimeoutMs,
-        });
+        const targetAccount = args?.targetAccount ?? args?.account ?? null;
+        return auditCodexSwitch({ path: join(runtimeDirectory(project), 'codex-switch-audit.jsonl'),
+          callerRole: external ? 'operator' : 'super', mode: 'daemon-restart', target: targetAccount, now }, () =>
+          codexHotswap.switchCodexAccount({
+            codexHome: args?.codexHome ?? resolveCodexHome({ env: codexVaultEnv }),
+            targetAccount, drainTimeoutMs: args?.drainTimeoutMs,
+          }));
       }
       if (command === 'grant') {
         const spec = hostGrantSpec(args);

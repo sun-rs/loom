@@ -14,3 +14,13 @@
 The native providers manage their own login. Loom receives bounded, structured responses, masks account labels before persistence, and uses a project-local opaque identity for aggregation. Passive collection takes priority for the same quota window while it is fresh. A recorded snapshot becomes stale after two hours or at its recorded reset.
 
 The allowlist identifies previously verified CLI versions. Valid payloads from other versions remain visible with `unverified version`, and loomd sends Super one notice per provider and version. A structural mismatch emits a diagnostic and supplies no new usage numbers. Earlier valid samples retain their timestamps and freshness.
+
+## Manual Codex operations
+
+`loom admin accounts [--json]` reads the project snapshot. Where available, the Codex row includes the masked identity, plan, 5-hour and weekly quota windows, weekly reset time, and reset card counts, IDs, and UTC expiry times. `loom admin accounts refresh --cli codex` can query the dedicated active `CODEX_HOME` using GET requests and its existing access token. Inactive archives use stored evidence.
+
+`loom admin accounts switch codex <account|next> [--codex-home DIR] [--json]` calls the `accounts.codexHotswap` loomd RPC. An operator shell can use `LOOM_EXTERNAL_SUPER=1` to authenticate with its project capability. The handler authorizes Super, drains matching sessions, stops the credential writer, swaps the vault login, and restarts the dedicated app-server for attached TUI clients. `--offline` selects the vault-only path and requires a stopped app-server. Online and offline attempts write masked records to `.project/loomd/codex-switch-audit.jsonl` with an outcome and daemon restart status.
+
+`loom admin accounts codex reset-card consume [account] [--card ID] [--codex-home DIR] [--json]` previews the active login's available card IDs and UTC expiries. `--card ID` selects one exact card. The default is the earliest available expiry. Supply `--confirm` to submit after Loom checks the selected ID again. The command accepts a local operator shell or a Loom Super session. An optional account selector must identify the live login by ID, alias, or masked email. `loom admin accounts codex reset-card history [--json]` displays the five newest masked outcomes from `${LOOM_STATE_DIR:-$HOME/.loom}/codex-resets-used.json`.
+
+The `loom accounts` spelling remains available. Codex auto-switch and account scheduling default to off. Reset card consumption is manual-only.

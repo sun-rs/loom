@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { spawn } from '../fixtures/test-process.mjs';
-import { readCodexAutoSwitch, readPolicy } from '../cli/policy.mjs';
+import { readAccountScheduling, readCodexAutoSwitch, readPolicy } from '../cli/policy.mjs';
 import {
   ROOM_MARGIN,
   SPENT_SHARE,
@@ -70,6 +70,7 @@ test('policy accounts.codexAutoSwitch defaults to disabled and rejects ~/.codex'
   writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({}));
   const defaults = readCodexAutoSwitch(project, { env: { HOME: home } });
   assert.equal(defaults.enabled, false);
+  assert.equal(readAccountScheduling(project).enabled, false);
   assert.equal(defaults.thresholdPercent, 85);
   assert.equal(defaults.cooldownMs, 300_000);
   assert.equal(defaults.codexHome, join(home, '.loom', 'codex-home'));

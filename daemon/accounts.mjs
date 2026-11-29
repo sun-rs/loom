@@ -5,7 +5,7 @@ import { runtimeDirectory } from '../cli/project.mjs';
 import { accountWarningPercent, providers, readAccountAliases } from '../cli/policy.mjs';
 import { readText, writeState } from './io.mjs';
 import { accountVersion } from '../adapters/accounts/versions.mjs';
-import { buildAccountsView } from '../lib/accounts/view.mjs';
+import { buildAccountsView, normalizeResetCards } from '../lib/accounts/view.mjs';
 export { accountVersion } from '../adapters/accounts/versions.mjs';
 
 export const accountsPath = project => join(runtimeDirectory(project), 'accounts.json');
@@ -17,7 +17,7 @@ export const refreshAccountSources = Object.freeze({
 });
 const sources = new Set([...passive, ...Object.values(refreshAccountSources), 'codex-wham-direct']);
 const identityFields = ['account_ref', 'session_id', 'generation'];
-const metadataFields = ['masked_account', 'active', 'reset_credits', 'expires_at'];
+const metadataFields = ['masked_account', 'active', 'reset_credits', 'reset_cards', 'expires_at'];
 const hash = value => createHash('sha256').update(value).digest('hex');
 const key = (...parts) => JSON.stringify(parts);
 const time = value => typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
@@ -236,6 +236,7 @@ function observation(row, secret) {
     ...(row.version_status === 'unverified' && { version_status: row.version_status, cli_version: accountVersion(row.cli_version) }),
     active: typeof row.active === 'boolean' ? row.active : null,
     reset_credits: row.cli === 'codex' ? integer(row.reset_credits) : null, expires_at: iso(row.expires_at),
+    ...(row.source === 'codex-wham-direct' && row.reset_cards && { reset_cards: normalizeResetCards(row.reset_cards) }),
     ...(sequence(row) != null && { sequence: sequence(row) }),
     ...((row.replayed === true || row.isReplay === true) && { replayed: true }),
   };
@@ -381,6 +382,13 @@ function projectView(rawState, at, staleMs, aliases) {
         account[fieldName] = latest[name];
         if (name === 'reset_credits' || name === 'expires_at') account[fieldName + 'Evidence'] = metadataEvidence(latest);
       }
+    }
+    const latestCards = evidence.filter(row => row.reset_cards && (!row.name || row.name === 'reset_cards'))
+      .reduce((prior, row) => isNewer(row, prior) ? row : prior, undefined);
+    if (latestCards && (latestCards.observed_at >= (account.resetCreditsEvidence?.observedAt ?? '') ||
+        latestCards.reset_cards.availableCount === account.resetCredits)) {
+      account.resetCards = latestCards.reset_cards;
+      account.resetCreditsEvidence = metadataEvidence(latestCards);
     }
     const alias = resolvePolicyAlias(cli, canonicalId, account.accountMasked, aliases, cliCounts.get(cli) === 1);
     if (alias) account.alias = alias;

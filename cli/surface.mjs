@@ -29,7 +29,11 @@ const entries = [
   ['mem search', 'QUERY', senior], ['mem show', 'ID', everyone], ['mem proposals', 'list|approve|reject', superOnly],
   ['project up', '[DIR]', superOnly], ['project recover', '', superOnly],
   ['project pause', '--reason TEXT', superOnly], ['project unpause', '', superOnly],
-  ['admin accounts', '', everyone], ['admin daemon', 'start|stop|status', superOnly],
+  ['admin accounts', '[--json]', everyone],
+  ['admin accounts switch codex', '<account|next> [--codex-home DIR] [--offline] [--json]', superOnly],
+  ['admin accounts codex reset-card consume', '[account] [--card ID] [--confirm] [--codex-home DIR] [--json]', superOnly],
+  ['admin accounts codex reset-card history', '[--json]', superOnly],
+  ['admin daemon', 'start|stop|status', superOnly],
   ['admin doctor', '', senior], ['admin lint', '', senior], ['admin upgrade', '--release DIR [--check] | --status', superOnly],
 ];
 

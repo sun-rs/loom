@@ -335,7 +335,7 @@ export function createCodexHotswapCoordinator({
           residual = { ok: false, code: residualError.code ?? 'residual-daemon', message: residualError.message };
         }
         if (residual && residual.ok === false) {
-          const daemonRecovered = daemonWasStopped
+          const daemonRecovered = daemonWasStopped && residual.code !== 'active-codex-daemon'
             ? await attemptDaemonRollback(codexHome, { tuiSessions, headlessSessions, reason: residual.code ?? 'residual-daemon' })
             : false;
           const rollback = await restartBatch(stoppedSessions, { codexHome, rollback: true });
@@ -411,9 +411,10 @@ export function createCodexHotswapCoordinator({
         }
       } catch (swapError) {
         // C38 failure recovery: ALWAYS attempt to restart daemon so TUI reconnects to original account!
-        const daemonRecovered = await attemptDaemonRollback(codexHome, {
+        const daemonRecovered = swapError.code !== 'active-codex-daemon' && await attemptDaemonRollback(codexHome, {
           tuiSessions,
           headlessSessions,
+          daemonWasStopped,
           reason: 'swap-failed',
         });
         const rollback = await restartBatch(stoppedSessions, { codexHome, rollback: true });
@@ -445,6 +446,10 @@ export function createCodexHotswapCoordinator({
 
       const fromAccount = swapResult?.fromAccount ?? swapResult?.from ?? null;
       const toAccount = swapResult?.toAccount ?? swapResult?.to ?? targetAccount;
+      const identities = {
+        ...(swapResult?.from && { from: { accountMasked: swapResult.from.accountMasked ?? null } }),
+        ...(swapResult?.to && { to: { accountMasked: swapResult.to.accountMasked ?? null } }),
+      };
 
       // Phase 5: restarting-daemon — restart target CODEX_HOME's app-server daemon and verify new account.
       emitPhase(codexHome, 'restarting-daemon', { toAccount });
@@ -464,6 +469,9 @@ export function createCodexHotswapCoordinator({
             rollback: false,
           });
           daemonRestarted = daemonInfo?.restarted !== false;
+          if (!daemonRestarted && !(daemonInfo.skipped && tuiSessions.length === 0)) {
+            throw new Error('Codex app-server did not restart');
+          }
           verifiedAccount = daemonInfo?.verifiedAccount ?? null;
         } else {
           daemonRestarted = true;
@@ -492,8 +500,9 @@ export function createCodexHotswapCoordinator({
           codexHome,
           fromAccount,
           toAccount,
+          ...identities,
           tuiKeptAlive: true,
-          daemonRestarted: false,
+          daemonRestarted,
           verifiedAccount: null,
           reconnectedTuiSessions: [],
           drainedSessions,
@@ -553,6 +562,7 @@ export function createCodexHotswapCoordinator({
         codexHome,
         fromAccount,
         toAccount,
+        ...identities,
         tuiKeptAlive,
         daemonRestarted,
         verifiedAccount,

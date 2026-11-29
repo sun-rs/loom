@@ -6,7 +6,7 @@ import { readLastObserved, withCliRefreshLock, writeLastObserved } from './accou
 import { RefreshFailure } from './account-refresh/process.mjs';
 import { readProvider, refreshCodexDirectUsage } from './account-refresh/providers.mjs';
 import { verifiedAccountVersion } from '../adapters/accounts/versions.mjs';
-import { assertNotSharedCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
+import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { FileVaultStorage } from '../lib/accounts/codex-vault/storage.mjs';
 import { claudeNetworkEnvKeys } from '../adapters/claude/launch.mjs';
 
@@ -211,20 +211,13 @@ export async function refreshAccounts({
       // C34 #5 + C37 ② + C33 D2=A: Read-only direct usage for active dedicated Loom CODEX_HOME only.
       // Never touches ~/.codex/auth.json, never refreshes inactive archives, never calls /oauth/token or /consume.
       const candidateCodexHome = cli === 'codex'
-        ? (profile.configDir || env.CODEX_HOME || env.LOOM_CODEX_HOME || null)
+        ? (profile.configDir || env.CODEX_HOME || env.LOOM_CODEX_HOME || (codexDirectUsage === true ? resolveCodexHome({ env }) : null))
         : null;
       let directCodexHome = null;
-      let directLiveAuth = null;
       if (cli === 'codex' && profile.active !== false && candidateCodexHome &&
           codexDirectUsage !== false && (typeof fetchImpl === 'function' || codexDirectUsage === true)) {
         try {
-          const safeHome = assertNotSharedCodexHome(candidateCodexHome, { env });
-          const storage = new FileVaultStorage({ vaultDir: safeHome });
-          const rawBytes = await storage.readLiveAuth(safeHome);
-          if (rawBytes) {
-            directLiveAuth = JSON.parse(rawBytes.toString('utf8'));
-            directCodexHome = safeHome;
-          }
+          directCodexHome = assertNotSharedCodexHome(candidateCodexHome, { env });
         } catch { /* Never touch global ~/.codex or invalid/unreadable paths. */ }
       }
       if (!binary && !directCodexHome) throw executableResolutionFailure(resolution);
@@ -272,6 +265,14 @@ export async function refreshAccounts({
             }
           }
           let expiredDirectFallback = null;
+          let directLiveAuth;
+          if (directCodexHome) {
+            try {
+              const storage = new FileVaultStorage({ vaultDir: directCodexHome });
+              const raw = await storage.readLiveAuth(directCodexHome);
+              if (raw) directLiveAuth = JSON.parse(raw.toString('utf8'));
+            } catch { /* An unreadable dedicated credential cannot support a direct read. */ }
+          }
           if (directCodexHome && directLiveAuth) {
             const direct = await refreshCodexDirectUsage({
               auth: directLiveAuth,
@@ -292,6 +293,10 @@ export async function refreshAccounts({
             if (direct.reason === 'access-token-expired') {
               expiredDirectFallback = direct;
             }
+            if (codexDirectUsage === true) {
+              return { outcome: { ...info, status: 'error', reason: direct.reason, message: direct.message,
+                ...(expiredDirectFallback && { tokenStatus: 'access-token-expired' }) }, observations: [] };
+            }
             if (!binary) {
               if (expiredDirectFallback) {
                 return {
@@ -311,6 +316,7 @@ export async function refreshAccounts({
             }
             // Fall through to B-class codex app-server refresh on direct failure/expiry.
           }
+          if (!binary) throw executableResolutionFailure(resolution);
           let data;
           try {
             data = await readProvider[cli](binary, ctx);

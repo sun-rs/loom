@@ -61,6 +61,7 @@ const help = {
     'loom accounts remove codex <account> [--json]',
     'loom accounts codex reset-card consume [account] [--card ID] [--confirm] [--codex-home DIR] [--json]',
     'loom accounts codex reset-card history [--json]',
+    'Omit --confirm to list available card IDs and expiry dates in a dry run.',
   ],
   up: [
     'loom up [--project DIR]',
