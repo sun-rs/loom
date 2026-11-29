@@ -1711,11 +1711,13 @@ test('R3B extractor only forwards inbox bodies from allowlisted sources', async 
 
 test('R3B extractor excludes raw red escalation evidence from outbound requests', async t => {
   const f = fixture(t);
+  f.advance(Math.max(0, Date.now() - Date.UTC(2026, 10, 26, 12)) + 60_000);
   f.initGit();
   const runner = fakeOpenCode(t, f.root);
   seedLegacyStageMemory(f.project);
   const leader = await f.spawn('leader', 'Start the escalation fixture.');
-  await f.spawn('auditor', 'Prepare to receive the escalation.');
+  const auditor = await f.spawn('auditor', 'Prepare to receive the escalation.');
+  await f.finish(auditor, 'NOREPLY');
   const evidence = 'RED_ESCALATION_EVIDENCE_SENTINEL_R3B';
   const escalation = await f.daemon.handle('escalate', { gate: 'RED-EVIDENCE', reason: 'confirmed-fact-miss', evidence }, leader);
   assert.equal(readFileSync(join(f.project, escalation.evidencePath), 'utf8'), evidence);
@@ -1729,6 +1731,8 @@ test('R3B extractor excludes raw red escalation evidence from outbound requests'
   const turnRequest = f.requests[0];
   const turn = extractorRequestInput(turnRequest);
   assert.equal(turn.reply, reply);
+  await f.finish(auditor, 'NOREPLY');
+  await f.daemon.handle('gate-reject', { gate: escalation.gate, reason: 'Confirmed red escalation.' }, auditor);
   await completeStageGate(f, leader, 'RED-EVIDENCE');
   assert.equal(f.requests.length, 2);
   const stages = r3bStageInputs(f, runner);

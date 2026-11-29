@@ -153,9 +153,12 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const unconfirmed = Boolean(completion.unconfirmed);
     const draft = completion.body ?? completion.unconfirmedBody;
     if (unconfirmed && (!draft || message.gatePacket || message.startup)) return suppress('unconfirmed');
-    if (message.gatePacket && message.rulingsVersion && completion.body && !gateVerdict(completion.body)) return suppress('invalid-gate-format');
-    if (from.external && from.addr === 'super') return unconfirmed ? suppress('unconfirmed') : { relay: { status: 'notification' } };
     const conclusion = unconfirmed ? undefined : replyConclusion(completion.body);
+    if (message.gatePacket && message.rulingsVersion && completion.body) {
+      if (conclusion.reason === 'noreply') return suppress('noreply');
+      if (!gateVerdict(completion.body)) return suppress('invalid-gate-format');
+    }
+    if (from.external && from.addr === 'super') return unconfirmed ? suppress('unconfirmed') : { relay: { status: 'notification' } };
     const fallback = conclusion?.reason === 'missing-tag' && (message.gatePacket || isSeniorSender?.(from.addr));
     if (!unconfirmed && !conclusion.tag && !fallback) return suppress(conclusion.reason);
     if (messages.some(item => item.waveParent === from.addr && item.target.addr === target.addr &&

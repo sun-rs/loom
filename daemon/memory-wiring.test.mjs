@@ -18,6 +18,7 @@ import { activeItems } from '../memory/project.mjs';
 import { createMemoryStore } from '../memory/store.mjs';
 import { extractorStatePath, readExtractorState } from './memory-extractor-state.mjs';
 import { authorizeSocketCommand, socketCapabilities } from './socket-auth.mjs';
+import { rulingsVersion } from './state-gate.mjs';
 import { createSupervisor } from './supervisor.mjs';
 
 // Pin the client to the same checkout as the supervisor under test.
@@ -802,6 +803,8 @@ test('8f a Super correction and REJECT delivered to a Worker never add a memory 
   assert.doesNotMatch(prompt.input, memoryWriteReminder);
 });
 
+const gateReply = (f, packet, body) => `${body}\nEvidence: ${packet.path}\nrulingsVersion: ${rulingsVersion(f.project)}`;
+
 for (const verdict of ['REJECT', 'PASS', 'APPROVE', 'NOREPLY']) {
   test(`8f gate ${verdict} ${verdict === 'REJECT' ? 'appends' : 'does not append'} a memory reminder`, async t => {
     const f = await fixture(t);
@@ -819,7 +822,8 @@ for (const verdict of ['REJECT', 'PASS', 'APPROVE', 'NOREPLY']) {
     assert.equal(deliveryId(f.prompts.at(-1).input), packet.deliveryId);
 
     const count = f.prompts.length;
-    const body = verdict === 'NOREPLY' ? verdict : `${verdict} G8F-REMINDER\n签名清单必须与发布包一致。`;
+    const body = verdict === 'NOREPLY' ? verdict :
+      gateReply(f, packet, `${verdict}\nGate: G8F-REMINDER\n签名清单必须与发布包一致。`);
     f.finish(auditor, body);
     await f.tick();
     await f.tick();
@@ -966,7 +970,7 @@ test('R45a r2 gate REJECT keeps the softer legacy memory reminder without the R4
   assert.equal(deliveryId(f.prompts.at(-1).input), packet.deliveryId);
 
   const count = f.prompts.length;
-  const body = 'REJECT G9-R45A-R2-REJECT\n触发规则误报太宽，请先补反例再收紧。';
+  const body = gateReply(f, packet, 'REJECT\nGate: G9-R45A-R2-REJECT\n触发规则误报太宽，请先补反例再收紧。');
   f.finish(auditor, body);
   await f.tick();
   await f.tick();
@@ -1276,8 +1280,8 @@ async function staysInHistory(f, reader, addr, turnId, reply, before) {
 }
 
 for (const [action, gate, reply, expected] of [
-  ['gate-pack', 'gatefact', 'APPROVE gatefact\nCondition: Preserve the signed manifest.', /APPROVE[\s\S]*Preserve the signed manifest/],
-  ['escalate', 'redfact', 'RESOLVED redfact\nConfirm the protected file was restored.', /RESOLVED[\s\S]*protected file was restored/],
+  ['gate-pack', 'gatefact', 'APPROVE\nGate: gatefact\nCondition: Preserve the signed manifest.', /APPROVE[\s\S]*Preserve the signed manifest/],
+  ['escalate', 'redfact', 'PASS\nRESOLVED redfact\nConfirm the protected file was restored.', /RESOLVED[\s\S]*protected file was restored/],
 ]) {
   test(`6e.3 ${action} keeps the Auditor conclusion in hist without creating memory`, async t => {
     const f = await fixture(t, { capture: true });
@@ -1293,7 +1297,7 @@ for (const [action, gate, reply, expected] of [
     await f.tick();
     assert.equal(deliveryId(f.prompts.at(-1).input), packet.deliveryId);
     const before = f.snapshot()?.entries ?? [];
-    const turnId = f.finish(auditor, reply);
+    const turnId = f.finish(auditor, gateReply(f, packet, reply));
     await f.tick();
     await f.handle('notifications', { gateComplete: gate }, leader);
     await f.tick();
