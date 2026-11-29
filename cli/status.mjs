@@ -16,6 +16,7 @@ import { auditorWakeFiltered } from '../daemon/routing.mjs';
 import { seniorToolSummary } from '../daemon/senior-tools.mjs';
 import { readAccounts, redactAccountText } from '../daemon/accounts.mjs';
 import { buildAccountsView } from '../lib/accounts/view.mjs';
+import { readStandingHostGrants } from '../daemon/host-grants.mjs';
 import { accountSummaryLines } from './accounts.mjs';
 import { readLayout } from '../daemon/herdr-layout.mjs';
 import { storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs';
@@ -79,7 +80,7 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
     try { remote = await rpc(project, 'status'); }
     catch (error) { if (!daemonAbsent(error)) throw error; }
   }
-  const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, aliasUsage, todos } = remote ?? {};
+  const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, aliasUsage, todos, standingHostGrants } = remote ?? {};
   let releaseTimeoutCount = remote?.releaseTimeoutCount;
   const scheduleQueue = remote ? remote.scheduleQueue ?? [] : await offlineScheduleQueue(project);
   const rotations = projectIndex(project).rotations();
@@ -256,6 +257,7 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
     jobs.get(row.addr)?.retention?.releaseTimeoutAt != null &&
     jobs.get(row.addr)?.retention?.releasedAt == null).length;
   return { ok: true, accounts, scheduleQueue, releaseTimeoutCount, health,
+    standingHostGrants: standingHostGrants ?? readStandingHostGrants(project, now),
     ...(aliasUsage && Object.keys(aliasUsage).length && { aliasUsage }), ...(todos && { todos }),
     ...(diagnostics.length && { accountDiagnostics: diagnostics }),
     ...(snapshotUnavailable && { accountSnapshotUnavailable: true }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
@@ -357,6 +359,12 @@ export function printStatus(result, options = {}) {
   const elevated = result.sessions.filter(row => row.workerTier && row.workerTier !== 'sandbox');
   if (elevated.length) section('Elevated workers', elevated, row =>
     [row.unconfined ? `${row.workerTier}/unconfined` : row.workerTier, row.task, row.addr, row.state].join(' · '), Infinity);
+  if (result.standingHostGrants?.length) section('Standing host grants', result.standingHostGrants, row => {
+    const last = row.recentUses[0];
+    return [row.id, `${row.remaining} remaining`, `expires ${stamp(row.expiresAt)}`,
+      row.closedAt != null ? 'revoked' : row.renewalDue ? 'Super renewal due' : '', last && `latest ${stamp(last.at)} ${last.target}`]
+      .filter(Boolean).join(' · ');
+  }, 6);
   section('Workers', result.sessions.filter(row => row.retention), ({ task, addr, state, retention, contextPercent, lastResultTag,
     compactions, reuse, retirementReason, handoff, firstReportCheck }) =>
     [task ?? addr, state, retention.keep || retention.keepWarm ? 'kept warm' :

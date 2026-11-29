@@ -53,14 +53,14 @@ export async function selfCheck(legacyNode) {
     nodeRuntime: runningNode(), ...(legacyNode && { legacyNodeRuntime: legacyNode, fullReleaseDigest }) };
 }
 
-async function verifyRelease(root, recordedNode) {
+async function verifyRelease(root, recordedNode, env) {
   if (!isAbsolute(root ?? '')) throw new CommandError('invalid-arguments', 'Release path must be absolute');
   root = realpathSync(root);
   const digest = releaseDigest(root);
   const node = releaseNode(root, recordedNode);
   const version = nodeVersion(root);
   const { stdout } = await exec(node, [join(root, 'bin/loomd'), '--self-check'],
-    { cwd: root, timeout: 45_000, maxBuffer: 1024 * 1024 });
+    { cwd: root, env, timeout: 45_000, maxBuffer: 1024 * 1024 });
   const build = JSON.parse(stdout);
   if (build.root !== root || (build.releaseDigest ?? build.digest) !== digest ||
       build.digest !== releaseDigest(root, { legacy: true }) || build.daemonProtocol !== daemonProtocol ||
@@ -114,22 +114,19 @@ function launch(project, entry, args, env = process.env, node = process.execPath
 
 const recordedDigest = build => build?.fullReleaseDigest ?? build?.digest;
 
-export async function planUpgrade(project, args, current, sessions) {
-  const active = activeRelease(project);
-  if (args.rollback && !active?.previous) throw new CommandError('not-ready', 'No previous compatible release');
+async function verifyUpgradeBuilds(args, current, active, env) {
+  const { previous, currentDigest, rollbackNode } = active;
   const [target, verifiedCurrent] = await Promise.all([
-    verifyRelease(args.rollback ? active.previous.root : args.target,
-      args.rollback ? active.previous.nodeRuntime ?? active.current.legacyNodeRuntime : undefined),
-    verifyRelease(current.root, current.nodeRuntime),
+    verifyRelease(args.rollback ? previous.root : args.target, args.rollback ? previous.nodeRuntime ?? rollbackNode : undefined, env),
+    verifyRelease(current.root, current.nodeRuntime, env),
   ]);
   if (target.socketAuthVersion !== socketAuthVersion) throw new Error('Release does not support Loom socket capabilities');
   if (target.root === current.root) throw new CommandError('invalid-arguments', 'Prepare the new build in a different release directory');
-  const currentDigest = recordedDigest(active?.current);
   if (current.digest !== verifiedCurrent.digest || currentDigest &&
       ![verifiedCurrent.digest, verifiedCurrent.legacyDigest].includes(currentDigest)) {
     throw new Error('Active release changed since it was verified');
   }
-  const previousDigest = recordedDigest(active?.previous);
+  const previousDigest = recordedDigest(previous);
   if (args.rollback && previousDigest && ![target.digest, target.legacyDigest].includes(previousDigest)) {
     throw new Error('Previous release changed since it was verified');
   }
@@ -137,24 +134,60 @@ export async function planUpgrade(project, args, current, sessions) {
       !verifiedCurrent.ptyProtocols.includes(target.ptyProtocol) || !target.ptyProtocols.includes(verifiedCurrent.ptyProtocol)) {
     throw new Error('Releases cannot attach each other’s session protocols');
   }
+  return { current: { ...verifiedCurrent, id: current.id }, target };
+}
+
+function upgradeReleaseState(project, args) {
+  const active = activeRelease(project);
+  if (args.rollback && !active?.previous) throw new CommandError('not-ready', 'No previous compatible release');
+  return { currentDigest: recordedDigest(active?.current),
+    ...(args.rollback && { previous: active.previous, rollbackNode: active.current.legacyNodeRuntime }) };
+}
+
+async function preflightState(project, sessions) {
   const version = storageVersion(project);
+  const roster = await sessions();
+  return { version, sessions: roster, aliasUsage: cliAliasUsage(project),
+    legacy: roster.filter(session => session.status === 'attached' && !hasStoredSessionCapability(project, session.addr))
+      .map(session => session.addr) };
+}
+
+function upgradePlan(args, builds, { version, sessions, aliasUsage, legacy }) {
+  const { target } = builds;
   if (!storageVersions.includes(version) || !target.storageVersions?.includes(version)) {
     throw new Error(`Both builds must support SQLite user_version ${version}`);
   }
-  sessions = await sessions();
-  const blockers = [...blockersFor(sessions, target), ...aliasBlockers(project, target)];
+  const blockers = [...blockersFor(sessions, target), ...aliasBlockers(aliasUsage, target)];
   if (!target.legacyPeerAuth) for (const session of sessions) {
-    if (session.status === 'attached' && !hasStoredSessionCapability(project, session.addr)) {
+    if (legacy.includes(session.addr)) {
       blockers.push({ ...session, reason: 'Target cannot authenticate this legacy session by its kernel peer' });
     }
   }
-  return { current: { ...verifiedCurrent, id: current.id }, target, sessions, blockers, storageVersion: version, rollback: Boolean(args.rollback) };
+  return { ...builds, sessions, blockers, storageVersion: version, rollback: Boolean(args.rollback) };
 }
 
-function aliasBlockers(project, target) {
+export async function planUpgrade(project, args, current, sessions) {
+  const builds = await verifyUpgradeBuilds(args, current, upgradeReleaseState(project, args));
+  return upgradePlan(args, builds, await preflightState(project, sessions));
+}
+
+export async function upgradePreflight(project, args, current, sessions) {
+  return { current, ...upgradeReleaseState(project, args), ...await preflightState(project, sessions) };
+}
+
+export async function checkWorkerUpgrade(project, args, snapshot) {
+  // Candidate code runs under the caller's sandbox with no socket bearer in its environment.
+  const env = { ...process.env };
+  delete env.LOOM_CAPABILITY;
+  delete env.LOOM_EXTERNAL_SUPER;
+  const builds = await verifyUpgradeBuilds(args, snapshot.current, snapshot, env);
+  return checkUpgradeAttachments(project, upgradePlan(args, builds, snapshot), env);
+}
+
+function aliasBlockers(usage, target) {
   if (!Array.isArray(target.cliAliases)) return []; // Pre-migration releases retain their original commands.
   const available = new Set(target.cliAliases);
-  return Object.entries(cliAliasUsage(project)).filter(([alias, count]) => count > 0 && !available.has(alias))
+  return Object.entries(usage).filter(([alias, count]) => count > 0 && !available.has(alias))
     .map(([alias, count]) => ({ alias, count, reason: 'Target release removes alias still in use: ' + alias }));
 }
 
@@ -163,14 +196,14 @@ function blockersFor(sessions, target) {
     session.protocol != null && !(session.backend === 'headless' ? target.hostProtocols : target.ptyProtocols)?.includes(session.protocol));
 }
 
-export async function checkUpgradeAttachments(project, plan) {
+export async function checkUpgradeAttachments(project, plan, env) {
   if (plan.blockers.length || !plan.target.attachmentCheck) {
     return { ...plan, attachmentCheck: plan.blockers.length ? 'blocked' : 'unsupported' };
   }
   try {
     const checkpoint = exec(plan.target.nodeRuntime?.path ?? process.execPath,
       [join(plan.target.root, 'bin/loomd'), '--project', project, '--check-attachments'],
-      { cwd: project, timeout: 40_000, maxBuffer: 1024 * 1024 });
+      { cwd: project, env, timeout: 40_000, maxBuffer: 1024 * 1024 });
     checkpoint.child.stdin.on('error', () => {}); // The subprocess can exit before accepting input.
     checkpoint.child.stdin.end(JSON.stringify(plan.sessions));
     const { stdout } = await checkpoint;
@@ -189,7 +222,7 @@ export async function checkUpgradeAttachments(project, plan) {
 export async function beginUpgrade(project, plan, id = randomUUID()) {
   if (!hostUUID.test(id)) throw new CommandError('invalid-arguments', 'Invalid upgrade ID');
   plan = await checkUpgradeAttachments(project, {
-    ...plan, blockers: [...blockersFor(plan.sessions, plan.target), ...aliasBlockers(project, plan.target)],
+    ...plan, blockers: [...blockersFor(plan.sessions, plan.target), ...aliasBlockers(cliAliasUsage(project), plan.target)],
   });
   if (plan.blockers.length) {
     if (plan.blockers.every(blocker => blocker.retryable)) {

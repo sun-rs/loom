@@ -6,13 +6,15 @@ import { parseArgs } from 'node:util';
 import { projectDirectory, projectOption, runtimeDirectory, socketPath } from '../cli/project.mjs';
 import { claimProject } from '../relay/lock.mjs';
 import { createSupervisor } from './supervisor.mjs';
-import { maxLine } from './rpc.mjs';
+import { maxLine, request } from './rpc.mjs';
 import { projectLayout } from './herdr-layout.mjs';
 import { readText, syncDirectory } from './io.mjs';
 import { activeRelease, installManagedCli, nextController, releaseDigest, releaseId, releaseRoot, upgradeState } from './release.mjs';
 import { runningNode } from '../lib/node-runtime.mjs';
-import { beginUpgrade, checkUpgradeAttachments, daemonProtocol, liveHandoff, planUpgrade, selfCheck, validateHandoff, validateReattachment } from './upgrade.mjs';
-import { authorizeSocketCommand, hasStoredSessionCapability, mayUseLegacyCaller, socketCapabilities } from './socket-auth.mjs';
+import { beginUpgrade, checkUpgradeAttachments, daemonProtocol, liveHandoff, planUpgrade, selfCheck, upgradePreflight,
+  validateHandoff, validateReattachment } from './upgrade.mjs';
+import { authorizeSocketCommand, crossProjectUpgradeWorker, hasStoredSessionCapability, mayUseLegacyCaller,
+  signUpgradePlanAuthority, socketCapabilities } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
 import { markProjectShutdown, registerGlobalProject } from './global-registry.mjs';
 
@@ -155,13 +157,15 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
         if (typeof command !== 'string' || !args || typeof args !== 'object' || Array.isArray(args)) {
           throw Object.assign(new Error('Expected a loomd command and an argument object'), { code: 'invalid-arguments' });
         }
-        const authorize = async () => {
+        const authorize = async crossProjectWorker => {
           let actor = capabilities.identify(capability, supervisor.liveCaller);
-          if (!actor && capability === undefined && legacy.size && mayUseLegacyCaller(command)) {
+          if (!actor && !crossProjectWorker && capability === undefined && legacy.size && mayUseLegacyCaller(command)) {
             actor = await supervisor.legacyPeerCaller(peers.ancestors(socket), legacy);
           }
+          actor ??= crossProjectWorker;
           try {
-            authorizeSocketCommand(command, args, actor);
+            authorizeSocketCommand(command, args, actor, { workerUpgradePlan:
+              Boolean(crossProjectWorker) || command === 'upgrade-plan' && supervisor.workerMayPlanUpgrade(actor) });
           } catch (error) {
             if (error.code === 'forbidden') await supervisor.auditDeniedCodex(command, args, actor);
             throw error;
@@ -170,7 +174,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
         };
         let result;
         if (command === 'daemon-status' || command === 'daemon-stop') {
-          if (command === 'daemon-stop') await serial(authorize);
+          if (command === 'daemon-stop') await serial(() => authorize());
           result = { running: !closing && command === 'daemon-status', pid: process.pid,
             relay: closing ? 'stopping' : lastPollError ? 'degraded' : 'integrated',
             protocol: daemonProtocol, release: runningRelease, attachmentCheck: true,
@@ -186,22 +190,38 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
             if (!canDispatch()) throw Object.assign(new Error('loomd is switching releases'), { code: 'not-ready' });
             return supervisor.upgradeHolder(args);
           });
-        } else if (command === 'upgrade-plan' || command === 'upgrade-apply') {
-          await serial(authorize);
-          if (!canDispatch()) throw Object.assign(new Error('loomd is switching releases'), { code: 'not-ready' });
-          const plan = await planUpgrade(project, args, runningRelease, () => serial(supervisor.upgradeSessions));
-          if (command === 'upgrade-plan') {
-            const checked = await checkUpgradeAttachments(project, plan);
-            result = { ...checked, eligible: !checked.blockers.length };
-          } else result = await serial(async () => {
-            await authorize();
-            if (!canDispatch()) throw Object.assign(new Error('loomd is switching releases'), { code: 'not-ready' });
-            // Capture sessions started while the target was being verified.
-            plan.sessions = await supervisor.upgradeSessions();
-            const receipt = await beginUpgrade(project, plan, args.upgradeId);
-            switching = true;
-            return receipt;
+        } else if (command === 'upgrade-plan-authority') {
+          result = await serial(() => {
+            const signature = canDispatch() && signUpgradePlanAuthority(project, args, supervisor.liveCaller, supervisor.workerMayPlanUpgrade);
+            if (!signature) throw Object.assign(new Error('This Loom caller is not authorized for upgrade-plan'), { code: 'forbidden' });
+            return { signature };
           });
+        } else if (command === 'upgrade-plan' || command === 'upgrade-apply') {
+          // Keep this RPC outside the writer queue so two projects can check each other concurrently.
+          const crossProjectWorker = command === 'upgrade-plan' && capability === undefined && args.proof !== undefined
+            ? await crossProjectUpgradeWorker(project, args.proof,
+              (source, payload) => request(source, 'upgrade-plan-authority', payload, { capability: null, timeout: 5_000 }))
+            : undefined;
+          const actor = await serial(() => authorize(crossProjectWorker));
+          if (!canDispatch()) throw Object.assign(new Error('loomd is switching releases'), { code: 'not-ready' });
+          const sessions = () => serial(supervisor.upgradeSessions);
+          if (command === 'upgrade-plan' && actor.role === 'worker') {
+            result = { preflight: await upgradePreflight(project, args, runningRelease, sessions) };
+          } else {
+            const plan = await planUpgrade(project, args, runningRelease, sessions);
+            if (command === 'upgrade-plan') {
+              const checked = await checkUpgradeAttachments(project, plan);
+              result = { ...checked, eligible: !checked.blockers.length };
+            } else result = await serial(async () => {
+              await authorize();
+              if (!canDispatch()) throw Object.assign(new Error('loomd is switching releases'), { code: 'not-ready' });
+              // Capture sessions started while the target was being verified.
+              plan.sessions = await supervisor.upgradeSessions();
+              const receipt = await beginUpgrade(project, plan, args.upgradeId);
+              switching = true;
+              return receipt;
+            });
+          }
         } else if (command === 'accounts-refresh') {
           const { pending } = await serial(async () => {
             if (!canDispatch()) throw Object.assign(new Error('loomd is switching releases'), { code: 'not-ready' });

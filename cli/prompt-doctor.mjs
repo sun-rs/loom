@@ -8,7 +8,7 @@ import { readText, writeState } from '../daemon/io.mjs';
 import { absoluteCommand } from '../runtimes/tui/transport.mjs';
 import { runtimeDirectory } from './project.mjs';
 
-export async function promptDoctor(project, { changedOnly = false } = {}) {
+export async function promptDoctor(project, { changedOnly = false, persist = true } = {}) {
   const directory = runtimeDirectory(project);
   const path = join(directory, 'prompt-smoke.json');
   const previous = JSON.parse(readText(path, '{}'));
@@ -42,7 +42,7 @@ export async function promptDoctor(project, { changedOnly = false } = {}) {
         `${item.cli} ${item.version}${old ? ` (was ${old})` : ''}: prompt smoke ${item.status}.`);
       if (item.reason) warnings.push(`${item.cli}: ${item.reason}.`);
     }
-    if (providers.some(item => !item.cached && item.version)) {
+    if (persist && providers.some(item => !item.cached && item.version)) {
       await mkdir(directory, { recursive: true, mode: 0o700 });
       writeState(path, JSON.stringify({ ...previous, ...Object.fromEntries(providers.filter(item => item.version && !item.cached)
         .map(item => [item.cli, item])) }) + '\n');

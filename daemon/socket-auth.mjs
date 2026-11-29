@@ -1,15 +1,17 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { inDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
+import { leaderHostGrant } from '../lib/worker-tiers.mjs';
 import { writeState } from './io.mjs';
 import { manualCodexAction } from '../lib/accounts/codex-manual.mjs';
 
 export const socketAuthVersion = 1;
 const externalSuper = Object.freeze({ role: 'super', external: true });
 const superId = 'external-super';
+const upgradeAuthorityId = 'upgrade-plan-authority';
 const sessionId = /^(?:loom|oar)-[0-9a-f-]{36}$/;
 const tokenPattern = /^(external-super|(?:loom|oar)-[0-9a-f-]{36})\.[0-9a-f]{64}$/;
 
@@ -28,7 +30,9 @@ function readCapability(path, id) {
       throw new Error('Loom capabilities require a user-owned regular file with mode 0600');
     }
     const value = readFileSync(fd, 'utf8').trimEnd();
-    if (tokenPattern.exec(value)?.[1] !== id) throw new Error('Invalid Loom capability file');
+    if (!value.startsWith(id + '.') || !/^[0-9a-f]{64}$/.test(value.slice(id.length + 1))) {
+      throw new Error('Invalid Loom capability file');
+    }
     return value;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
@@ -43,6 +47,49 @@ export function clientCapability(project, env = process.env) {
     return;
   }
   if (env.LOOM_EXTERNAL_SUPER === '1') return readCapability(join(directory(project, env), superId), superId);
+}
+
+const upgradeSignature = (key, ...scope) => createHmac('sha256', key).update(JSON.stringify(scope)).digest('hex');
+const matchesSignature = (given, expected) => typeof given === 'string' && /^[0-9a-f]{64}$/.test(given) &&
+  timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+
+export function crossProjectUpgradeProof(project, env = process.env) {
+  const { LOOM_PROJECT: source, LOOM_CAPABILITY: token } = env;
+  const addr = tokenPattern.exec(token ?? '')?.[1];
+  if (source === project || !isAbsolute(source ?? '') || !sessionId.test(addr)) return;
+  const at = Date.now();
+  return { source, addr, at, mac: upgradeSignature(token, 'upgrade-plan', source, project, at) };
+}
+
+function upgradeAuthorityKey(project) {
+  return readCapability(join(directory(project, process.env), upgradeAuthorityId), upgradeAuthorityId);
+}
+
+const authoritySignature = (key, destination, proof, challenge) =>
+  upgradeSignature(key, 'upgrade-plan-authority', destination, proof.source, proof.addr, proof.at, proof.mac, challenge);
+
+export function signUpgradePlanAuthority(source, { destination, proof, challenge }, liveCaller, workerMayPlanUpgrade) {
+  const { addr, at, mac } = proof ?? {};
+  if (proof?.source !== source || typeof destination !== 'string' || !isAbsolute(destination) || destination === source ||
+      typeof addr !== 'string' || !sessionId.test(addr) || !Number.isSafeInteger(at) || Math.abs(Date.now() - at) > 60_000 ||
+      typeof challenge !== 'string' || !/^[0-9a-f-]{36}$/.test(challenge)) return;
+  const token = readCapability(join(directory(source, process.env), addr), addr);
+  if (!token || !matchesSignature(mac, upgradeSignature(token, 'upgrade-plan', source, destination, at)) ||
+      !workerMayPlanUpgrade(liveCaller(addr))) return;
+  const key = upgradeAuthorityKey(source);
+  if (key) return authoritySignature(key, destination, proof, challenge);
+}
+
+export async function crossProjectUpgradeWorker(project, proof, authorizeAtSource) {
+  const source = proof?.source;
+  if (typeof source !== 'string' || source === project || !isAbsolute(source)) return;
+  // Require a fresh attestation from the original daemon. Neither the Worker
+  // bearer nor an authority that can be used for a write crosses the socket.
+  const key = upgradeAuthorityKey(source);
+  if (!key) return;
+  const challenge = randomUUID();
+  const approval = await authorizeAtSource(source, { destination: project, proof, challenge }).catch(() => undefined);
+  if (matchesSignature(approval?.signature, authoritySignature(key, project, proof, challenge))) return { role: 'worker' };
 }
 
 export function hasStoredSessionCapability(project, addr, env = process.env) {
@@ -77,6 +124,7 @@ export function socketCapabilities(project, env = process.env) {
   }
 
   ensure(superId);
+  ensure(upgradeAuthorityId);
   return {
     ensureSession: ensure,
     hasSession: addr => readCapability(join(dir, addr), addr) !== undefined,
@@ -93,13 +141,13 @@ export function socketCapabilities(project, env = process.env) {
 }
 
 const readCommands = new Set(['hello', 'daemon-status', 'upgrade-status', 'board', 'status', 'ls', 'state', 'session-memory']);
-const superCommands = new Set(['daemon-stop', 'upgrade-plan', 'upgrade-apply', 'upgrade-holder', 'layout-up', 'layout-adopt',
+const superCommands = new Set(['daemon-stop', 'upgrade', 'upgrade-apply', 'upgrade-holder', 'layout-up', 'layout-adopt',
   'switch', 'recover', 'resume', 'pause']);
 const memoryCommands = new Set(['mem', 'memory-proposals', 'memory-review', 'memory-index', 'memory-show']);
 export const mayUseLegacyCaller = command => !manualCodexAction(command) && !memoryCommands.has(command) &&
   (!readCommands.has(command) || command === 'state');
 
-export function authorizeSocketCommand(command, args, actor) {
+export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan = false } = {}) {
   const role = actor?.role;
   let allowed;
   if (readCommands.has(command)) return;
@@ -107,7 +155,8 @@ export function authorizeSocketCommand(command, args, actor) {
     if (actor && !actor.external) return;
     throw new CommandError('forbidden', 'Only managed sessions report alias use');
   }
-  if (superCommands.has(command) || manualCodexAction(command)) allowed = role === 'super';
+  if (command === 'upgrade-plan') allowed = role === 'super' || role === 'worker' && workerUpgradePlan;
+  else if (superCommands.has(command) || manualCodexAction(command)) allowed = role === 'super';
   else if (memoryCommands.has(command) && actor?.external) allowed = false;
   else if (command === 'mem') {
     allowed = ['leader', 'auditor', 'super'].includes(role) || role === 'worker' && args.action === 'show';
@@ -115,7 +164,7 @@ export function authorizeSocketCommand(command, args, actor) {
     allowed = role === 'auditor' || role === 'super';
   } else if (command === 'memory-index' || command === 'memory-show') allowed = role === 'super';
   else if (command === 'accounts-refresh') allowed = role === 'super' || role === 'worker';
-  else if (command === 'grant') allowed = role === (args.request === true ? 'leader' : 'super');
+  else if (command === 'grant') allowed = role === (leaderHostGrant(args) ? 'leader' : 'super');
   else if (command === 'spawn') {
     allowed = ['super', 'leader', 'auditor', 'worker'].includes(args.role) && (role === 'super' ||
       args['resume-session'] === undefined && role === 'leader' &&
