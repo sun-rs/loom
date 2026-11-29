@@ -4398,6 +4398,59 @@ test('TODO-SLA-2 a new gate round supersedes the previous round and keeps its ow
   { previous: [true, 'superseded'], completed: true, latest: ['auditor', null, since, false, true] });
 });
 
+for (const path of ['runtime', 'first migration', 'existing ledger']) {
+  test(`invariant [persistence] gate verdict receipts settle review todos during ${path}`, async t => {
+    const now = Date.now();
+    const f = fixture(t, { now: () => now });
+    const ledger = join(f.project, '.project/loomd/todos.json');
+    let d = f.daemon();
+    t.after(() => d.shutdown());
+    const { session: auditor } = await f.spawn(d, 'auditor', 'TODO-AUDIT');
+    await d.tick();
+    const cases = [
+      ['PASS', { body: 'PASS\nCandidate verified.' }, true],
+      ['APPROVE', { body: 'APPROVE' }, true],
+      ['REJECT', { body: 'Gate review finished.\n\nREJECT' }, true],
+      ['BLOCKED', { body: 'BLOCKED' }, true],
+      ['unconfirmed', { body: 'PASS', unconfirmed: true }, false],
+      ['NOREPLY', { body: 'NOREPLY' }, false],
+      ['ack', { body: 'Received the gate packet.' }, false],
+      ['suppressed', { body: 'PASS', relay: { status: 'suppressed', reason: 'duplicate-turn' } }, false],
+      ['non-verdict', { body: 'DONE' }, false],
+    ];
+    const messages = cases.map(([gateId, completion]) => receivedTodoMessage(todoTarget(auditor), now, {
+      gateId, gateProject: f.project, gateRound: 1, gatePacket: `.project/gates/${gateId}.md`,
+    }));
+    if (path === 'existing ledger') {
+      for (const message of messages) publish(f.project, message);
+      await d.tick();
+      assert.ok(messages.every(({ id }) => f.read('loomd/todos.json').some(row => row.id === 'gate:' + id)));
+    }
+    if (path !== 'runtime') await d.shutdown();
+    for (const [index, message] of messages.entries()) {
+      message.completion = { at: now + 1, relay: { status: 'queued' }, ...cases[index][1] };
+      if (path === 'runtime') publish(f.project, message);
+    }
+    if (path !== 'runtime') {
+      const state = f.read('inbox/state.json');
+      const ids = new Set(messages.map(message => message.id));
+      writeFileSync(join(f.project, '.project/inbox/state.json'), JSON.stringify({
+        ...state, messages: [...state.messages.filter(message => !ids.has(message.id)), ...messages],
+      }));
+      if (path === 'first migration') rmSync(ledger);
+      d = f.daemon();
+    } else await d.tick();
+    const rows = await todoById(d);
+    for (const closed of [false, true]) {
+      await t.test(closed ? 'confirmed verdicts close' : 'non-verdicts stay open', () => {
+        assert.deepEqual(messages.flatMap(({ id, gateId }, index) => cases[index][2] === closed ?
+          [[gateId, rows.get('gate:' + id)?.resolvedAt ?? null, rows.has('gate:' + id)]] : []),
+        cases.filter(item => item[2] === closed).map(([gateId]) => [gateId, closed ? now + 1 : null, true]));
+      });
+    }
+  });
+}
+
 test('TODO-SLA-2 a delivered reply settles only the matching expect-reply during runtime', async t => {
   let now = Date.now();
   const f = fixture(t, { now: () => now });
@@ -4475,7 +4528,8 @@ function todoPilotHistory(f, { name, total, gates, cards, replies }, at, leader,
   function gate(list, id, round, resolution) {
     const createdAt = at + round;
     const message = receivedTodoMessage(toAuditor, createdAt, { gateProject: f.project, gateId: id, gateRound: round,
-      gatePacket: `.project/gates/${id}-r${round}.md`, completion: { at: createdAt + 1, body: 'PASS' } });
+      gatePacket: `.project/gates/${id}-r${round}.md`,
+      ...(resolution && { completion: { at: createdAt + 1, body: 'PASS' } }) });
     messages.push(message);
     track(list, 'gate', message.id, 'auditor', 'review', id, createdAt, resolution);
     if (resolution === 'completed') notices.push({ id: `gate:${id}`, gate: id, project: f.project,
