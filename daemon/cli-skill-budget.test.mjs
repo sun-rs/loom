@@ -11,46 +11,49 @@ import { estimateTokens } from '../lib/token-budget.mjs';
 import { createSupervisor } from './supervisor.mjs';
 
 // f17cdf64, including the shared rules as assembled for injection by roleCore.
-// The design estimates a reduction of 300–500 tokens for each core.
+// R57 defers role text compression and tighter limits to ROLE-TEXT-1. Batch 1 prevents growth.
 const before = {
-  worker: { bytes: 2991, tokens: 1059, commands: 2 },
-  leader: { bytes: 3238, tokens: 1153, commands: 8 },
-  auditor: { bytes: 4144, tokens: 1499, commands: 7 },
-  super: { bytes: 3345, tokens: 1209, commands: 10 },
+  worker: { bytes: 2991, tokens: 1059 },
+  leader: { bytes: 3238, tokens: 1153 },
+  auditor: { bytes: 4144, tokens: 1499 },
+  super: { bytes: 3345, tokens: 1209 },
 };
 
 for (const [role, baseline] of Object.entries(before)) {
-  test(`${role} injected core shrinks from its byte and token baseline and stays within budget`, () => {
+  test(`${role} injected core stays within its baseline byte and token budget`, () => {
     const core = roleCore(role);
     const after = { bytes: Buffer.byteLength(core), tokens: estimateTokens(core) };
-    const comparison = JSON.stringify({ before: { bytes: baseline.bytes, tokens: baseline.tokens }, after });
-    assert.ok(after.tokens <= baseline.tokens - 300, comparison);
-    assert.ok(after.bytes < baseline.bytes, comparison);
+    const comparison = JSON.stringify({ before: baseline, after });
+    assert.ok(after.tokens <= baseline.tokens, comparison);
+    assert.ok(after.bytes <= baseline.bytes, comparison);
   });
 }
 
+// The command set is translated from the f17cdf64 role guides.
 const newCommands = {
   worker: ['card check', 'card handoff'],
-  leader: ['send', 'card start', 'card show', 'card resume', 'card reassign', 'gate pack', 'gate escalate', 'todo'],
-  auditor: ['send', 'card show', 'gate show', 'gate pass', 'gate reject', 'gate finding', 'todo'],
-  super: ['send', 'project up', 'project recover', 'role resume', 'todo'],
+  leader: ['card start', 'log', 'status', 'send', 'gate escalate', 'mem search'],
+  auditor: ['log', 'gate finding', 'send', 'status', 'mem search', 'role mark', 'grant tool'],
+  super: ['admin daemon', 'role spawn', 'todo', 'internal notifications', 'send', 'todo add',
+    'up', 'project recover', 'project up', 'role resume'],
 };
 
-function taughtCommands(core, role) {
-  const guide = core.split(`# ${role[0].toUpperCase() + role.slice(1)}\n`)[1];
-  const usages = Array.from(guide.matchAll(/\x60(?:loom|"\$LOOM_BIN") ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?/g));
+function taughtCommands(guide) {
+  const usages = guide.matchAll(/`(?:(?:LOOM_EXTERNAL_SUPER=1 )?loom |"\$LOOM_BIN" )([a-z][a-z-]*)(?: ([a-z][a-z-]*))?/g);
   const grouped = new Set(['admin', 'card', 'gate', 'grant', 'mem', 'project', 'role', 'rule', 'todo']);
-  return new Set(usages.map(([, group, action]) => grouped.has(group) && action ? group + ' ' + action : group));
+  const commands = new Set(Array.from(usages, ([, group, action]) => grouped.has(group) && action ? group + ' ' + action : group));
+  if (guide.includes('`internal notifications --take`')) commands.add('internal notifications');
+  return commands;
 }
 
 for (const [role, expected] of Object.entries(newCommands)) {
-  test(`${role} core teaches the new minimum command set`, () => {
+  test(`${role} core teaches the migrated baseline commands`, () => {
     const core = roleCore(role);
     assert.doesNotMatch(core,
-      /(?:\bloom|"\$LOOM_BIN") (?:worker-check|worker-handoff|spawn|assign|notifications|audit-findings|rotate|rotation-policy|hist|senior-tool|recover)\b/);
-    const commands = taughtCommands(core, role);
-    assert.deepEqual([...commands].filter(command => expected.includes(command)).sort(), expected.toSorted());
-    assert.equal(commands.size, before[role].commands);
+      /(?:\bloom |"\$LOOM_BIN" |`)(?:worker-check|worker-handoff|spawn|assign|notifications|audit-findings|rotate|rotation-policy|hist|senior-tool|recover|daemon|resume|memory)\b/);
+    const [common, guide] = core.split(`# ${role[0].toUpperCase() + role.slice(1)}\n`);
+    assert.deepEqual(taughtCommands(common), new Set(['todo add']));
+    assert.deepEqual(taughtCommands(guide), new Set(expected));
   });
 }
 

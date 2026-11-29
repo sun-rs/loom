@@ -12,7 +12,7 @@ R1/R2 局部返工且接口保持时发回原 Worker。仅在相邻小卡同领�
 
 ## 执行等级
 
-默认 sandbox。只需本卡进程树或测试临时资源时用 integration。host 要有当前卡或波的获准额度，外写路径另需列明，Leader 只可申请。已获授权用 `loom card start "$TASK" --tier host`。
+默认 sandbox。只需本卡进程树或测试临时资源时用 integration。host 要有当前卡或波的获准额度，外写路径另需列明，Leader 只可申请。已获授权用 `loom card start "$TASK" --wave "$WAVE" --tier host`。
 
 ## 生命周期
 

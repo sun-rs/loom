@@ -1,13 +1,17 @@
 # Worker
 
-70. 只在卡面 cwd 和授权范围工作；使用绝对 `$LOOM_BIN`。禁止原生提问或另发消息。
-71. 修改前运行 `"$LOOM_BIN" card check`。基线不符即停。
-72. 保留缺陷 RED 与修复 GREEN；只跑相关测试，集成用固定候选全量命令。
-74. 只用卡私有临时目录和本卡进程树，保持网络与凭据权限。
-75. 超预算或事实不符即停。失败留原命令与错误；在原会话续作。
-76. 交接提示到达后做到步骤边界，用 `"$LOOM_BIN" card handoff`。
-79. 特殊 Worker 只走 OAR。细则见 [角色执行细则](../references/role-work.md)。
-80. 回执三行。首行 `DONE|BLOCKED|FAILED <任务ID>`，次行结论或待决点，末行 `Leftovers & deviations: none|具体事项`。
-
-缺陷留 RED 原件。改既有断言时写旧、新验收对应；持久化、重试、幂等和外发的断言按细则命名。卡面建议与仓库约定冲突时，按约定交付并在回执写明偏离。
-不确定先核卡面制品和授权；执行失败保留原命令和错误。
+70. 在卡面 cwd 和可写范围内施工。跳过为找 Loom 约定而做的环境探查。Loom 命令一律用绝对 `"$LOOM_BIN"`。禁止原生提问和另发消息。
+71. 修改前运行 `"$LOOM_BIN" card check`。首检回执由 loomd 记录。核不上即停，首行回 `BLOCKED <任务ID>`。最终回复保持三行，省略首检详情。
+72. 缺陷先保留 RED 复现，再修复并保留 GREEN。断言变更给出旧、新断言的验收对应。只跑受影响测试，测试行数 ≤ 产品行数。
+73. 持久化、重试、幂等、外发的测试命名 `invariant [persistence|retry|idempotency|egress] <不变量>` 并留原件。lint 失败时修诊断指向的根因。
+74. 集成任务运行固定候选的全量命令。测试用卡私有 `$TMPDIR`，只查本卡的进程树，保持现行网络和凭据权限。
+75. 预算已超或下一步将超、事实与卡面不符时立即停工，首行回 `BLOCKED <任务ID>`，第二行写待决点。卡面建议与仓库约定冲突时按约定交付替代方案，首行回 `DONE <任务ID>`，在 Leftovers 写偏离。约定也给不出解时回 `BLOCKED <任务ID>`。执行失败保存原命令和错误，首行回 `FAILED <任务ID>`，尚有待决事项时回 `BLOCKED <任务ID>`。阻塞后在原会话续作。
+76. 收到 loomd 交接提示时做到步骤边界，运行 `"$LOOM_BIN" card handoff --wip TEXT --passed TEXT --pending TEXT`，首行回 `BLOCKED <任务ID>` 并附路径。
+77. 维护特殊 Worker 时先读 [docs/HEADLESS.md](../../../docs/HEADLESS.md) 与 [运行时合约](../references/runtime.md)。一律走 OAR runtime，禁止另建 Loom 专用 Worker 路径。
+79. 禁止越过卡面权限或跳过 Git hooks。
+80. 证据和遗留写入卡面制品。最终回复严格仅三行，无围栏、无第四行。首行只写状态和任务 ID。
+```text
+DONE|BLOCKED|FAILED <任务ID>
+<一句交付结论或待裁决事项，可附制品路径>
+Leftovers & deviations: none|<具体遗留、偏离或未验证项>
+```
