@@ -700,9 +700,7 @@ export function createSupervisor(project, {
     if (/^MISMATCH(?:\b|$)/im.test(body)) return { problem: 'first-report-mismatch' };
     if (!job.handoverDigest || !fields.has('Brief SHA-256') ||
         !fields.has('ruleVersion') || !fields.has('rulingsVersion')) return {};
-    if (handoverBlock(job, message, row) || !versionsMatch(row, fields, message.id)) {
-      return { problem: 'first-report-rules-mismatch' };
-    }
+    if (!versionsMatch(row, fields, message.id)) return { problem: 'first-report-rules-mismatch' };
     if (!v2.reportMatches(job, body)) return { problem: 'first-report-mismatch' };
     const claims = body.split(/\r?\n/).filter(line =>
       !/^(?:HANDOVER-ACK |Brief SHA-256: |ruleVersion: |rulingsVersion: )/.test(line)).join('\n');
@@ -1857,9 +1855,10 @@ export function createSupervisor(project, {
   }
 
   function handoverBlock(job, message, row) {
-    if (!message?.completion?.body || message.completion.body.trimStart().split(/\r?\n/, 1)[0] !== job.handoverAck) return;
-    return terminalBlock(message) ??
-      (!message.completion.rulingsVersion || message.completion.rulingsVersion !== ruleStatus(row)?.rulingsVersion ? 'rulings' : undefined);
+    const body = message?.completion?.body;
+    if (!body || body.trimStart().split(/\r?\n/, 1)[0] !== job.handoverAck) return;
+    const version = ruleFields(body).get('rulingsVersion');
+    return terminalBlock(message) ?? (!version || !row || version !== ruleStatus(row)?.rulingsVersion ? 'rulings' : undefined);
   }
 
   function cardEvidence(args) {
@@ -1954,12 +1953,15 @@ export function createSupervisor(project, {
     if (message.superInbox && !message.expectReply) result.push({ ...scope,
       id: 'super-inbox:' + message.id, kind: 'decision', stage: 'review', text: message.text,
       close: failed ? { at: failedAt, reason: message.issue ?? message.phase } : undefined });
-    if (message.startup && job?.handoverAck) result.push({ ...scope, id: 'handover:' + message.id,
-      kind: 'handover-verify', stage: 'first-report',
-      text: `核对 ${scope.owner} 换班首报${handoverBlock(job, message, row) ? ' · ' + stateGateReasons[handoverBlock(job, message, row)] : ''}`,
-      close: job.handoverBound ? { at: done?.at ?? now(), reason: 'verified' } :
-        sessions.successorOf(job.handoverFrom)?.handoverBoundAt != null ?
-          { at: sessions.successorOf(job.handoverFrom).handoverBoundAt, reason: 'superseded' } : undefined });
+    if (message.startup && job?.handoverAck) {
+      const blocker = handoverBlock(job, message, row);
+      result.push({ ...scope, id: 'handover:' + message.id,
+        kind: 'handover-verify', stage: 'first-report',
+        text: `核对 ${scope.owner} 换班首报${blocker ? ' · ' + stateGateReasons[blocker] : ''}`,
+        close: job.handoverBound ? { at: done?.at ?? now(), reason: 'verified' } :
+          sessions.successorOf(job.handoverFrom)?.handoverBoundAt != null ?
+            { at: sessions.successorOf(job.handoverFrom).handoverBoundAt, reason: 'superseded' } : undefined });
+    }
     return result;
   }
 
@@ -2793,8 +2795,7 @@ export function createSupervisor(project, {
         }
         const rows = sessions.rows().filter(row => row.endedAt === null && (!args.role || row.role === args.role));
         const version = rulingsVersion(project);
-        const gateReceipts = new Map(mail.messages.filter(message => message.gateProject === project &&
-            message.gatePacket && !terminalBlock(message) && message.completion.rulingsVersion)
+        const ledgerReceipts = new Map(mail.messages.filter(message => !terminalBlock(message) && message.completion.rulingsVersion)
           .map(message => [message.target.addr, message.completion.rulingsVersion]));
         return {
           sessions: rows.flatMap(row => {
@@ -2803,7 +2804,7 @@ export function createSupervisor(project, {
           }),
           rulingsVersion: version,
           roles: rows.filter(row => row.project === project).map(({ addr, role }) => {
-            const acknowledged = gateReceipts.get(addr);
+            const acknowledged = ledgerReceipts.get(addr);
             return { addr, role, rulingsVersion: acknowledged ?? null,
               state: !acknowledged ? 'unknown' : acknowledged === version ? 'sent' : 'stale' };
           }),
