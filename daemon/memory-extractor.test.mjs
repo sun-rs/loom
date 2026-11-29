@@ -22,6 +22,7 @@ import { activeItems, searchMemory, writeMemory } from '../memory/project.mjs';
 import { memoryStartupPrompt, observationRules, renderMemoryPrompt } from '../memory/prompts.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { extractorStatePath, readExtractorState } from './memory-extractor-state.mjs';
+import { runOpenCodeStage } from './memory-stage.mjs';
 
 const keyRef = 'loom-memory-extractor-deepseek';
 const fixtureKey = 'synthetic-test-key';
@@ -632,11 +633,12 @@ test('5e OpenCode receives L1 only at gate and phase and routes valid staged pro
   assert.doesNotMatch(JSON.stringify(calls[1]), /tool-(?:output|argument)-sentinel|file-content-sentinel/);
 });
 
-function fakeOpenCode(t, root) {
+function fakeOpenCode(t, root, { stderr = '' } = {}) {
   const bin = join(root, 'stage-bin');
   const executable = join(root, 'stage-opencode');
   const trace = join(root, 'opencode-path.log');
   const capture = join(root, 'stage-exchange.json');
+  const exits = [];
   mkdirSync(bin);
   writeFileSync(join(bin, 'opencode'), `#!${process.execPath}
 require('node:fs').appendFileSync(${JSON.stringify(trace)}, 'opencode resolved via PATH\\n');
@@ -648,9 +650,13 @@ const input = JSON.parse(process.argv.at(-1));
 const wire = readFileSync(0, 'utf8');
 const content = wire.split('\\n').filter(line => line.startsWith('data: {'))
   .map(line => JSON.parse(line.slice(6)).choices[0].delta.content ?? '').join('');
-const stdout = JSON.stringify({ type: 'text', part: { text: content } });
+const stderr = ${JSON.stringify(stderr)};
+const stdout = stderr ? '' : JSON.stringify({ type: 'text', part: { text: content } });
 writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ input, wire, stdout }));
-console.log(stdout);
+if (stderr) {
+  console.error(stderr);
+  process.exitCode = 1;
+} else console.log(stdout);
 `, { mode: 0o700 });
   for (const [name, value] of Object.entries({
     PATH: [bin, process.env.PATH].filter(Boolean).join(':'),
@@ -688,6 +694,11 @@ console.log(stdout);
     const bridge = bridges.get(Number(url.port));
     assert.ok(bridge, 'the child uses its own fixture bridge');
     const result = spawn.call(this, { ...options, file: executable, args: [executable, ...options.args.slice(1)], envPairs });
+    if (stderr) {
+      let output = '';
+      this.stderr.setEncoding('utf8').on('data', chunk => { output += chunk; });
+      this.once('close', code => exits.push({ code, stderr: output.trimEnd() }));
+    }
     const stdin = this.stdin;
     bridge.emit('request', { method: 'POST', url: url.pathname, resume() {} }, {
       writeHead() { return this; },
@@ -695,7 +706,7 @@ console.log(stdout);
     });
     return result;
   });
-  return { bin, trace, exchange: () => JSON.parse(readFileSync(capture, 'utf8')) };
+  return { bin, trace, exits, exchange: () => JSON.parse(readFileSync(capture, 'utf8')) };
 }
 
 function seedLegacyStageMemory(project) {
@@ -1827,3 +1838,370 @@ test('T103 isNoise filters real repo directories without extensions and allows a
   }
   assert.deepEqual(f.cost().memoryExtractor.diagnostics.filterReasons, { noise: 3 });
 });
+
+test('T108 defect 1: stage library trimming prioritizes rulings and newer entries over alphabetical id order', async t => {
+  const stages = [];
+  const f = fixture(t, {
+    config: { limits: { maxInputBytes: 2800 } },
+    runStage: async input => { stages.push(input); return []; },
+  });
+  const pad = 'Keep stage fixture records concise and verified. '.repeat(4);
+  for (let i = 1; i <= 4; i++) {
+    writeMemory(f.project, {
+      id: `a-old-lesson-${i}`, scope: 'project', owner: 'leader', kind: 'lesson',
+      source: 'fixture.txt', verified: `2025-01-0${i}`,
+      title: `Old lesson ${i}`, body: `OLD_LESSON_${i}_BODY ${pad}`,
+    });
+  }
+  writeMemory(f.project, {
+    id: 'm-recent-lesson', scope: 'project', owner: 'leader', kind: 'lesson',
+    source: 'fixture.txt', verified: '2026-11-25',
+    title: 'Recent project lesson', body: `RECENT_LESSON_BODY ${pad}`,
+  });
+  writeMemory(f.project, {
+    id: 'z-ruling-critical', scope: 'project', owner: 'auditor', kind: 'ruling',
+    source: 'fixture.txt', verified: '2026-11-26',
+    title: 'Ruling: critical release gate', body: `CRITICAL_RULING_BODY ${pad}`,
+  });
+  const leader = await f.spawn('leader', 'Prepare stage trimming fixture.');
+  await f.finish(leader, 'Completed stage trimming fixture turn.');
+  await completeStageGate(f, leader, 'G-T108-TRIM');
+  assert.ok(stages.length >= 1, 'stage organizer must run for the boundary');
+  const projectEntries = stages[0].existing.project;
+  const zRuling = projectEntries.find(item => item.id === 'z-ruling-critical');
+  const mRecent = projectEntries.find(item => item.id === 'm-recent-lesson');
+  const aOldest = projectEntries.find(item => item.id === 'a-old-lesson-1');
+  assert.ok(zRuling && typeof zRuling.body === 'string' && zRuling.body.includes('CRITICAL_RULING_BODY'),
+    'high-importance newer ruling must retain its full body under tight library budget');
+  assert.ok(mRecent && typeof mRecent.body === 'string' && mRecent.body.includes('RECENT_LESSON_BODY'),
+    'newer lesson must retain its full body ahead of older lessons');
+  assert.ok(!aOldest || aOldest.body === undefined,
+    'oldest low-importance lesson must be downgraded or truncated before newer/higher-importance entries');
+});
+
+test('T108 defect 2a: extractor skips HTTP request when remaining dailyTokens cannot fit minimal valid JSON output', async t => {
+  const dailyTokens = 4000;
+  const f = fixture(t, { config: { limits: { dailyTokens } } });
+  const leader = await f.spawn('leader', 'Budget probe A.');
+  await f.finish(leader, 'Budget reply A.');
+  assert.equal(f.requests.length, 1);
+  const firstBytes = Buffer.byteLength(f.requests[0].raw);
+  const state = readExtractorState(f.project);
+  const [dayKey, day] = Object.entries(state.days)[0];
+  // Leave ~16 tokens after input framing (strictly >= 1 and < 64) so valid JSON cannot fit.
+  day.charged = dailyTokens - (firstBytes + 32) - 16;
+  writeFileSync(extractorStatePath(f.project), JSON.stringify(state) + '\n');
+  await f.restart();
+
+  await f.send(leader, 'Budget probe B.');
+  await f.finish(leader, 'Budget reply B.');
+  const afterDay = readExtractorState(f.project).days[dayKey];
+  assert.equal(f.requests.length, 1, 'extractor must not send an HTTP request when remaining output tokens < 64');
+  assert.equal(afterDay.calls, 1, 'daily call counter must not increment when skipped before HTTP');
+  assert.equal(afterDay.stopReason, 'dailyTokens', 'stopReason must record dailyTokens');
+});
+
+test('T108 defect 2b: failed HTTP calls without usage do not permanently lock the pessimistic output reserve in day.charged', async t => {
+  let failUpstream = true;
+  const dailyTokens = 5100;
+  const f = fixture(t, {
+    config: { limits: { dailyTokens } },
+    statusFor: () => failUpstream ? 503 : 200,
+  });
+  const leader = await f.spawn('leader', 'Failure reserve probe 1.');
+  await f.finish(leader, 'First failed extractor turn.');
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].status, 503);
+  const firstInputBudget = Buffer.byteLength(f.requests[0].raw) + 32;
+  const [dayKey, dayAfterFirst] = Object.entries(readExtractorState(f.project).days)[0];
+  assert.ok(dayAfterFirst.charged <= firstInputBudget,
+    `failed 503 call charged ${dayAfterFirst.charged} > inputBudget ${firstInputBudget} (pessimistic output reserve leaked)`);
+
+  await f.send(leader, 'Failure reserve probe 2.');
+  await f.finish(leader, 'Second failed extractor turn.');
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].status, 503);
+
+  failUpstream = false;
+  await f.send(leader, 'Healthy probe after failures.');
+  await f.finish(leader, 'Third healthy extractor turn.');
+  const dayAfterThird = readExtractorState(f.project).days[dayKey];
+  assert.equal(f.requests.length, 3, 'healthy turn after two 503 failures must not be starved by leaked output reserves');
+  assert.equal(f.requests[2].status, 200);
+  assert.equal(dayAfterThird.stopReason, null);
+});
+
+test('T108 defect 3: stage organizer dead-letters a poison batch after consecutive failures and advances to subsequent healthy history', async t => {
+  let poisonAttempts = 0;
+  const healthyStages = [];
+  const f = fixture(t, {
+    runStage: async input => {
+      if (input.history.some(turn => turn.reply.includes('POISON_STAGE_TURN'))) {
+        poisonAttempts++;
+        return { failure: 'provider-http' };
+      }
+      healthyStages.push(input);
+      return [];
+    },
+  });
+  seedLegacyStageMemory(f.project);
+  const leader = await f.spawn('leader', 'Prepare poison batch fixture.');
+  await f.finish(leader, 'POISON_STAGE_TURN causing repeated upstream 5xx.');
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    f.advance(1000);
+    await completeStageGate(f, leader, `G-T108-POISON-${attempt}`);
+  }
+
+  f.advance(1000);
+  await f.send(leader, 'Proceed with healthy work after poison batch.');
+  const healthyReply = 'HEALTHY_STAGE_TURN after dead-lettered poison batch.';
+  await f.finish(leader, healthyReply);
+  await completeStageGate(f, leader, 'G-T108-HEALTHY');
+
+  const state = readExtractorState(f.project);
+  assert.ok(poisonAttempts >= 1 && poisonAttempts <= 3,
+    `poison batch should stop retrying at cap (observed ${poisonAttempts} attempts)`);
+  assert.ok(healthyStages.some(stage => stage.history.some(turn => turn.reply === healthyReply)),
+    'subsequent healthy history must be staged once the poison batch is dead-lettered');
+  assert.ok(healthyStages.every(stage => stage.history.every(turn => !turn.reply.includes('POISON_STAGE_TURN'))),
+    'dead-lettered poison turn must not keep blocking later batches');
+  assert.ok(Object.keys(state.stageTurns ?? {}).length >= 2,
+    'stageTurns cursor must advance past both the dead-lettered poison turn and the healthy turn');
+  assert.ok(f.logs.some(line => /skip|dead.?letter|poison|drop/iu.test(line)),
+    'extractor must log a warning when dead-letter skipping a poison stage batch');
+});
+
+test('T108 defect 4: extractor state bounds turns, stageTurns, boundaries, and days by evicting oldest entries', async t => {
+  const f = fixture(t, { runStage: async () => [] });
+  seedLegacyStageMemory(f.project);
+  const seeded = {
+    enrolledAt: Date.UTC(2026, 10, 26, 12),
+    turns: Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`old-turn-${String(i).padStart(4, '0')}`, true])),
+    stageTurns: Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`old-stage-${String(i).padStart(4, '0')}`, true])),
+    boundaries: Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`old-boundary-${String(i).padStart(4, '0')}`, true])),
+    proposals: {},
+    days: Object.fromEntries(Array.from({ length: 400 }, (_, i) => [
+      new Date(Date.UTC(2024, 0, 1) + i * 86_400_000).toISOString().slice(0, 10),
+      { calls: 1, tokens: 10, stageCalls: 0, stageTokens: 0, charged: 10 },
+    ])),
+    diagnostics: { emptyResults: 0, filteredCandidates: 0, queuedProposals: 0, filterReasons: {} },
+  };
+  mkdirSync(join(f.project, '.project', 'loomd'), { recursive: true });
+  writeFileSync(extractorStatePath(f.project), JSON.stringify(seeded) + '\n');
+  await f.restart();
+
+  const leader = await f.spawn('leader', 'Trigger extractor state compaction.');
+  await f.finish(leader, 'Fresh turn to persist bounded extractor state.');
+  const boundaryId = await completeStageGate(f, leader, 'G-T108-BOUNDED');
+
+  const after = readExtractorState(f.project);
+  const turnKeys = Object.keys(after.turns ?? {});
+  const stageTurnKeys = Object.keys(after.stageTurns ?? {});
+  const boundaryKeys = Object.keys(after.boundaries ?? {});
+  const dayKeys = Object.keys(after.days ?? {});
+
+  assert.ok(turnKeys.length > 0 && turnKeys.length < 5000, `turns must be bounded (got ${turnKeys.length})`);
+  assert.ok(!Object.hasOwn(after.turns, 'old-turn-0000'), 'oldest turn fingerprint must be evicted');
+  assert.ok(turnKeys.some(key => !key.startsWith('old-turn-')), 'newest turn fingerprint must be retained');
+
+  assert.ok(stageTurnKeys.length > 0 && stageTurnKeys.length < 5000, `stageTurns must be bounded (got ${stageTurnKeys.length})`);
+  assert.ok(!Object.hasOwn(after.stageTurns, 'old-stage-0000'), 'oldest stageTurn fingerprint must be evicted');
+  assert.ok(stageTurnKeys.some(key => !key.startsWith('old-stage-')), 'newest stageTurn fingerprint must be retained');
+
+  assert.ok(boundaryKeys.length > 0 && boundaryKeys.length < 5000, `boundaries must be bounded (got ${boundaryKeys.length})`);
+  assert.ok(!Object.hasOwn(after.boundaries, 'old-boundary-0000'), 'oldest boundary must be evicted');
+  assert.ok(Object.hasOwn(after.boundaries, boundaryId), 'newest boundary must be retained');
+
+  assert.ok(dayKeys.length > 0 && dayKeys.length < 400, `days must be bounded (got ${dayKeys.length})`);
+  assert.ok(!Object.hasOwn(after.days, '2024-01-01'), 'oldest day entry must be evicted');
+  assert.ok(Object.hasOwn(after.days, '2026-11-26'), 'current day entry must be retained');
+});
+
+test('T127 r2 case 1: evicting >2000 senior turns in one daemon lifetime does not replay evicted turns on next tick', async t => {
+  const f = fixture(t, { config: { limits: { dailyCalls: 100, dailyTokens: 1_000_000 } } });
+  const leader = await f.spawn('leader', 'Seed substantive turn before exceeding 2000 turns.');
+  await f.finish(leader, 'Substantive architectural decision recorded on turn zero.');
+  assert.equal(f.requests.length, 1, 'initial substantive turn must trigger exactly one extractor request');
+
+  const sessionRow = projectSessions(f.project).find(row => row.addr === leader);
+  assert.ok(sessionRow?.sessionId, 'leader session must have a native sessionId');
+  const transcriptPath = join(f.project, sessionRow.sessionId + '.jsonl');
+  const fillerLines = [];
+  for (let i = 1; i <= 2005; i++) {
+    f.advance(1000);
+    const timestamp = new Date(Date.UTC(2026, 10, 26, 12) + i * 1000).toISOString();
+    const turnId = `t127-filler-turn-${i}`;
+    fillerLines.push(
+      JSON.stringify({ timestamp, type: 'event_msg', payload: { turn_id: turnId, type: 'task_started' } }),
+      JSON.stringify({ timestamp, type: 'event_msg', payload: { turn_id: turnId, type: 'user_message', message: `Ack ${i}` } }),
+      JSON.stringify({ timestamp, type: 'event_msg', payload: { turn_id: turnId, type: 'task_complete', last_agent_message: 'OK' } }),
+    );
+  }
+  appendFileSync(transcriptPath, fillerLines.join('\n') + '\n');
+
+  // First tick ingests the 2005 non-substantive turns and evicts turn zero from state.turns (cap 2000).
+  await f.daemon.tick();
+  const stateAfterEviction = readExtractorState(f.project);
+  assert.equal(Object.keys(stateAfterEviction.turns ?? {}).length, 2000,
+    'state.turns must be bounded to 2000 after processing >2000 senior turns');
+  const requestsBefore = f.requests.length;
+
+  // Next tick in the same daemon lifetime must not replay the evicted turn zero.
+  await f.daemon.tick();
+  assert.equal(f.requests.length - requestsBefore, 0,
+    'evicted senior turns must not trigger additional model requests on subsequent ticks');
+});
+
+test('T127 r2 case 2: backlogged stage boundaries count at most 1 failure per batch in a single tick without skipping stageAt', async t => {
+  let stageAttempts = 0;
+  const f = fixture(t, {
+    runStage: async () => {
+      stageAttempts++;
+      return { failure: 'provider-output' };
+    },
+  });
+  seedLegacyStageMemory(f.project);
+  const leader = await f.spawn('leader', 'Prepare backlogged stage boundary fixture.');
+  await f.finish(leader, 'BACKLOG_STAGE_TURN waiting for stage organization.');
+
+  // Enqueue 3 stage boundaries before running a single tick.
+  for (let i = 1; i <= 3; i++) {
+    f.advance(1000);
+    await f.daemon.handle('notifications', { gateComplete: `G-T127-BACKLOG-${i}`, history: true }, leader);
+  }
+
+  await f.daemon.tick();
+  const state = readExtractorState(f.project);
+  assert.equal(stageAttempts, 1,
+    `a single tick must count at most 1 failure for the same stage batch across backlogged boundaries (got ${stageAttempts})`);
+  assert.equal(state.stageFailure?.count, 1,
+    'stageFailure count must be 1 after a single tick with backlogged boundaries');
+  assert.equal(state.stageAt, undefined,
+    'a single tick must not advance stageAt to dead-letter skip the failed batch');
+  assert.equal(Object.keys(state.stageTurns ?? {}).length, 0,
+    'a single tick must not mark the failed batch turn as staged');
+});
+
+test('T127 r2 case 3: dead-letter skipping a poison stage batch after 3 content failures increments diagnostics counter', async t => {
+  let stageAttempts = 0;
+  const f = fixture(t, {
+    runStage: async () => {
+      stageAttempts++;
+      return { failure: 'provider-output' };
+    },
+  });
+  seedLegacyStageMemory(f.project);
+  const leader = await f.spawn('leader', 'Prepare poison diagnostics fixture.');
+  await f.finish(leader, 'POISON_DIAGNOSTICS_TURN causing repeated content failures.');
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    f.advance(1000);
+    await completeStageGate(f, leader, `G-T127-DIAG-${attempt}`);
+  }
+
+  const state = readExtractorState(f.project);
+  const status = await f.status();
+  assert.equal(stageAttempts, 3, 'poison batch must be attempted 3 times across 3 independent ticks');
+  assert.notEqual(state.stageAt, undefined, 'poison batch must advance stageAt once dead-lettered');
+  assert.equal(state.diagnostics?.stageSkippedBatches, 1,
+    'extractor state diagnostics must record stageSkippedBatches = 1 after dead-letter skip');
+  assert.equal(status.memoryExtractor?.diagnostics?.stageSkippedBatches, 1,
+    'status() memoryExtractor.diagnostics must expose stageSkippedBatches = 1');
+});
+
+test('T127 r2 case 4: transient 429, 5xx, and ECONNRESET errors across 3 ticks do not dead-letter skip the stage batch', async t => {
+  const f = fixture(t, {
+    statusFor: attempt => (attempt === 1 ? 200 : attempt === 2 ? 429 : attempt === 3 ? 503 : 200),
+    beforeResponse: async () => {
+      // 4th HTTP attempt (3rd stage attempt) simulates a transient network reset.
+      if (f.requests.length === 4) {
+        throw new TypeError('fetch failed', {
+          cause: Object.assign(new Error('Connection reset by peer'), { code: 'ECONNRESET' }),
+        });
+      }
+    },
+  });
+  fakeOpenCode(t, f.root);
+  seedLegacyStageMemory(f.project);
+  const leader = await f.spawn('leader', 'Prepare transient stage error fixture.');
+  await f.finish(leader, 'TRANSIENT_STAGE_TURN that must not be dead-lettered on 429/5xx/ECONNRESET.');
+  assert.equal(f.requests.length, 1, 'per-turn extractor request must succeed before stage ticks');
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    f.advance(1000);
+    await completeStageGate(f, leader, `G-T127-TRANSIENT-${attempt}`);
+  }
+
+  const state = readExtractorState(f.project);
+  const status = await f.status();
+  assert.equal(f.requests.length, 4, 'all 3 transient stage attempts must have been sent');
+  assert.equal(state.stageAt, undefined,
+    'transient 429/5xx/ECONNRESET failures must not advance stageAt to skip the batch');
+  assert.equal(Object.keys(state.stageTurns ?? {}).length, 0,
+    'transient failures must not mark the batch turn as staged');
+  assert.equal(status.memoryExtractor?.diagnostics?.stageSkippedBatches ?? 0, 0,
+    'transient failures must not increment dead-letter skipped batch diagnostics');
+  assert.ok(!f.logs.some(line => /dead.?letter|poison/iu.test(line)),
+    'transient failures must not log dead-letter poison skip');
+});
+
+for (const [stderr, upstream] of [
+  ['HTTP 401 Unauthorized', { failure: 'provider-http', status: 401 }],
+  ['HTTP 429 Too Many Requests', { failure: 'provider-http', status: 429 }],
+  ['HTTP 503 Service Unavailable', { failure: 'provider-http', status: 503 }],
+  ['read ECONNRESET', { failure: 'stage-provider' }],
+  ['Invalid proposal content', { failure: 'provider-output' }],
+]) {
+  const contentFailure = upstream.failure === 'provider-output';
+  test(`invariant [retry] a nonzero OpenCode exit for ${stderr} ${contentFailure ? 'dead-letters the batch on tick three' : 'retains the batch'}`, async t => {
+    const reset = () => {
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error('Connection reset by peer'), { code: 'ECONNRESET' }),
+      });
+    };
+    const networkFailure = upstream.failure === 'stage-provider';
+    const f = fixture(t, {
+      statusFor: attempt => attempt > 1 ? upstream.status ?? 200 : 200,
+      proposals: attempt => attempt > 1 && contentFailure ? null : [],
+      beforeResponse: () => { if (networkFailure && f.requests.length > 1) reset(); },
+    });
+    const runner = fakeOpenCode(t, f.root, { stderr });
+    seedLegacyStageMemory(f.project);
+    const leader = await f.spawn('leader', 'Prepare OpenCode failure fixture.');
+    const reply = 'This stage batch is retried after a nonzero child exit.';
+    await f.finish(leader, reply);
+    assert.equal(f.requests.length, 1, 'the turn request succeeds before staging');
+
+    const attempts = [];
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      f.advance(1000);
+      await f.daemon.handle('notifications', { gateComplete: `G-T150-${attempt}`, history: true }, leader);
+      await f.daemon.tick();
+      assert.equal(f.requests.length, attempt + 1, 'each tick sends one upstream stage request');
+      assert.equal(runner.exits.length, attempt, 'each tick waits for one child exit');
+      assert.deepEqual(runner.exits.at(-1), { code: 1, stderr });
+      assert.deepEqual(runner.exchange().input.history.map(turn => turn.reply), [reply], 'each attempt uses the same batch');
+      const { stageFailure, stageAt, stageTurns, diagnostics } = readExtractorState(f.project);
+      attempts.push({ failures: stageFailure?.count ?? 0, advanced: stageAt !== undefined,
+        stagedTurns: Object.keys(stageTurns ?? {}).length, discarded: diagnostics.stageSkippedBatches ?? 0 });
+    }
+
+    const status = await f.status();
+    const discarded = contentFailure ? 1 : 0;
+    let upstreamType;
+    if (!contentFailure) {
+      const result = await runOpenCodeStage({}, async () => networkFailure ? reset() : upstream);
+      upstreamType = { failure: result.failure, status: result.status };
+    }
+    assert.deepEqual({ attempts, reportedDiscards: status.memoryExtractor?.diagnostics?.stageSkippedBatches ?? 0, upstreamType }, {
+      attempts: [
+        { failures: discarded, advanced: false, stagedTurns: 0, discarded: 0 },
+        { failures: 2 * discarded, advanced: false, stagedTurns: 0, discarded: 0 },
+        { failures: 0, advanced: contentFailure, stagedTurns: discarded, discarded },
+      ],
+      reportedDiscards: discarded,
+      upstreamType: contentFailure ? undefined : { failure: upstream.failure, status: upstream.status },
+    });
+  });
+}

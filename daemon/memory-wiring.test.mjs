@@ -714,7 +714,7 @@ function noModel(t, f) {
   };
 }
 
-const memoryWriteReminder = /如属持久规则，考虑写入记忆/u;
+const memoryWriteReminder = /本条若含应写内容，请现在写入。/u;
 
 for (const [sender, scenario, body] of [
   ['super', 'correction', '纠正：以后每次发布前都要核对清单签名。'],
@@ -829,7 +829,7 @@ for (const verdict of ['REJECT', 'PASS', 'APPROVE', 'NOREPLY']) {
     await f.tick();
     check(2, count + 1);
     assert.equal(projectCost(f.project, projectSessions(f.project)).memoryPilot.extraMainRoleRequestsPerTurn, 0);
-    if (verdict === 'REJECT') assert.match(prompt.input.slice(bodyAt + body.length), memoryWriteReminder);
+    if (verdict === 'REJECT') assert.match(prompt.input.slice(bodyAt + body.length), /如属持久规则，考虑写入记忆/u);
     else assert.doesNotMatch(prompt.input, memoryWriteReminder);
   });
 }
@@ -852,6 +852,127 @@ test('8f ordinary Worker DONE is delivered without a memory reminder', async t =
   f.finish(leader, 'NOREPLY');
   await f.tick();
   check(2, count + 1);
+});
+
+const r45aWriteReminder = /本条若含应写内容，请现在写入。/u;
+const anyWriteReminder = /本条若含应写内容，请现在写入。|本条含应写内容，请现在写入|如属持久规则，考虑写入记忆。/u;
+
+for (const [recipient, sender, scenario, body] of [
+  ['leader', 'super', 'correction prefix', '纠正：不要在根目录合并'],
+  ['leader', 'user', 'natural correction CN', '上次那样直接在根目录合并是不对的，别再这么做了，必须走独立 worktree。'],
+  ['leader', 'user', 'natural correction EN', "Correction: don't run tests in the root checkout; always use the isolated worktree."],
+  ['leader', 'user', 'preference CN', '以后给 Super 汇报先写结论'],
+  ['auditor', 'super', 'preference EN', 'Going forward, put the conclusion first in every review summary.'],
+  ['leader', 'super', 'confirmed practice CN', '确认按这个做法执行'],
+  ['super', 'user', 'confirmed practice EN', "Confirmed, let's stick with this isolated worktree approach for all future runs."],
+  ['leader', 'user', 'natural prohibition CN', '别用 mock 数据库跑集成测试'],
+  ['leader', 'user', 'natural preference CN', '我不希望你再贴大段日志'],
+  ['leader', 'user', 'natural prohibition EN', 'Stop using mocks in integration tests'],
+  ['leader', 'super', 'correction effective today CN', '纠正：今天起合并一律走独立 worktree'],
+  ['leader', 'super', 'correction for this and future merges CN', '纠正：这次和以后都不要在根目录合并'],
+  ['leader', 'user', 'preference effective today CN', '偏好：今天开始汇报先写结论'],
+  ['leader', 'user', 'correction effective today EN', 'Correction: from today on, never merge in the root checkout'],
+  ['leader', 'user', 'standing test environment rule CN', '以后测试都用隔离 HOME'],
+  ['leader', 'user', 'standing CI requirement CN', '以后合并前必须先等 CI 通过'],
+  ['leader', 'user', 'standing lint requirement EN', 'From now on, run lint before every commit'],
+]) {
+  test(`R45a ${sender} -> ${recipient} ${scenario} appends in-turn write reminder with 0 extra requests`, async t => {
+    const f = await fixture(t);
+    const check = noModel(t, f);
+    const target = await f.spawn(recipient);
+    const senderAddr = sender === 'super' ? await f.spawn('super') : undefined;
+    await f.tick();
+    f.finish(target, 'NOREPLY');
+    if (senderAddr) f.finish(senderAddr, 'NOREPLY');
+    await f.tick();
+    const count = f.prompts.length;
+    const delivery = await f.handle('send', { target, text: body, mode: 'queue' }, senderAddr, { external: sender === 'user' });
+    await f.tick();
+    const [prompt] = f.prompts.slice(count);
+    assert.equal(prompt?.addr, target);
+    assert.equal(deliveryId(prompt.input), delivery.id);
+    const bodyAt = prompt.input.indexOf(body);
+    assert.ok(bodyAt >= 0, 'the original delivery body is intact');
+    f.finish(target, 'NOREPLY');
+    await f.tick();
+    check(senderAddr ? 2 : 1, count + 1);
+    assert.equal(projectCost(f.project, projectSessions(f.project)).memoryPilot.extraMainRoleRequestsPerTurn, 0);
+    assert.match(prompt.input.slice(bodyAt + body.length), r45aWriteReminder);
+  });
+}
+
+for (const [recipient, sender, scenario, body] of [
+  ['leader', 'super', 'ordinary status sync', '本轮已完成 2 张卡的合并，目前 worktree 干净。'],
+  ['leader', 'user', 'pure code snippet', 'const x = 1;\nreturn x + 2;'],
+  ['leader', 'user', 'pure question CN', '以后给 Super 汇报需要先写结论吗？'],
+  ['auditor', 'super', 'pure question EN', 'Should we confirm this isolated worktree approach?'],
+  ['leader', 'super', 'PASS conclusion', 'PASS T121\n确认按这个做法执行。'],
+  ['leader', 'super', 'APPROVE conclusion', 'APPROVE T121\n纠正：不要在根目录合并。'],
+  ['leader', 'super', 'NOREPLY conclusion', 'NOREPLY\n以后给 Super 汇报先写结论。'],
+  ['leader', 'user', 'fenced code block', '示例配置：\n```text\n纠正：不要在根目录合并\n以后给 Super 汇报先写结论\n确认按这个做法执行\n```'],
+  ['leader', 'user', 'blockquote', '引用历史记录：\n> 纠正：不要在根目录合并\n> 确认按这个做法执行'],
+  ['worker', 'super', 'worker recipient', '纠正：不要在根目录合并\n以后给 Super 汇报先写结论\n确认按这个做法执行'],
+]) {
+  test(`R45a negative (${sender} -> ${recipient} ${scenario}) never appends a write reminder`, async t => {
+    const f = await fixture(t);
+    const check = noModel(t, f);
+    const leader = recipient === 'worker' ? await f.spawn('leader') : undefined;
+    const target = recipient === 'worker' ? await f.spawn('worker', { task: 'R45A-NEG' }, leader) : await f.spawn(recipient);
+    const senderAddr = sender === 'super' ? await f.spawn('super') : undefined;
+    await f.tick();
+    for (const addr of [leader, target, senderAddr].filter(Boolean)) f.finish(addr, 'NOREPLY');
+    await f.tick();
+    const count = f.prompts.length;
+    const delivery = await f.handle('send', { target, text: body, mode: 'queue' }, senderAddr, { external: sender === 'user' });
+    await f.tick();
+    const [prompt] = f.prompts.slice(count);
+    assert.equal(prompt?.addr, target);
+    assert.equal(deliveryId(prompt.input), delivery.id);
+    assert.ok(prompt.input.includes(body));
+    assert.doesNotMatch(prompt.input, anyWriteReminder);
+    f.finish(target, 'NOREPLY');
+    await f.tick();
+    check([leader, target, senderAddr].filter(Boolean).length, count + 1);
+  });
+}
+
+const legacySoftWriteReminder = /如属持久规则，考虑写入记忆。/u;
+
+test('R45a r2 gate REJECT keeps the softer legacy memory reminder without the R45a write directive', async t => {
+  const f = await fixture(t);
+  const check = noModel(t, f);
+  await exec('/usr/bin/git', ['init', '-q'], { cwd: f.project });
+  await exec('/usr/bin/git', ['-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid',
+    'commit', '--allow-empty', '-qm', 'Gate candidate'], { cwd: f.project });
+  const leader = await f.spawn('leader');
+  const auditor = await f.spawn('auditor');
+  await f.tick();
+  f.finish(leader, 'NOREPLY');
+  f.finish(auditor, 'NOREPLY');
+  const packet = await f.handle('gate-pack', { gate: 'G9-R45A-R2-REJECT' }, leader);
+  await f.tick();
+  assert.equal(deliveryId(f.prompts.at(-1).input), packet.deliveryId);
+
+  const count = f.prompts.length;
+  const body = 'REJECT G9-R45A-R2-REJECT\n触发规则误报太宽，请先补反例再收紧。';
+  f.finish(auditor, body);
+  await f.tick();
+  await f.tick();
+  const inbox = JSON.parse(f.read('.project/inbox/state.json')).messages;
+  const relay = inbox.find(message => message.id === packet.deliveryId)?.completion?.relay;
+  assert.equal(relay?.status, 'queued');
+  const [prompt] = f.prompts.slice(count);
+  assert.equal(prompt?.addr, leader);
+  assert.equal(deliveryId(prompt.input), relay.deliveryId);
+  const bodyAt = prompt.input.indexOf(body);
+  assert.ok(bodyAt >= 0, 'the gate verdict is intact in its relayed delivery');
+  f.finish(leader, 'NOREPLY');
+  await f.tick();
+  check(2, count + 1);
+  assert.equal(projectCost(f.project, projectSessions(f.project)).memoryPilot.extraMainRoleRequestsPerTurn, 0);
+  const appendix = prompt.input.slice(bodyAt + body.length);
+  assert.match(appendix, legacySoftWriteReminder);
+  assert.doesNotMatch(prompt.input, r45aWriteReminder);
 });
 
 async function generated(f, reader, query, addr, turnId, content) {

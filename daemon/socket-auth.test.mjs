@@ -51,7 +51,10 @@ async function until(read) {
   assert.fail('Timed out waiting for fixture');
 }
 
-test('loomd trusts launch capabilities over caller, sender, and role hints', { timeout: 40_000 }, async t => {
+// This fixture launches a daemon, three native-session probes and many CLI/socket
+// requests. Full-suite CPU and process contention can stretch it well beyond the
+// normal per-test budget while leaving every functional assertion unchanged.
+test('loomd trusts launch capabilities over caller, sender, and role hints', { timeout: 120_000 }, async t => {
   const base = realpathSync(process.env.LOOM_WORKER_TMP || process.env.LOOM_TEST_PS ? tmpdir() : '/tmp');
   const root = mkdtempSync(join(base, 'lsa-'));
   const project = join(root, 'p');

@@ -8,6 +8,8 @@ import { promisify } from 'node:util';
 import { nativeWorkerExecutable } from './executables.mjs';
 
 const exec = promisify(execFile);
+const childHttpStatus = /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status(?:[ _-]?code)?["']?(?:\s*[:=]\s*["']?|\s+))([45]\d{2})\b/iu;
+const childNetworkCode = /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|ENOTFOUND|EPIPE)\b/u;
 
 // OpenCode runs with a disposable home and only a loopback provider. The
 // daemon owns the upstream request and returns a credential-free response.
@@ -61,8 +63,17 @@ export async function runOpenCodeStage(input, request) {
           OPENCODE_CONFIG: configPath, OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: '1', OPENCODE_DISABLE_AUTOUPDATE: '1',
           OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1', LOOM_STAGE_LOOPBACK: 'loopback' },
       }));
-    } catch {
+    } catch (error) {
       const result = await upstream;
+      // The loopback response masks upstream failures behind a generic 502.
+      if (result?.failure) return result;
+      if (!result && Number.isInteger(error.code)) {
+        const output = `${error.stderr ?? ''}\n${error.stdout ?? ''}`;
+        const status = childHttpStatus.exec(output)?.[1];
+        if (status) return { failure: 'provider-http', status: Number(status) };
+        const code = childNetworkCode.exec(output)?.[0];
+        if (code) return { failure: 'stage-provider', code };
+      }
       return { inputTokens: result?.inputTokens, tokens: result?.tokens, failure: 'stage-runner' };
     }
     const result = await upstream;
