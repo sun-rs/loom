@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { execFile, mkdtempSync } from '../fixtures/test-process.mjs';
 import { projectCost } from '../cli/cost.mjs';
 import { projectSessions, socketPath } from '../cli/project.mjs';
-import { deliveryId } from '../inbox/message.mjs';
+import { deliveryId, payloadDigest } from '../inbox/message.mjs';
 import { createAccess } from '../memory/access.mjs';
 import { itemPath, renderEntry } from '../memory/format.mjs';
 import { activeItems } from '../memory/project.mjs';
@@ -1321,7 +1321,9 @@ test('6e.3 acknowledged handover stays in the briefing and hist without creating
   const check = noModel(t, f);
   const leader = await f.spawn('leader'), auditor = await f.spawn('auditor');
   await f.tick();
-  const successor = await f.spawn('leader', { task: 'NEXT', 'handover-from': leader, prompt: 'handoverfact' });
+  const successor = await f.spawn('leader', {
+    task: 'NEXT', 'handover-from': leader, prompt: '## Do now\n- Verify `proof.txt` for handoverfact.',
+  });
   await f.tick();
   const input = f.prompts.find(prompt => prompt.addr === successor).input;
   const [, path] = /Read (\.project\/replies\/[a-f0-9]{64}\.txt)/.exec(input);
@@ -1332,7 +1334,11 @@ test('6e.3 acknowledged handover stays in the briefing and hist without creating
   await f.tick();
   f.finish(leader, 'Ready to retire.');
   const before = f.snapshot()?.entries ?? [];
-  const turnId = f.finish(successor, ack);
+  const facts = briefing.split('\n').filter(line => /^(?:HEAD|Branch|Base SHA|WIP|Rulings): /.test(line));
+  const versions = input.split('\n').filter(line => /^(?:ruleVersion|rulingsVersion): /.test(line));
+  const turnId = f.finish(successor, [
+    ack, `Brief SHA-256: ${payloadDigest(briefing)}`, ...facts, ...versions, 'DONE Verified `proof.txt` for handoverfact.',
+  ].join('\n'));
   await f.tick();
   assert.equal((await f.handle('state', { target: leader })).state, 'exited');
   check(3, 3);

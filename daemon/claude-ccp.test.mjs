@@ -362,9 +362,14 @@ test('hookless Claude TUI delivers post-compaction skill module via transcript c
 test('invariant [idempotency] Claude resume recognizes a transcript receipt after exit before inbox confirmation', async t => {
   const project = tempDir(t, 'loom-ccp-replay-');
   const configDir = join(project, '.claude');
+  const savedHome = process.env.HOME;
   const savedConfig = process.env.CLAUDE_CONFIG_DIR;
+  makeFakeCcp(project, '#!/bin/sh\nif [ "$1" = --version ]; then echo "2.1.331 (Claude Code)"; else exit 97; fi\n');
+  process.env.HOME = project;
   process.env.CLAUDE_CONFIG_DIR = configDir;
   t.after(() => {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
     if (savedConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = savedConfig;
   });
@@ -415,7 +420,11 @@ test('invariant [idempotency] Claude resume recognizes a transcript receipt afte
   const { id } = await supervisor.handle('send', { target: addr, mode: 'queue', text: 'Resume exactly once' }, undefined, external);
   await supervisor.tick();
   assert.deepEqual(requests.map(deliveryId), [id]);
+  // The native turn ends before exit, while the inbox still lacks its receipt.
   record('user', { message: { role: 'user', content: requests[0] } });
+  record('assistant', { message: { id: 'm1', role: 'assistant', stop_reason: 'end_turn',
+    content: [{ type: 'text', text: 'DONE' }], usage: { input_tokens: 2000, output_tokens: 5 } } });
+  record('system', { subtype: 'turn_duration' });
   pane.state = 'finished';
   pane.finished_ms = ++clock;
   await supervisor.tick();

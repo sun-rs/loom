@@ -841,7 +841,7 @@ test('5f pilot cost measures model overhead, extractor usage, rotation, fact mis
   const org = JSON.parse(f.read('.project/loomd/org.json'));
   assert.equal(Object.values(org.notices).find(notice => notice.type === 'fact-miss')?.count, 1);
   f.advance(1000);
-  const successor = await f.spawn('leader', 'first turn with index', undefined, { 'handover-from': old });
+  const successor = await f.spawn('leader', '## Do now\n- Review the project memory index.', undefined, { 'handover-from': old });
   await f.finish(successor, 'First successor reply.', { inputTokens: 60 });
   const cost = f.cost();
   assert.equal(f.prompts.length, 2, 'one main-role prompt per fixture turn');
