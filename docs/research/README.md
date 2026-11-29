@@ -43,3 +43,4 @@
 - [2026-11-28 loom 命令体系设计（待定稿）](2026-11-28-cli-surface.md)
 - [2026-11-28 Super 与 Auditor 职责重写（待批准）](2026-11-28-role-duties.md)
 - [2026-11-28 角色职责的前人经验与研究](2026-11-28-role-duties-prior-art.md)
+- [2026-11-29 角色职责最终草稿（待前辈审查）](2026-11-29-role-duties-final-draft.md)
