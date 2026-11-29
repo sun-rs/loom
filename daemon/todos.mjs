@@ -23,11 +23,37 @@ export function validTodoPolicy(value) {
     times.filter(time => time !== null).every((time, index, active) => index === 0 || time >= active[index - 1]));
 }
 
-function waiting(row, at) {
+// Design §6 bypasses owners waiting on a prompt or quota. Expired auth also
+// needs an operator. Startup blockers and project pauses stop both clocks.
+const blockedOwnerReasons = new Set(['awaiting-user', 'quota-wait', 'auth-expired']);
+const escalationSupervisor = row => ['leader', 'auditor', 'worker'].includes(row.owner) ? 'super' : undefined;
+
+function activePause(row) {
+  const last = row.pausedFor.at(-1);
+  return last?.until == null ? last?.reason : undefined;
+}
+
+function usesDirectClock(row) {
+  return row.kind === 'delivery' || blockedOwnerReasons.has(activePause(row));
+}
+
+export function bypassesTodoOwner(row) {
+  return blockedOwnerReasons.has(activePause(row)) || row.kind === 'delivery' && escalationSupervisor(row) !== undefined;
+}
+
+function slaClocks(row, at) {
   const end = Math.min(at, row.resolvedAt ?? at);
-  const paused = row.pausedFor.reduce((total, pause) => total +
-    Math.max(0, Math.min(end, pause.until ?? end) - Math.max(row.stageEnteredAt, pause.since)), 0);
-  return Math.max(0, end - row.stageEnteredAt - paused);
+  let effectiveMs = end - row.stageEnteredAt;
+  let directMs = effectiveMs;
+  for (const pause of row.pausedFor) {
+    const duration = Math.max(0, Math.min(end, pause.until ?? end) - Math.max(row.stageEnteredAt, pause.since));
+    effectiveMs -= duration;
+    if (!blockedOwnerReasons.has(pause.reason)) directMs -= duration;
+  }
+  return {
+    waitingMs: Math.max(0, effectiveMs),
+    escalationMs: Math.max(0, usesDirectClock(row) ? directMs : effectiveMs),
+  };
 }
 
 function limits(row, policy) {
@@ -37,9 +63,10 @@ function limits(row, policy) {
 
 function view(row, at, policy) {
   const { dueMs, ...fields } = row;
-  const waitingMs = waiting(row, at);
-  const [due] = limits(row, policy);
-  return { ...fields, waitingMs, overdue: row.resolvedAt == null && due != null && waitingMs >= due };
+  const { waitingMs, escalationMs } = slaClocks(row, at);
+  const [ownerDue, superDue, userDue] = limits(row, policy);
+  const due = ownerDue ?? (usesDirectClock(row) ? superDue ?? userDue : null);
+  return { ...fields, waitingMs, overdue: row.resolvedAt == null && due != null && escalationMs >= due };
 }
 
 function resolution(at, by, reason) {
@@ -110,20 +137,20 @@ export function projectTodos(project, now) {
         if (row.resolvedAt != null) continue;
         const reason = pauseFor(row);
         const last = row.pausedFor.at(-1);
-        if (reason !== (last?.until == null ? last?.reason : undefined)) {
+        if (reason !== activePause(row)) {
           const pauses = last && last.until == null ? [...row.pausedFor.slice(0, -1), { ...last, until: at }] : row.pausedFor;
           row = { ...row, pausedFor: reason ? [...pauses, { reason, since: at }] : pauses };
         }
-        const age = waiting(row, at);
-        const thresholds = limits(row, policy);
-        const direct = row.kind === 'delivery' || ['quota-wait', 'awaiting-user'].includes(reason);
-        const middle = ['leader', 'auditor', 'worker'].includes(row.owner) ? 'super' : undefined;
-        const levels = [[row.owner, thresholds[0]], [middle, thresholds[1]], ['user', thresholds[2]]];
-        if (direct && middle) levels[0] = [undefined, null];
-        if (row.owner === 'user') levels[2] = [undefined, null];
+        const { escalationMs } = slaClocks(row, at);
+        const [ownerDue, superDue, userDue] = limits(row, policy);
+        const levels = [
+          [bypassesTodoOwner(row) ? undefined : row.owner, ownerDue],
+          [escalationSupervisor(row), superDue],
+          [row.owner === 'user' ? undefined : 'user', userDue],
+        ];
         const added = [];
         for (const [to, due] of levels) {
-          if (to && due != null && age >= due && ![...row.escalations, ...added].some(event => event.to === to)) {
+          if (to && due != null && escalationMs >= due && ![...row.escalations, ...added].some(event => event.to === to)) {
             added.push({ to, at });
           }
         }

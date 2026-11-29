@@ -18,7 +18,7 @@ import { createLiveness, returnedToShell } from '../watch/liveness.mjs';
 import { opencodeExportFailureLimit, ownedSessions, validDispatchReason, validInput } from './sessions.mjs';
 import { jsonRows, prepareJournal, readText } from './io.mjs';
 import { archiveNotifications, desktopEnabled, notifyExternal, projectNotifications } from './notifications.mjs';
-import { projectTodos, retiredTodoNotices } from './todos.mjs';
+import { bypassesTodoOwner, projectTodos, retiredTodoNotices } from './todos.mjs';
 import { organization } from './org.mjs';
 import { clip } from '../evidence/checks.mjs';
 import { plannedCardPaths } from '../evidence/facts.mjs';
@@ -1330,9 +1330,12 @@ export function createSupervisor(project, {
         sessions.rowFor(item.target.addr)?.role === row.role && sessions.rowFor(item.target.addr)?.project === row.project)) return;
     const sent = new Set(previous.flatMap(item => item.todoReminders ?? []));
     const pending = todos.list({ all: false }, policy.todoSla).filter(item => item.project === row.project);
-    const selected = pending.filter(item => message.startup ? item.owner === row.role && item.overdue :
-      (item.escalations.some(event => event.to === row.role) || item.migrated && item.owner === row.role) && !sent.has(item.id))
-      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    const selected = pending.filter(item => {
+      const isOwner = item.owner === row.role;
+      if (isOwner && bypassesTodoOwner(item)) return false;
+      if (message.startup) return isOwner && item.overdue;
+      return (item.escalations.some(event => event.to === row.role) || item.migrated && isOwner) && !sent.has(item.id);
+    }).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
     if (!selected.length) return;
     const available = 1200 - Buffer.byteLength(existing ?? '') - 2;
     const availableLines = 6 - (existing ? existing.split('\n').length + 1 : 0);
