@@ -39,7 +39,7 @@ export async function send(args) {
     parsed = parseArgs({ args, allowPositionals: true, options: {
       mode: { type: 'string', default: 'queue' }, from: { type: 'string' }, project: { type: 'string' },
       id: { type: 'string' }, batch: { type: 'string' }, 'batch-size': { type: 'string' }, reason: { type: 'string' },
-      'expect-reply': { type: 'boolean' }, 'next-card': { type: 'boolean' }, wait: { type: 'boolean' },
+      json: { type: 'boolean' }, 'expect-reply': { type: 'boolean' }, 'next-card': { type: 'boolean' }, wait: { type: 'boolean' },
     } });
   } catch (error) {
     throw Object.assign(error, { code: 'invalid-arguments' });

@@ -1,4 +1,6 @@
 import { parseArgs } from 'node:util';
+import { guidance, legacySpelling, publicHelp, routeCommand } from './surface.mjs';
+import { durationMs } from '../lib/worker-tiers.mjs';
 import { memoryCommand } from './memory.mjs';
 import { roles } from '../index/index.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
@@ -99,15 +101,16 @@ const help = {
 const commands = {
   hist: { ...strings('turn', 'turns', 'level', 'role', 'project', 'since', 'before', 'page', 'outcome', 'wave', 'grep', 'tool', 'cmd', 'tail'),
     ...flags('json', 'diff', 'evidence', 'only-failed', 'with-calls', 'all') },
-  lint: { ...projectArgs, ...flags('json') },
+  lint: { ...projectArgs, ...flags('json', 'source-only', 'all') },
   'audit-findings': { ...projectArgs, ...strings('id', 'category', 'evidence', 'regression') },
-  state: projectArgs, stop: projectArgs, ls: projectArgs, cost: projectArgs,
+  state: { ...projectArgs, ...flags('json', 'all') }, stop: projectArgs,
+  ls: { ...projectArgs, ...flags('json') }, cost: { ...projectArgs, ...flags('json', 'all') },
   assign: { ...projectArgs, ...flags('resume-attempt'), ...strings('reason') },
   keep: { ...projectArgs, ...flags('clear') },
   release: projectArgs,
   'worker-check': projectArgs,
   'worker-handoff': { ...projectArgs, ...strings('wip', 'passed', 'pending', 'reason', 'evidence') },
-  status: { ...projectArgs, ...flags('json') },
+  status: { ...projectArgs, ...flags('json', 'all') },
   pause: { ...projectArgs, ...strings('reason'), ...flags('clear') },
   accounts: { ...projectArgs, ...flags('json', 'refresh') },
   up: { ...projectArgs, ...flags('resume', 'fresh', 'json'), ...strings('cli', 'model', 'effort', 'entry', 'account-dir', 'cwd', 'timeout-ms', 'cli-version') },
@@ -124,8 +127,12 @@ const commands = {
   'rotation-policy': { ...projectArgs, ...strings('target', 'id', 'detail', 'evidence', 'verdict', 'phase', 'goal', 'version', 'supersedes') },
   switch: { ...projectArgs, ...strings('to') },
   rotate: { ...projectArgs, ...flags('self', 'prepare', 'passive'), ...strings('target', 'reason', 'cli', 'model', 'effort') },
-  doctor: { ...projectArgs, ...flags('fix', 'prompts') },
-  notifications: { ...projectArgs, ...flags('peek', 'take', 'history'),
+  doctor: { ...projectArgs, ...flags('fix', 'prompts', 'json', 'all') },
+  todo: { ...projectArgs, ...flags('json', 'all', 'overdue', 'peek', 'history'),
+    ...strings('owner', 'due', 'kind', 'phase', 'reason', 'evidence') },
+  rule: { ...projectArgs, ...flags('json', 'all'), ...strings('role') },
+  'gate-placeholder': { ...projectArgs, ...flags('json', 'all'), ...strings('reason') },
+  notifications: { ...projectArgs, ...flags('peek', 'take', 'history', 'json'),
     ...strings('needs-decision', 'kind', 'audit-escalation', 'complete', 'phase', 'gate-complete', 'candidate', 'resolve-decision', 'reason') },
 };
 
@@ -162,28 +169,28 @@ function sinceValue(value) {
   invalid('Expected an ISO time, a positive turn number or turn:ADDR#N for --since');
 }
 
-function printHistory(result) {
+function printHistory(result, print) {
   if (result.waves) {
-    for (const wave of result.waves) console.log(JSON.stringify(wave, null, 2));
+    for (const wave of result.waves) print(JSON.stringify(wave, null, 2));
     return;
   }
-  console.log(`${result.addr ?? result.role ?? result.projectId} ${result.level}`);
-  if (!result.turns.length) console.log('暂无轮次');
+  print(`${result.addr ?? result.role ?? result.projectId} ${result.level}`);
+  if (!result.turns.length) print('暂无轮次');
   for (const turn of result.turns) {
-    if (result.level === 'L2') console.log(JSON.stringify(turn, null, 2));
+    if (result.level === 'L2') print(JSON.stringify(turn, null, 2));
     else {
       const label = turn.addr ? `第 ${turn.timelineIndex} 轮 · ${turn.addr}#${turn.index}\n` : '';
-      console.log(`\n${label}${turn.summary}`);
-      for (const event of turn.seniorTools ?? []) console.log([event.type, event.category, event.reason].filter(Boolean).join(' · '));
-      if (turn.diff) console.log(JSON.stringify(turn.diff, null, 2));
-      for (const card of turn.evidence ?? []) console.log(`${card.path}\n${card.summary ?? ''}`);
+      print(`\n${label}${turn.summary}`);
+      for (const event of turn.seniorTools ?? []) print([event.type, event.category, event.reason].filter(Boolean).join(' · '));
+      if (turn.diff) print(JSON.stringify(turn.diff, null, 2));
+      for (const card of turn.evidence ?? []) print(`${card.path}\n${card.summary ?? ''}`);
     }
   }
-  if (result.pagination?.nextBefore) console.log(`\n更早轮次 · --before ${result.pagination.nextBefore}`);
-  for (const gap of result.missing ?? []) console.log(`\n${gap.addr} · ${gap.message}`);
+  if (result.pagination?.nextBefore) print(`\n更早轮次 · --before ${result.pagination.nextBefore}`);
+  for (const gap of result.missing ?? []) print(`\n${gap.addr} · ${gap.message}`);
 }
 
-async function hist(values, positionals, directory) {
+async function hist(values, positionals, directory, combined) {
   const { role, wave, outcome, tool, grep, all } = values;
   const onlyFailed = values['only-failed'];
   const withCalls = values['with-calls'];
@@ -208,20 +215,22 @@ async function hist(values, positionals, directory) {
   if (grep !== undefined && !grep.trim()) invalid('Expected a keyword for --grep');
   if (positionals.length > 1 || positionals.some(target => !target.trim()) ||
       role !== undefined && (!roles.includes(role) || positionals.length > 0) ||
-      values.since !== undefined && !role) invalid('Expected one history target or --role ROLE');
+      values.since !== undefined && !role && !combined) invalid('Expected one history target or --role ROLE');
   let command;
   if (values.cmd !== undefined) {
     try { command = new RegExp(values.cmd); } catch (error) { invalid(error.message); }
   }
   const scope = Boolean(values.project !== undefined || process.env.LOOM_PROJECT || role || wave || grep);
-  const sessions = projectSessions(directory, scope);
+  let sessions = projectSessions(directory, scope);
+  const combinedWave = combined && wave !== undefined && (positionals.length || role || grep || values.since);
+  if (combinedWave) sessions = sessions.filter(row => row.wave === wave);
   const reader = historyReader(directory);
   const showDiff = Boolean(values.diff);
   const evidence = Boolean(values.evidence);
   const output = { ok: true, ...projectReceipt(directory) };
-  if (wave !== undefined) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(wave) ||
-        Object.keys(values).some(key => !['wave', 'project', 'diff', 'evidence', 'json'].includes(key)) || positionals.length) {
+  if (wave !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(wave)) invalid('Invalid --wave');
+  if (wave !== undefined && !combinedWave) {
+    if (Object.keys(values).some(key => !['wave', 'project', 'diff', 'evidence', 'json'].includes(key)) || positionals.length) {
       invalid('--wave accepts only --project, --diff, --evidence and --json');
     }
     return { ...output, wave, waves: await waveHistory(sessions, reader, directory, wave, { showDiff, evidence }) };
@@ -257,29 +266,133 @@ function parse(command, args) {
 }
 
 const emit = value => console.log(JSON.stringify(value));
-const errorExit = code => code === 'invalid-arguments' ? 2 : ['not-found', 'ambiguous-target'].includes(code) ? 3 : 1;
+const errorExit = code => code === 'invalid-arguments' ? 2 :
+  ['forbidden', 'permission-denied', 'not-found', 'ambiguous-target'].includes(code) ? 3 :
+    ['not-ready', 'not-implemented', 'state-conflict'].includes(code) ? 4 : 1;
 
-export async function main(args) {
-  const [command, ...rest] = args;
-  if (!command || args.length === 1 && ['--help', '-h'].includes(command)) {
-    console.log([...Object.values(help).flat(), projectOption,
-      'External Super uses LOOM_EXTERNAL_SUPER=1 from a local operator shell.'].join('\n'));
+function render(entries, invocation, all) {
+  let lines = entries.flatMap(line => String(line).split(/\r?\n/));
+  if (!all && lines.length > 20) lines = [...lines.slice(0, 19), '更多：loom ' + invocation + ' --all'];
+  if (lines.length) console.log(lines.join('\n'));
+}
+
+function roleForHelp() {
+  const project = process.env.LOOM_PROJECT;
+  const addr = callerAddress();
+  if (project && addr) return projectSessions(projectDirectory()).find(row => row.addr === addr && row.endedAt === null)?.role;
+}
+
+function evidencePath(value) {
+  return /^[^\0\r\n:]+(?::[1-9]\d*)?$/.test(value) && Boolean(value.split(':')[0].trim());
+}
+
+const todoSort = (a, b) => a.at - b.at;
+const unavailable = name => { throw new CommandError('not-implemented', name + ' is not implemented yet'); };
+
+async function todo(directory, values, positionals) {
+  const [verb, ...tail] = positionals;
+  if (!verb || verb === 'show') {
+    if (verb === 'show' && tail.length !== 1 || ['due', 'reason', 'kind', 'phase', 'evidence'].some(key => values[key] !== undefined)) {
+      invalid('Use loom todo to read, or an explicit write verb.');
+    }
+    let result;
+    try { result = await request(directory, 'notifications', { history: values.all || values.history }); }
+    catch (error) {
+      if (!daemonAbsent(error)) throw error;
+      result = { notifications: readNotifications(directory).filter(row => values.all || values.history || row.takenAt == null && row.resolvedAt == null) };
+    }
+    const rows = (result.notifications ?? []).filter(row =>
+      (!values.owner || (row.owner ?? 'super') === values.owner) &&
+      (!values.overdue || Number.isFinite(row.dueAt) && row.dueAt <= Date.now() && row.resolvedAt == null)).sort(todoSort);
+    if (verb === 'show') {
+      const row = rows.find(row => row.id === tail[0]);
+      if (!row) throw new CommandError('not-found', 'Todo not found: ' + tail[0]);
+      if (values.json) emit(row);
+      else render([row.id + ' · ' + (row.subject ?? row.text)], 'todo show ' + row.id, values.all);
+    } else if (values.json) emit({ ok: true, ...projectReceipt(directory), notifications: rows });
+    else render(rows.map(row => row.id + ' · ' + (row.subject ?? row.text ?? row.type)), 'todo', values.all || values.history);
+    return;
+  }
+
+  if (tail.length !== 1 || !tail[0].trim() || values.overdue || values.all || values.peek || values.history) invalid('Expected a todo ID or subject');
+  const [subject] = tail;
+  if (verb === 'done') {
+    if (!values.reason?.trim() || [values.kind, values.due, values.owner, values.phase].some(value => value !== undefined)) {
+      invalid('Todo done requires --reason TEXT');
+    }
+    emit({ ...await request(directory, 'notifications', { resolveDecision: subject, reason: values.reason }), ...projectReceipt(directory) });
+    return;
+  }
+  if (verb !== 'add') invalid('Unknown todo verb: ' + verb);
+  if (values.due !== undefined && durationMs(values.due) === undefined) invalid('Expected a positive duration, such as 30m or 2h');
+  let args;
+  if (values.kind === 'decision') args = { decision: subject, kind: 'decision' };
+  else if (values.kind === 'audit-escalation') args = { decision: subject, auditEscalation: values.reason ?? 'blocking-disagreement' };
+  else if (values.kind === 'phase-complete') {
+    if (!values.phase || values.owner && values.owner !== 'super') invalid('Phase completion requires --phase ID and owner super');
+    args = { complete: subject, phase: values.phase };
+  } else {
+    if (!values.owner || values.due === undefined) invalid('Todo add requires --owner ROLE and --due DURATION');
+    unavailable('Todo creation');
+  }
+  emit({ ...await request(directory, 'notifications', args), ...projectReceipt(directory) });
+}
+
+function reportError(error, args) {
+  const code = typeof error.code === 'string' && /^[a-z-]+$/.test(error.code) ? error.code : 'unavailable';
+  let project;
+  try { project = projectDirectory(); } catch { project = process.cwd(); }
+  emit({ ok: false, error: { code, message: error.message + guidance(args, code, error.message, project),
+    ...(error.freshCommand && { freshCommand: error.freshCommand }) } });
+  return errorExit(code);
+}
+
+export async function main(argv) {
+  const [group, ...rest] = argv;
+  const advanced = group === '--help-all' || rest.includes('--help-all');
+  if (!group || ['help', '--help', '-h', '--help-all'].includes(group) || advanced) {
+    const topic = group === 'help' ? rest.filter(arg => arg !== '--help-all').join(' ') : advanced && group !== '--help-all' ? group : undefined;
+    const role = advanced ? undefined : roleForHelp();
+    console.log(publicHelp(role, advanced, topic).join('\n'));
     return 0;
   }
+  if (rest.length === 1 && ['--help', '-h'].includes(rest[0]) && Object.hasOwn(help, group) &&
+      legacySpelling([group]) && !['layout', 'handover'].includes(group)) {
+    console.log([...help[group], projectOption].join('\n'));
+    return 0;
+  }
+  if (rest.at(-1) === '--help' || rest.at(-1) === '-h') {
+    const topic = [group, ...rest.slice(0, -1)].join(' ');
+    const lines = publicHelp(roleForHelp(), false, topic);
+    if (lines.length) { console.log(lines.join('\n')); return 0; }
+  }
   try {
-    if (!Object.hasOwn(help, command)) invalid(`Unknown command: ${command}`);
-    if (rest.length === 1 && ['--help', '-h'].includes(rest[0])) {
-      console.log([...help[command], projectOption].join('\n'));
-      return 0;
+    const routing = routeCommand(argv);
+    if (routing.alias) {
+      if (process.env.LOOM_PROJECT && process.env.LOOM_ADDR) {
+        try { await request(projectDirectory(), 'cli-alias', { alias: routing.alias }, { timeout: 750 }); }
+        catch { /* A legacy daemon or offline project can still serve the command. */ }
+      } else if (process.stderr.isTTY) console.error('→ 新写法：loom ' + routing.path);
     }
+    return await runCommand(routing, argv);
+  } catch (error) {
+    return reportError(error, argv);
+  }
+}
+
+async function runCommand(routing, argv) {
+  const { command, args: rest } = routing;
+  {
     if (command === 'send') {
       if (rest.length === 1 && rest[0] === '--help-advanced') {
         console.log([sendUsage, sendHelp, sendAdvancedHelp, projectOption].join('\n'));
         return 0;
       }
       const result = await send(rest);
-      emit(result);
-      return result.ok ? 0 : errorExit(result.error.code);
+      if (!result.ok) return reportError(result.error, argv);
+      if (rest.includes('--json')) emit(result);
+      else console.log('OK send ' + (result.id ?? result.deliveryId ?? result.receipt ?? result.addr ?? 'queued'));
+      return 0;
     }
     if (command === 'spawn' || command === 'daemon') {
       const result = await control(command, rest);
@@ -293,7 +406,7 @@ export async function main(args) {
     if (command === 'upgrade') {
       const result = await upgrade(rest);
       emit(result);
-      return result.ok ? 0 : result.pending ? upgradePendingExit : 1;
+      return result.eligible === false ? 4 : result.ok ? 0 : result.pending ? upgradePendingExit : 1;
     }
     if (command === 'handover') {
       const { main: handover, queueBrief } = await import('../handover/cli.mjs');
@@ -351,9 +464,7 @@ export async function main(args) {
       if (command === 'up') {
         if (values.project !== undefined) {
           if (positionals.length) invalid(help.up[0]);
-          console.error('loom up --project DIR 已更名为 loom project up DIR，请改用新命令。');
-          const res = await runProjectUp(projectDirectory(values.project));
-          emit({ ...res, deprecated: 'Use loom project up DIR' });
+          emit(await runProjectUp(projectDirectory(values.project)));
           return 0;
         }
         if (positionals.length) invalid(help.up[0]);
@@ -441,8 +552,22 @@ export async function main(args) {
       return 0;
     }
     if (command === 'senior-tool') return await runSeniorTool(rest);
+    if (command === 'card-start') {
+      const [task, ...args] = rest;
+      if (!task) invalid('Expected a card ID');
+      emit(await control('spawn', ['worker', ...args], { cardId: task }));
+      return 0;
+    }
+    if (command === 'card-evidence') {
+      const [task, ...options] = rest;
+      if (!task || task.startsWith('-')) invalid('Expected a card ID');
+      const { values } = parseArgs({ args: options.filter((arg, i) => !(options[i - 1] === '--diff' && !arg.startsWith('-'))),
+        options: { ...projectArgs, ...flags('evidence', 'log', 'diff', 'json', 'all'), ...strings('tail') } });
+      if (values.tail !== undefined && (!values.log || !positiveNumber(values.tail))) invalid('--tail requires --log and a positive integer');
+      unavailable('Card evidence');
+    }
     const { values, positionals } = parse(command, rest);
-    if (command === 'doctor' && ((!values.prompts && values.project === undefined) || values.prompts && values.fix)) invalid(help.doctor[0]);
+    if (command === 'doctor' && values.prompts && values.fix) invalid(help.doctor[0]);
     if (command === 'mem') {
       let directory;
       try { directory = projectDirectory(values.project); }
@@ -452,10 +577,23 @@ export async function main(args) {
     }
     const directory = projectDirectory(values.project);
     let result;
+    if (command === 'todo') {
+      await todo(directory, values, positionals);
+      return 0;
+    }
+    if (command === 'rule' || command === 'gate-placeholder') {
+      const [verb, id] = positionals;
+      if (command === 'rule' && (positionals.length > 2 || ![undefined, 'list', 'show', 'status'].includes(verb) ||
+        (verb === 'show' ? !id : id !== undefined) || values.role && verb !== 'status')) invalid('Invalid rule query');
+      if (command === 'gate-placeholder' && (positionals.length !== 2 || (verb === 'reject' ? !values.reason?.trim() : values.reason !== undefined))) {
+        invalid('Expected a gate ID and, for reject, --reason TEXT');
+      }
+      unavailable(command === 'rule' ? 'Rule query' : 'Gate ' + verb);
+    }
     if (command === 'lint') {
       if (positionals.length) invalid(help.lint[0]);
       const { lintProject, lintDiagnostic } = await import('../lint/project.mjs');
-      const lint = lintProject(directory);
+      const lint = lintProject(directory, { aliases: !values['source-only'] });
       if (values.json) emit(lint);
       else if (lint.ok) console.log(`Loom lint passed (${lint.files} files).`);
       else console.error(lint.violations.map(lintDiagnostic).join('\n'));
@@ -491,7 +629,7 @@ export async function main(args) {
       const escalate = command === 'escalate';
       const gate = positionals[escalate ? 0 : 1];
       const round = positiveNumber(values.round);
-      if (escalate ? positionals.length !== 1 || !values.reason || !values.evidence :
+      if (escalate ? positionals.length !== 1 || !values.reason || !evidencePath(values.evidence ?? '') :
         positionals.length !== 2 || positionals[0] !== 'pack') invalid(help[command][0]);
       if (values.round !== undefined && round === undefined || values.reuse &&
           [values.base, values.candidate, values.question].some(value => value !== undefined)) invalid(help[command][0]);
@@ -522,6 +660,7 @@ export async function main(args) {
     } else if (['worker-check', 'worker-handoff'].includes(command)) {
       const [target] = positionals;
       const { wip, passed, pending, reason, evidence } = values;
+      if (evidence !== undefined && !evidencePath(evidence)) invalid('Evidence must be FILE[:LINE] with a positive line');
       if (command === 'worker-check' ? positionals.length :
         positionals.length > 1 || !target && (reason !== undefined || evidence !== undefined ||
           ![wip, passed, pending].every(value => value?.trim()))) invalid(help[command].join('\n'));
@@ -539,8 +678,13 @@ export async function main(args) {
         throw new CommandError('not-ready', 'loomd is not running for this project');
       }
     } else if (command === 'hist') {
-      result = await hist(values, positionals, directory);
-      if (!values.json) { printHistory(result); return 0; }
+      result = await hist(values, positionals, directory, routing.combinedLog);
+      if (!values.json) {
+        const lines = [];
+        printHistory(result, text => lines.push(text));
+        render(lines, 'log ' + positionals.join(' '), values.all);
+        return 0;
+      }
     } else if (command === 'state' || command === 'stop') {
       if (positionals.length !== 1 || !positionals[0].trim()) invalid(`Expected one ${command} target`);
       const [target] = positionals;
@@ -581,7 +725,12 @@ export async function main(args) {
       } else if (command === 'status') {
         const { projectStatus, printStatus } = await import('./status.mjs');
         result = await projectStatus(directory);
-        if (!values.json) { printStatus({ ...result, ...projectReceipt(directory) }); return 0; }
+        if (!values.json) {
+          const lines = [];
+          printStatus({ ...result, ...projectReceipt(directory) }, text => lines.push(text));
+          render(lines, 'status', values.all);
+          return 0;
+        }
       } else if (command === 'cost') {
         const { projectCost } = await import('./cost.mjs');
         const { sessionMemory } = await import('./status.mjs');
@@ -607,6 +756,9 @@ export async function main(args) {
             values.phase !== undefined && values.complete === undefined || values.candidate !== undefined && gateComplete === undefined ||
             (values.take || values.history) && writes || (resolveDecision !== undefined ? !values.reason?.trim() || !resolveDecision.trim() :
               values.reason !== undefined)) invalid(help.notifications[0]);
+        if (gateComplete !== undefined && !routing.alias && routing.path === 'gate pass' && roleForHelp() === 'auditor') {
+          unavailable('Auditor gate disposition');
+        }
         try { result = await request(directory, command, { take: values.take, history: values.history,
           decision, kind: values.kind, auditEscalation, gateComplete, candidate: values.candidate, complete: values.complete, phase: values.phase,
           resolveDecision, reason: values.reason }); }
@@ -637,10 +789,6 @@ export async function main(args) {
     }
     emit({ ...result, ...projectReceipt(directory) });
     return 0;
-  } catch (error) {
-    const code = typeof error.code === 'string' && /^[a-z-]+$/.test(error.code) ? error.code : 'unavailable';
-    emit({ ok: false, error: { code, message: error.message, ...(error.freshCommand && { freshCommand: error.freshCommand }) } });
-    return errorExit(code);
   }
 }
 

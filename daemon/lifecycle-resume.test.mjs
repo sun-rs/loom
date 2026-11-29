@@ -350,11 +350,11 @@ test('Super skill documents restart/recovery steps in 3-5 lines', () => {
   const index = readFileSync(new URL('../skills/loom/SKILL.md', import.meta.url), 'utf8');
   assert.match(index, /roles\/super\.md/);
   const skill = roleCore('super');
-  assert.match(skill, /中断\/重启后的恢复步骤/);
+  assert.match(skill, /中断与恢复/);
   assert.match(skill, /loom up/);
-  assert.match(skill, /loom recover --all-projects/);
+  assert.match(skill, /loom project recover/);
   assert.match(skill, /loom project up/);
-  assert.match(skill, /loom resume/);
+  assert.match(skill, /loom role resume/);
   assert.match(skill, /handoff\.md/);
 });
 
@@ -501,11 +501,11 @@ test('CLI loom project up, deprecated loom up --project, loom recover, and loom 
   assert.equal(upJson.project, f.project);
   assert.equal(readGlobalRegistry(f.env).projects.some(item => item.dir === f.project && item.lastShutdown === 'abnormal'), true);
 
-  // 2. Legacy loom up --project DIR still works and emits deprecation hint on stderr + JSON.
+  // 2. The legacy spelling keeps the same receipt in non-interactive scripts.
   const legacy = runLoom(['up', '--project', f.project], { LOOM_EXTERNAL_SUPER: '1' });
   assert.equal(legacy.status, 0, legacy.stderr || legacy.stdout);
-  assert.match(legacy.stderr, /loom project up DIR/);
-  assert.equal(JSON.parse(legacy.stdout).deprecated, 'Use loom project up DIR');
+  assert.equal(legacy.stderr, '');
+  assert.equal(legacy.stdout, up.stdout);
 
   // 3. loom daemon stop marks project lastShutdown: 'normal' in global.json.
   const stopped = runLoom(['daemon', 'stop', '--project', f.project], { LOOM_EXTERNAL_SUPER: '1' });

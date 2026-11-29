@@ -99,14 +99,14 @@ test('memory search limits count and serialized tokens across title and keyword 
 
 test('lists the index and reads the newest requested turns from native Codex and agy headless logs', t => {
   const f = fixture(t);
-  assert.deepEqual(f.run(0, 'ls').sessions, []);
+  assert.deepEqual(f.run(0, 'ls', '--json').sessions, []);
   f.register('t1', { role: 'worker', task: 'T1', backend: 'headless', transcriptPath: fileURLToPath(file('../adapters/codex/fixtures/experiment/codex.jsonl')) });
   const other = join(f.cwd, 'other');
   mkdirSync(other);
   f.register('t2', { project: other, role: 'worker', backend: 'headless', cli: 'agy',
     transcriptPath: fileURLToPath(file('../adapters/agy/fixtures/orca-experiment.jsonl')) });
 
-  assert.deepEqual(f.run(0, 'ls', '--project', f.cwd).sessions.map(row => row.addr), ['t1']);
+  assert.deepEqual(f.run(0, 'ls', '--json', '--project', f.cwd).sessions.map(row => row.addr), ['t1']);
   const l1 = f.run(0, 'hist', 'T1', '--turns', '2', '--json').turns;
   assert.deepEqual(l1.map(turn => turn.index), [4, 5]);
   assert.ok(l1.every(turn => Buffer.byteLength(turn.summary) <= 800));
@@ -323,7 +323,7 @@ test('classifies hc read JSON and reports the headless stub, exits and read erro
   assert.equal(f.run(1, 'state', 't2').error.code, 'unsupported');
   assert.equal(f.run(0, 'state', 't3').state, 'exited');
   assert.equal(f.run(1, 'state', 't4').error.code, 'unavailable');
-  assert.equal(f.run(1, 'hist', 't1', '--json').error.code, 'not-ready');
+  assert.equal(f.run(4, 'hist', 't1', '--json').error.code, 'not-ready');
 });
 
 test('validates the policy example and rejects malformed capacity, drift, fast and model guidance', t => {
@@ -447,7 +447,7 @@ test('prints the project board while offline and sends an explicit switch profil
   assert.equal(board.running, false);
   assert.equal(board.sessions[0].state, 'offline');
   assert.deepEqual(board.notices, []);
-  assert.match(f.cli('status', '--project', f.cwd).stdout, /Roles.*leader codex offline.*\n.*Waves and cards/s);
+  assert.match(f.cli('status', '--all', '--project', f.cwd).stdout, /Roles.*leader codex offline.*\n.*Waves and cards/s);
   const server = createServer(socket => {
     socket.once('data', body => {
       const { command, args } = JSON.parse(body);
@@ -596,7 +596,7 @@ test('cost and status check the pyramid using calls inside the rolling window', 
   assert.deepEqual([byRole.worker.modelCalls, byRole.worker.rawTokens, byRole.worker.freshInputTokens, byRole.worker.outputTokens],
     [1, 25, 20, 5]);
   assert.equal(f.run(2, 'gate', 'pack', ...args).error.code, 'invalid-arguments');
-  assert.equal(f.run(1, 'gate', 'pack', 'G1', ...args).error.code, 'not-ready');
+  assert.equal(f.run(4, 'gate', 'pack', 'G1', ...args).error.code, 'not-ready');
 });
 
 test('cost and status report auditor calls per turn with target <= 5', t => {
@@ -640,6 +640,6 @@ test('cost and status report auditor calls per turn with target <= 5', t => {
   assert.equal(statusJson.cost.auditorCallsPerTurnTarget, 5);
   assert.equal(statusJson.cost.pyramid.auditorCallsPerTurn, 7);
 
-  const statusText = f.cli('status', ...args).stdout;
+  const statusText = f.cli('status', '--all', ...args).stdout;
   assert.match(statusText, /Auditor calls\/turn · 7\.0 \(target ≤ 5\) · over target/);
 });

@@ -23,7 +23,7 @@ async function projectRoot(project) {
 export async function queueBrief({ projectDir, to, brief }) {
   let response;
   try {
-    const { stdout } = await run(process.execPath, [loom, 'send', to, '--mode', 'queue', '--project', projectDir, '--', brief],
+    const { stdout } = await run(process.execPath, [loom, 'send', to, '--json', '--mode', 'queue', '--project', projectDir, '--', brief],
       { cwd: projectDir, timeout: 15_000 });
     response = JSON.parse(stdout);
   } catch (error) {

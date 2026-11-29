@@ -1,3 +1,5 @@
+import { supportedAliases } from '../cli/surface.mjs';
+import { cliAliasUsage } from '../lib/cli-usage.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, openSync, realpathSync } from 'node:fs';
@@ -45,7 +47,7 @@ export async function selfCheck(legacyNode) {
   return { root: releaseRoot, digest: releaseDigest(releaseRoot, { legacy: true }),
     releaseDigest: legacyNode ? releaseDigest(releaseRoot, { managedSkills: false }) : fullReleaseDigest,
     legacyPeerAuth: preparePeerAuth().available,
-    daemonProtocol, socketAuthVersion, hostProtocol, hostProtocols: [...hostProtocols, 3], ptyProtocol: controlProtocol, ptyProtocols: [0, 1, 2, 3],
+    daemonProtocol, socketAuthVersion, cliAliases: supportedAliases, hostProtocol, hostProtocols: [...hostProtocols, 3], ptyProtocol: controlProtocol, ptyProtocols: [0, 1, 2, 3],
     defaultTuiProtocol: 3, defaultCodexHostProtocol: 3, holderDigest: holder.digest, attachmentCheck: true, storageVersions, packages,
     platform: process.platform, arch: process.arch, node: legacyNode?.version ?? process.versions.node,
     nodeRuntime: runningNode(), ...(legacyNode && { legacyNodeRuntime: legacyNode, fullReleaseDigest }) };
@@ -140,13 +142,20 @@ export async function planUpgrade(project, args, current, sessions) {
     throw new Error(`Both builds must support SQLite user_version ${version}`);
   }
   sessions = await sessions();
-  const blockers = blockersFor(sessions, target);
+  const blockers = [...blockersFor(sessions, target), ...aliasBlockers(project, target)];
   if (!target.legacyPeerAuth) for (const session of sessions) {
     if (session.status === 'attached' && !hasStoredSessionCapability(project, session.addr)) {
       blockers.push({ ...session, reason: 'Target cannot authenticate this legacy session by its kernel peer' });
     }
   }
   return { current: { ...verifiedCurrent, id: current.id }, target, sessions, blockers, storageVersion: version, rollback: Boolean(args.rollback) };
+}
+
+function aliasBlockers(project, target) {
+  if (!Array.isArray(target.cliAliases)) return []; // Pre-migration releases retain their original commands.
+  const available = new Set(target.cliAliases);
+  return Object.entries(cliAliasUsage(project)).filter(([alias, count]) => count > 0 && !available.has(alias))
+    .map(([alias, count]) => ({ alias, count, reason: 'Target release removes alias still in use: ' + alias }));
 }
 
 function blockersFor(sessions, target) {
@@ -179,7 +188,9 @@ export async function checkUpgradeAttachments(project, plan) {
 
 export async function beginUpgrade(project, plan, id = randomUUID()) {
   if (!hostUUID.test(id)) throw new CommandError('invalid-arguments', 'Invalid upgrade ID');
-  plan = await checkUpgradeAttachments(project, { ...plan, blockers: blockersFor(plan.sessions, plan.target) });
+  plan = await checkUpgradeAttachments(project, {
+    ...plan, blockers: [...blockersFor(plan.sessions, plan.target), ...aliasBlockers(project, plan.target)],
+  });
   if (plan.blockers.length) {
     if (plan.blockers.every(blocker => blocker.retryable)) {
       throw new CommandError('process-enumeration-retry', 'Process enumeration temporarily unavailable. Retry loom upgrade.');

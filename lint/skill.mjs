@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { estimateTokens } from '../lib/token-budget.mjs';
-import { maxCoreTokens, maxModuleTokens, roleCore, skillModuleNames, skillRoles } from '../lib/role-skill.mjs';
+import { coreByteLimits, coreTokenLimits, maxModuleTokens, roleCore, skillModuleNames, skillRoles } from '../lib/role-skill.mjs';
 
 const rootPath = 'skills/loom';
 const moduleSources = ['daemon/sessions.mjs', 'daemon/self-rotation.mjs', 'daemon/supervisor.mjs', 'daemon/skill-events.mjs'];
@@ -61,8 +61,10 @@ export function lintSkill(project) {
   for (const role of skillRoles) {
     if (!existsSync(join(root, 'roles', role + '.md')) || !existsSync(join(root, 'roles/common.md'))) continue;
     const core = roleCore(role, root);
-    if (estimateTokens(core) > maxCoreTokens || core.split('\n').length > 120) {
-      add(`roles/${role}.md`, 1, `Keep the assembled core under ${maxCoreTokens} estimated tokens and 120 lines.`);
+    const tokens = coreTokenLimits[role];
+    const bytes = coreByteLimits[role];
+    if (estimateTokens(core) > tokens || Buffer.byteLength(core) > bytes || core.split('\n').length > 120) {
+      add(`roles/${role}.md`, 1, `Keep the assembled core at or below ${tokens} estimated tokens, ${bytes} UTF-8 bytes and 120 lines.`);
     }
   }
   return violations;

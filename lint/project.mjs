@@ -1,6 +1,7 @@
+import { legacySpelling } from '../cli/surface.mjs';
 import { parse } from 'acorn';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { providerShellCommands, shellExecutable } from '../fixtures/command-policy.mjs';
 import { isCredentialPath } from '../evidence/git.mjs';
@@ -171,7 +172,18 @@ export function lintSource(source, path, { egress = [] } = {}) {
 
 export const lintDiagnostic = ({ file, line, column, rule, message }) => `${file}:${line}:${column} [${rule}] ${message}`;
 
-export function lintProject(project) {
+const aliasSource = /^(?:skills\/.*\.md|(?:tasks|\.project\/cards)\/.*\.md|(?:scripts|bin)\/.*)$/;
+const loomCall = /(?:^|[\s`])(?:loom|bin\/loom|"\$LOOM_BIN"|\$LOOM_BIN) +([^`\r\n]+)/g;
+
+function lintAliases(source, path) {
+  return source.split('\n').flatMap((line, index) => Array.from(line.matchAll(loomCall)).flatMap(match => {
+    const alias = legacySpelling(match[1].split(/\s+/));
+    return alias ? [{ file: path, line: index + 1, column: match.index + 1, rule: 'cli-alias',
+      message: 'Use loom ' + alias.path + '.' }] : [];
+  }));
+}
+
+export function lintProject(project, { aliases = false } = {}) {
   const root = realpathSync(project);
   const configPath = join(root, 'loom.lint.json');
   const config = lstatSync(configPath, { throwIfNoEntry: false })?.isFile() && realpathSync(configPath) === configPath ?
@@ -184,15 +196,25 @@ export function lintProject(project) {
   const listing = execFileSync('/usr/bin/git', ['--no-optional-locks', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
     cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
   });
-  const paths = [...new Set(listing.split('\0'))].filter(path => sourceFile.test(path) && !path.startsWith('.project/') &&
+  const cards = '.project/cards';
+  const cardDir = join(root, cards);
+  const liveCards = aliases && lstatSync(cardDir, { throwIfNoEntry: false })?.isDirectory() && realpathSync(cardDir) === cardDir ?
+    readdirSync(cardDir, { withFileTypes: true }).filter(entry => entry.isFile() && entry.name.endsWith('.md'))
+      .map(entry => cards + '/' + entry.name) : [];
+  const paths = [...new Set([...listing.split('\0'), ...liveCards])].filter(path =>
+    (sourceFile.test(path) && !path.startsWith('.project/') || aliases && aliasSource.test(path)) &&
     !isCredentialPath(path) && !secretPath.test(path)).sort();
   const diagnostics = lintSkill(root);
   let files = 0;
   for (const path of paths) {
     const absolute = join(root, path);
     if (!lstatSync(absolute, { throwIfNoEntry: false })?.isFile() || realpathSync(absolute) !== absolute) continue;
-    files++;
-    diagnostics.push(...lintSource(readFileSync(absolute, 'utf8'), path, { egress }));
+    const source = readFileSync(absolute, 'utf8');
+    if (sourceFile.test(path)) {
+      files++;
+      diagnostics.push(...lintSource(source, path, { egress }));
+    }
+    if (aliases && aliasSource.test(path)) diagnostics.push(...lintAliases(source, path));
   }
   return { ok: !diagnostics.length, files, violations: diagnostics };
 }
