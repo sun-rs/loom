@@ -94,7 +94,7 @@ export function workerBoard(rows, messages, jobs, observations, sessionFields) {
   });
 }
 
-export function gateBoard(messages, events, roleFor = () => undefined) {
+export function gateBoard(messages, events, roleFor = () => undefined, block = () => undefined) {
   const projects = new Map();
   for (const message of messages) {
     if (!message.gateId || !message.gatePacket) continue;
@@ -107,7 +107,9 @@ export function gateBoard(messages, events, roleFor = () => undefined) {
     gate.packet = message.gatePacket;
     gate.fullPath = message.gateFullPath;
     gate.waitingOn = gate.verdict || deliveryFailed(message) ? owner : reviewer;
-    if (!completion?.unconfirmed && completion?.at >= (gate.verdict?.at ?? -Infinity) && conclusoryReply(completion.body, true)) {
+    const reason = block(message);
+    if (reason === 'conflict') gate.waitingOn = 'super';
+    if (!reason && !completion?.unconfirmed && completion?.at >= (gate.verdict?.at ?? -Infinity) && conclusoryReply(completion.body, true)) {
       const { tag, body } = replyConclusion(completion.body);
       gate.verdict = { tag: tag ?? 'REPLY', round, at: completion.at,
         line: (body ?? completion.body).trimStart().split(/\r?\n/, 1)[0], text: completion.body };

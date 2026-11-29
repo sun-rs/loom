@@ -77,7 +77,7 @@ function fixture(t, options) {
             (row.task != null || body.startsWith('RETURN '))) {
           finish(body.startsWith('RETURN ') ? body.slice(7) :
             row.role === 'auditor' && /^(?:Read gate packet|Loom red escalation)/.test(body) ?
-              options?.auditVerdict?.() ?? '合入批准，候选已核对。' : row.task);
+              options?.auditVerdict?.(project, body) ?? '合入批准，候选已核对。' : row.task);
         }
         return { kind: 'accepted', requestId, seq: seq - 1 };
       },
@@ -140,7 +140,7 @@ function fixture(t, options) {
   };
   const spawn = (d, role, task, parent, fields = {}) => d.handle('spawn', {
     role, task, wave: role === 'worker' ? 'W' : 'ROOT', cli: 'codex', model: 'model', effort: 'high',
-    cwd: project, project, mode: 'headless', prompt: 'start', ...fields,
+    cwd: project, project, mode: 'headless', prompt: fields['handover-from'] ? nextWork : 'start', ...fields,
   }, parent);
   const barrier = (d, task, parent, fields = {}) => spawn(d, 'worker', task, parent,
     { deliver: 'barrier', barrier: fields.wave ?? 'W', ...fields });
@@ -560,7 +560,7 @@ function checkoutGateCandidate(f) {
 }
 
 test('gate pack snapshots scoped evidence into one compact file and enqueues one pointer across restart', async t => {
-  const f = fixture(t, { auditVerdict: () => 'REJECT\n\nThe candidate loses its evidence.' });
+  const f = fixture(t, { auditVerdict: (project, prompt) => auditReceipt(project, prompt, 'REJECT', 'The candidate loses its evidence.') });
   const commit = name => f.git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '-qm', name);
   f.git('init', '-q');
   writeFileSync(join(f.project, 'fixture.mjs'), 'old\n');
@@ -1396,6 +1396,18 @@ test('pushes a coalesced BLOCKED wave and explicit project events once to the ma
   assert.deepEqual(external.flat(), []);
   await recovered.shutdown();
 });
+
+function fixtureRulingsReceipt(project) {
+  let content = '';
+  try { content = readFileSync(join(project, '.project/rulings.md'), 'utf8'); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  return 'rulingsVersion: ' + payloadDigest(content);
+}
+
+const gateReceipt = (project, packet, verdict = 'PASS', detail = '') =>
+  [verdict, detail, 'Evidence: ' + packet, fixtureRulingsReceipt(project)].filter(Boolean).join('\n');
+const auditReceipt = (project, prompt, verdict = 'PASS', detail = '') =>
+  gateReceipt(project, /Read gate packet ([^\n]+)/.exec(prompt)[1], verdict, detail);
 
 function handoverBrief(f, addr) {
   const { input } = f.prompts.find(message => message.addr === addr);
@@ -2784,8 +2796,8 @@ test('invariant [persistence] retention unconfirmed and release-timeout alerts p
 });
 
 test('keeps a planned follow-up warm and closes only approved waves after pending work settles', async t => {
-  let verdict = 'REJECT same-file fix needed';
-  const f = fixture(t, { auditVerdict: () => verdict });
+  let verdict = 'REJECT';
+  const f = fixture(t, { auditVerdict: (project, prompt) => auditReceipt(project, prompt, verdict) });
   f.git('init', '-q');
   f.git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture');
   f.policy({ workers: { warmMs: { codex: 0, agy: 300_000 } }, delivery: { coalesceMs: 0 } });
@@ -2823,7 +2835,7 @@ test('keeps a planned follow-up warm and closes only approved waves after pendin
   const { session: fresh } = await f.spawn(d, 'worker', 'FRESH', leader.addr, { prompt: 'RETURN DONE second fix' });
   await assert.rejects(d.handle('release', { target: warm.task }, leader.addr), { code: 'not-ready' });
   await d.tick();
-  verdict = 'APPROVE wave W';
+  verdict = 'APPROVE';
   const approval = await d.handle('gate-pack', { gate: 'W', round: 2 }, leader.addr);
   for (let i = 0; i < 3; i++) await d.tick();
   assert.equal((await state(warm)).state, 'working');
@@ -3723,7 +3735,7 @@ test('v2 keeps ordinary gates outside the phase counter and consumes a fixed-SHA
   const notice = f.prompts.find(item => item.addr === auditor.addr && deliveryId(item.input) === packet.deliveryId);
   assert.ok(notice.input.includes(`在门禁原件内记录人工抽查结果、权限拒绝和投递 ID ${packet.deliveryId}`));
   assert.doesNotMatch(notice.input, /rotation-policy spot-check/);
-  f.sessions.get(auditor.addr).finish('APPROVE\nChecked this exact SHA.');
+  f.sessions.get(auditor.addr).finish(gateReceipt(f.project, packet.path, 'APPROVE', 'Checked this exact SHA.'));
   await d.tick();
   const authorization = await d.handle('notifications', { gateComplete: 'approved', candidate }, leader.addr);
   assert.equal(authorization.authorized, true);
@@ -4460,7 +4472,7 @@ for (const [blocker, failure] of [['awaiting-user'], ['quota-wait', 'rate_limite
 }
 
 test('invariant [idempotency] gate pack opens one Auditor todo and gate completion closes it', async t => {
-  const f = fixture(t);
+  const f = fixture(t, { auditVerdict: auditReceipt });
   f.git('init', '-q');
   f.git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '--allow-empty', '-qm', 'baseline');
   const d = f.daemon();
@@ -4474,6 +4486,7 @@ test('invariant [idempotency] gate pack opens one Auditor todo and gate completi
   assert.equal(retry.deliveryId, packed.deliveryId);
   const gateRows = async () => (await todoRows(d)).filter(row => row.kind === 'gate' && row.subject === gate);
   const open = await gateRows();
+  await d.tick();
   await d.handle('notifications', { gateComplete: gate }, leader.addr);
   await d.tick();
   const closed = await gateRows();
@@ -4764,7 +4777,7 @@ test('invariant [egress] TODO-SLA-2 historical todo reminders summarize old deli
 
 test('TODO-SLA-2 a new gate round supersedes the previous round and keeps its own SLA after gate-complete', async t => {
   let now = Date.now();
-  const f = fixture(t, { now: () => now });
+  const f = fixture(t, { now: () => now, auditVerdict: auditReceipt });
   f.git('init', '-q');
   f.git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '--allow-empty', '-qm', 'baseline');
   const d = f.daemon();
@@ -4779,6 +4792,7 @@ test('TODO-SLA-2 a new gate round supersedes the previous round and keeps its ow
   assert.deepEqual([previous, completed].map(id => before.get(id)?.resolvedAt ?? null), [null, null]);
   now += todoMinute;
   const latest = await pack('G5-TESTS');
+  for (let i = 0; i < 3; i++) await d.tick();
   await d.handle('notifications', { gateComplete: 'G5-MERGE' }, leader.addr);
   const since = now;
   now = since + 30 * todoMinute - 1;

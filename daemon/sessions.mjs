@@ -935,6 +935,7 @@ export function ownedSessions(project, index, report, {
     if (!job.resumingExplicit && job.prompt && job.firstId && !mail.messages.some(message => message.id === job.firstId)) {
       mail.enqueue({ id: job.firstId, target: targetBinding(row), createdAt: row.startedAt,
         text: job.prompt, requestedMode: 'queue', mode: 'queue', phase: 'queued', startup: true,
+        ...(job.handoverAck && { handoverVerification: true }),
         ...(job.sender && { from: job.sender }),
         ...(row.role === 'worker' && { waveParent: row.parent }) });
     }

@@ -287,6 +287,7 @@ export function nativeDelivery(message, observation) {
   if (canceled(stop) || stop.hook_event_name === 'StopFailure' || stop.error) {
     return { ...result, completion: { ...completion, noReply: true, source: `${provider} native ${stop.hook_event_name}` } };
   }
+  if (message.rulingsVersion || message.handoverVerification) completion.outcome = { kind: 'completed' };
   let reply;
   if (provider === 'claude' && stop.backgroundDeliveryIds?.includes(message.id)) {
     return { ...result, completion: { ...completion, nativeTurnId: stop.nativeTurnId, source: 'claude task-notification',

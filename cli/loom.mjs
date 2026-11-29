@@ -141,18 +141,18 @@ const commands = {
   tui: { ...projectArgs, ...flags('all', 'once') },
   layout: { ...projectArgs, ...strings('leader', 'auditor'), ...flags('json') },
   super: { ...projectArgs, ...strings('terminal', 'reason'), ...flags('close') },
-  gate: { ...projectArgs, ...strings('base', 'candidate', 'question', 'round'), ...flags('reuse') },
+  gate: { ...projectArgs, ...strings('base', 'candidate', 'question', 'round', 'reviewer', 'conflict', 'evidence'), ...flags('reuse') },
   escalate: { ...projectArgs, ...strings('base', 'candidate', 'reason', 'evidence', 'round') },
   memory: { ...projectArgs, ...flags('json') },
   mem: { ...projectArgs, ...strings('entry', 'request-id', 'expected-revision', 'reason'), ...flags('json') },
-  'rotation-policy': { ...projectArgs, ...strings('target', 'id', 'detail', 'evidence', 'verdict', 'phase', 'goal', 'version', 'supersedes') },
+  'rotation-policy': { ...projectArgs, ...strings('target', 'id', 'detail', 'evidence', 'verdict', 'phase', 'goal', 'version', 'supersedes', 'delivery', 'candidate') },
   switch: { ...projectArgs, ...strings('to') },
   rotate: { ...projectArgs, ...flags('self', 'prepare', 'passive'), ...strings('target', 'reason', 'cli', 'model', 'effort') },
   doctor: { ...projectArgs, ...flags('fix', 'prompts', 'json', 'all') },
   todo: { ...projectArgs, ...flags('json', 'all', 'overdue', 'peek', 'history'),
     ...strings('owner', 'due', 'kind', 'phase', 'reason', 'evidence') },
   rule: { ...projectArgs, ...flags('json', 'all'), ...strings('role') },
-  'gate-placeholder': { ...projectArgs, ...flags('json', 'all'), ...strings('reason') },
+  'gate-disposition': { ...projectArgs, ...flags('json', 'all'), ...strings('reason') },
   notifications: { ...projectArgs, ...flags('peek', 'take', 'history', 'json'),
     ...strings('needs-decision', 'kind', 'audit-escalation', 'complete', 'phase', 'gate-complete', 'candidate', 'resolve-decision', 'reason') },
 };
@@ -628,10 +628,22 @@ async function runCommand(routing, argv) {
     if (command === 'card-evidence') {
       const [task, ...options] = rest;
       if (!task || task.startsWith('-')) invalid('Expected a card ID');
-      const { values } = parseArgs({ args: options.filter((arg, i) => !(options[i - 1] === '--diff' && !arg.startsWith('-'))),
+      const diffIndex = options.indexOf('--diff');
+      const file = diffIndex >= 0 && !options[diffIndex + 1]?.startsWith('-') ? options[diffIndex + 1] : undefined;
+      const { values } = parseArgs({ args: options.filter((_, index) => file === undefined || index !== diffIndex + 1),
         options: { ...projectArgs, ...flags('evidence', 'log', 'diff', 'json', 'all'), ...strings('tail') } });
-      if (values.tail !== undefined && (!values.log || !positiveNumber(values.tail))) invalid('--tail requires --log and a positive integer');
-      unavailable('Card evidence');
+      const views = ['evidence', 'log', 'diff'].filter(view => values[view]);
+      if (views.length !== 1 || values.tail !== undefined && (!values.log || !positiveNumber(values.tail))) {
+        invalid('Choose one card evidence view and use --tail only with --log');
+      }
+      const result = await request(projectDirectory(values.project), 'card-evidence', {
+        task, action: views[0], tail: positiveNumber(values.tail) ?? 20, file,
+      });
+      if (values.json) emit(result);
+      else render(result.diff?.split('\n') ?? result.log?.map(entry => entry.body) ??
+        [...(result.acceptance ?? []), ...(result.lastResult ? [JSON.stringify(result.lastResult)] : [])],
+      'card show ' + task, values.all);
+      return 0;
     }
     const { values, positionals } = parse(command, rest);
     if (command === 'doctor' && values.prompts && values.fix) invalid(help.doctor[0]);
@@ -648,21 +660,27 @@ async function runCommand(routing, argv) {
       await todo(directory, values, positionals);
       return 0;
     }
-    if (command === 'rule' || command === 'gate-placeholder') {
+    if (command === 'rule' || command === 'gate-disposition') {
       const [verb, id] = positionals;
       if (command === 'rule' && (positionals.length > 2 || ![undefined, 'list', 'show', 'status'].includes(verb) ||
         (verb === 'show' ? !id : id !== undefined) || values.role && verb !== 'status')) invalid('Invalid rule query');
-      if (command === 'gate-placeholder' && (positionals.length !== 2 || (verb === 'reject' ? !values.reason?.trim() : values.reason !== undefined))) {
+      if (command === 'gate-disposition' && (positionals.length !== 2 || (verb === 'reject' ? !values.reason?.trim() : values.reason !== undefined))) {
         invalid('Expected a gate ID and, for reject, --reason TEXT');
       }
-      if (command === 'rule' && verb === 'status') {
+      if (command === 'rule') {
+        if (verb !== 'status') unavailable('Rule query');
         const result = await request(directory, 'rule-status', { role: values.role });
-        if (values.json) emit({ sessions: result.sessions ?? [] });
+        if (values.json) emit(result);
         else render((result.sessions ?? []).map(({ role, addr, rules }) =>
           `${role} ${addr} · ${rules.state} · ${rules.ruleVersion} · ${rules.rulingsVersion}`), 'rule status', values.all);
         return 0;
       }
-      unavailable(command === 'rule' ? 'Rule query' : 'Gate ' + verb);
+      const result = await request(directory, 'gate-' + verb, { gate: id, reason: values.reason });
+      if (values.json) emit(result);
+      else if (verb === 'reject') console.log(`OK gate ${id} REJECT`);
+      else render([`Candidate ${result.candidate ?? 'unknown'}`, `Rulings ${result.rulingsVersion}`,
+        ...(result.blocker ? [`Pending ${result.blocker}`] : []), ...result.packet.split('\n')], 'gate show ' + id, values.all);
+      return 0;
     }
     if (command === 'lint') {
       if (positionals.length) invalid(help.lint[0]);
@@ -709,7 +727,7 @@ async function runCommand(routing, argv) {
           [values.base, values.candidate, values.question].some(value => value !== undefined)) invalid(help[command][0]);
       try { result = await request(directory, escalate ? 'escalate' : 'gate-pack', {
         gate, base: values.base, candidate: values.candidate, question: values.question, reason: values.reason,
-        evidence: values.evidence, round, reuse: values.reuse,
+        evidence: values.evidence, round, reuse: values.reuse, reviewer: values.reviewer, conflict: values.conflict,
       }); }
       catch (error) {
         if (!daemonAbsent(error)) throw error;
@@ -849,7 +867,10 @@ async function runCommand(routing, argv) {
             (values.take || values.history) && writes || (resolveDecision !== undefined ? !values.reason?.trim() || !resolveDecision.trim() :
               values.reason !== undefined)) invalid(help.notifications[0]);
         if (gateComplete !== undefined && !routing.alias && routing.path === 'gate pass' && roleForHelp() === 'auditor') {
-          unavailable('Auditor gate disposition');
+          const result = await request(directory, 'gate-pass', { gate: gateComplete, candidate: values.candidate });
+          if (values.json) emit(result);
+          else console.log(`OK gate ${gateComplete} ${result.verdict ?? 'PASS'}`);
+          return 0;
         }
         if (resolveDecision !== undefined) {
           await writeTodo(directory, values, { action: 'done', subject: resolveDecision, reason: values.reason });

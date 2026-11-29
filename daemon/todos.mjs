@@ -103,6 +103,7 @@ export function projectTodos(project, now) {
       if (old && (item.stage !== old.stage || item.progressAt > old.stageEnteredAt)) row = {
         ...row, stage: item.stage, text: item.text, stageEnteredAt: item.progressAt ?? now(), pausedFor: [], escalations: [],
       };
+      if (old && row.text !== item.text && ['state-gate', 'first-report'].includes(item.stage)) row = { ...row, text: item.text };
       if (old && item.owner !== old.owner) row = { ...row, owner: item.owner,
         transfers: [...row.transfers ?? [], { from: old.owner, to: item.owner, at: now() }] };
       if (close) row = { ...row, ...resolution(close.at, close.by ?? 'loomd', close.reason) };

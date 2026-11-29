@@ -140,7 +140,7 @@ export function socketCapabilities(project, env = process.env) {
   };
 }
 
-const readCommands = new Set(['hello', 'daemon-status', 'upgrade-status', 'board', 'status', 'rule-status', 'ls', 'state', 'session-memory']);
+const readCommands = new Set(['hello', 'daemon-status', 'upgrade-status', 'board', 'status', 'ls', 'state', 'session-memory', 'gate-show', 'card-evidence', 'rule-status']);
 const superCommands = new Set(['daemon-stop', 'upgrade', 'upgrade-apply', 'upgrade-holder', 'layout-up', 'layout-adopt',
   'switch', 'recover', 'resume', 'pause']);
 const memoryCommands = new Set(['mem', 'memory-proposals', 'memory-review', 'memory-index', 'memory-show']);
@@ -155,7 +155,8 @@ export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan
     if (actor && !actor.external) return;
     throw new CommandError('forbidden', 'Only managed sessions report alias use');
   }
-  if (command === 'upgrade-plan') allowed = role === 'super' || role === 'worker' && workerUpgradePlan;
+  if (command === 'gate-pass' || command === 'gate-reject') allowed = !actor?.external && ['auditor', 'super'].includes(role);
+  else if (command === 'upgrade-plan') allowed = role === 'super' || role === 'worker' && workerUpgradePlan;
   else if (superCommands.has(command) || manualCodexAction(command)) allowed = role === 'super';
   else if (memoryCommands.has(command) && actor?.external) allowed = false;
   else if (command === 'mem') {

@@ -16,6 +16,13 @@ export function wireText(id, message) {
   return `[loom:${id}]\n${message}`;
 }
 export const payloadDigest = text => createHash('sha256').update(text).digest('hex');
+export const gateVerdict = body => typeof body === 'string' ?
+  /^(PASS|APPROVE|REJECT|BLOCKED)$/.exec(body.split(/\r?\n/, 1)[0])?.[1] : undefined;
+export function receiptFields(body) {
+  const rulingsVersion = /^rulingsVersion:[ \t]*([a-f0-9]{64})[ \t]*$/im.exec(body)?.[1];
+  const evidence = /^evidence:?[ \t]+([^\r\n]+)$/im.exec(body)?.[1]?.trim();
+  return { bodyDigest: payloadDigest(body), ...(rulingsVersion && { rulingsVersion }), ...(evidence && { evidence }) };
+}
 const decision = /^(DONE|BLOCKED|FAILED|PASS(?:ED)?|FAIL|REJECT(?:ED)?|APPROVE(?:D)?|VERIFIED|LGTM|VERDICT|结论|裁决)(?=$|[\s*_:：.!！。])/i;
 const acknowledgement = /^(?:(?:已?收到|确认收到|已阅)(?:本条|门禁包|(?:门禁|审查|测试)?(?:材料|消息|回执))?|收到确认|继续等待|在等|ACK|acknowledged|received(?: (?:the )?(?:gate packet|message))?|noted|waiting)(?:[\s,，。.!！:：]+(?:received|继续等待|继续等候|等待裁决|谢谢|thanks|thank you))*[\s,，。.!！]*$/i;
 

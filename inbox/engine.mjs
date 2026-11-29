@@ -2,7 +2,7 @@ import { promptKind } from '../adapters/prompt-state.mjs';
 import { randomUUID } from 'node:crypto';
 import { openStore } from './store.mjs';
 import { refusals } from './tui.mjs';
-import { checksDeliveryIntegrity, combinedDeliveryText, deliveryFailed, payloadDigest, replyConclusion, wireText } from './message.mjs';
+import { checksDeliveryIntegrity, combinedDeliveryText, deliveryFailed, gateVerdict, payloadDigest, receiptFields, replyConclusion, wireText } from './message.mjs';
 import { replyForDelivery } from './reply-file.mjs';
 import { defaultReplyBytes } from '../cli/policy.mjs';
 import { maxSkillModules } from '../lib/role-skill.mjs';
@@ -36,7 +36,8 @@ const isDone = message => message.phase === 'received';
 const targetScope = ({ target }) => JSON.stringify([target.addr, target.createdAt, target.pid]);
 const isUrgent = message => message.superPriority || message.mode === 'interrupt';
 const awaiting = message => ['sending', 'stopping'].includes(message.phase);
-const pendingReply = message => !deliveryFailed(message) && !message.completion?.body && !message.completion?.noReply;
+const draftReply = message => message.expectReply && message.from && !message.startup && !message.gatePacket && message.completion?.unconfirmed;
+const pendingReply = message => !deliveryFailed(message) && (draftReply(message) || !message.completion?.body && !message.completion?.noReply);
 const mayReroute = message => (['queued', 'target-ended'].includes(message.phase) ||
   message.phase === 'refused' && message.issue === 'target-exited') &&
   message.attemptAt == null && message.stopAttemptAt == null && message.mode === 'queue' &&
@@ -149,26 +150,31 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     if (!from) return suppress('no-sender');
     if (message.replyKey || message.replyTo) return suppress('automatic-reply');
     if (message.batchId || message.implicitBatch) return suppress('continuation-batch');
-    if (completion.unconfirmed) return suppress('unconfirmed');
-    if (from.external && from.addr === 'super') return { relay: { status: 'notification' } };
-    const conclusion = replyConclusion(completion.body);
-    const fallback = conclusion.reason === 'missing-tag' && (message.gatePacket || isSeniorSender?.(from.addr));
-    if (!conclusion.tag && !fallback) return suppress(conclusion.reason);
+    const unconfirmed = Boolean(completion.unconfirmed);
+    const draft = completion.body ?? completion.unconfirmedBody;
+    if (unconfirmed && (!draft || message.gatePacket || message.startup)) return suppress('unconfirmed');
+    if (message.gatePacket && message.rulingsVersion && completion.body && !gateVerdict(completion.body)) return suppress('invalid-gate-format');
+    if (from.external && from.addr === 'super') return unconfirmed ? suppress('unconfirmed') : { relay: { status: 'notification' } };
+    const conclusion = unconfirmed ? undefined : replyConclusion(completion.body);
+    const fallback = conclusion?.reason === 'missing-tag' && (message.gatePacket || isSeniorSender?.(from.addr));
+    if (!unconfirmed && !conclusion.tag && !fallback) return suppress(conclusion.reason);
     if (messages.some(item => item.waveParent === from.addr && item.target.addr === target.addr &&
         item.completion?.sessionId === completion.sessionId && item.completion?.turnId === completion.turnId)) return suppress('wave-result');
     const key = JSON.stringify([target.addr, target.createdAt, completion.sessionId,
-      completion.turnId ?? completion.at, from.addr, from.createdAt]);
+      completion.turnId ?? completion.at, from.addr, from.createdAt, ...(unconfirmed ? ['unconfirmed', message.id] : [])]);
     if (messages.some(item => item.replyKey === key)) return suppress('duplicate-turn');
     const reply = {
       id: randomUUID(), replyKey: key, replyTo: message.id, createdAt: Date.now(), target: from, from: target,
       requestedMode: 'queue', mode: 'queue', phase: 'queued',
-      text: `Loom reply from ${target.addr} (${message.id})\n\n${fallback ? '未带结论标签\n\n' + completion.body : conclusion.body}`,
+      ...(unconfirmed && { unconfirmedReply: true }),
+      text: `Loom reply from ${target.addr} (${message.id})\n\n${unconfirmed ? '未确认\n\n' + draft :
+        fallback ? '未带结论标签\n\n' + completion.body : conclusion.body}`,
     };
     return { relay: { status: 'queued', deliveryId: reply.id }, reply };
   }
 
   function reconcile(message, observation) {
-    const complete = Boolean(message.completion?.body || message.completion?.noReply);
+    const complete = !draftReply(message) && Boolean(message.completion?.body || message.completion?.noReply);
     const corrective = legacyCorruption(message);
     if (message.phase === 'target-ended' || !(message.attemptAt || message.phase === 'stopping' && message.stopAttemptAt) ||
         (message.phase === 'corrupted' || complete) && !needsIntegrity(message) ||
@@ -231,7 +237,10 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       delete message.waitingForWritable;
       save();
     }
-    const completion = native.completion;
+    const raw = native.completion;
+    const completion = raw?.body && raw.outcome?.kind === 'completed' && !raw.unconfirmed ?
+      { ...raw, ...receiptFields(raw.body) } : raw;
+    if (draftReply(message) && completion?.unconfirmed && completion.at === message.completion.at) return;
     if (completion && (!message.completion || completion.body || completion.noReply)) {
       const previous = message.completion;
       const { relay, reply } = message.expectReply ? route(message, completion) : {};
@@ -877,6 +886,13 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     return { replayed, deduplicated };
   }
 
-  return { step, observe, routesForTurn, enqueue, refuseQueued, handoverMessages, replayForResume,
+  function updateMessage(message, changes) {
+    const previous = Object.fromEntries(Object.keys(changes).map(key => [key, message[key]]));
+    Object.assign(message, changes);
+    try { save(); }
+    catch (error) { Object.assign(message, previous); throw error; }
+  }
+
+  return { step, observe, routesForTurn, enqueue, refuseQueued, handoverMessages, replayForResume, updateMessage,
     rerouteScheduledMessages: (previous, successor) => handoverMessages(previous, successor, true, true), messages };
 }

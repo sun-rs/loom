@@ -183,11 +183,13 @@ export function workerIdleSince(view, at, previous, fallbackAt) {
 }
 
 function gatePackets(messages, rows) {
-  const auditors = new Map(rows.filter(row => row.role === 'auditor').map(row => [row.addr, row.project]));
+  const auditors = new Map(rows.filter(row => row.role === 'auditor' || row.role === 'super')
+    .map(row => [row.addr, { project: row.project, role: row.role }]));
   const packets = new Map();
   for (const message of messages) {
-    const project = auditors.get(message.target.addr);
-    if (!project || !message.gatePacket || !message.gateId) continue;
+    const signer = auditors.get(message.target.addr);
+    const project = signer?.project;
+    if (!project || !message.gatePacket || !message.gateId || signer.role === 'super' && !message.gateReview?.assignment) continue;
     const key = JSON.stringify([project, message.gateId]);
     if (!packets.has(key)) packets.set(key, []);
     packets.get(key).push(message);
@@ -204,10 +206,10 @@ function gateVerdict(message) {
   if (kind) return { kind, at: completion.at };
 }
 
-export function approvedWaves(messages, rows) {
+export function approvedWaves(messages, rows, verified = () => true) {
   return new Map([...gatePackets(messages, rows)].flatMap(([key, packets]) => {
     const latest = packets.reduce((prior, message) => (message.gateRound ?? 1) >= (prior.gateRound ?? 1) ? message : prior);
-    const verdict = gateVerdict(latest);
+    const verdict = verified(latest) && gateVerdict(latest);
     return verdict?.kind === 'approve' ? [[key, verdict.at]] : [];
   }));
 }

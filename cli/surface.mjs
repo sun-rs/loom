@@ -189,7 +189,7 @@ export function routeCommand(argv) {
       group === 'admin' && action === 'upgrade' ? replace(rest, '--release', '--to') : rest;
     return route(simple[group][action], normalized, path);
   }
-  if (group === 'gate' && ['show', 'reject'].includes(action)) return route('gate-placeholder', [action, ...rest], path);
+  if (group === 'gate' && ['show', 'reject'].includes(action)) return route('gate-disposition', [action, ...rest], path);
   if (group === 'project' && action === 'up' || group === 'gate' && action === 'pack' ||
       ['up', 'status', 'send', 'todo', 'rule', 'mem'].includes(group)) return route(group, args, group);
   if (groups.has(group)) invalid('Unknown verb: ' + path);

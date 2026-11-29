@@ -24,10 +24,10 @@ import { supportedAliases } from '../cli/surface.mjs';
 import { cliAliasUsage, recordCliAlias } from '../lib/cli-usage.mjs';
 import { accountService } from './account-service.mjs';
 import { projectIndex, runtimeDirectory } from '../cli/project.mjs';
-import { readArtifacts } from '../cli/artifacts.mjs';
+import { projectText, readArtifacts, safeName } from '../cli/artifacts.mjs';
 import { reportedContext } from '../cli/state.mjs';
 import { defaultStallMs, inbox, pendingWork, receipt, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
-import { conclusoryReply, deliveryFailed, isBlockedReply, messageIdPattern, replyConclusion } from '../inbox/message.mjs';
+import { conclusoryReply, deliveryFailed, isBlockedReply, messageIdPattern, receiptFields, replyConclusion } from '../inbox/message.mjs';
 import { relay } from '../relay/project.mjs';
 import { withClaudeTranscriptStops } from '../relay/sources.mjs';
 import { createWatcher } from '../watch/index.mjs';
@@ -44,6 +44,8 @@ import { defaultCoalesceMs, readAccountScheduling, readPolicy, setWorkerProfile,
 import { isStartupBlocker } from '../tui/agent-status.mjs';
 import { recordAuditFinding, requireAuditRegressions } from './audit-findings.mjs';
 import { gateId, saveGatePacket } from './gate-packet.mjs';
+import { commitSha, evidenceFile, gatePacketText, gateReceiptBlock, gateVerdict, rulingsVersion, signerBlock,
+  stateGateDiff, stateGateGit, stateGateReasons, terminalBlock } from './state-gate.mjs';
 import { auditorBudgetBoundary, gateBoundary, roleBudget } from './role-budget.mjs';
 import { leaderHandoverState } from '../handover/brief.mjs';
 import { startedOutstanding } from '../handover/outstanding.mjs';
@@ -688,7 +690,7 @@ export function createSupervisor(project, {
 
   function firstWorkReport(job, row, message) {
     const done = reliableCompletion(row, message);
-    if (!done) return {};
+    if (!done || terminalBlock(message)) return {};
     const body = done.body?.trim();
     if (!body || body.split(/\r?\n/, 1)[0] !== job.handoverAck) return { problem: 'first-turn-missing-acknowledgement' };
     const fields = ruleFields(body);
@@ -698,7 +700,9 @@ export function createSupervisor(project, {
     if (/^MISMATCH(?:\b|$)/im.test(body)) return { problem: 'first-report-mismatch' };
     if (!job.handoverDigest || !fields.has('Brief SHA-256') ||
         !fields.has('ruleVersion') || !fields.has('rulingsVersion')) return {};
-    if (!versionsMatch(row, fields, message.id)) return { problem: 'first-report-rules-mismatch' };
+    if (handoverBlock(job, message, row) || !versionsMatch(row, fields, message.id)) {
+      return { problem: 'first-report-rules-mismatch' };
+    }
     if (!v2.reportMatches(job, body)) return { problem: 'first-report-mismatch' };
     const claims = body.split(/\r?\n/).filter(line =>
       !/^(?:HANDOVER-ACK |Brief SHA-256: |ruleVersion: |rulingsVersion: )/.test(line)).join('\n');
@@ -1405,7 +1409,8 @@ export function createSupervisor(project, {
   async function reapSessions() {
     const conditions = releaseConditions(mail.messages);
     const rows = sessions.rows();
-    const approvals = approvedWaves(mail.messages, rows);
+    const approvals = approvedWaves(mail.messages, rows, packet => !versionedGate(packet) ||
+      !gateReceiptBlock(packet.gateProject, packet, gateActor));
     const at = now();
     for (const row of rows) {
       const job = sessions.jobs.get(row.addr);
@@ -1818,6 +1823,84 @@ export function createSupervisor(project, {
     return { addr: 'super', id, status: 'recorded', deliveryStatus: 'recorded', todoId: 'decision:' + event.id };
   }
 
+  const gateActor = addr => sessions.rowFor(addr);
+  const currentGate = (name, gate) => mail.messages.filter(message => matchesGate(message, name, gate))
+    .reduce((latest, message) => !latest || gateRound(message) >= gateRound(latest) ? message : latest, undefined);
+  const versionedGate = packet => typeof packet?.rulingsVersion === 'string';
+  const baseHead = name => stateGateGit(name, ['rev-parse', '--verify', 'refs/heads/main']) ??
+    stateGateGit(name, ['rev-parse', '--verify', 'HEAD']);
+
+  function authorizeReview(name, packet, candidate, approval = candidate !== undefined) {
+    if (!packet) throw new CommandError('permission-denied', 'A received Auditor approval for this exact gate and SHA is required');
+    const verdict = gateVerdict(packet.completion?.body);
+    const reason = candidate !== undefined && packet.gateCandidate !== candidate ? 'revision' :
+      gateReceiptBlock(name, packet, gateActor) ??
+      (approval && packet.gateBase && packet.gateBase !== baseHead(name) ? 'base' : undefined);
+    if (reason) {
+      mail.updateMessage(packet, { gateBlockReason: reason });
+      todos.sync(todoSources());
+      throw new CommandError('permission-denied', stateGateReasons[reason]);
+    }
+    if (verdict !== 'PASS' && verdict !== 'APPROVE' && (approval || verdict !== 'REJECT')) {
+      throw new CommandError('permission-denied', 'A valid independent approval is required');
+    }
+    if (packet.gateBlockReason) mail.updateMessage(packet, { gateBlockReason: null });
+  }
+
+  function recordGateSignOff(packet) {
+    const { at, body, bodyDigest } = packet.completion;
+    const prior = packet.gateSignOff;
+    if (prior?.bodyDigest === bodyDigest && prior.signer === packet.target.addr) return;
+    mail.updateMessage(packet, { gateSignOff: { at, bodyDigest, signer: packet.target.addr, verdict: gateVerdict(body),
+      candidate: packet.gateCandidate, rulingsVersion: packet.rulingsVersion } });
+    todos.sync(todoSources());
+  }
+
+  function handoverBlock(job, message, row) {
+    if (!message?.completion?.body || message.completion.body.trimStart().split(/\r?\n/, 1)[0] !== job.handoverAck) return;
+    return terminalBlock(message) ??
+      (!message.completion.rulingsVersion || message.completion.rulingsVersion !== ruleStatus(row)?.rulingsVersion ? 'rulings' : undefined);
+  }
+
+  function cardEvidence(args) {
+    const { task, action, tail, file } = args;
+    if (!safeName.test(task ?? '') || !['evidence', 'log', 'diff'].includes(action)) {
+      throw new CommandError('invalid-arguments', 'Expected a card ID and evidence view');
+    }
+    const workers = sessions.rows().filter(row => row.project === project && row.role === 'worker' && row.task === task);
+    const ids = new Set(workers.map(row => row.addr));
+    const cards = workers.flatMap(row => readArtifacts(project).cards(row.addr))
+      .sort((a, b) => (b.data.endedAt ?? 0) - (a.data.endedAt ?? 0));
+    const latest = cards[0]?.data;
+    if (action === 'log') {
+      if (!Number.isSafeInteger(tail) || tail < 1 || tail > 200) throw new CommandError('invalid-arguments', 'Tail must be between 1 and 200');
+      if (!workers.length) throw new CommandError('not-found', 'No card with that ID');
+      const log = mail.messages.filter(message => ids.has(message.target.addr) && message.completion?.body)
+        .map(message => ({ at: message.completion.at, body: clip(message.completion.body, 1800) }))
+        .sort((a, b) => a.at - b.at).slice(-tail);
+      return { task, log };
+    }
+    if (action === 'diff') {
+      const candidates = mail.messages.filter(message => message.gateProject === project && message.gatePacket &&
+        (message.gateId === task || workers.some(row => row.wave === message.gateId) ||
+          latest?.git?.head && message.gateCandidate === latest.git.head));
+      const packet = candidates.at(-1);
+      if (!packet) throw new CommandError('not-found', 'No fixed gate candidate for this card');
+      return { task, ...stateGateDiff(project, packet, file) };
+    }
+    const definition = projectText(project, 'cards', task + '.md') ?? (() => {
+      const item = evidenceFile(project, `tasks/${task}/TASK.md`);
+      return item ? readText(item.path) : '';
+    })();
+    const acceptance = definition?.match(/^#{1,6}\s+[^\n]*(?:验收|Acceptance)[^\n]*\n([\s\S]*?)(?=^#{1,6}\s|$(?![\s\S]))/im)?.[1] ?? '';
+    const commands = [...(latest?.verification?.commands ?? [])].filter(command => command.runner !== 'loom-lint');
+    const documented = [...acceptance.matchAll(/`([^`\r\n]+)`/g)].map(match => match[1])
+      .filter(command => /^(?:node|npm|bin\/|git|python|pnpm|yarn|make|bash)\b/.test(command));
+    const result = commands.findLast(command => !documented.length || documented.includes(command.command)) ?? commands.at(-1);
+    if (!workers.length && !definition) throw new CommandError('not-found', 'No card with that ID');
+    return { task, acceptance: documented, lastResult: result ?? null, evidence: cards.slice(0, 6).map(card => card.path) };
+  }
+
   function messageTodos(message, sources) {
     if (message.idleAlarm || message.projectEvents?.some(id => id.startsWith('idle-decision:'))) return [];
     const row = sources ? sources.rows.get(message.target.addr) : sessions.rowFor(message.target.addr);
@@ -1842,30 +1925,38 @@ export function createSupervisor(project, {
     if (message.expectReply) {
       const reply = message.from && sources?.receivedReplies.get(message.id)?.find(item =>
         item.from?.addr === message.target.addr && (item.target.addr === message.from.addr || item.originalTarget === message.from.addr));
-      const answeredAt = (finished ? done.at : undefined) ?? reply?.received.at ?? reply?.createdAt;
+      const answeredAt = !done?.unconfirmed && ((finished ? done.at : undefined) ?? reply?.received.at ?? reply?.createdAt);
       result.push({ ...scope, id: 'expect-reply:' + message.id, kind: 'expect-reply', stage: 'reply', text: message.text,
-        close: answeredAt != null ? { at: answeredAt, reason: 'replied' } : gateClose ??
+        close: Number.isFinite(answeredAt) ? { at: answeredAt, reason: 'replied' } : gateClose ??
           (failed ? { at: failedAt, reason: message.issue ?? message.phase } : undefined) });
     }
     if (message.gateId) {
       const verdict = message.received && Number.isFinite(done?.at) && !done.noReply &&
         done.relay?.status !== 'suppressed' && (!done.outcome || done.outcome.kind === 'completed') &&
         ['PASS', 'APPROVE', 'REJECT', 'BLOCKED'].includes(conclusion?.tag);
-      const replied = verdict ? { at: done.at, reason: 'replied' } : undefined;
+      const blocker = message.gateBlockReason ??
+        (versionedGate(message) ? gateReceiptBlock(scope.project, message, gateActor) :
+          done?.unconfirmed ? 'terminal' : undefined);
+      const signed = message.gateSignOff && message.gateSignOff.bodyDigest === done?.bodyDigest;
+      const replied = verdict && (!versionedGate(message) || (signed || gateVerdict(done?.body) === 'REJECT') && !blocker) ?
+        { at: done.at, reason: 'replied' } : undefined;
       const suppression = done?.relay?.status === 'suppressed' && done.relay.reason;
       const senderRole = message.from?.external ? message.from.role :
         (sources?.rows.get(message.from?.addr) ?? sessions.rowFor(message.from?.addr))?.role;
       const needsVerification = senderRole && suppression && !['noreply', 'acknowledgement'].includes(suppression);
       result.push({ ...scope, id: 'gate:' + message.id, kind: 'gate', subject: message.gateId,
-        ...(needsVerification ? { owner: senderRole, stage: 'verify-reply',
+        ...(blocker ? { ...(blocker === 'conflict' && { owner: 'super' }), stage: 'state-gate',
+          text: stateGateReasons[blocker] } :
+          needsVerification ? { owner: senderRole, stage: 'verify-reply',
           text: `${message.gateId} 核对门禁回复 ${message.id}（${suppression}）` } : { text: message.gateId, stage: 'review' }),
-        close: gateClose ?? (failed ? { at: failedAt, reason: 'superseded' } : replied) });
+        close: gateClose ?? (failed && !versionedGate(message) ? { at: failedAt, reason: 'superseded' } : replied) });
     }
     if (message.superInbox && !message.expectReply) result.push({ ...scope,
       id: 'super-inbox:' + message.id, kind: 'decision', stage: 'review', text: message.text,
       close: failed ? { at: failedAt, reason: message.issue ?? message.phase } : undefined });
     if (message.startup && job?.handoverAck) result.push({ ...scope, id: 'handover:' + message.id,
-      kind: 'handover-verify', stage: 'first-report', text: `核对 ${scope.owner} 换班首报`,
+      kind: 'handover-verify', stage: 'first-report',
+      text: `核对 ${scope.owner} 换班首报${handoverBlock(job, message, row) ? ' · ' + stateGateReasons[handoverBlock(job, message, row)] : ''}`,
       close: job.handoverBound ? { at: done?.at ?? now(), reason: 'verified' } :
         sessions.successorOf(job.handoverFrom)?.handoverBoundAt != null ?
           { at: sessions.successorOf(job.handoverFrom).handoverBoundAt, reason: 'superseded' } : undefined });
@@ -1895,7 +1986,7 @@ export function createSupervisor(project, {
       if (!previous || gateRound(message) > gateRound(previous)) latestGates.set(key, message);
     }
     const receivedReplies = Map.groupBy(mail.messages.filter(message =>
-      message.replyTo && message.replyKey && message.received && !deliveryFailed(message)), message => message.replyTo);
+      message.replyTo && message.replyKey && message.received && !message.unconfirmedReply && !deliveryFailed(message)), message => message.replyTo);
     const sources = { rows, gateCompletions, latestGates, receivedReplies };
     const closedGrants = new Map(events.filter(event => event.type === 'host-tier-expired' && event.id.endsWith(':expired'))
       .map(event => [event.grantId, event.at]));
@@ -1926,14 +2017,17 @@ export function createSupervisor(project, {
         const later = latestWorker.get(JSON.stringify([row.project, row.task]));
         const superseded = later?.addr !== row.addr && later?.startedAt >= row.startedAt;
         const final = reports.at(-1);
+        const invalidFormat = final?.outcome?.kind === 'completed' && final.body.includes('Leftovers & deviations:') &&
+          !/^(?:DONE|FAILED|BLOCKED) [^\r\n]+\r?\n[^\r\n]+\r?\nLeftovers & deviations: [^\r\n]+\s*$/.test(final.body);
         const endedAt = sessions.jobs.get(row.addr)?.closed?.at ?? row.endedAt;
         const progressAt = activity.get(row.addr)?.lastActivityAt ?? row.startedAt;
         return { id: 'card-step:' + row.addr, kind: 'card-step', project: row.project, subject: row.task,
           owner: rows.get(row.parent)?.role ?? 'leader',
-          ...(blocked ? { text: blocked.body, stage: 'blocked', createdAt: blocked.at } :
+          ...(invalidFormat ? { text: `${row.task} · ${stateGateReasons.format}`, stage: 'state-gate', createdAt: row.startedAt } :
+            blocked ? { text: blocked.body, stage: 'blocked', createdAt: blocked.at } :
             { text: row.task, stage: 'work', createdAt: row.startedAt, progressAt, stageEnteredAt: progressAt }),
           close: superseded ? { at: later.startedAt, reason: 'superseded' } :
-            final && final !== blocked ? { at: final.at, reason: 'completed' } :
+            final && final !== blocked && !invalidFormat ? { at: final.at, reason: 'completed' } :
               endedAt != null ? { at: endedAt, reason: 'closed' } : undefined };
       }),
     ];
@@ -2249,6 +2343,10 @@ export function createSupervisor(project, {
         const { text: memoryText, ...memoryReceipt } = job ?
           await injection.decorate(job, sessionMemoryBinding(row, job), message, mail.messages, sessionEvents) : {};
         if (memoryText) deliveryAppendix = [deliveryAppendix, memoryText].filter(Boolean).join('\n\n');
+        if (message.gatePacket && message.rulingsVersion) {
+          deliveryAppendix = [deliveryAppendix, `回执附 Evidence: FILE[:LINE] 与 rulingsVersion: ${message.rulingsVersion}`]
+            .filter(Boolean).join('\n\n');
+        }
         const related = [message, ...peers];
         const resultAddrs = related.flatMap(item => [
           ...item.resultWorkers ?? [], ...(item.continuationMembers ?? []).map(id => byId.get(id)?.target.addr),
@@ -2454,13 +2552,30 @@ export function createSupervisor(project, {
             !['verify', 'verify-note', 'verify-decision'].includes(args.action)) {
           throw new CommandError('permission-denied', 'The role is in read-only verification');
         }
+        let verifiedRuling;
+        if (args.action === 'ruling' && args.supersedes !== undefined && (rpcActor?.role === 'super' || external)) {
+          const source = mail.messages.find(message => message.id === args.delivery && message.target.addr === rpcActor?.addr);
+          const id = `ruling:${args.id ?? ''}`;
+          const blocked = terminalBlock(source) ??
+            (source.completion.rulingsVersion !== rulingsVersion(project) ? 'rulings' : undefined) ??
+            (!commitSha.test(args.candidate ?? '') || args.candidate !== baseHead(project) ||
+              !source.completion.body.split(/\r?\n/).includes('Candidate ' + args.candidate) ? 'revision' : undefined) ??
+            (!evidenceFile(project, args.evidence) || source.completion.evidence !== args.evidence ? 'evidence' : undefined);
+          if (blocked) {
+            todos.sync([{ id, project, subject: args.id, owner: 'super', kind: 'decision', stage: 'state-gate',
+              createdAt: now(), text: `${args.id} · ${stateGateReasons[blocked]}` }]);
+            throw new CommandError('not-ready', stateGateReasons[blocked]);
+          }
+          verifiedRuling = id;
+        }
         const result = v2.admin(args, rpcActor, external);
+        if (verifiedRuling) todos.finish(verifiedRuling, rpcActor?.addr ?? 'user', 'verified');
         if ((external || rpcActor?.role === 'super') && ['ruling', 'rule-change'].includes(args.action)) {
           return { ...result, handoffReminder: superHandoffReminder() };
         }
         return result;
       }
-      const read = ['ls', 'status', 'rule-status', 'state', 'board'].includes(command) || command === 'todo' && ['list', 'show'].includes(args.action) ||
+      const read = ['ls', 'status', 'state', 'board', 'card-evidence', 'gate-show', 'rule-status'].includes(command) || command === 'todo' && ['list', 'show'].includes(args.action) ||
         command === 'audit-findings' && [args.id, args.category, args.evidence, args.regression].every(value => value === undefined) ||
         command === 'notifications' && ![args.take, args.complete, args.gateComplete, args.decision, args.resolveDecision].some(value => value != null && value !== false);
       const handoverWrite = !read && !['send', 'stop'].includes(command) &&
@@ -2468,6 +2583,38 @@ export function createSupervisor(project, {
       if (caller && (handoverWrite || v2.restricted(caller) && !read && !(command === 'rotate' && v2.canRequest(caller)))) {
         if (manualCodexAction(command)) await manualCodex.denied(command, args, rpcActor);
         throw new CommandError('permission-denied', 'The role is in read-only verification');
+      }
+      if (command === 'card-evidence') return cardEvidence(args);
+      if (['gate-show', 'gate-pass', 'gate-reject'].includes(command)) {
+        if (!gateId.test(args.gate ?? '')) throw new CommandError('invalid-arguments', 'Expected a gate ID');
+        const packet = currentGate(project, args.gate);
+        if (!packet) throw new CommandError('not-found', 'No gate with that ID');
+        const { gateId: gate, gateCandidate: candidate, gateBase: base, rulingsVersion: version } = packet;
+        if (command === 'gate-show') return { gate, round: gateRound(packet), base, candidate,
+          rulingsVersion: version ?? rulingsVersion(project),
+          blocker: stateGateReasons[packet.gateBlockReason ?? gateReceiptBlock(project, packet, gateActor)] ?? null,
+          packet: clip(gatePacketText(project, packet.gatePacket), 16 * 1024) };
+        if (rpcActor?.addr !== packet.target.addr || signerBlock(project, packet, rpcActor, gateActor)) {
+          throw new CommandError('permission-denied', 'An assigned independent signer is required');
+        }
+        if (command === 'gate-pass') {
+          authorizeReview(project, packet, args.candidate, true);
+          recordGateSignOff(packet);
+          return { gate, round: gateRound(packet), candidate, verdict: gateVerdict(packet.completion.body) };
+        }
+        if (!validInput(args.reason) || Buffer.byteLength(args.reason) > 2048) throw new CommandError('invalid-arguments', 'Expected a rejection reason');
+        if (!packet.received || !commitSha.test(candidate ?? '') || version !== rulingsVersion(project) ||
+            base && base !== baseHead(project)) throw new CommandError('not-ready', 'The received candidate or rules version is stale');
+        const body = `REJECT\n${args.reason.trim()}`;
+        if (packet.completion?.body !== body) {
+          if (packet.completion && !gateReceiptBlock(project, packet, gateActor)) {
+            throw new CommandError('state-conflict', 'A disposition is already recorded for this round');
+          }
+          mail.updateMessage(packet, { gateBlockReason: null, completion: { at: now(), body, ...receiptFields(body),
+            outcome: { kind: 'completed' }, rulingsVersion: version, evidence: packet.gatePacket, source: 'authenticated gate reject' } });
+        }
+        recordGateSignOff(packet);
+        return { gate, round: gateRound(packet), candidate, verdict: 'REJECT' };
       }
       if (command === 'todo') {
         const { action, subject, owner, all, overdue, reason, due, kind = 'manual' } = args;
@@ -2505,6 +2652,7 @@ export function createSupervisor(project, {
           throw new CommandError('forbidden', 'Only authenticated Super can resolve a project decision');
         }
         const by = rpcActor?.addr ?? 'user';
+        if (item.stage === 'state-gate') throw new CommandError('not-ready', 'Supply the missing transition evidence');
         const resolved = todos.finish(item.id, by, reason.trim());
         if (decision) {
           notifications.refresh(item.subject, { resolvedAt: resolved.resolvedAt, resolvedBy: resolved.resolvedBy, resolution: resolved.resolution });
@@ -2643,11 +2791,23 @@ export function createSupervisor(project, {
         if (args.role !== undefined && !['super', 'leader', 'auditor', 'worker'].includes(args.role)) {
           throw new CommandError('invalid-arguments', 'Choose super, leader, auditor or worker');
         }
-        return { sessions: sessions.rows().filter(row => row.endedAt === null && (!args.role || row.role === args.role))
-          .flatMap(row => {
+        const rows = sessions.rows().filter(row => row.endedAt === null && (!args.role || row.role === args.role));
+        const version = rulingsVersion(project);
+        const gateReceipts = new Map(mail.messages.filter(message => message.gateProject === project &&
+            message.gatePacket && !terminalBlock(message) && message.completion.rulingsVersion)
+          .map(message => [message.target.addr, message.completion.rulingsVersion]));
+        return {
+          sessions: rows.flatMap(row => {
             const rules = ruleStatus(row);
             return rules ? [{ addr: row.addr, role: row.role, rules }] : [];
-          }) };
+          }),
+          rulingsVersion: version,
+          roles: rows.filter(row => row.project === project).map(({ addr, role }) => {
+            const acknowledged = gateReceipts.get(addr);
+            return { addr, role, rulingsVersion: acknowledged ?? null,
+              state: !acknowledged ? 'unknown' : acknowledged === version ? 'sent' : 'stale' };
+          }),
+        };
       }
       if (command === 'session-memory') return { memory: await sessions.sessionMemory() };
       if (command === 'rotate') return rotation.request(args, caller, external);
@@ -2681,7 +2841,8 @@ export function createSupervisor(project, {
           const details = workerStatus(sessions.rowFor(worker.addr));
           return details ? { ...worker, ...details, releasedAt: details.retention.releasedAt ?? worker.releasedAt } : worker;
         });
-        const gates = gateBoard(mail.messages, events, roleFor);
+        const gates = gateBoard(mail.messages, events, roleFor, packet => packet.gateBlockReason ??
+          (versionedGate(packet) ? gateReceiptBlock(packet.gateProject, packet, gateActor) : undefined));
         const delivery = deliveryBoard(mail.messages, observations, now());
         return {
           layout: readLayout(project),
@@ -2800,8 +2961,22 @@ export function createSupervisor(project, {
             return { gate, round, reused: true, path: existing.gatePacket, ...(existing.gateFullPath && { fullPath: existing.gateFullPath }),
               ...(red && { wakeQueued: false, evidencePath: red.evidencePath }), ...receiptFor(existing) };
           }
-          const auditor = liveRole(name, 'auditor');
-          if (!auditor) throw new CommandError('not-ready', 'No live managed Auditor in this project');
+          const version = rulingsVersion(name);
+          const priorReview = rounds.sort((a, b) => gateRound(a) - gateRound(b)).at(-1);
+          const conflicts = [...(priorReview?.gateReview?.conflicts ?? [])];
+          const assignment = Boolean(args.reviewer || args.conflict);
+          if (assignment && (!(rpcActor?.role === 'super') || !evidenceFile(name, args.evidence))) {
+            throw new CommandError('permission-denied', 'Super must provide evidence for an independent assignment');
+          }
+          if (args.conflict) {
+            const conflicted = sessions.resolve(args.conflict, caller);
+            if (conflicted.project !== name) throw new CommandError('forbidden', 'Choose a signer in this project');
+            if (!conflicts.some(item => item.addr === conflicted.addr)) conflicts.push({ addr: conflicted.addr,
+              reason: 'declared conflict', evidence: args.evidence });
+          }
+          const auditor = args.reviewer ? sessions.resolve(args.reviewer, caller) : liveRole(name, 'auditor');
+          if (!auditor || auditor.project !== name || auditor.endedAt !== null ||
+              !['super', 'auditor'].includes(auditor.role)) throw new CommandError('not-ready', 'No eligible live signer in this project');
           const members = rows.filter(row => row.project === name && row.role === 'worker' &&
             (row.wave === gate || sessions.jobs.get(row.addr)?.barrier === gate));
           const decisions = notifications.list(name).filter(event => event.type === 'needs-decision' &&
@@ -2811,16 +2986,30 @@ export function createSupervisor(project, {
             .findLast(auditorBudgetBoundary)?.at ?? 0;
           const signals = leaderSignals(name).filter(notice => workerAddrs.has(notice.addr) ||
             notice.type === 'auditor-budget-exceeded' && notice.at >= boundary);
-          const { path, fullPath, candidate, base } = saveGatePacket(project, { ...args, id, round }, { members,
+          const reassigning = assignment && priorReview?.gateCandidate;
+          if (reassigning && (args.question !== undefined || args.candidate !== undefined && args.candidate !== priorReview.gateCandidate ||
+              args.base !== undefined && args.base !== priorReview.gateBase)) {
+            throw new CommandError('invalid-arguments', 'An independent assignment must retain the prepared candidate and scope');
+          }
+          const prepared = reassigning ? { candidate: priorReview.gateCandidate, base: priorReview.gateBase ?? undefined,
+            question: priorReview.gateQuestion } : {};
+          const { path, fullPath, candidate, base } = saveGatePacket(project, { ...args, ...prepared, id, round }, { members,
             decisions, signalSummary: noticeLines(signals), signalCount: signals.length, red,
             memoryProposals: name === project ? extractor.gateText() : '' });
-          const delivery = saved(sessions.targetBinding(auditor), red ?
-            `Loom red escalation (${red.reason}). Read gate packet ${path}` :
-            `Read gate packet ${path}${v2.enabled() ? `\n在门禁原件内记录人工抽查结果、权限拒绝和投递 ID ${id}。` : ''}`, {
+          const gateReview = (assignment || conflicts.length) && { conflicts,
+            ...(args.reviewer && { assignment: { by: rpcActor.addr, to: auditor.addr, project: name, gate, round, candidate,
+              rulingsVersion: version, evidence: args.evidence } }) };
+          const request = red ? `Loom red escalation (${red.reason}). Read gate packet ${path}` : `Read gate packet ${path}`;
+          const from = reassigning && priorReview.from || actor && sessions.targetBinding(actor);
+          const delivery = saved(sessions.targetBinding(auditor), request +
+            (v2.enabled() && !red ? `\n在门禁原件内记录人工抽查结果、权限拒绝和投递 ID ${id}。` : ''), {
             id, gatePacket: path, gateId: gate, gateProject: name, gateRound: round,
-            ...(v2.enabled() && { gateCandidate: candidate, gateBase: base, gatePaths: members.flatMap(member => [...plannedCardPaths(sessions.jobs.get(member.addr)?.prompt ?? '')]) }), ...(fullPath && { gateFullPath: fullPath }),
+            gateCandidate: candidate, gateBase: base, rulingsVersion: version,
+            ...((prepared.question ?? args.question) && { gateQuestion: prepared.question ?? args.question }),
+            ...(gateReview && { gateReview }), ...(v2.enabled() && { gatePaths: members.flatMap(member => [...plannedCardPaths(sessions.jobs.get(member.addr)?.prompt ?? '')]) }),
+            ...(fullPath && { gateFullPath: fullPath }),
             ...(red && { redEscalation: red.reason }),
-            ...(actor && { from: sessions.targetBinding(actor), expectReply: true }),
+            ...(from && { from, expectReply: true }),
           });
           if (red) notifications.add(red);
           v2.recordDecision(actor, 'gate-packet', id, gate);
@@ -2864,20 +3053,16 @@ export function createSupervisor(project, {
           }
           const gate = args.gateComplete;
           requireAuditRegressions(notifications.list(name, false, true), gate);
+          const packet = currentGate(name, gate);
           if (args.candidate !== undefined && !v2.enabled()) throw new CommandError('invalid-arguments', '--candidate requires rotation v2');
-          if (v2.enabled() && args.candidate !== undefined) {
-            const approval = mail.messages.findLast(message => matchesGate(message, name, gate) && message.gateCandidate === args.candidate);
-            const audit = approval?.completion;
-            if (!approval?.received || !audit?.body || audit.unconfirmed ||
-                !/^\**(?:PASS|APPROVE)\b/i.test(audit.body.trimStart())) {
-              throw new CommandError('permission-denied', 'A received Auditor approval for this exact gate and SHA is required');
-            }
-            v2.authorizeGate(name, gate, args.candidate);
-            v2.recordDecision(actor, 'gate-authorization', approval.id, `${gate} ${args.candidate}`);
+          if (packet || args.candidate !== undefined) authorizeReview(name, packet, args.candidate);
+          if (args.candidate !== undefined) {
+            recordGateSignOff(packet);
+            v2.authorizeGate(name, gate, args.candidate, { base: packet.gateBase, round: gateRound(packet),
+              rulingsVersion: packet.rulingsVersion, delivery: packet.id });
+            v2.recordDecision(actor, 'gate-authorization', packet.id, `${gate} ${args.candidate}`);
             return { gate, candidate: args.candidate, authorized: true };
           }
-          const packet = mail.messages.filter(message => matchesGate(message, name, gate)).reduce((latest, message) =>
-            !latest || gateRound(message) > gateRound(latest) ? message : latest, undefined);
           const completions = notifications.list(name, false, true).filter(event => gateCompletion(event) && event.gate === gate);
           if (!completions.some(event => !packet || (event.round == null ? event.at >= packet.createdAt : event.round === gateRound(packet)))) {
             const gateNoticeId = 'gate:' + batchDeliveryId(name, gate);

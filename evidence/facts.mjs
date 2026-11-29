@@ -163,7 +163,7 @@ export function checkFacts(body, cwd, project = cwd, snapshot,
     if (noticeIds?.has(value)) continue;
     const start = Math.max(prose.lastIndexOf('\n', match.index) + 1, match.index - 100);
     if (gitReference.test(prose.slice(start, match.index)) || pathBoundary && /[a-f]/.test(value) ||
-        oid.test(match[0]) && !/(?:\b(?:digest|sha256|delivery|notice|id)\b|投递|通知|摘要)\s*[:：=]?\s*$/i.test(prose.slice(start, match.index))) {
+        oid.test(match[0]) && !/(?:\b(?:digest|sha256|delivery|notice|id|rulingsVersion)\b|投递|通知|摘要)\s*[:：=]?\s*$/i.test(prose.slice(start, match.index))) {
       add('sha', value);
     }
   }

@@ -11,6 +11,7 @@ import { deliveryFailed } from '../inbox/message.mjs';
 import { rotatingRoles } from '../index/index.mjs';
 import { rotationSettings } from '../lib/rotation-settings.mjs';
 import { readText, writeState } from './io.mjs';
+import { gateReceiptBlock, gateVerdict, rulingsVersion } from './state-gate.mjs';
 import { consecutiveOmissions, referencedAnomalies } from './rotation-probes.mjs';
 
 const day = 86400_000;
@@ -364,10 +365,10 @@ export function rotationPolicy(project, { now, sessions, mail, notifications, po
       field === 'Next action' ? '收到核实确认后向 Super 报告事故处理状态及待裁决事项。' : '待另一方核对原件补齐。']));
   }
 
-  function authorizeGate(name, gate, candidate) {
+  function authorizeGate(name, gate, candidate, scope) {
     if (!sha.test(candidate)) invalid('Provide the full candidate SHA');
-    return checkpoint(() => event('gate-authorization:' + key(name, gate, candidate), 'gate-authorization',
-      { project: name, gate, candidate }));
+    return checkpoint(() => event('gate-authorization:' + key(name, gate, candidate, scope.round, scope.rulingsVersion), 'gate-authorization',
+      { project: name, gate, candidate, ...scope }));
   }
 
   function checkProtectedRefs() {
@@ -390,7 +391,12 @@ export function rotationPolicy(project, { now, sessions, mail, notifications, po
           const before = refs[ref];
           if (before.head === head) continue;
           const authorization = head && Object.values(data.events).find(item => item.kind === 'gate-authorization' &&
-            item.project === name && item.candidate === head && item.at >= before.at && !item.consumed);
+            item.project === name && item.candidate === head && item.at >= before.at && !item.consumed &&
+            item.base === before.head && item.rulingsVersion === rulingsVersion(name) &&
+            mail.messages.some(packet => packet.id === item.delivery && packet.gateProject === name &&
+              !mail.messages.some(other => other.gateProject === name && other.gateId === item.gate && (other.gateRound ?? 1) > item.round) &&
+              ['PASS', 'APPROVE'].includes(gateVerdict(packet.completion?.body)) &&
+              !gateReceiptBlock(name, packet, sessions.rowFor)));
           refs[ref] = { head, at: now() };
           if (authorization && git(project, ['merge-base', before.head, head]) === before.head) {
             authorization.consumed = ref;

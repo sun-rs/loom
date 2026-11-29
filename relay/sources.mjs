@@ -165,17 +165,22 @@ export function withClaudeTranscriptStops(terminal, events, sessionId) {
       if (entry) entry.ended = true;
     }
   }
+  const pendingBackground = (stop, anchor = byPrompt.get(stop.prompt_id ?? stop.turn_id)?.row) =>
+    stop.session_id === id && stop.hook_event_name === 'Stop' && session.some(event =>
+      event.backgroundBash && event.receivedAt <= stop.receivedAt &&
+      (anchor ? event.receivedAt >= anchor.receivedAt : stop.prompt_id && event.prompt_id === stop.prompt_id));
+  const markPending = () => events.map(event => pendingBackground(event) ? { ...event, paused: true } : event);
   const cwd = existingPath(terminal.cwd);
-  if (!cwd) return events;
+  if (!cwd) return markPending();
   const binding = session.findLast(row => row.transcript_path ?? row.transcriptPath);
   const supplied = binding?.transcript_path ?? binding?.transcriptPath ?? terminal.transcriptPath;
   const path = supplied ?
     (typeof supplied === 'string' && basename(supplied) === `${id}.jsonl` && existingPath(supplied) === supplied &&
       transcriptPath('claude', cwd, terminal, { transcript_path: supplied, session_id: id }) === supplied ? supplied : undefined) :
     transcriptPath('claude', cwd, terminal, { session_id: id });
-  if (!path) return events;
+  if (!path) return markPending();
   const { turns, compactions, apiErrors } = readClaudeTranscriptSnapshot(path, id);
-  if (!turns.length && !compactions.length) return events;
+  if (!turns.length && !compactions.length) return markPending();
   function decorate(stop, turn) {
     if (turn.status === 'paused') return { ...stop, paused: true };
     if (!turn.backgroundPrompts || turn.status !== 'completed') return stop;
@@ -190,9 +195,7 @@ export function withClaudeTranscriptStops(terminal, events, sessionId) {
     const turn = turns.findLast(turn => Date.parse(turn.startedAt) <= row.receivedAt &&
       (!anchor?.prompt || turn.prompts.some(prompt => prompt === anchor.prompt.trim() ||
         deliveryId(prompt) && deliveryId(prompt) === deliveryId(anchor.prompt))));
-    const pendingHook = session.some(event => event.backgroundBash && event.receivedAt <= row.receivedAt &&
-      (anchor ? event.receivedAt >= anchor.receivedAt : row.prompt_id && event.prompt_id === row.prompt_id));
-    if (pendingHook && !turn) return { ...row, paused: true };
+    if (pendingBackground(row, anchor) && !turn?.backgroundPrompts) return { ...row, paused: true };
     return turn ? decorate(row, turn) : row;
   });
   const fallbackStop = (turn, fields) => ({
