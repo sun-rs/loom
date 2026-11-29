@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { execFile, execFileSync, mkdtempSync } from '../fixtures/test-process.mjs';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
+import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,7 +16,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { statusTui } from '../cli/status-tui.mjs';
 import { deliveryId, payloadDigest, wireText } from '../inbox/message.mjs';
 import { publish } from '../inbox/store.mjs';
-import { roleCore } from '../lib/role-skill.mjs';
+import { roleCore, skillRoot } from '../lib/role-skill.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
 import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { writeMemory } from '../memory/project.mjs';
@@ -125,7 +126,7 @@ function fixture(t, options) {
       emit('app_request', { requestId, type: 'item/tool/requestUserInput' }, at);
       return () => emit('app_answered', { requestId });
     }
-    sessions.set(row.addr, { finish, check, context, compact, session, question, capability, nativeStops, loseEnd: () => { active = undefined; } });
+    sessions.set(row.addr, { finish, check, context, compact, emit, session, question, capability, nativeStops, loseEnd: () => { active = undefined; } });
     return session;
   }
 
@@ -5047,5 +5048,461 @@ for (const pilot of [
       unexpectedOverdue: overdue.filter(id => !pending.some(({ row }) => row.id === id)).length,
       pending: pending.map(({ row }) => [startup.get(row.id)?.owner, overdue.includes(row.id)]) },
     { unresolved: [], unexpectedOverdue: 0, pending: [['auditor', true], ['leader', true], ['auditor', true]] });
+  });
+}
+
+// ROLE-RULES-1. A rules snapshot identifies the current versions and their
+// delivery state for one incarnation. The same snapshot backs all read surfaces.
+const rulesSnapshot = async (d, addr) => (await d.handle('status', {})).sessions.find(row => row.addr === addr)?.rules;
+const sentRequests = f => f.prompts.map(({ input }) => deliveryId(input));
+
+async function ruleWork(f, d, row, text, id = randomUUID()) {
+  const request = { id, target: row.addr, text, mode: 'queue' };
+  assert.equal((await d.handle('send', request)).id, id);
+  await d.tick();
+  const input = f.prompts.find(item => deliveryId(item.input) === id)?.input;
+  assert.ok(input?.includes(text), 'the original business message reached the native transport');
+  const native = f.sessions.get(row.addr);
+  if (native.session.status().value.kind === 'running') native.finish('NOREPLY');
+  await d.tick();
+  return { id, input, request };
+}
+
+test('ROLE-RULES-1 exposes the same rule receipts in rule status, status and the live dashboard', async t => {
+  const f = fixture(t);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader, deliveryId: startup } = await f.spawn(d, 'leader', 'RULES');
+  const { session: auditor } = await f.spawn(d, 'auditor', 'RULES-AUDIT');
+  const fresh = await rulesSnapshot(d, leader.addr);
+  await d.tick();
+  f.sessions.get(leader.addr).finish('Ready.');
+  await d.tick();
+  const cli = await cliFor(t, f, () => d, auditor.addr);
+  const query = JSON.parse(await todoCommand(cli('rule', 'status', '--role', 'leader', '--json')));
+  const all = JSON.parse(await todoCommand(cli('rule', 'status', '--json')));
+  const snapshot = JSON.parse(await todoCommand(cli('status', '--json')));
+  const dashboard = await todoCommand(cli('status', '--live', '--once'));
+  const printed = await todoCommand(cli('status'));
+  const live = await rulesSnapshot(d, leader.addr);
+  assert.equal(fresh?.state, 'stale', 'startup has no native receipt yet');
+  assert.equal(live?.state, 'sent');
+  assert.ok(live.ruleVersion && live.rulingsVersion, 'both versions identify the effective inputs');
+  assert.equal(live.deliveryId, startup);
+  assert.deepEqual(query.sessions.map(row => row.addr), [leader.addr]);
+  assert.deepEqual(query.sessions[0].rules, live);
+  assert.deepEqual(snapshot.sessions.find(row => row.addr === leader.addr)?.rules, live);
+  assert.notEqual(all.sessions.find(row => row.addr === auditor.addr)?.rules.ruleVersion, live.ruleVersion,
+    'different role cores have different versions');
+  for (const rendered of [printed, dashboard]) {
+    assert.ok(rendered.includes(String(live.ruleVersion)), 'the user can see the effective rule version');
+    assert.match(rendered, /sent|已送/i);
+  }
+});
+
+test('ROLE-RULES-1 versions and injects only effective in-scope rulings on an ordinary delivery', async t => {
+  const { f, d, leader, scope } = await v2Fixture(t);
+  const ledger = join(f.project, '.project/rulings.md');
+  const original = 'Fixture ruling: use the blue approval sheet.';
+  const revised = 'Fixture ruling: use the green approval sheet.';
+  const outside = 'Fixture ruling: archive the unrelated inventory sheet.';
+  await scope('release');
+  writeFileSync(ledger, `## R1 · Release approval\n- Scope: phase=release\n> ${original}\n`);
+  await d.tick();
+  const first = await ruleWork(f, d, leader, 'HOLD Check the release approval in R1.');
+  const version = await rulesSnapshot(d, leader.addr);
+  const before = sentRequests(f);
+  appendFileSync(ledger, `\n## R2 · Inventory\n- Scope: phase=inventory\n> ${outside}\n`);
+  await d.tick();
+  const unrelated = await rulesSnapshot(d, leader.addr);
+  appendFileSync(ledger, `\n## R3 · Release approval\n- Scope: phase=release\n- Supersedes: R1\n> ${revised}\n`);
+  await d.tick();
+  const stale = await rulesSnapshot(d, leader.addr);
+  assert.deepEqual(sentRequests(f), before, 'changing the ledger submits no model request');
+  const next = await ruleWork(f, d, leader, 'HOLD Check the revised R3 release approval.');
+  const after = await rulesSnapshot(d, leader.addr);
+  const ordinary = await ruleWork(f, d, leader, 'HOLD Continue the same release review.');
+  assert.deepEqual(sentRequests(f), [...before, next.id, ordinary.id]);
+  assert.ok(first.input.includes(original), 'the applicable ruling is attached to the existing work');
+  assert.deepEqual(unrelated, version, 'an unrelated edit leaves the effective receipt intact');
+  assert.equal(stale?.state, 'stale');
+  assert.notEqual(stale.rulingsVersion, version.rulingsVersion);
+  assert.equal(after?.state, 'sent');
+  assert.equal(after.ruleVersion, version.ruleVersion);
+  assert.equal(after.rulingsVersion, stale.rulingsVersion);
+  assert.equal(next.input.split(revised).length, 2);
+  for (const hidden of [original, outside]) assert.ok(!next.input.includes(hidden), hidden);
+  assert.ok(!ordinary.input.includes(revised), 'current rules are not sent again');
+});
+
+test('invariant [retry] ROLE-RULES-1 uses cumulative native input since the last receipt when compaction is unavailable', async t => {
+  let advance = 0;
+  const f = fixture(t, { now: () => Date.now() + advance });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: row, deliveryId: startup } = await f.spawn(d, 'leader', 'RULES');
+  await d.tick();
+  f.sessions.get(row.addr).finish('Ready.');
+  await d.tick();
+  const at = Date.now() + 1;
+  advance = 100;
+  await nativeCost(f, row, at, 75_000, 230_000);
+  await nativeCost(f, row, at + 1, 74_999, 240_000);
+  await d.tick();
+  const below = await rulesSnapshot(d, row.addr);
+  const ordinary = await ruleWork(f, d, row, 'HOLD Review the first pending item.');
+  await nativeCost(f, row, Math.max(at + 2, Date.now()), 1_001, 110_000);
+  await d.tick();
+  const stale = await rulesSnapshot(d, row.addr);
+  assert.deepEqual(sentRequests(f), [startup, ordinary.id]);
+  const refreshed = await ruleWork(f, d, row, 'HOLD Review the second pending item.');
+  const current = await rulesSnapshot(d, row.addr);
+  const after = await ruleWork(f, d, row, 'HOLD Review the third pending item.');
+  const core = roleCore(row.role);
+  assert.deepEqual(sentRequests(f), [startup, ordinary.id, refreshed.id, after.id]);
+  assert.equal(below?.state, 'sent', '150k is a delta, not an absolute context reading');
+  assert.equal(stale?.state, 'stale');
+  assert.equal(current?.state, 'sent');
+  assert.ok(!ordinary.input.includes(core));
+  assert.equal(refreshed.input.split(core).length, 2);
+  assert.ok(!after.input.includes(core), 'a valid receipt resets the fallback accounting');
+});
+
+test('invariant [persistence] ROLE-RULES-1 reattaches an existing receipt and backfills legacy unknown once on ordinary work', async t => {
+  const f = fixture(t);
+  let d = f.daemon();
+  t.after(() => d.shutdown());
+  const { session: leader, deliveryId: startup } = await f.spawn(d, 'leader', 'RULES');
+  // An older release opened this native thread without a Loom startup prompt or receipt.
+  const { session: legacy } = await f.spawn(d, 'auditor', 'RULES-LEGACY', undefined, {
+    'resume-session': randomUUID(), prompt: undefined,
+  });
+  await d.tick();
+  f.sessions.get(leader.addr).finish('Ready.');
+  await d.tick();
+  const before = await rulesSnapshot(d, leader.addr);
+  await d.shutdown();
+  d = f.daemon();
+  await d.reattach([]);
+  assert.deepEqual(sentRequests(f), [startup]);
+  const recovered = await rulesSnapshot(d, leader.addr);
+  const unknown = await rulesSnapshot(d, legacy.addr);
+  const same = await ruleWork(f, d, leader, 'HOLD Continue the current review.');
+  const upgrade = await ruleWork(f, d, legacy, 'HOLD Check the legacy case.');
+  assert.equal((await d.handle('send', upgrade.request)).id, upgrade.id);
+  await d.shutdown();
+  d = f.daemon();
+  await d.reattach([]);
+  await d.tick();
+  assert.deepEqual(sentRequests(f), [startup, same.id, upgrade.id]);
+  assert.equal(before?.state, 'sent');
+  assert.deepEqual(recovered, before, 'hot reattach preserves the original incarnation receipt');
+  assert.equal(unknown?.state, 'unknown');
+  assert.ok(!same.input.includes(roleCore('leader')));
+  assert.equal(upgrade.input.split(roleCore('auditor')).length, 2);
+  const receipt = await rulesSnapshot(d, legacy.addr);
+  assert.equal(receipt?.state, 'sent');
+  assert.equal(receipt.deliveryId, upgrade.id);
+});
+
+test('invariant [persistence] ROLE-RULES-1 reattach invalidates the receipt when the shipped core changes', async t => {
+  const f = fixture(t);
+  let d = f.daemon();
+  t.after(() => d.shutdown());
+  const { session: leader, deliveryId: startup } = await f.spawn(d, 'leader', 'RULES');
+  await d.tick();
+  f.sessions.get(leader.addr).finish('Ready.');
+  await d.tick();
+  const before = await rulesSnapshot(d, leader.addr);
+  const priorCore = roleCore('leader');
+  await d.shutdown();
+
+  // Serve a changed release asset without editing repository files.
+  const corePath = join(skillRoot, 'roles', 'leader.md');
+  const read = fs.readFileSync;
+  const upgradedRead = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    const contents = read(path, ...args);
+    return path === corePath ? contents.replace('# Leader', '# Leader v2') : contents;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    upgradedRead.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const upgradedCore = roleCore('leader');
+  assert.notEqual(upgradedCore, priorCore, 'the replacement release supplies a different core');
+  d = f.daemon();
+  await d.reattach([]);
+  await d.tick();
+  assert.deepEqual(sentRequests(f), [startup]);
+  const stale = await rulesSnapshot(d, leader.addr);
+  const work = await ruleWork(f, d, leader, 'HOLD Check the next release.');
+  const sent = await rulesSnapshot(d, leader.addr);
+  const after = await ruleWork(f, d, leader, 'HOLD Continue the release check.');
+  assert.deepEqual(sentRequests(f), [startup, work.id, after.id]);
+  assert.equal(work.input.split(upgradedCore).length, 2, 'the upgraded core rides the first ordinary turn');
+  assert.ok(!work.input.includes(priorCore));
+  assert.ok(!after.input.includes(upgradedCore));
+  assert.equal(stale?.state, 'stale');
+  assert.notEqual(stale.ruleVersion, before?.ruleVersion);
+  assert.equal(stale.rulingsVersion, before.rulingsVersion);
+  assert.equal(sent?.state, 'sent');
+  assert.equal(sent.deliveryId, work.id);
+});
+
+test('ROLE-RULES-1 does not schedule a senior rotation without a real first action', async t => {
+  const { f, d, leader, note, scope } = await v2Fixture(t);
+  await scope('rules');
+  await note(leader, '\n\n## Do now\n\n## Background\nThe next item will be selected later.');
+  const before = sentRequests(f);
+  await assert.rejects(d.handle('rotate', { self: true }, leader.addr), error =>
+    /first action|首个动作|Do now/i.test(error.message));
+  await d.tick();
+  assert.deepEqual(sentRequests(f), before);
+  assert.equal((await d.handle('state', { target: 'leader' })).addr, leader.addr);
+  assert.deepEqual((await d.handle('state', { target: leader.addr })).rotations, []);
+});
+
+for (const role of ['auditor', 'super']) {
+  test(`ROLE-RULES-1 rejects ${role} succession without a first action at direct spawn`, async t => {
+    const f = fixture(t);
+    const d = f.daemon();
+    t.after(d.shutdown);
+    const { session: old, deliveryId: startup } = await f.spawn(d, role, 'RULES-OLD');
+    await d.tick();
+    await assert.rejects(f.spawn(d, role, 'RULES-NEW', undefined, {
+      'handover-from': old.addr, prompt: 'The next action will be chosen after the handover.',
+    }), error => /first action|首个动作|Do now/i.test(error.message));
+    await d.tick();
+    assert.deepEqual(sentRequests(f), [startup]);
+    assert.equal((await d.handle('state', { target: role })).addr, old.addr);
+    assert.deepEqual((await d.handle('state', { target: old.addr })).rotations, []);
+  });
+}
+
+test('invariant [egress] ROLE-RULES-1 verifies the first real work before alias release and blocks protected work in the window', async t => {
+  const { f, d, leader, auditor, note, scope, state, evidence, answer, command, rotate } = await v2Fixture(t);
+  await scope('rules');
+  const work = 'Verify proof.txt for the pending release';
+  await note(leader, '\n\n## Do now\n- ' + work);
+  await rotate(leader);
+  const before = sentRequests(f);
+  await d.tick();
+  await d.tick();
+  const next = (await d.handle('state', { target: leader.addr })).rotations.at(-1)?.successor;
+  assert.ok(next, 'the verified note creates a successor');
+  const startup = f.prompts.find(item => item.addr === next);
+  assert.ok(startup, 'the successor got the scheduled handover work');
+  const { brief } = handoverBrief(f, next);
+  assert.ok(brief.includes(work), 'the real first action travels with the briefing');
+  assert.equal(state().sessions[leader.addr].holding, next);
+  const held = await d.handle('send', { target: 'leader', text: 'HOLD The following unrelated delivery.', mode: 'queue' });
+  assert.equal((await d.handle('state', { target: 'leader' })).addr, leader.addr);
+  await assert.rejects(d.handle('gate-pack', { gate: 'RULES-PROTECTED' }, next), { code: 'permission-denied' });
+  await assert.rejects(d.handle('notifications', { gateComplete: 'RULES-PROTECTED' }, next), { code: 'permission-denied' });
+  const notices = (await d.handle('notifications', { history: true })).notifications;
+  assert.ok(!notices.some(event => event.type === 'gate-completed' && event.gate === 'RULES-PROTECTED'));
+  assert.ok(!f.read('inbox/state.json').messages.some(row => row.gateId === 'RULES-PROTECTED'));
+  assert.ok(!sentRequests(f).includes(held.id));
+  const rules = await rulesSnapshot(d, next);
+  f.sessions.get(next).check('cat proof.txt', 1, 0);
+  f.sessions.get(next).finish([answer(next), `Brief SHA-256: ${payloadDigest(brief)}`,
+    `ruleVersion: ${rules?.ruleVersion}`, `rulingsVersion: ${rules?.rulingsVersion}`, `DONE ${work}`].join('\n'));
+  await d.tick();
+  await command('verify', { target: next, verdict: 'pass', ...evidence }, auditor);
+  await d.tick();
+  await d.tick();
+  const after = sentRequests(f).slice(before.length);
+  assert.deepEqual(after, [deliveryId(startup.input), held.id],
+    'handover and queued work each submit once, with no verification or activation prompt');
+  assert.equal((await d.handle('state', { target: 'leader' })).addr, next);
+  assert.equal((await d.handle('state', { target: leader.addr })).state, 'exited');
+  assert.equal((await rulesSnapshot(d, next))?.state, 'sent');
+});
+
+test('invariant [idempotency] ROLE-RULES-1 keeps an incomplete senior handover and its SLA clock across restart', async t => {
+  const f = fixture(t);
+  let d = f.daemon();
+  t.after(() => d.shutdown());
+  const { session: old } = await f.spawn(d, 'leader', 'RULES-OLD');
+  await d.tick();
+  f.sessions.get(old.addr).finish('Ready.');
+  const { session: next, deliveryId: startup } = await f.spawn(d, 'leader', 'RULES-NEW', undefined, {
+    'handover-from': old.addr, prompt: '## Do now\n- HOLD Verify proof.txt for the pending release.',
+  });
+  await d.tick();
+  const open = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null);
+  const { ack } = handoverBrief(f, next.addr);
+  // A legacy ACK is valid for the briefing nonce. It has no rule or ruling receipt.
+  f.sessions.get(next.addr).finish(ack);
+  await d.tick();
+  assert.equal((await d.handle('state', { target: 'leader' })).addr, old.addr,
+    'a briefing acknowledgement cannot release the predecessor on its own');
+  assert.equal(open.length, 1);
+  await d.shutdown();
+  d = f.daemon();
+  await d.reattach([]);
+  await d.tick();
+  const rows = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null);
+  assert.deepEqual(rows.map(row => [row.id, row.owner, row.stageEnteredAt]),
+    open.map(row => [row.id, row.owner, row.stageEnteredAt]));
+  const listed = await d.handle('todo', { action: 'list' }, old.addr);
+  assert.deepEqual(listed.todos.filter(row => row.kind === 'handover-verify'), rows);
+  assert.equal((await d.handle('state', { target: 'leader' })).addr, old.addr);
+  assert.equal(sentRequests(f).filter(id => id === startup).length, 1);
+});
+
+// The seven successor IDs and cut points are from skill-adherence-deep §A,
+// pilot-2 audit-notes lines 10/23 and pilot-cell rulings C11/C27.
+const failedRotations = [
+  ['pilot-2/919d7ab2', 'leader', 'truncated-then-exited'],
+  ['pilot-2/0f49cd82', 'leader', 'exited-before-binding'],
+  ['pilot-2/8c4e7092', 'leader', 'exited-before-binding'],
+  ['pilot-2/dfa8ec8d', 'auditor', 'payload-mismatch'],
+  ['pilot-cell/44fff2c4', 'leader', 'waiting-writable'],
+  ['pilot-cell/5f88388a', 'leader', 'waiting-writable'],
+  ['pilot-cell/e6aaf773', 'leader', 'draft-held'],
+];
+
+for (const [incident, role, interruption] of failedRotations) {
+  test(`invariant [retry] ROLE-RULES-1 replay ${incident} ${interruption} retains the incumbent and tracks verification`, async t => {
+    let advance = 0;
+    let pane;
+    const writes = [];
+    const f = fixture(t, {
+      now: () => Date.now() + advance,
+      sessionOptions: {
+        async openPane(_job, row) {
+          pane = { address: 't1', cwd: row.cwd, pid: 101, created_ms: Date.now(), state: 'live', status: { state: 'idle' } };
+          return { terminal: pane };
+        },
+        async getPane() { return pane; },
+        async callHc(command, address, input) {
+          if (command === 'get') return pane;
+          if (command === 'read') return { how: 'screen', complete: true,
+            text: interruption === 'draft-held' ?
+              '──────────\n> Sign-in update needed\n──────────\n? for shortcuts' : 'Starting Antigravity CLI' };
+          if (command === 'send') writes.push({ address, input });
+          else if (command === 'kill') Object.assign(pane, { state: 'finished', finished_ms: Date.now() });
+        },
+      },
+    });
+    const d = f.daemon();
+    t.after(d.shutdown);
+    const { session: old, deliveryId: startup } = await f.spawn(d, role, 'RULES-OLD', undefined, { prompt: 'HOLD incumbent' });
+    await d.tick();
+    f.sessions.get(old.addr).finish('Ready.');
+    const held = await d.handle('send', { target: role, text: 'HOLD Existing work', mode: 'queue' });
+    const tui = incident.startsWith('pilot-cell/');
+    const { session: next, deliveryId } = await f.spawn(d, role, role === 'auditor' ? undefined : 'RULES-NEXT', undefined, {
+      'handover-from': old.addr, prompt: '## Do now\n- Verify the existing release evidence.',
+      ...(tui && { cli: 'agy', mode: 'tui' }),
+    });
+    if (interruption !== 'exited-before-binding') await d.tick();
+    if (interruption === 'payload-mismatch' || interruption === 'truncated-then-exited') {
+      const { brief, ack } = handoverBrief(f, next.addr);
+      const observed = payloadDigest(brief.slice(0, Math.floor(brief.length / 2)));
+      const valid = payloadDigest(brief);
+      assert.notEqual(observed, valid);
+      if (interruption === 'payload-mismatch') {
+        f.sessions.get(next.addr).finish(`${ack}\nBrief SHA-256: ${observed}`);
+      } else {
+        f.sessions.get(next.addr).emit('exited', { code: 137 });
+      }
+    } else if (tui) {
+      assert.deepEqual(writes, [], 'the held or unwritable screen received no business prompt');
+      advance = 10 * todoMinute + 1;
+      Object.assign(pane, { state: 'finished', finished_ms: Date.now() });
+    } else {
+      await d.handle('stop', { target: next.addr });
+    }
+    await d.tick();
+    await d.tick();
+    const saved = f.read('inbox/state.json').messages;
+    assert.equal((await d.handle('state', { target: role })).addr, old.addr);
+    assert.equal(saved.find(row => row.id === held.id)?.target.addr, old.addr);
+    assert.ok(f.prompts.filter(item => item.addr === next.addr).length <= 1, 'no machine retry');
+    assert.equal(sentRequests(f).filter(id => id === startup).length, 1);
+    const notices = (await d.handle('notifications', { history: true })).notifications;
+    assert.ok(!notices.some(event => event.pushRoute === 'alma'));
+    const verify = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null);
+    assert.equal(verify.length, 1, 'unverified succession is tracked on the shared SLA board');
+    assert.ok(verify[0].stageEnteredAt >= verify[0].createdAt);
+    assert.ok(verify[0].subject === next.addr || verify[0].subject === deliveryId || verify[0].id === 'handover:' + deliveryId,
+      'the SLA row is attached to this handover');
+  });
+}
+
+// Fixed ffb1e3b1 fixture measurements. The native boundary includes all Loom
+// wrapper, role, fact and module text. Dynamic temp-path spelling is normalized.
+const rulesBudgetBaseline = {
+  super: { core: [2470, 838], startup: [2605, 889, 899], turn: [199, 72.25, 81] },
+  auditor: { core: [2710, 918], startup: [2845, 970, 979], turn: [199, 72.25, 81] },
+  leader: { core: [2567, 868], startup: [2702, 920, 929], turn: [199, 72.25, 81] },
+  worker: { core: [2578, 883], startup: [2842, 981, 991], turn: [211.75, 76.75, 85.5] },
+};
+
+function injectionMeasure(input, business, project) {
+  assert.ok(input.includes(business));
+  const full = input.replaceAll(project, '<fixture-project>');
+  const injected = full.replace(business, '');
+  return { bytes: Buffer.byteLength(injected), tokens: estimateTokens(injected), totalTokens: estimateTokens(full) };
+}
+
+for (const [role, baseline] of Object.entries(rulesBudgetBaseline)) {
+  test(`invariant [egress] ROLE-RULES-1 ${role} startup and mean injection stay within the R54 budget with zero extra requests`, async t => {
+    const pushes = [];
+    const f = fixture(t, { externalNotification: async (...args) => pushes.push(args) });
+    const d = f.daemon();
+    t.after(d.shutdown);
+    const prompt = 'HOLD Review the fixture on startup.';
+    const { session: row, deliveryId: startup } = await f.spawn(d, role, 'RULES', undefined, { prompt });
+    await d.tick();
+    f.sessions.get(row.addr).finish('NOREPLY');
+    await d.tick();
+    const begin = f.prompts.find(item => deliveryId(item.input) === startup)?.input;
+    assert.ok(begin);
+    const core = roleCore(role);
+    const before = await ruleWork(f, d, row, 'HOLD Check the fixture once.');
+    f.sessions.get(row.addr).emit('compaction_ended', { outcome: 'aborted' });
+    await d.tick();
+    const aborted = await ruleWork(f, d, row, 'HOLD Check the fixture twice.');
+    f.sessions.get(row.addr).compact();
+    await d.tick();
+    const stale = await rulesSnapshot(d, row.addr);
+    assert.deepEqual(sentRequests(f), [startup, before.id, aborted.id]);
+    const refreshed = await ruleWork(f, d, row, 'HOLD Check the fixture after compaction.');
+    const after = await ruleWork(f, d, row, 'HOLD Continue the fixture.');
+    const initial = injectionMeasure(begin, prompt, f.project);
+    const turns = [
+      [before.input, 'HOLD Check the fixture once.'], [aborted.input, 'HOLD Check the fixture twice.'],
+      [refreshed.input, 'HOLD Check the fixture after compaction.'], [after.input, 'HOLD Continue the fixture.'],
+    ].map(([input, business]) => injectionMeasure(input, business, f.project));
+    const mean = field => turns.reduce((sum, value) => sum + value[field], 0) / turns.length;
+    const ordinary = [mean('bytes'), mean('tokens'), mean('totalTokens')];
+    const current = { core: [Buffer.byteLength(core), estimateTokens(core)],
+      startup: [initial.bytes, initial.tokens, initial.totalTokens], turn: ordinary };
+    // A trusted compaction may replace the existing post-compaction module
+    // with one short core. Add a bounded allowance for versions and markup.
+    const limit = {
+      startup: baseline.startup.slice(0, 2).map((n, i) => n + [192, 64][i]),
+      turn: baseline.turn.slice(0, 2).map((n, i) => n + (baseline.core[i] + [192, 64][i]) / turns.length),
+    };
+    const share = ({ startup, turn }) => ({
+      startup: startup[1] / startup[2], turn: turn[1] / turn[2],
+    });
+    t.diagnostic(JSON.stringify({ role, before: baseline, after: current, limit, loomTokenShare: [share(baseline), share(current)] }));
+    assert.deepEqual(sentRequests(f), [startup, before.id, aborted.id, refreshed.id, after.id]);
+    assert.deepEqual(pushes, []);
+    assert.ok(core.split('\n').length <= 15);
+    assert.equal(begin.split(core).length, 2);
+    assert.deepEqual([before, aborted, refreshed, after].map(item => item.input.split(core).length - 1), [0, 0, 1, 0],
+      'only a successful native compaction refreshes the core on the next business delivery');
+    assert.equal(stale?.state, 'stale');
+    assert.equal((await rulesSnapshot(d, row.addr))?.state, 'sent');
+    for (const [i, size] of current.core.entries()) assert.ok(size <= baseline.core[i], 'the role core cannot grow');
+    for (const field of ['startup', 'turn']) {
+      assert.ok(current[field].slice(0, 2).every((size, i) => size <= limit[field][i]), `${role} ${field} injection exceeded its ceiling`);
+    }
   });
 }

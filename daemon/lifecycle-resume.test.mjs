@@ -764,3 +764,23 @@ test('CLI loom project up, deprecated loom up --project, loom recover, and loom 
   assert.ok(closedJson.handoffReminder && !closedJson.handoffReminder.includes('\n'));
   assert.equal(readGlobalRegistry(f.env).super.cleanExit, true);
 });
+
+test('invariant [egress] ROLE-RULES-1 Claude recovery requires eligible CCP evidence even for an explicit Super selection', async t => {
+  const f = await claudeResumeFixture(t);
+  await f.stop();
+  const { addr } = f.session;
+  const before = [...f.launches];
+  assert.throws(() => authorizeSocketCommand('resume', { target: addr }, { role: 'leader' }), { code: 'forbidden' });
+  // The installed CCP entry can launch. This session has no verified end of
+  // business work, context sample or first-action verification receipt.
+  const report = await f.d.handle('recover', {});
+  const row = report.sessions.find(item => item.addr === addr);
+  assert.deepEqual(f.launches, before, 'reading the recovery options does not open a session');
+  assert.equal(row?.nativeResume.supported, false, 'unverified restart defaults to a fresh briefing');
+  assert.ok(row.nativeResume.freshCommand);
+  await assert.rejects(f.d.handle('resume', { target: addr }), error =>
+    ['resume-unsupported', 'not-ready'].includes(error.code));
+  assert.deepEqual(f.launches, before, 'even an explicit request cannot bypass missing recovery evidence');
+  assert.deepEqual(f.requests, []);
+  assert.equal(existsSync(f.nativeLaunched), false);
+});
