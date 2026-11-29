@@ -21,3 +21,6 @@
 ## 2026-11-29 SUPER-INBOX-1（优先，并入 TODO-SLA-1）：项目角色回给外部 Super 的消息没有送到
 - 现象：2026-11-28 19:33，4 个 pilot 角色已经写好第 2 轮职责讨论的答复。我请他们"用 loom send super 回一句"，但 pilot-2 Leader 反馈 `loom send super` 返回 not-found。Super 直到用户来问才发现，比答复晚了约 10 小时以上。
 - 要求：发给 Super 的消息、请求 Super 回复的消息，一律落成 owner=super 的待办。外部 Super（`LOOM_EXTERNAL_SUPER`）没有 hc 收件地址时，也要能在 status 和 TUI 里看到并收到提醒。`loom send super` 必须可用，或者明确提示应该走哪条路径。
+
+## 2026-11-29 MEM-AUDITOR-1：Auditor 没有记忆写权限
+- pilot-cell Auditor 报告无法写项目记忆（与 R59/C50 的经验积累要求冲突）。过渡期写 .project/notes/memory-candidates.md，由 Leader 代写。需要按角色核对 mem 写入权限并修复。
