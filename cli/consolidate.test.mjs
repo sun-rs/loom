@@ -1,0 +1,646 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
+import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { execFileSync, mkdtempSync } from '../fixtures/test-process.mjs';
+import { createSupervisor } from '../daemon/supervisor.mjs';
+import { board } from '../tasks/TUI-STATUS-2/fixtures/board.mjs';
+import { main } from './loom.mjs';
+import { projectIndex, socketPath } from './project.mjs';
+
+const sha = 'a'.repeat(40);
+const evidence = 'proof.md:2';
+const reason = 'checked the supporting evidence';
+const notices = Array.from({ length: 25 }, (_, i) => ({
+  id: `notice-${i + 1}`, type: 'needs-decision', text: `Review item ${i + 1}`, at: i + 1,
+}));
+const lines = output => output.trimEnd().split(/\r?\n/);
+const helpLine = /^\s*loom\s+([^<[\n]+?)(?=\s+[<[\-]|\s*$)/gm;
+
+function fixture(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'lc-')));
+  const project = join(root, 'p');
+  const runtime = join(project, '.project', 'loomd');
+  mkdirSync(runtime, { recursive: true });
+  const beforeEnv = { ...process.env };
+  const cwd = process.cwd();
+  for (const name of Object.keys(process.env)) {
+    if (/^(?:LOOM_|HC_|HERDR_|OAR_|CODEX_|CLAUDE_|GEMINI_|ANTIGRAVITY_)/.test(name)) delete process.env[name];
+  }
+  // The test runner owns HOME. All lookups here use fixture-local overrides.
+  Object.assign(process.env, {
+    LOOM_INDEX_PATH: join(root, 'index.sqlite'),
+    LOOM_GLOBAL_DIR: join(root, 'global'),
+    XDG_STATE_HOME: join(root, 'state'),
+    XDG_DATA_HOME: join(root, 'data'),
+    LOOM_HERDR_LAYOUT: '0',
+    LOOM_CLAUDE_BIN: join(root, 'absent-claude'),
+    LOOM_CODEX_BIN: join(root, 'absent-codex'),
+    LOOM_AGY_BIN: join(root, 'absent-agy'),
+    LOOM_OPENCODE_BIN: join(root, 'absent-opencode'),
+  });
+  process.chdir(project);
+  t.after(() => {
+    process.chdir(cwd);
+    for (const name of Object.keys(process.env)) if (!Object.hasOwn(beforeEnv, name)) delete process.env[name];
+    Object.assign(process.env, beforeEnv);
+    rmSync(root, { recursive: true, force: true });
+  });
+  t.mock.method(Date, 'now', () => 1_800_000_000_000);
+  writeFileSync(join(project, '.project', 'policy.json'), '{}');
+  writeFileSync(join(project, 'proof.md'), 'Summary\nEvidence\n');
+  writeFileSync(join(runtime, 'notifications.json'), JSON.stringify(notices.map(row => ({ ...row, project }))));
+  writeFileSync(join(runtime, 'layout.json'), JSON.stringify({
+    space: { name: 'Fixture', id: 'fixture' }, tabs: { leader: { name: 'Leader', terminal: 't1' } },
+  }));
+  const addr = role => `fixture-${role}`;
+  const transcriptPath = join(project, 'worker.jsonl');
+  const transcript = ['before filter', 'matching proof', 'unrelated step'].flatMap((last_agent_message, i) => {
+    const turn_id = String(i + 1);
+    return [{ type: 'task_started', turn_id }, { type: 'task_complete', turn_id, last_agent_message }]
+      .map(payload => JSON.stringify({ type: 'event_msg', timestamp: `2026-11-28T12:0${i}:00.000Z`, payload }));
+  });
+  writeFileSync(transcriptPath, transcript.join('\n') + '\n');
+  const index = projectIndex(project);
+  for (const role of ['worker', 'leader', 'auditor', 'super']) {
+    index.register({ addr: addr(role), role, project, cwd: project, backend: 'headless', cli: 'codex',
+      ...(['worker', 'leader'].includes(role) && { transcriptPath }),
+      ...(role === 'worker' && { task: 'T1', wave: 'W1', parent: addr('leader') }) });
+  }
+
+  const calls = [];
+  const responses = new Map([
+    ['daemon-status', () => ({ running: true, protocol: 1, attachmentCheck: true })],
+    ['daemon-stop', () => ({ running: false, pid: 2147483647 })],
+    ['upgrade-plan', () => ({ blockers: [] })],
+    ['upgrade-holder', () => ({ attached: true })],
+    ['recover', () => ({ project, sessions: [] })],
+    ['status', () => ({ sessions: [] })],
+    ['session-memory', () => ({ memory: null })],
+    ['board', () => board],
+    ['ls', () => ({ workers: [] })],
+    ['state', ({ target }) => ({ addr: target === 'T1' ? addr('worker') : addr(target), state: 'idle', deliveries: [] })],
+    ['notifications', args => Object.keys(args).every(key => ['take', 'history'].includes(key)) ?
+      { notifications: notices } : { receipt: 'notification-1' }],
+    ['mem', () => ({ id: 'entry-1' })],
+    ['senior-override', () => ({ cwd: project, command: '/bin/echo fixture' })],
+  ]);
+  let dispatch = (command, args) => (responses.get(command) ?? (() => ({ receipt: 'fixture-1' })))(args);
+  t.mock.method(net, 'createConnection', path => {
+    const socket = new EventEmitter();
+    socket.setEncoding = socket.setTimeout = () => socket;
+    socket.write = async line => {
+      const { command, args, capability } = JSON.parse(line);
+      calls.push({ path, command, args, ...(capability && { capability }) });
+      let response;
+      try {
+        response = { ok: true, ...await dispatch(command, args, capability) };
+      } catch ({ code, message }) {
+        response = { ok: false, error: { code, message } };
+      }
+      socket.emit('data', JSON.stringify(response));
+      socket.emit('end');
+    };
+    queueMicrotask(() => {
+      if (path === socketPath(project)) socket.emit('connect');
+      else socket.emit('error', Object.assign(new Error('Fixture accepts only its own project'), { code: 'ENOENT' }));
+    });
+    return socket;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  function asRole(role) {
+    for (const key of ['LOOM_PROJECT', 'LOOM_ADDR', 'LOOM_CAPABILITY', 'LOOM_ROLE']) delete process.env[key];
+    if (role) Object.assign(process.env, {
+      LOOM_PROJECT: project, LOOM_ADDR: addr(role), LOOM_CAPABILITY: `fixture-${role}`, LOOM_ROLE: role,
+    });
+  }
+
+  async function run(args, { tty = false } = {}) {
+    let stdout = '', stderr = '';
+    const start = calls.length;
+    const out = process.stdout.write.bind(process.stdout);
+    const err = process.stderr.write.bind(process.stderr);
+    const methods = [
+      t.mock.method(process.stdout, 'write', (chunk, ...options) => {
+        if (typeof chunk !== 'string') return out(chunk, ...options);
+        stdout += chunk;
+        return true;
+      }),
+      t.mock.method(process.stderr, 'write', (chunk, ...options) => {
+        if (typeof chunk !== 'string') return err(chunk, ...options);
+        stderr += chunk;
+        return true;
+      }),
+    ];
+    const streams = [process.stdout, process.stderr];
+    const ttyDescriptors = streams.map(stream => Object.getOwnPropertyDescriptor(stream, 'isTTY'));
+    for (const stream of streams) Object.defineProperty(stream, 'isTTY', { configurable: true, value: tty });
+    try {
+      const code = await main(args);
+      return { code, stdout, stderr, calls: calls.slice(start) };
+    } finally {
+      for (const method of methods) method.mock.restore();
+      for (const [i, stream] of streams.entries()) {
+        if (ttyDescriptors[i]) Object.defineProperty(stream, 'isTTY', ttyDescriptors[i]);
+        else delete stream.isTTY;
+      }
+    }
+  }
+
+  const readNotices = () => readFileSync(join(runtime, 'notifications.json'), 'utf8');
+  const reject = (code, message) => () => { throw Object.assign(new Error(message), { code }); };
+  return { root, project, runtime, run, asRole, responses, readNotices, reject, useDaemon(handler) { dispatch = handler; } };
+}
+
+function mockBoundary(t, module, source) {
+  const url = new URL(module, import.meta.url).href;
+  const replacement = 'data:text/javascript,' + encodeURIComponent(`export * from ${JSON.stringify(url + '?fixture')};\n${source}`);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const result = nextResolve(specifier, context);
+      return result.url === url ? nextResolve(replacement, context) : result;
+    },
+  });
+  t.after(() => hooks.deregister());
+}
+
+const handoff = ['--wip', 'changes staged', '--passed', 'smoke', '--pending', 'review'];
+const grant = ['--reason', reason, '--ttl', '30m'];
+const memRequest = ['--request-id', 'request-1', '--entry', '{}'];
+const toolRetry = ['--retry', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '--file', 'proof.md', '--lines', '1-2', '--reason', reason];
+const policyKinds = ['ruling', 'correction', 'constraint', 'rule-change'];
+const markKinds = ['error', 'incident', 'spot-check', 'audit'];
+
+function aliases(project) {
+  const spawnArgs = ['--cwd', project, 'fixture prompt'];
+  const rotateArgs = ['--prepare'];
+  return [
+    [['notifications'], ['todo']],
+    [['notifications', '--peek'], ['todo']],
+    [['notifications', '--history'], ['todo', '--all']],
+    [['notifications', '--take'], ['internal', 'notifications', '--take']],
+    [['notifications', '--needs-decision', 'Choose', '--kind', 'decision'],
+      ['todo', 'add', '--kind', 'decision', 'Choose']],
+    [['notifications', '--needs-decision', 'Choose', '--audit-escalation', 'blocking-disagreement'],
+      ['todo', 'add', '--kind', 'audit-escalation', 'Choose']],
+    [['notifications', '--resolve-decision', 'notice-1', '--reason', reason],
+      ['todo', 'done', 'notice-1', '--reason', reason]],
+    [['notifications', '--complete', 'Delivered', '--phase', 'P1'],
+      ['todo', 'add', '--kind', 'phase-complete', '--phase', 'P1', '--owner', 'super', 'Delivered']],
+    [['notifications', '--gate-complete', 'G1', '--candidate', sha], ['gate', 'pass', 'G1', '--candidate', sha]],
+    [['tui', '--once'], ['status', '--live', '--once']],
+    [['tui', '--all', '--once'], ['status', '--live', '--all', '--once']],
+    [['ls'], ['status']],
+    [['cost'], ['status', '--cost']],
+    [['accounts', '--json'], ['admin', 'accounts', '--json']],
+    [['spawn', 'worker', '--task', 'T1', '--wave', 'W1', '--tier', 'integration', '--deliver', 'barrier', '--barrier', 'W1', ...spawnArgs],
+      ['card', 'start', 'T1', '--wave', 'W1', '--tier', 'integration', '--deliver', 'barrier', '--barrier', 'W1', ...spawnArgs]],
+    [['assign', '--resume-attempt', 'T1', '--reason', reason], ['card', 'resume', 'T1', '--reason', reason]],
+    [['keep', 'T1'], ['card', 'keep', 'T1']],
+    [['keep', 'T1', '--clear'], ['card', 'keep', 'T1', '--clear']],
+    [['release', 'T1'], ['card', 'release', 'T1']],
+    [['worker-check'], ['card', 'check']],
+    [['worker-handoff', ...handoff], ['card', 'handoff', ...handoff]],
+    [['worker-handoff', 'T1', '--reason', 'fabrication', '--evidence', evidence],
+      ['card', 'reassign', 'T1', '--reason', 'fabrication', '--evidence', evidence]],
+    [['state', 'T1'], ['card', 'show', 'T1']],
+    [['state', 'leader'], ['role', 'show', 'leader']],
+    [['escalate', 'G1', '--reason', 'assertion', '--evidence', evidence],
+      ['gate', 'escalate', 'G1', '--reason', 'assertion', '--evidence', evidence]],
+    [['audit-findings', 'P1'], ['gate', 'finding', 'P1']],
+    [['audit-findings', 'P1', '--id', 'F1', '--category', 'assertion', '--evidence', evidence],
+      ['gate', 'finding', 'P1', '--id', 'F1', '--category', 'assertion', '--evidence', evidence]],
+    [['audit-findings', 'P1', '--id', 'F1', '--regression', 'fixture.test.mjs'],
+      ['gate', 'finding', 'P1', '--id', 'F1', '--regression', 'fixture.test.mjs']],
+    ...['super', 'leader', 'auditor'].map(role => [['spawn', role, ...spawnArgs], ['role', 'spawn', role, ...spawnArgs]]),
+    [['stop', 'leader'], ['role', 'stop', 'leader']],
+    [['resume', 'fixture-leader'], ['role', 'resume', 'fixture-leader']],
+    [['switch', 'leader', '--to', '2'], ['role', 'switch', 'leader', '--to', '2']],
+    [['rotate', '--self', ...rotateArgs], ['role', 'rotate', 'self', ...rotateArgs]],
+    [['rotate', '--target', 'leader', ...rotateArgs], ['role', 'rotate', 'leader', ...rotateArgs]],
+    [['handover', 'leader'], ['internal', 'handover', 'leader']],
+    ...policyKinds.map(kind => [
+      ['rotation-policy', kind, '--detail', reason, '--evidence', evidence],
+      ['rule', 'add', '--kind', kind, '--detail', reason, '--evidence', evidence],
+    ]),
+    ...['phase', 'goal'].map(scope => [
+      ['rotation-policy', 'scope', '--' + scope, 'P1'], ['rule', 'scope', '--' + scope, 'P1'],
+    ]),
+    ...markKinds.map(kind => [
+      ['rotation-policy', kind, '--target', 'leader', '--evidence', evidence],
+      ['role', 'mark', 'leader', '--kind', kind, '--evidence', evidence],
+    ]),
+    ...['verify', 'verify-note', 'verify-decision', 'abort'].map(action => {
+      const args = [action, '--target', 'leader', '--id', 'R1'];
+      return [['rotation-policy', ...args], ['internal', 'rotation-policy', ...args]];
+    }),
+    [['grant', 'T1', 'host', ...grant, '--request'], ['grant', 'host', 'T1', ...grant, '--request']],
+    [['senior-tool', '--file', 'proof.md', '--lines', '1-2', '--reason', reason, '--', '/bin/echo fixture'],
+      ['grant', 'tool', '--file', 'proof.md', '--lines', '1-2', '--reason', reason, '--', '/bin/echo fixture']],
+    [['senior-tool', ...toolRetry], ['grant', 'tool', ...toolRetry]],
+    [['hist', 'T1', '--json'], ['log', 'T1', '--json']],
+    [['hist', '--role', 'leader', '--json'], ['log', 'leader', '--json']],
+    [['hist', '--wave', 'W1', '--json'], ['log', '--wave', 'W1', '--json']],
+    [['hist', '--grep', 'proof', '--json'], ['log', '--grep', 'proof', '--json']],
+    [['memory', 'search', 'proof', '--json'], ['mem', 'search', 'proof', '--json']],
+    ...['write', 'update', 'invalidate'].map(action => {
+      const args = [action, ...(action === 'write' ? [] : ['entry-1']), '--expected-revision', action === 'write' ? 'null' : '1',
+        ...(action === 'invalidate' ? memRequest.slice(0, 2) : memRequest), '--json'];
+      return [['mem', ...args], ['internal', 'mem', ...args]];
+    }),
+    [['up', '--project', project], ['project', 'up', '--project', project]],
+    [['recover', '--json'], ['project', 'recover', '--json']],
+    [['pause', '--reason', reason], ['project', 'pause', '--reason', reason]],
+    [['pause', '--clear'], ['project', 'unpause']],
+    [['super', '--terminal', 't1'], ['up', '--adopt', 't1']],
+    [['super', '--close', '--reason', reason], ['down', '--reason', reason]],
+    [['daemon', 'status'], ['admin', 'daemon', 'status']],
+    [['daemon', 'start'], ['admin', 'daemon', 'start']],
+    [['daemon', 'stop'], ['admin', 'daemon', 'stop']],
+    [['daemon', 'start', '--foreground'], ['internal', 'daemon', 'start', '--foreground']],
+    [['upgrade', '--status'], ['admin', 'upgrade', '--status']],
+    [['upgrade', '--rollback', '--check'], ['admin', 'upgrade', '--rollback', '--check']],
+    [['upgrade', '--to', project, '--check'], ['admin', 'upgrade', '--release', project, '--check']],
+    [['upgrade', '--to', project, '--check', '--holder', 'fixture-leader'],
+      ['internal', 'upgrade', '--release', project, '--check', '--holder', 'fixture-leader']],
+    [['doctor', '--project', project], ['admin', 'doctor', '--project', project]],
+    [['lint', '--json'], ['admin', 'lint', '--json']],
+    [['layout', 'get', 'leader', '--json'], ['internal', 'layout', 'get', 'leader', '--json']],
+    [['layout', 'adopt', '--leader', 't1', '--auditor', 't2'], ['internal', 'layout', 'adopt', '--leader', 't1', '--auditor', 't2']],
+  ];
+}
+
+for (const [i, [old, next]] of aliases('/fixture/project').entries()) {
+  test(`alias ${old.join(' ')} → ${next.join(' ')} preserves exit and output bytes`, async t => {
+    const f = fixture(t);
+    const [legacy, canonical] = aliases(f.project)[i];
+    if (old[0] === 'daemon' && old.includes('--foreground')) {
+      mockBoundary(t, '../daemon/main.mjs', 'export function main(args) { console.log(JSON.stringify(args)); }');
+    }
+    if (old[0] === 'super' && old.includes('--terminal')) {
+      mockBoundary(t, '../daemon/herdr-layout.mjs', 'export function superLayout(project, terminal) { return { project, terminal }; }');
+    }
+    if (old[0] === 'lint' || old[0] === 'doctor') {
+      execFileSync('/usr/bin/git', ['init', '-q'], { cwd: f.project });
+    }
+    f.asRole('super');
+    const qualify = args => {
+      if (args.includes('--project') || args.includes('--all') && args.includes('--once')) return args;
+      const boundary = args.indexOf('--');
+      const option = ['--project', f.project];
+      return boundary < 0 ? [...args, ...option] : [...args.slice(0, boundary), ...option, ...args.slice(boundary)];
+    };
+    // Each pair compares streams without a TTY deprecation warning. Both
+    // invocations see the same deterministic receipt or read fixture.
+    const current = await f.run(qualify(legacy));
+    const rewritten = await f.run(qualify(canonical));
+    assert.equal(current.code, 0, current.stderr + current.stdout);
+    assert.equal(rewritten.code, current.code, rewritten.stdout + rewritten.stderr);
+    assert.equal(rewritten.stdout, current.stdout);
+    assert.equal(rewritten.stderr, current.stderr);
+    const routed = calls => calls.filter(call => !/alias|telemetry/.test(call.command)).map(call => call.command);
+    assert.deepEqual(routed(rewritten.calls), routed(current.calls));
+  });
+}
+
+const helpSnapshots = {
+  worker: ['card check', 'card handoff'],
+  leader: ['card keep', 'card reassign', 'card release', 'card resume', 'card start', 'gate escalate', 'gate pack', 'grant host'],
+  auditor: ['gate finding', 'gate pass', 'gate reject', 'grant tool'],
+  super: ['admin upgrade', 'card keep', 'card release', 'card resume', 'card start', 'gate pass', 'project pause', 'role spawn', 'role switch', 'rule add'],
+};
+const helpProbe = new Set(Object.values(helpSnapshots).flat());
+const headings = output => Array.from(output.matchAll(helpLine), match => match[1].trim());
+
+for (const [role, expected] of Object.entries(helpSnapshots)) {
+  test(`${role} help exposes the authorized command snapshot`, async t => {
+    const f = fixture(t);
+    f.asRole(role);
+    const result = await f.run(['help']);
+    assert.equal(result.code, 0, result.stdout);
+    assert.deepEqual([...new Set(headings(result.stdout).filter(command => helpProbe.has(command)))].sort(), expected);
+    assert.doesNotMatch(result.stdout, /--(?:trust-workspace|handover-from|resume-session)\b/);
+  });
+}
+
+test('--help-all exposes the public groups and advanced options while hiding implementation commands', async t => {
+  const f = fixture(t);
+  f.asRole('worker');
+  const result = await f.run(['--help-all']);
+  assert.equal(result.code, 0, result.stdout);
+  const publicGroups = 'up down status send todo card gate role rule grant log mem project admin'.split(' ');
+  const groups = new Set(headings(result.stdout).map(heading => heading.split(' ')[0]));
+  for (const group of publicGroups) assert.ok(groups.has(group), `Missing public group ${group}`);
+  assert.match(result.stdout, /--(?:handover-from|trust-workspace)\b/);
+  assert.doesNotMatch(result.stdout,
+    /^\s*loom\s+(?:internal\b|layout\b|handover\b|mem\s+(?:write|update|invalidate)\b)|--(?:take|holder|foreground)\b/m);
+});
+
+test('mistyped verb or option exits 2 with the closest spelling and a runnable example', async t => {
+  const f = fixture(t);
+  for (const [args, corrected, example] of [
+    [['card', 'chek'], /(?:did you mean|是否指|你是指).*card check/i, /loom card check(?:\s|$)/],
+    [['todo', '--owenr', 'leader'], /(?:did you mean|是否指|你是指).*--owner/i, /loom todo --owner \S+/],
+  ]) {
+    const result = await f.run(args);
+    const diagnostic = result.stderr + result.stdout;
+    assert.equal(result.code, 2);
+    assert.match(diagnostic, corrected);
+    assert.match(diagnostic, example);
+    assert.deepEqual(result.calls, []);
+  }
+});
+
+test('access and state rejection return distinct exits and recovery commands', async t => {
+  const f = fixture(t);
+  f.asRole('worker');
+  const denied = f.reject('forbidden', 'Workers cannot start cards');
+  f.responses.set('spawn', denied);
+  f.responses.set('card-start', denied);
+  const forbidden = await f.run(['card', 'start', 'T1', '--wave', 'W1', '--cwd', f.project, 'Start fixture']);
+  assert.equal(forbidden.code, 3, forbidden.stderr + forbidden.stdout);
+  assert.match(forbidden.stderr + forbidden.stdout, /leader|Leader/);
+
+  f.asRole('leader');
+  const blocked = f.reject('not-ready', 'T1 is already active');
+  f.responses.set('assign', blocked);
+  f.responses.set('card-resume', blocked);
+  const invalidState = await f.run(['card', 'resume', 'T1']);
+  assert.equal(invalidState.code, 4, invalidState.stderr + invalidState.stdout);
+  assert.match(invalidState.stderr + invalidState.stdout, /loom (?:card show|status)\b/);
+});
+
+test('read flags cannot acknowledge notifications, add todos, or write card, gate or rule state', async t => {
+  const f = fixture(t);
+  const before = f.readNotices();
+  for (const args of [
+    ['todo', '--take'], ['todo', '--todo-add', 'surprise'], ['status', '--todo-add', 'surprise'],
+    ['card', 'show', 'T1', '--reason', reason], ['gate', 'show', 'G1', '--candidate', sha],
+    ['rule', 'status', '--version', '2'],
+  ]) {
+    const result = await f.run(args);
+    assert.equal(result.code, 2, [args, result.stdout]);
+    assert.deepEqual(result.calls, []);
+    assert.equal(f.readNotices(), before);
+  }
+});
+
+test('todo read supports JSON, owner filtering, and the 20-line human limit with --all', async t => {
+  const f = fixture(t);
+  f.asRole('super');
+  const before = f.readNotices();
+  const output = await f.run(['todo']);
+  assert.equal(output.code, 0, output.stdout);
+  assert.ok(lines(output.stdout).length <= 20);
+  assert.match(lines(output.stdout).at(-1), /loom todo --all/);
+  const full = await f.run(['todo', '--all']);
+  assert.equal(full.code, 0, full.stdout);
+  assert.match(full.stdout, /Review item 25/);
+  const json = await f.run(['todo', '--json']);
+  assert.equal(json.code, 0, json.stdout);
+  const rows = JSON.parse(json.stdout).todos ?? JSON.parse(json.stdout).notifications;
+  assert.deepEqual(rows.map(row => row.id), notices.map(row => row.id));
+  const filtered = await f.run(['todo', '--owner', 'auditor', '--overdue', '--json']);
+  assert.equal(filtered.code, 0, filtered.stdout);
+  assert.deepEqual(JSON.parse(filtered.stdout).todos ?? JSON.parse(filtered.stdout).notifications, []);
+  assert.equal(f.readNotices(), before);
+  for (const { args } of [...output.calls, ...full.calls, ...json.calls, ...filtered.calls]) {
+    assert.notEqual(args.take, true);
+    assert.equal(args.decision ?? args.complete ?? args.resolveDecision, undefined);
+  }
+});
+
+test('status lists roles in JSON and keeps human output within 20 lines', async t => {
+  const f = fixture(t);
+  const structured = await f.run(['status', '--json']);
+  assert.equal(structured.code, 0, structured.stdout);
+  assert.deepEqual(JSON.parse(structured.stdout).sessions.map(row => row.role).sort(),
+    ['auditor', 'leader', 'super', 'worker']);
+  const short = await f.run(['status']);
+  assert.equal(short.code, 0, short.stdout);
+  assert.ok(lines(short.stdout).length <= 20, short.stdout);
+  assert.match(lines(short.stdout).at(-1), /loom status --all/);
+  const full = await f.run(['status', '--all']);
+  assert.equal(full.code, 0, full.stdout);
+  assert.ok(lines(full.stdout).length > lines(short.stdout).length, full.stdout);
+});
+
+test('project scope resolves upward outside and uses the managed project when cwd differs', async t => {
+  const f = fixture(t);
+  const nested = join(f.project, 'nested');
+  mkdirSync(nested);
+  process.chdir(nested);
+  const external = await f.run(['status', '--json']);
+  assert.equal(external.code, 0, external.stdout);
+  assert.equal(JSON.parse(external.stdout).project, f.project);
+  f.asRole('super');
+  process.chdir(f.root);
+  const managed = await f.run(['status', '--json']);
+  assert.equal(managed.code, 0, managed.stdout);
+  assert.equal(JSON.parse(managed.stdout).project, f.project);
+  const invalid = await f.run(['status', '--project', 'nested']);
+  assert.equal(invalid.code, 2);
+  assert.match(invalid.stderr + invalid.stdout, /loom status --project \/\S+/);
+});
+
+test('log can combine card, wave, keyword and time filters', async t => {
+  const f = fixture(t);
+  const result = await f.run(['log', 'T1', '--wave', 'W1', '--grep', 'proof', '--since', '2026-11-28T12:01:00Z', '--json']);
+  assert.equal(result.code, 0, result.stdout);
+  const { turns } = JSON.parse(result.stdout);
+  assert.deepEqual(turns.map(turn => turn.index), [2]);
+  assert.match(turns[0].summary, /matching proof/);
+});
+
+test('card start resolves a card with normal arguments and leaves advanced options to policy', async t => {
+  const f = fixture(t);
+  mkdirSync(join(f.project, '.project', 'cards'));
+  writeFileSync(join(f.project, '.project', 'cards', 'T1.md'), '# T1\nReview the fixture.\n');
+  f.asRole('leader');
+  const result = await f.run(['card', 'start', 'T1', '--wave', 'W1', '--tier', 'integration',
+    '--deliver', 'barrier', '--barrier', 'W1']);
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.ok(result.calls.some(({ args }) => (args.task ?? args.card) === 'T1' && args.wave === 'W1' &&
+    args.tier === 'integration' && args.deliver === 'barrier' && args.barrier === 'W1'));
+});
+
+for (const args of [
+  ['todo', 'show', 'notice-1'], ['todo'], ['rule'], ['rule', 'list'], ['rule', 'show', '1'],
+  ['rule', 'status', '--role', 'leader'], ['gate', 'show', 'G1'],
+  ['card', 'show', 'T1', '--evidence'], ['card', 'show', 'T1', '--log', '--tail', '2'],
+  ['card', 'show', 'T1', '--diff'], ['card', 'show', 'T1', '--diff', 'proof.md'],
+  ['gate', 'pass', 'G1', '--candidate', sha], ['gate', 'reject', 'G1', '--reason', reason],
+]) {
+  test(`${args.join(' ')} has a recognized batch 0 entry point`, async t => {
+    const f = fixture(t);
+    f.asRole('auditor');
+    const write = args[0] === 'gate' && ['pass', 'reject'].includes(args[1]);
+    const result = await f.run(write ? args : [...args, '--json']);
+    const diagnostic = result.stderr + result.stdout;
+    assert.doesNotMatch(diagnostic, /unknown command|unknown option|invalid-arguments|unexpected argument/i);
+    // Later cards own the backing implementations. Recognized placeholders
+    // can report that they are unimplemented or that a record is absent.
+    assert.ok(result.code === 0 || /未实现|not[- ](?:implemented|found)|not-ready/i.test(diagnostic), diagnostic);
+    if (!write && result.code === 0) assert.doesNotThrow(() => JSON.parse(result.stdout));
+  });
+}
+
+test('due and TTL reject the same invalid duration syntax and accept documented units', async t => {
+  const f = fixture(t);
+  f.asRole('super');
+  for (const duration of ['0m', 'ten', '2h later', '-3m']) {
+    for (const args of [
+      ['todo', 'add', 'Review fixture', '--owner', 'leader', `--due=${duration}`],
+      ['grant', 'host', 'T1', '--reason', reason, `--ttl=${duration}`],
+    ]) {
+      const result = await f.run(args);
+      assert.equal(result.code, 2, result.stdout);
+      assert.match(result.stdout + result.stderr, /duration|时长|positive|正数/i);
+      assert.deepEqual(result.calls, []);
+    }
+  }
+  for (const args of [
+    ['todo', 'add', 'Review fixture', '--owner', 'leader', '--due', '2h'],
+    ['grant', 'host', 'T1', '--reason', reason, '--ttl', '30m'],
+  ]) {
+    const result = await f.run(args);
+    assert.ok(result.code === 0 || /not[- ]implemented|未实现/i.test(result.stdout + result.stderr), result.stdout);
+  }
+});
+
+test('reassign validates FILE[:LINE], and prose reasons remain valid on project pause', async t => {
+  const f = fixture(t);
+  f.asRole('leader');
+  const bad = await f.run(['card', 'reassign', 'T1', '--reason', 'fabrication', '--evidence', 'proof.md:0']);
+  assert.equal(bad.code, 2);
+  assert.match(bad.stdout + bad.stderr, /FILE\[:LINE\]|positive line|正整数/i);
+  assert.deepEqual(bad.calls, []);
+  const good = await f.run(['card', 'reassign', 'T1', '--reason', 'fabrication', '--evidence', evidence]);
+  assert.equal(good.code, 0, good.stdout);
+  f.asRole('super');
+  const pause = await f.run(['project', 'pause', '--reason', reason]);
+  assert.equal(pause.code, 0, pause.stdout);
+  assert.ok(pause.calls.some(call => call.args.reason === reason));
+});
+
+test('send accepts a role alias, card ID and session address with a single-line human receipt', async t => {
+  const f = fixture(t);
+  f.asRole('leader');
+  for (const target of ['auditor', 'T1', 'fixture-worker']) {
+    const output = await f.run(['send', target, 'Review fixture']);
+    assert.equal(output.code, 0, output.stdout);
+    assert.match(output.stdout, /^OK send [^\r\n]+\r?\n$/);
+    assert.equal(output.calls.length, 1);
+  }
+});
+
+test('deprecated spellings warn once on a human TTY and are quiet in scripts and managed sessions', async t => {
+  const f = fixture(t);
+  const legacy = ['worker-check'];
+  const canonical = ['card', 'check'];
+  const script = await f.run(legacy);
+  const human = await f.run(legacy, { tty: true });
+  assert.equal(human.code, 0, human.stdout);
+  assert.equal(human.stdout, script.stdout);
+  assert.equal(script.stderr, '');
+  assert.equal(human.stderr, '→ 新写法：loom card check\n');
+  const fresh = await f.run(canonical, { tty: true });
+  assert.equal(fresh.stderr, '');
+  assert.equal(fresh.stdout, human.stdout);
+  f.asRole('worker');
+  const managed = await f.run(legacy, { tty: true });
+  assert.equal(managed.code, 0, managed.stdout);
+  assert.equal(managed.stderr, '');
+});
+
+test('admin lint flags aliases at their call sites in skill, task-card and script fixtures', async t => {
+  const f = fixture(t);
+  execFileSync('/usr/bin/git', ['init', '-q'], { cwd: f.project });
+  const paths = ['skills/loom/roles/worker.md', 'tasks/T1/TASK.md', 'scripts/check.sh'];
+  for (const path of paths) {
+    mkdirSync(join(f.project, path.slice(0, path.lastIndexOf('/'))), { recursive: true });
+    writeFileSync(join(f.project, path), 'loom worker-check\nloom card check\n');
+  }
+  const result = await f.run(['admin', 'lint']);
+  assert.equal(result.code, 1, result.stdout);
+  const output = result.stderr + result.stdout;
+  for (const path of paths) {
+    assert.ok(lines(output).some(line => line.includes(path + ':1') && line.includes('card check')), output);
+    assert.ok(!lines(output).some(line => line.includes(path + ':2')), output);
+  }
+});
+
+test('admin upgrade check reports a still-used removed alias and never applies that release', async t => {
+  const f = fixture(t);
+  f.asRole('super');
+  const release = join(f.root, 'candidate');
+  mkdirSync(release);
+  const alias = 'worker-check';
+  f.responses.set('upgrade-plan', () => ({
+    blockers: [{ alias, count: 3, reason: `Target release removes alias still in use: ${alias}` }],
+  }));
+  const result = await f.run(['admin', 'upgrade', '--release', release, '--check']);
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr + result.stdout, /worker-check/);
+  assert.match(result.stderr + result.stdout, /alias|别名/i);
+  assert.ok(result.calls.some(call => call.command === 'upgrade-plan'));
+  assert.ok(!result.calls.some(call => call.command === 'upgrade-apply'));
+});
+
+test('invariant persistence managed alias usage is visible to status without extra delivery', async t => {
+  const f = fixture(t);
+  let external = 0;
+  const daemon = createSupervisor(f.project, { report: () => {}, externalNotification: async () => { external++; } });
+  t.after(daemon.shutdown);
+  f.useDaemon((command, args) => daemon.handle(command, args));
+  f.asRole('worker');
+  const before = f.readNotices();
+  for (const spelling of ['notifications --peek', 'notifications --peek', 'todo --json']) {
+    const result = await f.run(spelling.split(' '), { tty: true });
+    assert.equal(result.code, 0, result.stdout);
+    assert.equal(result.stderr, '');
+    assert.ok(!result.calls.some(call => /send|prompt|delivery/.test(call.command)));
+  }
+  const status = await f.run(['status', '--json']);
+  assert.equal(status.code, 0, status.stdout);
+  const { aliasUsage } = JSON.parse(status.stdout);
+  assert.ok(aliasUsage, 'Status should report alias usage recorded by loomd');
+  const count = Array.isArray(aliasUsage) ?
+    aliasUsage.find(entry => entry.alias === 'notifications --peek' || entry.alias === 'notifications')?.count :
+    aliasUsage['notifications --peek'] ?? aliasUsage.notifications;
+  assert.equal(count, 2);
+  assert.equal(f.readNotices(), before);
+  assert.equal(external, 0);
+});
+
+test('invariant persistence todo reads share the notice state used by the TUI and pending decision reminders', async t => {
+  const f = fixture(t);
+  const daemon = createSupervisor(f.project, { report: () => {} });
+  t.after(daemon.shutdown);
+  f.useDaemon((command, args) => daemon.handle(command, args));
+  const baseline = await daemon.handle('board', {});
+  const displayed = baseline.notifications.last.find(row => row.id === 'notice-25');
+  assert.equal(displayed?.text, 'Review item 25');
+  const status = await f.run(['status', '--json']);
+  assert.equal(status.code, 0, status.stdout);
+  assert.ok(JSON.parse(status.stdout).health.projects.some(scope =>
+    scope.pendingDecisions.some(row => row.id === displayed.id && row.text === displayed.text)));
+
+  const before = f.readNotices();
+  const todo = await f.run(['todo', '--json']);
+  assert.equal(todo.code, 0, todo.stdout);
+  const result = JSON.parse(todo.stdout);
+  assert.ok((result.todos ?? result.notifications).some(row => row.id === displayed.id &&
+    (row.subject ?? row.text) === displayed.text));
+  assert.equal(f.readNotices(), before);
+  assert.deepEqual((await daemon.handle('board', {})).notifications, baseline.notifications);
+});
