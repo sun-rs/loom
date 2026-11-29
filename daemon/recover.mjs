@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { basename, isAbsolute, resolve } from 'node:path';
 import { readArtifacts } from '../cli/artifacts.mjs';
-import { projectIndex, projectSessions } from '../cli/project.mjs';
+import { projectIndex, projectSessions, socketPath } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { deliveryFailed, isBlockedReply, replyConclusion } from '../inbox/message.mjs';
 import { storedWorkerTier } from '../lib/worker-tiers.mjs';
@@ -98,7 +98,7 @@ export async function recoverProject(project, { env = process.env, checkDaemon, 
     const probed = await checkDaemon(directory);
     daemonRunning = Boolean(probed);
     live = typeof probed === 'object' && probed !== null ? probed : undefined;
-  } else {
+  } else if (exists(socketPath(directory))?.isSocket()) {
     try {
       live = await request(directory, 'status', {}, { timeout: 2_000 });
       daemonRunning = true;

@@ -695,27 +695,36 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     settleCombined(all);
   }
 
+  function rerouteMessage(message, target) {
+    message.originalTarget ??= message.target.addr;
+    message.target = target;
+    message.phase = 'queued';
+    if (message.memoryRecipient && message.memoryRecipient !== target.addr ||
+        message.roleSkillRecipient && message.roleSkillRecipient !== target.addr || message.todoReminders?.length) {
+      for (const key of ['wireBody', 'payloadFrozen', 'payloadDigest', 'memoryRecipient',
+        'memoryAccess', 'memoryCursor', 'memoryCompaction', 'skillModules', 'skillDeferred',
+        'roleSkillVersion', 'roleSkillRecipient', 'skillDenialOf', 'skillRedNotices', 'skillCompactionAt',
+        'resumeCheckpoint', 'gateRejection', 'todoReminders', 'todoReminderAt']) delete message[key];
+    }
+    for (const key of ['active', 'barrier', 'issue', 'refusedAt', 'waitingForWritable']) delete message[key];
+  }
+
   async function step(routeTarget, { beforeDispatch, canDispatch, canDispatchMessage, messageIssue,
     now = Date.now, coalesceMs = 0, stallMs = defaultStallMs, decorate } = {}) {
     store.ingest();
-    let changed = false;
-    for (const message of messages) {
-      if (!mayReroute(message)) continue;
-      const target = routeTarget?.(message);
-      if (!target || target.addr === message.target.addr) continue;
-      message.originalTarget ??= message.target.addr;
-      message.target = target;
-      message.phase = 'queued';
-      if (message.memoryRecipient && message.memoryRecipient !== target.addr ||
-          message.roleSkillRecipient && message.roleSkillRecipient !== target.addr) {
-        for (const key of ['wireBody', 'payloadFrozen', 'payloadDigest', 'memoryRecipient',
-          'memoryAccess', 'memoryCursor', 'memoryCompaction', 'skillModules', 'skillDeferred',
-          'roleSkillVersion', 'roleSkillRecipient', 'skillDenialOf', 'skillRedNotices', 'skillCompactionAt', 'resumeCheckpoint', 'gateRejection']) delete message[key];
+    function reroute() {
+      const routed = new Set();
+      for (const message of messages) {
+        if (!mayReroute(message)) continue;
+        const target = routeTarget?.(message);
+        if (!target || target.addr === message.target.addr) continue;
+        rerouteMessage(message, target);
+        routed.add(targetScope(message));
       }
-      for (const key of ['active', 'barrier', 'issue', 'refusedAt', 'waitingForWritable']) delete message[key];
-      changed = true;
+      if (routed.size) save();
+      return routed;
     }
-    if (changed) save();
+    reroute();
     function filterMessages() {
       let filtered = false;
       for (const message of messages) {
@@ -737,9 +746,10 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       const observed = new Map(await Promise.all(active.map(async ([key, group]) =>
         [key, await observeTarget(group, now(), stallMs, canDispatchMessage)])));
       await beforeDispatch();
+      const rerouted = reroute();
       if (messageIssue) filterMessages();
       const at = now();
-      await Promise.all([...groups()].filter(([key, group]) => observed.has(key) ||
+      await Promise.all([...groups()].filter(([key, group]) => observed.has(key) || rerouted.has(key) ||
         group.some(message => !known.has(message.id) && message.streamAt != null)).map(async ([key, group]) =>
         processTarget(group, observed.has(key) ? observed.get(key) : await observeTarget(group, at, stallMs, canDispatchMessage),
           { canDispatch, canDispatchMessage, known, at, coalesceMs, decorate })));
@@ -782,9 +792,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     for (const [i, message] of affected.entries()) {
       message.originalTarget ??= predecessor;
       if (plan[i].action === 'reroute') {
-        message.target = successor;
-        message.phase = 'queued';
-        for (const field of ['active', 'barrier', 'issue', 'refusedAt', 'waitingForWritable']) delete message[field];
+        rerouteMessage(message, successor);
       } else {
         message.phase = 'refused';
         message.issue = 'handover-void';

@@ -463,8 +463,10 @@ test('definitive Codex native refusals do not escalate as uncertain', { timeout:
     await f.waitMail(id);
     assert.equal(f.deliveries(id).length, 1);
   }
-  const notices = (await f.rpc('state', { target: session.addr })).notifications;
-  assert(!notices.some(notice => notice.type === 'delivery-stalled' && notice.deliveryId === refused.id));
+  const refusedTodo = await until(async () => (await f.rpc('board')).todos.find(todo =>
+    todo.kind === 'delivery' && todo.subject === refused.id && todo.resolvedAt != null), 'definitively refused todo closes');
+  assert.equal(refusedTodo.overdue, false);
+  assert.deepEqual(refusedTodo.escalations, []);
 });
 
 test('an unanswered OAR control is bounded, reported stuck, and never resubmitted', { timeout: 28_000 }, async t => {
@@ -627,10 +629,10 @@ test('a real daemon running a fixture TUI never confirms Claude using bare match
   assert.equal(message.received, undefined);
   await until(() => f.deliveries(input.id).length === 1, 'one fixture input');
   const notices = await until(async () => {
-    const matching = (await f.rpc('notifications', { history: true })).notifications.filter(notice =>
-      notice.type === 'delivery-stalled' && notice.deliveryId === input.id);
+    const matching = (await f.rpc('board')).todos.filter(todo =>
+      todo.kind === 'delivery' && todo.subject === input.id && todo.resolvedAt == null);
     return matching.length && matching;
-  }, 'stalled notice published');
+  }, 'unconfirmed delivery tracked in the todo table');
   assert.equal(notices.length, 1);
   await assert.rejects(f.send(worker.session.addr, 'never type Escape', { mode: 'interrupt' }), { code: 'unsupported' });
 });

@@ -1369,12 +1369,13 @@ test('pushes a coalesced BLOCKED wave and explicit project events once to the ma
     createdAt: attemptAt, requestedMode: 'queue', mode: 'queue',
     target: { addr: auditor.addr, backend: auditor.backend, provider: auditor.cli, createdAt: auditor.startedAt } });
   await recovered.tick();
-  const uncertain = (await recovered.handle('notifications', { take: true }, superSession.addr)).notifications;
+  const uncertain = (await recovered.handle('board', {})).todos.filter(item => item.kind === 'delivery' && item.subject === id);
   assert.equal(uncertain.length, 1);
-  assert.equal(uncertain[0].type, 'delivery-stalled');
-  assert.equal(uncertain[0].deliveryId, id);
+  assert.equal(uncertain[0].owner, 'auditor');
+  assert.equal(uncertain[0].overdue, true);
+  assert.deepEqual(uncertain[0].escalations, []);
   assert.equal(pushed().length, 2);
-  assert.deepEqual(external.flat().map(event => event.deliveryId), [id]);
+  assert.deepEqual(external.flat(), []);
   await recovered.shutdown();
 });
 
@@ -3024,21 +3025,25 @@ test('a queued delivery to a hookless resumed Claude Auditor raises delivery and
   const { id } = await d.handle('send', { target: auditor.addr, text: 'queued work', mode: 'queue' });
   await d.tick();
   const health = async () => (await d.handle('status', {})).health;
+  const todo = async () => (await d.handle('board', {})).todos.find(item => item.kind === 'delivery' && item.subject === id);
   assert.ok(!(await health()).alerts.some(alert => alert.id === id));
+  assert.equal((await todo()).overdue, false);
   at += 2 * minute;
   await d.tick();
   assert.equal((await health()).alerts.find(alert => alert.id === id)?.text, 'waiting-writable');
-  assert.ok(desktop.some(event => event.type === 'delivery-stalled' && event.deliveryId === id));
+  assert.equal((await todo()).overdue, true);
   at += 28 * minute;
   await d.tick();
   assert.equal((await health()).projects[0].severity, 'warning');
+  assert.deepEqual((await todo()).escalations.map(event => event.to), ['super']);
   at += 90 * minute;
   await d.tick();
   assert.equal((await health()).projects[0].severity, 'urgent');
-  assert.ok(desktop.some(event => event.type === 'project-idle-urgent'));
+  assert.deepEqual((await todo()).escalations.map(event => event.to), ['super', 'user']);
+  assert.deepEqual(desktop, []);
 });
 
-test('overdue pilot-shaped holds reach Auditor once, are shown on worker cards, and follow the sender on its next wake', async t => {
+test('overdue pilot-shaped holds escalate once, are shown on worker cards, and follow the sender on its next wake', async t => {
   const pilotId = '57883071-cae2-a796-329c-d9354090c345';
   const handoverId = '5b58581e-f9a6-4b2d-bfe8-508056c06c1f';
   const at = Date.now();
@@ -3047,7 +3052,7 @@ test('overdue pilot-shaped holds reach Auditor once, are shown on worker cards, 
   const f = fixture(t, { now: () => time, externalNotification: async (_, events) => desktop.push(...events) });
   let d = f.daemon();
   const { session: leader } = await f.spawn(d, 'leader', 'L');
-  const { session: auditor } = await f.spawn(d, 'auditor', 'A');
+  await f.spawn(d, 'auditor', 'A');
   const { session: worker } = await f.spawn(d, 'worker', 'W', leader.addr);
   const binding = row => ({ addr: row.addr, backend: row.backend, provider: row.cli, createdAt: row.startedAt, cwd: row.cwd });
   await d.tick();
@@ -3060,18 +3065,18 @@ test('overdue pilot-shaped holds reach Auditor once, are shown on worker cards, 
   }
   time = at + 119_999;
   await d.tick();
-  const stalls = async () => (await d.handle('notifications', { history: true })).notifications.filter(event => event.type === 'delivery-stalled');
-  assert.equal((await stalls()).length, 0);
+  const stalls = async () => (await d.handle('board', {})).todos.filter(row =>
+    row.kind === 'delivery' && [pilotId, handoverId].includes(row.subject));
+  assert.equal((await stalls()).filter(row => row.overdue).length, 0);
   time++;
   await d.tick();
-  assert.deepEqual(new Set((await stalls()).map(event => event.deliveryId)), new Set([pilotId, handoverId]));
+  assert.deepEqual(new Set((await stalls()).filter(row => row.overdue).map(row => row.subject)), new Set([pilotId, handoverId]));
+  time = at + 600_000;
   await d.tick();
   await d.tick();
   const notices = f.read('inbox/state.json').messages.filter(message => message.deliveryEscalations);
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0].target.addr, auditor.addr);
-  assert(notices[0].deliveryEscalations.includes(pilotId));
-  assert(notices[0].received);
+  assert.deepEqual((await stalls()).map(row => row.escalations.map(event => event.to)), [['super'], ['super']]);
+  assert.equal(notices.length, 0);
   assert.deepEqual(desktop, []);
   const { projectStatus } = await import('../cli/status.mjs');
   const status = await projectStatus(f.project);
@@ -3084,8 +3089,9 @@ test('overdue pilot-shaped holds reach Auditor once, are shown on worker cards, 
   await d.shutdown();
   d = f.daemon();
   await d.tick();
-  assert.equal((await stalls()).filter(event => event.deliveryId === pilotId).length, 1);
-  assert.equal(f.read('inbox/state.json').messages.filter(message => message.deliveryEscalations).length, 1);
+  assert.equal((await stalls()).filter(row => row.subject === pilotId).length, 1);
+  assert.deepEqual((await stalls()).find(row => row.subject === pilotId).escalations.map(event => event.to), ['super']);
+  assert.equal(f.read('inbox/state.json').messages.filter(message => message.deliveryEscalations).length, 0);
   await d.shutdown();
 });
 

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { idleAlarmDefaults } from '../cli/policy.mjs';
@@ -101,30 +100,6 @@ export function idleAlarmStatus({ project, at, activityAt, work, completed, paus
     severity: reason ? null : stalledMs >= timing.urgentMs ? 'urgent' : stalledMs >= timing.warningMs ? 'warning' : null };
 }
 
-export function idleNotices(status, history = []) {
-  const { project, at, severity, stalledSince, stalledMs, pause, pendingDecisions } = status;
-  if (pause) return [];
-  const key = createHash('sha256').update(project).digest('hex').slice(0, 24);
-  const interval = Math.floor(stalledMs / 60_000) + ' 分钟';
-  const base = { project, at, retryRoute: true };
-  const warnings = !severity ? [] : [
-    { ...base, id: 'idle:' + key + ':' + stalledSince + ':auditor', type: 'project-idle-warning', idleSince: stalledSince,
-      auditor: true, batch: 'idle-auditor', text: '项目已有 ' + interval + ' 无进展。请核对在途工作与阻塞事项。' },
-    { ...base, id: 'idle:' + key + ':' + stalledSince + ':super', type: 'project-idle-warning', idleSince: stalledSince,
-      batch: 'idle-super', text: '项目已有 ' + interval + ' 无进展。请查看项目状态与待决事项。' },
-    ...(severity === 'urgent' ? [
-      { ...base, id: 'idle:' + key + ':' + stalledSince + ':urgent', type: 'project-idle-urgent', idleSince: stalledSince,
-        batch: 'idle-super', desktopAlso: true, text: '紧急：项目已有 ' + interval + ' 无进展，请接管处理。' },
-    ] : []),
-  ];
-  const reminders = pendingDecisions.filter(item => at >= item.remindAt).map(item => ({
-    ...base, id: 'idle-decision:' + item.id + ':' + item.remindAt, type: 'decision-reminder', decisionId: item.id,
-    batch: 'idle-decision:' + item.id, text: '待 Super 决定 · ' + item.id + ' · 已等待 ' + Math.floor(item.waitingMs / 60_000) + ' 分钟\n' + item.text,
-  }));
-  const ids = new Set(history.map(event => event.id));
-  return [...warnings, ...reminders].filter(event => !ids.has(event.id));
-}
-
 const readRecords = project => JSON.parse(readText(storage(project), '[]'));
 function currentStatus(record, events, at, timing) {
   return { ...record, at, stalledMs: record.stalledSince == null ? 0 : Math.max(0, at - record.stalledSince),
@@ -157,7 +132,6 @@ export function projectIdleAlarm(project) {
     step(scopes, events, at, options) {
       const grouped = Map.groupBy(events, event => event.project);
       const next = new Map(records);
-      const notices = [];
       for (const input of scopes) {
         const old = records.get(input.project);
         const history = grouped.get(input.project) ?? [];
@@ -165,10 +139,8 @@ export function projectIdleAlarm(project) {
           activityAt: latest(input.activityAt, old?.lastProgressAt) }, options);
         const { at: _, stalledMs, pendingDecisions, ...record } = status;
         next.set(record.project, record);
-        notices.push(...idleNotices(status, history));
       }
       save(next);
-      return notices;
     },
     pause(name, pause) {
       const prior = records.get(name);
@@ -178,19 +150,6 @@ export function projectIdleAlarm(project) {
     scopeNames: () => [...records.keys()],
     status(events, at, options) {
       return statuses(project, [...records.values()], events, at, options);
-    },
-    routeFilter(events) {
-      const pending = new Set(unresolvedDecisions(events).map(event => event.id));
-      const latestReminder = new Map(events.filter(event => event.type === 'decision-reminder').map(event => [event.decisionId, event.id]));
-      return event => {
-        const scope = records.get(event.project);
-        if (event.type === 'needs-decision' && event.resolvedAt != null) return false;
-        if (event.type === 'decision-reminder') return !scope?.pause && pending.has(event.decisionId) &&
-          latestReminder.get(event.decisionId) === event.id;
-        if (event.idleSince == null) return true;
-        return scope?.severity && scope.stalledSince === event.idleSince &&
-          (event.type !== 'project-idle-urgent' || scope.severity === 'urgent');
-      };
     },
   };
 }

@@ -14,8 +14,10 @@ import { duration } from './status-accounts.mjs';
 import { splitInput } from './status-input.mjs';
 import { changedLines, hitRegions, row, safe, terminalColors, theme, truncate } from './status-layout.mjs';
 import { boardLines, boardView, overlayRows, pages } from './status-view.mjs';
-import { healthAlertRows, healthRoleRows, scopeSummary } from './status-health.mjs';
+import { healthAlertRows, healthRoleRows, liveHealthAlerts, openTodos, scopeSummary, todoSummary } from './status-health.mjs';
 import { readOfflineHealth } from '../daemon/project-health.mjs';
+import { readProjectTodos } from '../daemon/todos.mjs';
+import { readPolicy } from './policy.mjs';
 
 export { boardLines };
 
@@ -28,13 +30,16 @@ const scrollKeys = { down: 1, j: 1, up: -1, k: -1 };
 function globalView(projects, snapshots, selected, error, paint, width) {
   const roleGroups = [];
   const body = projects.flatMap(project => {
-    const { board, error, offlineHealth } = snapshots.get(project) ?? {};
+    const { board, error, offlineHealth, offlineTodos } = snapshots.get(project) ?? {};
     const health = board?.health ?? offlineHealth;
     if (health) {
       return health.projects.map(scope => {
         const id = 'project:' + project + ':' + scope.project;
         const name = truncate(safe(basename(scope.project) || scope.project), Math.max(6, Math.floor(width / 5)));
-        const summary = truncate('  ' + name + (error ? ' · 离线' : '') + ' · ' + scopeSummary(scope, true), width);
+        const todos = openTodos(board?.todos ?? offlineTodos).filter(todo => todo.project === scope.project);
+        const summary = truncate('  ' + name + (error ? ' · 离线' : '') + ' · ' +
+          (board?.todos || offlineTodos ? `待办 ${todos.length} · 逾期 ${todos.filter(todo => todo.overdue).length} · ${todoSummary(todos)}` :
+            scopeSummary(scope, true)), width);
         const roles = health.roles.filter(role => role.project === scope.project);
         if (roles.length) roleGroups.push([name, roles]);
         return row(selected === id ? paint('selected', summary) : summary, { id, project });
@@ -53,7 +58,7 @@ function globalView(projects, snapshots, selected, error, paint, width) {
   });
   const alerts = projects.flatMap(project => {
     const entry = snapshots.get(project);
-    return entry?.board?.health?.alerts ?? entry?.offlineHealth?.alerts ?? [];
+    return liveHealthAlerts(entry?.board?.health ?? entry?.offlineHealth, entry?.board?.todos ?? entry?.offlineTodos);
   }).sort((a, b) => a.severity - b.severity || (a.at ?? Infinity) - (b.at ?? Infinity));
   if (alerts.length) body.push(row(), row(paint('accent', '告警 · 按严重度')), ...healthAlertRows(alerts, width, paint, selected, true));
   for (const [name, roles] of roleGroups) {
@@ -159,9 +164,10 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
         snapshots.set(directory, { board, ...(!board.accounts && { offlineAccounts: readAccounts(directory, { now }) }) });
       } catch (error) {
         const previous = snapshots.get(directory);
-        let offlineHealth;
+        let offlineHealth, offlineTodos;
         try { offlineHealth = readOfflineHealth(directory, now()); } catch {}
-        snapshots.set(directory, { ...previous, offlineHealth, offlineAccounts: readAccounts(directory, { now }), error: ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'not-ready'].includes(error.code) ?
+        try { offlineTodos = readProjectTodos(directory, now(), readPolicy(directory, { optional: true }).todoSla); } catch {}
+        snapshots.set(directory, { ...previous, offlineHealth, offlineTodos, offlineAccounts: readAccounts(directory, { now }), error: ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'not-ready'].includes(error.code) ?
           'Waiting for loomd to reconnect.' : error.message });
       }
     }));

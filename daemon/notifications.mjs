@@ -8,7 +8,14 @@ import { readText, writeState } from './io.mjs';
 import { request } from './rpc.mjs';
 
 const logPath = project => resolve(runtimeDirectory(project), 'notifications.json');
-export const readNotifications = project => JSON.parse(readText(logPath(project), '[]'));
+const activePath = project => resolve(runtimeDirectory(project), 'notifications-active.json');
+export const readNotifications = project => JSON.parse(readText(activePath(project), null) ?? readText(logPath(project), '[]'));
+
+export function archiveNotifications(project) {
+  if (readText(activePath(project), null) !== null) return;
+  const archive = readText(logPath(project), null);
+  if (archive !== null) writeState(activePath(project), archive);
+}
 const exec = promisify(execFile);
 const accountNoticeTypes = new Set(['account-version-unverified', 'account-version-unsupported', 'account-quota-warning']);
 const desktopTypes = new Set([...accountNoticeTypes, 'host-tier-grant', 'host-tier-used', 'host-tier-expired', 'host-tier-refused', 'needs-decision', 'project-completed', 'audit-escalation', 'leader-exited', 'session-exited',
@@ -36,7 +43,7 @@ export async function notifyExternal(project, events, execute = exec) {
 }
 
 export function projectNotifications(project, now = Date.now) {
-  const path = logPath(project);
+  const path = readText(activePath(project), null) === null ? logPath(project) : activePath(project);
   const events = readNotifications(project);
   const ids = new Set(events.map(event => event.id));
   const desktopRetry = new Map();

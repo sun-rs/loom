@@ -65,9 +65,10 @@ export async function projectStatus(project, { now = Date.now() } = {}) {
   let metrics;
   let releaseTimeoutCount;
   let health;
-  let aliasUsage;
+  let aliasUsage, todos;
   if (managedProject(project)) {
-    try { ({ sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, releaseTimeoutCount, health, aliasUsage } = await request(project, 'status')); }
+    try { ({ sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, releaseTimeoutCount, health, aliasUsage, todos } =
+      await request(project, 'status')); }
     catch (error) { if (!daemonAbsent(error)) throw error; }
   }
   const rotations = projectIndex(project).rotations();
@@ -237,7 +238,8 @@ export async function projectStatus(project, { now = Date.now() } = {}) {
   releaseTimeoutCount ??= rows.filter(row => row.role === 'worker' && row.endedAt == null &&
     jobs.get(row.addr)?.retention?.releaseTimeoutAt != null &&
     jobs.get(row.addr)?.retention?.releasedAt == null).length;
-  return { ok: true, accounts, releaseTimeoutCount, health, ...(aliasUsage && Object.keys(aliasUsage).length && { aliasUsage }), ...(diagnostics.length && { accountDiagnostics: diagnostics }),
+  return { ok: true, accounts, releaseTimeoutCount, health, ...(aliasUsage && Object.keys(aliasUsage).length && { aliasUsage }), ...(todos && { todos }),
+    ...(diagnostics.length && { accountDiagnostics: diagnostics }),
     ...(snapshotUnavailable && { accountSnapshotUnavailable: true }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
     suppressedReplies: suppressedReplies(messages).sort((a, b) => b.at - a.at),
     sessions: rows.filter(row => row.endedAt == null || retentionFor(row)).map(row => {
