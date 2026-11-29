@@ -27,6 +27,7 @@ export function accountService(project, { now = Date.now, report, notifications,
     const refresh = options.refresh ?? (await import('./account-refresh.mjs')).refreshAccounts;
     const configured = typeof options.profiles === 'function' ? await options.profiles() : options.profiles;
     const result = await refresh({ project, executables: options.executables, accounts: configured, now,
+      env: options.env ?? process.env, fetchImpl: options.fetchImpl, resolveApiKey: options.resolveApiKey,
       secret: accountOperation(() => accountStore.identitySecret()),
       lastAttempts: lastAccountAttempts, minRefreshIntervalMs: 60_000, signal,
       lockDir: options.lockDir, lockStaleMs: options.lockStaleMs, lockPollMs: options.lockPollMs,

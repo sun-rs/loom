@@ -84,6 +84,14 @@
 
 所有时间戳采用带显式时区偏移的 ISO 8601 格式；零值（如 `usedPercent: 0`、`resetCredits: 0`）必须保留；严禁将任何凭据、Token 或原始 `account_ref` 写入公开输出。
 
+### 2.3 API 密钥余额与订阅用量
+
+`deepseek`、`kimi-open`、`kimi-code` 在有观测或显式刷新结果时附在四家 CLI 后。前两者的 `kind` 为 `api-key`，`available` 来自 DeepSeek 的 `is_available` 或 Kimi 的 `available_balance > 0`。账号显示稳定的打码密钥指纹。
+
+`balances[]` 按币种保存。每条包含 `currency`、`total`、`source`、`observedAt` 和 `stale`。DeepSeek 另提供 `granted` 和 `toppedUp`，Kimi 提供 `cash` 和 `voucher`。金额是十进制字符串，保留零值和负余额。超过 30 分钟标记过期。
+
+`kimi-code` 的 `kind` 为 `subscription`，5 小时和 7 天配额使用 `windows[]`。云接口尚未验证，输出 `versionVerified: false`。零比例可能来自已知的计数异常，窗口保留重置时间并将用量标记为未知。[Kimi Code issue #3908](https://github.com/MoonshotAI/kimi-code/issues/3908)
+
 ---
 
 ## 3. 一账号一行规范化去重规则
@@ -155,9 +163,19 @@
 
 ### 6.3 `--cli` 过滤与离线 standalone 刷新持久化
 
-- `loom accounts --refresh` 支持通过 `--cli <cli[,cli...]>` 过滤本次刷新的 CLI，支持逗号分隔（如 `--cli codex,agy,opencode`）与重复传参（如 `--cli codex --cli agy`）；允许的取值固定为 `codex`、`claude`、`agy`、`opencode`，非法值直接返回 `invalid-arguments` 错误（退出码 `2`）。
+- `loom accounts --refresh` 支持通过 `--cli <cli[,cli...]>` 过滤本次刷新的提供商，支持逗号分隔（如 `--cli codex,agy,opencode`）与重复传参（如 `--cli codex --cli agy`）。可选值为 `codex`、`claude`、`agy`、`opencode` 及 §6.4 的 API 提供商。非法值返回 `invalid-arguments`（退出码 `2`）。
 - 仅解析与启动被选中的 CLI；未选中的 CLI 在 `resolvedExecutables[cli]` 中标记为 `"not-selected"`（文本模式显示 `本次未选中`），且**绝不解析或启动其可执行文件**。该行为同时适用于在线 `loomd` RPC（`accounts-refresh` 透传 `providers`）与离线 standalone 刷新。
 - 当 `loomd` 离线时，`loom accounts --refresh` 自动执行本地 standalone 只读刷新（遵循相同原子文件锁与可执行文件策略；Claude CCP 入口待 `main` 的 `CCP-ROUTE-1` 合入后对齐），并将观测与诊断原子持久化写入项目快照文件（`.project/loomd/accounts.json`），使后续 `loom accounts`、`loom accounts --json`、`loom status` 与 Status TUI 立即读取到最新快照。
+
+### 6.4 API 密钥只读查询
+
+| `--cli` | GET | 密钥环境变量 | macOS Keychain 服务名 |
+| --- | --- | --- | --- |
+| `deepseek` | `https://api.deepseek.com/user/balance` | `DEEPSEEK_API_KEY` | `loom-usage-deepseek` |
+| `kimi-open` | `https://api.moonshot.ai/v1/users/me/balance`（国际，USD）或 `https://api.moonshot.cn/v1/users/me/balance`（中国，CNY） | `MOONSHOT_API_KEY` 或 `KIMI_API_KEY` | `loom-usage-kimi-open` |
+| `kimi-code` | `https://api.kimi.com/coding/v1/usages` | `KIMI_CODE_API_KEY` | `loom-usage-kimi-code` |
+
+不带 `--cli` 手动刷新时，自动加入在刷新进程环境中已配置密钥的提供商。使用 `--cli deepseek,kimi-open,kimi-code` 可按需查询，macOS 上环境变量缺失时查找账号为 `loom` 的相应 Keychain 项。在线刷新使用 daemon 环境，standalone 刷新使用当前命令环境。Kimi 开放平台地区用 `MOONSHOT_API_REGION` 选择，默认 `intl`，中国平台设为 `cn`。凭据只发往所选地区，禁止重定向。请求失败时保留最近的有效快照并提供诊断。
 
 ---
 

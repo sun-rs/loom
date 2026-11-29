@@ -6,6 +6,7 @@ import { accountWarningPercent, providers, readAccountAliases } from '../cli/pol
 import { readText, writeState } from './io.mjs';
 import { accountVersion } from '../adapters/accounts/versions.mjs';
 import { buildAccountsView, normalizeResetCards } from '../lib/accounts/view.mjs';
+import { apiKeyFailureStatus, apiKeyRegion, apiKeySources, kimiCodePlan, maskedApiKey, normalizeApiKeyBalances } from '../lib/accounts/api-key.mjs';
 export { accountVersion } from '../adapters/accounts/versions.mjs';
 
 export const accountsPath = project => join(runtimeDirectory(project), 'accounts.json');
@@ -14,10 +15,11 @@ const passive = new Set(['codex-rollout', 'codex-app-server-push', 'claude-headl
   'claude-transcript', 'claude-statusline', 'agy-statusline']);
 export const refreshAccountSources = Object.freeze({
   codex: 'codex-app-server', claude: 'claude-cli', agy: 'agy-cli', opencode: 'opencode-api',
+  ...apiKeySources,
 });
 const sources = new Set([...passive, ...Object.values(refreshAccountSources), 'codex-wham-direct']);
 const identityFields = ['account_ref', 'session_id', 'generation'];
-const metadataFields = ['masked_account', 'active', 'reset_credits', 'reset_cards', 'expires_at'];
+const metadataFields = ['masked_account', 'active', 'reset_credits', 'reset_cards', 'expires_at', 'balances', 'available', 'region'];
 const hash = value => createHash('sha256').update(value).digest('hex');
 const key = (...parts) => JSON.stringify(parts);
 const time = value => typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
@@ -32,7 +34,8 @@ const internalId = value => typeof value === 'string' && value && value.length <
   (/^[a-z\d_.:-]+$/i.test(value) ? value : hash(value)) : null;
 export function refreshAccountDiagnostic(cli, outcome, observedAt) {
   const unverified = outcome.status === 'ok' && outcome.versionStatus === 'unverified';
-  if (!Object.hasOwn(refreshAccountSources, cli) || !unverified && (outcome.status !== 'unsupported' ||
+  const apiFailure = Object.hasOwn(apiKeySources, cli) && outcome.status && apiKeyFailureStatus(outcome.reason) === outcome.status;
+  if (!Object.hasOwn(refreshAccountSources, cli) || !unverified && !apiFailure && (outcome.status !== 'unsupported' ||
       !['unsupported-version-shape', 'usage-unavailable'].includes(outcome.reason))) return;
   return {
     cli, status: unverified ? 'unverified' : outcome.status, reason: unverified ? 'unverified-version' : outcome.reason, cliVersion: accountVersion(outcome.version),
@@ -216,7 +219,10 @@ function compactState(state, at, staleMs) {
 }
 
 function observation(row, secret) {
-  if (!providers.includes(row?.cli) || !sources.has(row.source) || !iso(row.observed_at)) return;
+  const cli = row?.cli;
+  const apiKeyProvider = Object.hasOwn(apiKeySources, cli);
+  if (!iso(row?.observed_at) || (apiKeyProvider ? row.source !== apiKeySources[cli] :
+    !providers.includes(cli) || !sources.has(row.source))) return;
   const ids = Object.fromEntries(identityFields.flatMap(name => {
     const value = internalId(row[name]);
     return value ? [[name, value]] : [];
@@ -227,7 +233,8 @@ function observation(row, secret) {
   }
   const resetsAt = iso(row.resets_at);
   return {
-    cli: row.cli, ...ids, masked_account: masked(row.masked_account), plan: field(row.plan),
+    cli, ...ids, masked_account: apiKeyProvider ? maskedApiKey(row.masked_account) : masked(row.masked_account),
+    plan: cli === 'kimi-code' ? kimiCodePlan(row.plan) : field(row.plan),
     limit_id: field(row.limit_id), bucket: field(row.bucket),
     scope: ['account', 'model', 'pool'].includes(row.scope) ? row.scope : null,
     model: field(row.model), used_percent: percent(row.used_percent), window_minutes: integer(row.window_minutes) || null,
@@ -237,17 +244,26 @@ function observation(row, secret) {
     active: typeof row.active === 'boolean' ? row.active : null,
     reset_credits: row.cli === 'codex' ? integer(row.reset_credits) : null, expires_at: iso(row.expires_at),
     ...(row.source === 'codex-wham-direct' && row.reset_cards && { reset_cards: normalizeResetCards(row.reset_cards) }),
+    ...(apiKeyProvider && {
+      balances: normalizeApiKeyBalances(cli, row.balances),
+      available: typeof row.available === 'boolean' ? row.available : null,
+      region: apiKeyRegion(row.region),
+    }),
     ...(sequence(row) != null && { sequence: sequence(row) }),
     ...((row.replayed === true || row.isReplay === true) && { replayed: true }),
   };
 }
 
 function diagnostic(row) {
-  if (!providers.includes(row?.cli) || !sources.has(row.source) || !iso(row.observedAt)) return;
+  const cli = row?.cli;
+  const apiKeyProvider = Object.hasOwn(apiKeySources, cli);
+  if (!iso(row?.observedAt) || (apiKeyProvider ? row.source !== apiKeySources[cli] :
+    !providers.includes(cli) || !sources.has(row.source))) return;
   const unverified = row.status === 'unverified' && row.reason === 'unverified-version';
   const rejected = row.status === 'unsupported' && (row.reason === 'unsupported-version-shape' ||
     row.reason === 'usage-unavailable' && row.source === refreshAccountSources[row.cli]);
-  if (!unverified && !rejected) return;
+  const apiFailure = apiKeyProvider && row.status && apiKeyFailureStatus(row.reason) === row.status;
+  if (!unverified && !rejected && !apiFailure) return;
   const ids = Object.fromEntries(['accountRef', 'sessionId', 'generation'].flatMap(name => {
     const value = internalId(row[name]);
     return value ? [[name, value]] : [];
@@ -390,6 +406,15 @@ function projectView(rawState, at, staleMs, aliases) {
       account.resetCards = latestCards.reset_cards;
       account.resetCreditsEvidence = metadataEvidence(latestCards);
     }
+    if (Object.hasOwn(apiKeySources, cli)) {
+      const newest = name => evidence.find(row => row.name === name);
+      const balance = newest('balances');
+      account.balances = balance?.balances.map(row => ({ ...row, ...metadataEvidence(balance) })) ?? [];
+      account.available = newest('available')?.available ?? null;
+      account.region = newest('region')?.region ?? null;
+      const sampled = balance ?? evidence.reduce((prior, row) => isNewer(row, prior) ? row : prior, undefined);
+      Object.assign(account, metadataEvidence(sampled));
+    }
     const alias = resolvePolicyAlias(cli, canonicalId, account.accountMasked, aliases, cliCounts.get(cli) === 1);
     if (alias) account.alias = alias;
     const active = live.get(id) ?? [];
@@ -463,7 +488,9 @@ export function readLatestObservedAt(project, cli, profile = null) {
   try {
     const state = load(project);
     let latest = null;
-    for (const row of state.snapshots) {
+    const evidence = Object.hasOwn(apiKeySources, cli) ?
+      [...state.snapshots, ...state.metadata.filter(row => row.name === 'balances')] : state.snapshots;
+    for (const row of evidence) {
       if (row.cli !== cli) continue;
       if (profile?.accountRef && row.account_ref !== profile.accountRef) continue;
       const ms = time(row.observed_at);
@@ -524,7 +551,9 @@ export function createAccountStore(project, { now = () => Date.now(), staleMs = 
       if (row.source === refreshAccountSources[row.cli]) {
         const id = key(row.cli, row.generation ?? row.account_ref, row.source);
         const previous = diagnostics.get(id);
-        if (previous?.reason === 'usage-unavailable' && row.observed_at >= previous.observedAt) {
+        if ((previous?.reason === 'usage-unavailable' ||
+            Object.hasOwn(apiKeySources, row.cli) && apiKeyFailureStatus(previous?.reason)) &&
+            row.observed_at >= previous.observedAt) {
           diagnostics.delete(id);
           changed = true;
         }
@@ -608,7 +637,7 @@ export function createAccountStore(project, { now = () => Date.now(), staleMs = 
         if (diagnostics.get(id)?.observedAt >= row.observedAt) continue;
         changed = true;
         diagnostics.set(id, row);
-        if (row.reason === 'usage-unavailable') continue;
+        if (row.reason === 'usage-unavailable' || Object.hasOwn(apiKeySources, row.cli)) continue;
         const unverified = row.status === 'unverified';
         const type = unverified ? 'account-version-unverified' : 'account-version-unsupported';
         const eventId = type + ':' + hash(key(unverified ? row.cli : id, row.cliVersion));

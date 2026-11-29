@@ -73,6 +73,7 @@ function extractSnapshotInfo(snapshot, cli, at) {
   if (Array.isArray(snapshot.accounts)) {
     for (const account of snapshot.accounts) {
       if (account?.cli !== cli) continue;
+      if (Array.isArray(account.balances)) recordTime(account.observedAt);
       if (account.status === 'auth-expired') liveStatus = 'auth-expired';
       else if (account.status === 'quota-wait' && liveStatus !== 'auth-expired') liveStatus = 'quota-wait';
       for (const window of account.windows ?? []) {
