@@ -15,6 +15,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { statusTui } from '../cli/status-tui.mjs';
 import { deliveryId, payloadDigest, wireText } from '../inbox/message.mjs';
 import { publish } from '../inbox/store.mjs';
+import { roleCore } from '../lib/role-skill.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
 import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { writeMemory } from '../memory/project.mjs';
@@ -68,7 +69,7 @@ function fixture(t, options) {
           .split('\n\n## Startup request\n').at(-1);
         const body = prompt;
         if (!/^(?:Loom Super message\n\n)?HOLD/.test(body) &&
-            !(row.role === 'auditor' && body.startsWith('Read gate packet') && body.includes('rotation-policy spot-check')) &&
+            !(row.role === 'auditor' && body.startsWith('Read gate packet') && body.includes('人工抽查')) &&
             (row.role !== 'leader' || body.includes('波次') || body.includes('续作批次') || body.endsWith('replacement')) &&
             (row.task != null || body.startsWith('RETURN '))) {
           finish(body.startsWith('RETURN ') ? body.slice(7) :
@@ -227,20 +228,18 @@ test('only Leader and Auditor get a bounded project memory block on spawn', asyn
   const { session: auditor } = await f.spawn(daemon, 'auditor', 'A');
   const { session: worker } = await f.spawn(daemon, 'worker', 'W', leader.addr);
   await daemon.tick();
-  const guidance = [/# Leader.*派卡.*原 Worker.*固定候选/s,
-    /# Auditor.*门禁包.*固定候选.*阶段边界.*交给 Worker/s];
-  for (const [{ addr }, rule] of [[leader, guidance[0]], [auditor, guidance[1]]]) {
+  for (const { addr, role } of [leader, auditor]) {
     const prompt = f.prompts.find(item => item.addr === addr).input;
     assert.ok(prompt.endsWith('\n\n## Startup request\nstart'));
-    assert.match(prompt, rule);
+    assert.ok(prompt.includes(roleCore(role)));
     const memory = prompt.slice(0, prompt.indexOf('## Loom role guidance'));
     assert.ok(estimateTokens(memory) <= 400);
     assert.match(memory, /charter\.md.*Require approval.*rulings\.md.*items\/fact-0\.md/s);
     assert.doesNotMatch(memory, /fact-5\.md/);
   }
   const auditorPrompt = f.prompts.find(item => item.addr === auditor.addr).input;
-  assert.match(auditorPrompt, /Allowed actions:\n- /);
-  assert.match(auditorPrompt, /Forbidden actions:\n- /);
+  assert.match(auditorPrompt, /每次定点读原件或 diff ≤200 行/);
+  assert.match(auditorPrompt, /测试、构建、广域搜索与施工交 Worker/);
   assert.doesNotMatch(f.prompts.find(item => item.addr === worker.addr).input, /项目记忆|memory\/items/);
 });
 
@@ -1480,7 +1479,8 @@ for (const cli of ['claude', 'agy', 'codex', 'opencode']) test(`a long ${cli} TU
   f.prompts.push({ addr: next.addr, input: text });
   const { brief } = handoverBrief(f, next.addr);
   assert.ok(brief.includes(prompt));
-  assert.match(brief, /Loom role guidance.*# Auditor.*门禁包/s);
+  assert.match(brief, /Loom role guidance/);
+  assert.ok(brief.includes(roleCore('auditor')));
   assert.match(text, /\[loom-skill:successor\].*首行原样写 HANDOVER-ACK/s);
   assert.ok(brief.includes(old.addr));
 });
@@ -3724,8 +3724,11 @@ test('v2 keeps ordinary gates outside the phase counter and consumes a fixed-SHA
   const candidate = f.git('rev-parse', 'HEAD');
   f.git('switch', '-q', 'main');
   await assert.rejects(d.handle('notifications', { gateComplete: 'approved', candidate }, leader.addr), { code: 'permission-denied' });
-  await d.handle('gate-pack', { gate: 'approved', candidate }, leader.addr);
+  const packet = await d.handle('gate-pack', { gate: 'approved', candidate }, leader.addr);
   await d.tick();
+  const notice = f.prompts.find(item => item.addr === auditor.addr && deliveryId(item.input) === packet.deliveryId);
+  assert.ok(notice.input.includes(`在门禁原件内记录人工抽查结果、权限拒绝和投递 ID ${packet.deliveryId}`));
+  assert.doesNotMatch(notice.input, /rotation-policy spot-check/);
   f.sessions.get(auditor.addr).finish('APPROVE\nChecked this exact SHA.');
   await d.tick();
   const authorization = await d.handle('notifications', { gateComplete: 'approved', candidate }, leader.addr);

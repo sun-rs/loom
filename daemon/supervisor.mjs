@@ -505,7 +505,7 @@ export function createSupervisor(project, {
     saved(sessions.targetBinding(member), [
       `请先核对 ${row.role} ${row.addr} 的交接单，用命令确认 SHA、路径及在途项。`, proof,
       `loomd 在途项：${work.map(item => [item.task, item.addr].filter(Boolean).join(' ')).join(' · ') || '无'}`,
-      `用 "$LOOM_BIN" rotation-policy verify-note --target ${row.addr} --id ${id} --verdict pass|fail --detail TEXT --evidence FILE[:LINE] 登记。`,
+      `用 "$LOOM_BIN" internal rotation-policy verify-note --target ${row.addr} --id ${id} --verdict pass|fail --detail TEXT --evidence FILE[:LINE] 登记。`,
     ].join('\n'), { id: messageId, rotationVerification: true, rotationVerifier: true });
     return messageId;
   }
@@ -2790,7 +2790,7 @@ export function createSupervisor(project, {
             memoryProposals: name === project ? extractor.gateText() : '' });
           const delivery = saved(sessions.targetBinding(auditor), red ?
             `Loom red escalation (${red.reason}). Read gate packet ${path}` :
-            `Read gate packet ${path}${v2.enabled() ? `\n在签收时用 "$LOOM_BIN" rotation-policy spot-check --target leader --id ${id} --verdict ok|error --detail TEXT --evidence FILE[:LINE] 登记抽查。` : ''}`, {
+            `Read gate packet ${path}${v2.enabled() ? `\n在门禁原件内记录人工抽查结果、权限拒绝和投递 ID ${id}。` : ''}`, {
             id, gatePacket: path, gateId: gate, gateProject: name, gateRound: round,
             ...(v2.enabled() && { gateCandidate: candidate, gateBase: base, gatePaths: members.flatMap(member => [...plannedCardPaths(sessions.jobs.get(member.addr)?.prompt ?? '')]) }), ...(fullPath && { gateFullPath: fullPath }),
             ...(red && { redEscalation: red.reason }),

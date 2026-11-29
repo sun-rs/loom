@@ -529,16 +529,18 @@ test('Super handoff reminders attach a single line after rulings and before sess
   assert.equal(readGlobalRegistry(f.env).super.cleanExit, true);
 });
 
-test('Super skill documents restart/recovery steps in 3-5 lines', () => {
+test('Super skill links to the documented restart/recovery steps', () => {
   const index = readFileSync(new URL('../skills/loom/SKILL.md', import.meta.url), 'utf8');
   assert.match(index, /roles\/super\.md/);
-  const skill = roleCore('super');
-  assert.match(skill, /中断与恢复/);
-  assert.match(skill, /loom up/);
-  assert.match(skill, /loom project recover/);
-  assert.match(skill, /loom project up/);
-  assert.match(skill, /loom role resume/);
-  assert.match(skill, /handoff\.md/);
+  assert.match(roleCore('super'), /references\/role-quickref\.md/);
+  const guide = readFileSync(new URL('../skills/loom/references/role-quickref.md', import.meta.url), 'utf8');
+  const recovery = guide.match(/^### 中断与恢复\n([\s\S]*?)^### /m);
+  assert.ok(recovery);
+  assert.match(recovery[1], /`loom up`/);
+  assert.match(recovery[1], /"\$LOOM_BIN" project recover/);
+  assert.match(recovery[1], /"\$LOOM_BIN" project up/);
+  assert.match(recovery[1], /"\$LOOM_BIN" role resume/);
+  assert.match(recovery[1], /handoff\.md/);
 });
 
 test('invariant [egress] ROLE-TEXT-1 startup, native resume and compaction use existing deliveries', async t => {

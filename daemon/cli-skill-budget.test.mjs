@@ -1,38 +1,32 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { mkdtempSync } from '../fixtures/test-process.mjs';
+import { legacySpelling } from '../cli/surface.mjs';
 import { deliveryId } from '../inbox/message.mjs';
-import { roleCore } from '../lib/role-skill.mjs';
+import { coreByteLimits, coreTokenLimits, roleCore, skillRoot } from '../lib/role-skill.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
 import { createSupervisor } from './supervisor.mjs';
 
-// f17cdf64, including the shared rules as assembled for injection by roleCore.
-// R57 defers role text compression and tighter limits to ROLE-TEXT-1. Batch 1 prevents growth.
-const before = {
-  worker: { bytes: 2991, tokens: 1059 },
-  leader: { bytes: 3238, tokens: 1153 },
-  auditor: { bytes: 4144, tokens: 1499 },
-  super: { bytes: 3345, tokens: 1209 },
-};
-
-for (const [role, baseline] of Object.entries(before)) {
-  test(`${role} injected core stays within its baseline byte and token budget`, () => {
+for (const [role, bytes] of Object.entries(coreByteLimits)) {
+  test(`${role} injected core stays within its byte and token budget`, () => {
     const core = roleCore(role);
-    const after = { bytes: Buffer.byteLength(core), tokens: estimateTokens(core) };
-    const comparison = JSON.stringify({ before: baseline, after });
-    assert.ok(after.tokens <= baseline.tokens, comparison);
-    assert.ok(after.bytes <= baseline.bytes, comparison);
+    const actual = { bytes: Buffer.byteLength(core), tokens: estimateTokens(core) };
+    const limit = { bytes, tokens: coreTokenLimits[role] };
+    const comparison = JSON.stringify({ actual, limit });
+    assert.ok(actual.tokens <= limit.tokens, comparison);
+    assert.ok(actual.bytes <= limit.bytes, comparison);
   });
 }
 
-// The command set is translated from the f17cdf64 role guides.
+// The former role-guide commands stay discoverable by role alongside the transition commands.
 const newCommands = {
   worker: ['card check', 'card handoff'],
-  leader: ['card start', 'log', 'status', 'send', 'gate escalate', 'mem search'],
+  leader: ['card start', 'log', 'status', 'send', 'gate escalate', 'mem search',
+    'todo add', 'todo', 'gate pack', 'card resume', 'card keep', 'card release', 'card reassign', 'grant host', 'gate pass'],
   auditor: ['log', 'gate finding', 'send', 'status', 'mem search', 'role mark', 'grant tool'],
   super: ['admin daemon', 'role spawn', 'todo', 'internal notifications', 'send', 'todo add',
     'up', 'project recover', 'project up', 'role resume'],
@@ -40,20 +34,21 @@ const newCommands = {
 
 function taughtCommands(guide) {
   const usages = guide.matchAll(/`(?:(?:LOOM_EXTERNAL_SUPER=1 )?loom |"\$LOOM_BIN" )([a-z][a-z-]*)(?: ([a-z][a-z-]*))?/g);
-  const grouped = new Set(['admin', 'card', 'gate', 'grant', 'mem', 'project', 'role', 'rule', 'todo']);
-  const commands = new Set(Array.from(usages, ([, group, action]) => grouped.has(group) && action ? group + ' ' + action : group));
-  if (guide.includes('`internal notifications --take`')) commands.add('internal notifications');
-  return commands;
+  const grouped = new Set(['admin', 'card', 'gate', 'grant', 'internal', 'mem', 'project', 'role', 'rule', 'todo']);
+  return new Set(Array.from(usages, ([, group, action]) => grouped.has(group) && action ? group + ' ' + action : group));
 }
 
+const quickref = readFileSync(join(skillRoot, 'references/role-quickref.md'), 'utf8');
+const sections = Object.fromEntries(Array.from(quickref.matchAll(/^## (.+)\n([\s\S]*?)(?=^## |(?![\s\S]))/gm),
+  ([, title, guide]) => [title.toLowerCase(), guide]));
+
 for (const [role, expected] of Object.entries(newCommands)) {
-  test(`${role} core teaches the migrated baseline commands`, () => {
-    const core = roleCore(role);
-    assert.doesNotMatch(core,
-      /(?:\bloom |"\$LOOM_BIN" |`)(?:worker-check|worker-handoff|spawn|assign|notifications|audit-findings|rotate|rotation-policy|hist|senior-tool|recover|daemon|resume|memory)\b/);
-    const [common, guide] = core.split(`# ${role[0].toUpperCase() + role.slice(1)}\n`);
-    assert.deepEqual(taughtCommands(common), new Set(['todo add']));
-    assert.deepEqual(taughtCommands(guide), new Set(expected));
+  test(`${role} finds the migrated baseline commands in the quick reference`, () => {
+    assert.match(roleCore(role), /references\/role-quickref\.md/);
+    assert.deepEqual(taughtCommands(sections['共用']), new Set(['todo add', 'todo']));
+    assert.deepEqual(taughtCommands(sections[role]), new Set(expected));
+    const invocations = quickref.matchAll(/`(?:LOOM_EXTERNAL_SUPER=1 loom |loom |"\$LOOM_BIN" )([^`]+)`/g);
+    assert.deepEqual(Array.from(invocations, ([, args]) => legacySpelling(args.split(/\s+/))).filter(Boolean), []);
   });
 }
 

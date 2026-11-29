@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
@@ -8,7 +8,8 @@ import { roleCore, skillModules, skillRoot } from '../lib/role-skill.mjs';
 import { lintSkill } from './skill.mjs';
 
 test('the runtime uses one bounded core and at most two distinct modules per delivery', () => {
-  assert.match(roleCore('worker'), /# Loom 共用规则.*# Worker.*card check/s);
+  assert.match(roleCore('worker'), /# Loom 共用规则.*references\/role-quickref\.md.*# Worker.*核验任务绑定/s);
+  assert.match(readFileSync(join(skillRoot, 'references/role-quickref.md'), 'utf8'), /## Worker[^]*?"\$LOOM_BIN" card check/);
   assert.doesNotMatch(roleCore('worker'), /# Leader|# Auditor/);
   const { names, text, deferred } = skillModules(['gate-pack', 'needs-decision', 'reject-routing', 'rotation', 'rotation']);
   assert.deepEqual(names, ['rotation', 'reject-routing']);
