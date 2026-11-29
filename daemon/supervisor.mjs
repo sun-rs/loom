@@ -3,7 +3,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { accountStaleMs, accountVersion, accountsPath, readAccounts, readLatestObservedAt, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
-import { createAccountAutoRefresh } from './account-auto-refresh.mjs';
+import { createAccountAutoRefresh, DEFAULT_PROVIDERS } from './account-auto-refresh.mjs';
+import { configuredApiKeyProviders } from './account-refresh/api-key.mjs';
+import { apiKeySources } from '../lib/accounts/api-key.mjs';
 import { createManualCodexRpc } from './codex-manual-rpc.mjs';
 import { readCodexDaemonAccount } from './account-refresh/process.mjs';
 import { resolveCliExecutable } from './executables.mjs';
@@ -192,6 +194,7 @@ export function createSupervisor(project, {
   const setTimer = schedulingOptions.setTimer ?? ((callback, delay) => setTimeout(callback, delay).unref());
   const autoRefreshLastAttempts = new Map();
   const autoRefreshConfig = accountOptions.autoRefresh ?? {};
+  const accountRefreshEnv = accountOptions.env ?? process.env;
   const autoRefreshProviders = autoRefreshConfig.providers ??
     (accountOptions.executables ? Object.keys(accountOptions.executables) : undefined);
   function persistedAccountSecret() {
@@ -217,8 +220,9 @@ export function createSupervisor(project, {
         executables: accountOptions.executables,
         accounts: profiles.length ? profiles : undefined,
         providers: [cli],
-        env: accountOptions.env ?? process.env,
+        env: accountRefreshEnv,
         ...(reason === 'manual' && cli === 'codex' && { codexDirectUsage: true, fetchImpl: accountOptions.fetchImpl }),
+        ...(Object.hasOwn(apiKeySources, cli) && { fetchImpl: accountOptions.fetchImpl, resolveApiKey: accountOptions.resolveApiKey }),
         now,
         secret: persistedAccountSecret(),
         lastAttempts: autoRefreshLastAttempts,
@@ -2480,7 +2484,10 @@ export function createSupervisor(project, {
         const providers = parseAccountClis(args?.providers ?? args?.clis);
         const batch = args?.auto === true || args?.force === false
           ? await accountAutoRefresh.ensureFresh({ providers, reason: 'query' })
-          : await accountAutoRefresh.refresh({ providers, force: true, reason: 'manual' });
+          : await accountAutoRefresh.refresh({
+            providers: providers ?? [...(autoRefreshProviders ?? DEFAULT_PROVIDERS), ...configuredApiKeyProviders(accountRefreshEnv)],
+            force: true, reason: 'manual',
+          });
         return formatRefreshResponse(batch);
       }
       if (manualCodexAction(command)) {

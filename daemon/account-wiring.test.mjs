@@ -455,3 +455,32 @@ test('ACCT-4K: accounts-refresh RPC with providers skips unselected CLIs complet
     err => err.code === 'invalid-arguments',
   );
 });
+
+test('invariant [persistence] daemon refresh and board expose API-key evidence from the same account store', async t => {
+  const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-key-rpc-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const hooks = stubUnusedRuntimes(project);
+  const { createSupervisor } = await import('./supervisor.mjs').finally(() => hooks.deregister());
+  const key = 'sk-local-rpc-fixture';
+  const daemon = createSupervisor(project, {
+    report: () => {},
+    externalNotification: async () => {},
+    accountOptions: {
+      executables: {}, lockDir: join(project, 'locks'), env: { HOME: project, KIMI_API_KEY: key },
+      fetchImpl: async (url, { headers }) => {
+        assert.equal(url, 'https://api.moonshot.ai/v1/users/me/balance');
+        assert.equal(headers.Authorization, 'Bearer ' + key);
+        return Response.json({ code: 0, data: { available_balance: 2.5, cash_balance: 2, voucher_balance: 0.5 } });
+      },
+    },
+  });
+  t.after(() => daemon.shutdown());
+
+  const refreshed = await daemon.handle('accounts-refresh', { project }, undefined, { external: true });
+  assert.deepEqual(Object.keys(refreshed.outcomes), ['kimi-open']);
+  const account = refreshed.accounts.find(row => row.cli === 'kimi-open');
+  assert.equal(account.balances[0].total, '2.5');
+  const board = await daemon.handle('board', { project }, undefined, { external: true });
+  assert.deepEqual(board.accounts.accounts.find(row => row.cli === 'kimi-open'), account);
+  assert.ok(!JSON.stringify({ refreshed, board }).includes(key));
+});

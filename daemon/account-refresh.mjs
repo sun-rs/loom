@@ -3,12 +3,14 @@ import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { resolveCliExecutable, resolveClaudeExecutable, resolveNativeExecutable } from './executables.mjs';
 import { readLastObserved, withCliRefreshLock, writeLastObserved } from './account-refresh/lock.mjs';
+import { configuredApiKeyProviders, readApiKeyUsage } from './account-refresh/api-key.mjs';
 import { RefreshFailure } from './account-refresh/process.mjs';
 import { readProvider, refreshCodexDirectUsage } from './account-refresh/providers.mjs';
 import { verifiedAccountVersion } from '../adapters/accounts/versions.mjs';
 import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { FileVaultStorage } from '../lib/accounts/codex-vault/storage.mjs';
 import { claudeNetworkEnvKeys } from '../adapters/claude/launch.mjs';
+import { apiKeySources } from '../lib/accounts/api-key.mjs';
 
 const sources = {
   codex: 'codex-app-server', claude: 'claude-cli', agy: 'agy-cli', opencode: 'opencode-api',
@@ -157,19 +159,22 @@ export async function refreshAccounts({
   executables, env = process.env, timeoutMs = defaultRefreshTimeoutMs, now = Date.now, providers, accounts,
   lastAttempts = new Map(), minRefreshIntervalMs = 60_000, secret, signal,
   lockDir, lockStaleMs, lockPollMs, readLatestObservedAt, force = false,
-  fetchImpl, codexDirectUsage, previousCodexSnapshot,
+  fetchImpl, resolveApiKey, codexDirectUsage, previousCodexSnapshot,
 } = {}) {
   const startedAt = Number(now());
   const refreshed_at = new Date(startedAt).toISOString();
   const interval = Number.isFinite(minRefreshIntervalMs) && minRefreshIntervalMs > 0 ? minRefreshIntervalMs : 60_000;
   const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 2_147_483_647) : defaultRefreshTimeoutMs;
-  const clis = [...new Set(providers ?? Object.keys(executables ?? sources))]
-    .filter(cli => Object.hasOwn(sources, cli));
-  const selected = selectAccounts(clis, accounts);
+  const requested = [...new Set(providers ?? [...Object.keys(executables ?? sources), ...configuredApiKeyProviders(env)])];
+  const clis = requested.filter(cli => Object.hasOwn(sources, cli));
+  const selected = [
+    ...selectAccounts(clis, accounts),
+    ...requested.filter(cli => Object.hasOwn(apiKeySources, cli)).map(cli => ({ cli })),
+  ];
   const manualCodexHome = codexDirectUsage === true && clis.includes('codex')
     ? env.LOOM_CODEX_HOME || env.CODEX_HOME || resolveCodexHome({ env }) : null;
   const manualCodexDir = manualCodexHome && loginDirectory(manualCodexHome);
-  const selectedClis = new Set(selected.map(profile => profile.cli));
+  const selectedClis = new Set(selected.map(profile => profile.cli).filter(cli => Object.hasOwn(sources, cli)));
   const resolutions = new Map([...selectedClis].map(cli => [cli, resolveRefreshExecutable(cli, executables, env)]));
   const resolvedExecutables = Object.fromEntries(Object.keys(sources).map(cli => {
     const result = resolutions.get(cli);
@@ -183,6 +188,7 @@ export async function refreshAccounts({
   const billedFailures = new Map();
   const results = await Promise.all(selected.map(async profile => {
     const { cli, accountRef } = profile;
+    const apiKeyProvider = Object.hasOwn(apiKeySources, cli);
     const info = { cli, ...(accountRef && { accountRef }) };
     // C33 D2=A: Never run B-class refresh on inactive/archived Codex accounts
     // to avoid burning single-use rotating refresh_tokens.
@@ -224,10 +230,10 @@ export async function refreshAccounts({
           directCodexHome = assertNotSharedCodexHome(candidateCodexHome, { env });
         } catch { /* Never touch global ~/.codex or invalid/unreadable paths. */ }
       }
-      if (!binary && !directCodexHome && !(cli === 'codex' && codexDirectUsage === true)) {
+      if (!apiKeyProvider && !binary && !directCodexHome && !(cli === 'codex' && codexDirectUsage === true)) {
         throw executableResolutionFailure(resolution);
       }
-      ctx.env = commandEnv(cli, env, profile);
+      if (!apiKeyProvider) ctx.env = commandEnv(cli, env, profile);
       return await withCliRefreshLock(
         cli,
         { lockDir, env, staleLockMs: lockStaleMs, pollMs: lockPollMs, deadline: ctx.deadline, signal, now },
@@ -269,6 +275,13 @@ export async function refreshAccounts({
                 };
               }
             }
+          }
+          if (apiKeyProvider) {
+            const result = await readApiKeyUsage(cli, {
+              env, now, signal, deadline: ctx.deadline, useKeychain: providers != null, resolveApiKey, fetchImpl,
+            });
+            if (result.outcome.status === 'ok') await writeLastObserved(lock.lockDir, cli, null, Number(now()));
+            return result;
           }
           let expiredDirectFallback = null;
           let directLiveAuth;

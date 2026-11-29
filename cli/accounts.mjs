@@ -104,9 +104,10 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
 
   const rows = view.accounts.map(account => {
     const windows = account.windows ?? [];
-    let refresh = !windows.length;
+    const hasBalance = account.kind === 'api-key' && account.available != null;
+    let refresh = !windows.length && !hasBalance;
     const identityDisplay = account.displayName;
-    const planText = account.plan ? account.planDisplay : `套餐 ${account.planDisplay}`;
+    const planText = account.kind === 'api-key' ? null : account.plan ? account.planDisplay : `套餐 ${account.planDisplay}`;
     const parts = [
       label(account.cli, planText, identityDisplay, account.active === true && '使用中',
         account.tokenStatus === 'access-token-expired' && '令牌已过期（保留上次快照）',
@@ -114,6 +115,18 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
         windows.length > 0 && outcomeReasonText(account)),
       account.nextResetCountdown && account.nextResetAbsolute && `重置 ${account.nextResetCountdown} (${account.nextResetAbsolute})`,
     ];
+    if (hasBalance && !account.available) parts.push('余额不可用');
+    if (hasBalance && !account.balances.length) parts.push(detail('无余额明细', account, account.stale));
+    if (hasBalance) refresh ||= account.stale;
+    for (const balance of account.balances ?? []) {
+      const breakdown = !summary && label(
+        balance.granted != null && `赠送 ${balance.granted}`,
+        balance.toppedUp != null && `充值 ${balance.toppedUp}`,
+        balance.cash != null && `现金 ${balance.cash}`,
+        balance.voucher != null && `代金券 ${balance.voucher}`,
+      );
+      parts.push(detail(label(`余额 ${balance.currency} ${balance.total}`, breakdown), balance, balance.stale));
+    }
     if (account.tokenStatus === 'access-token-expired') refresh = true;
     if (account.resetCards && Number.isSafeInteger(account.resetCards.availableCount) && account.resetCards.availableCount >= 0) {
       const sample = account.resetCreditsEvidence;
@@ -175,7 +188,7 @@ export function formatAccountsText(data, { now = Date.now, timeZone, color = fal
     const diagTexts = [...new Set((account.diagnostics ?? []).map(outcomeReasonText).filter(Boolean))]
       .filter(text => !account.unknownReason || !account.unknownReason.includes(text));
     parts.push(...diagTexts);
-    if (!windows.length) {
+    if (!windows.length && !hasBalance) {
       const reason = account.unknownReason ?? '无快照';
       parts.push(`额度 未知（${reason}）`);
       parts.push(account.source ? `来源 ${account.source}` : `来源 未知（${reason}）`);
@@ -223,6 +236,8 @@ async function refreshOffline({ project, providers, viewOptions, deps }) {
     secret,
     force: true,
     codexDirectUsage: true,
+    fetchImpl: deps.fetchImpl,
+    resolveApiKey: deps.resolveApiKey,
     ...(deps.lockDir && { lockDir: deps.lockDir }),
     readLatestObservedAt: deps.readLatestObservedAt ??
       ((targetCli, profile) => readLatestObservedAt(project, targetCli, profile)),
