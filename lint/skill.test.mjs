@@ -8,7 +8,7 @@ import { roleCore, skillModules, skillRoot } from '../lib/role-skill.mjs';
 import { lintSkill } from './skill.mjs';
 
 test('the runtime uses one bounded core and at most two distinct modules per delivery', () => {
-  assert.match(roleCore('worker'), /# Loom 共用规则.*# Worker.*worker-check/s);
+  assert.match(roleCore('worker'), /# Loom 共用规则.*# Worker.*card check/s);
   assert.doesNotMatch(roleCore('worker'), /# Leader|# Auditor/);
   const { names, text, deferred } = skillModules(['gate-pack', 'needs-decision', 'reject-routing', 'rotation', 'rotation']);
   assert.deepEqual(names, ['rotation', 'reject-routing']);

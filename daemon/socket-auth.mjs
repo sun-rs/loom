@@ -101,6 +101,10 @@ export function authorizeSocketCommand(command, args, actor) {
   const role = actor?.role;
   let allowed;
   if (readCommands.has(command)) return;
+  if (command === 'cli-alias') {
+    if (actor && !actor.external) return;
+    throw new CommandError('forbidden', 'Only managed sessions report alias use');
+  }
   if (superCommands.has(command)) allowed = role === 'super';
   else if (memoryCommands.has(command) && actor?.external) allowed = false;
   else if (command === 'mem') {

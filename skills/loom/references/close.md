@@ -14,4 +14,4 @@
 
 ## 关停
 
-用 `loom stop "$ADDR" --project "$PROJECT"` 关闭归属会话。最后用 `loom doctor --project "$PROJECT"` 查残留。
+用 `loom role stop "$ADDR" --project "$PROJECT"` 关闭归属会话。最后用 `loom admin doctor --project "$PROJECT"` 查残留。

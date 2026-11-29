@@ -10,6 +10,7 @@ import { projectDirectory, projectReceipt } from './project.mjs';
 import { providers } from './policy.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { activeRelease } from '../daemon/release.mjs';
+import { readText } from '../daemon/io.mjs';
 import { releaseNode } from '../lib/node-runtime.mjs';
 import { roles } from '../index/index.mjs';
 import { messageIdPattern } from '../inbox/message.mjs';
@@ -86,7 +87,7 @@ export async function workerGrant(args) {
   return request(project, 'grant', { ...spec, target, tier });
 }
 
-export async function control(command, args) {
+export async function control(command, args, { cardId } = {}) {
   let values;
   let positionals;
   const spawnOptions = ['cli', 'mode', 'model', 'effort', 'cwd', 'project', 'task', 'wave', 'handover-from', 'resume-session', 'deliver', 'barrier', 'tier'];
@@ -98,12 +99,29 @@ export async function control(command, args) {
   } catch (error) { throw invalid(error.message); }
 
   if (command === 'spawn') {
-    const [role, prompt] = positionals;
+    const [role, suppliedPrompt] = positionals;
+    const project = projectDirectory(values.project);
+    let prompt = suppliedPrompt;
+    if (cardId !== undefined) {
+      if (values.task !== undefined || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(cardId)) throw invalid('Expected a single card ID');
+      values.task = cardId;
+      values.cwd ??= project;
+      if (positionals.length === 1 && values.wave) {
+        const path = join(project, '.project', 'cards', cardId + '.md');
+        try {
+          if (realpathSync(path) !== path) throw invalid('Expected a project-local task card');
+          prompt = readText(path);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          throw new CommandError('not-ready', 'No task card found for ' + values.task);
+        }
+      }
+    }
     const resumeSession = values['resume-session'];
     const tier = role === 'worker' ? requestedWorkerTier(values) : undefined;
     const validPositionals = resumeSession !== undefined
       ? (positionals.length === 1 || positionals.length === 2 && Boolean(prompt?.trim()))
-      : (positionals.length === 2 && Boolean(prompt?.trim()));
+      : (positionals.length <= 2 && Boolean(prompt?.trim()));
     if (!validPositionals || !roles.includes(role) || !isAbsolute(values.cwd ?? '') ||
         (resumeSession !== undefined && (role === 'worker' || values['handover-from'] !== undefined || !messageIdPattern.test(resumeSession))) ||
         ['cli', 'mode', 'model', 'effort', 'task', 'wave', 'parent', 'handover-from'].some(key => values[key] !== undefined && !values[key].trim()) ||
@@ -115,7 +133,6 @@ export async function control(command, args) {
         values.cli && !providers.includes(values.cli) || values.mode && !['tui', 'headless'].includes(values.mode)) {
       throw invalid(spawnUsage);
     }
-    const project = projectDirectory(values.project);
     try {
       const result = await request(project, 'spawn', { ...values, project, cwd: realpathSync(values.cwd), role, ...(prompt !== undefined && { prompt }) });
       return withTuiVersionWarnings({ ...result, ...projectReceipt(project) }, result.session);
