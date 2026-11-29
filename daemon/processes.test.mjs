@@ -18,7 +18,7 @@ test('targeted process lookup retries ETIMEDOUT without falling back to a full s
   const rows = await processTable([123, 123, 456], async (bin, args, options) => {
     assert.equal(bin, '/bin/ps');
     assert.deepEqual(args.slice(0, 2), ['-p', '123,456']);
-    assert.equal(options.timeout, 2000);
+    assert.equal(options.timeout, attempts === 0 ? 2000 : 3000);
     if (++attempts === 1) throw Object.assign(new Error('test timeout'), { code: 'ETIMEDOUT' });
     return { stdout: '123 22 22 501 Thu Nov 26 08:33:21 2026 /opt/bin/node\n' };
   });
@@ -27,6 +27,21 @@ test('targeted process lookup retries ETIMEDOUT without falling back to a full s
   await assert.rejects(processTable([123], async () => {
     throw Object.assign(new Error('test timeout'), { code: 'ETIMEDOUT' });
   }), { code: 'process-enumeration-retry' });
+});
+
+test('invariant [retry] SIGKILL widens the process lookup deadline within a fixed attempt limit', async () => {
+  const killed = Object.assign(new Error('test timeout'), { killed: true, signal: 'SIGKILL' });
+  for (const stalled of [false, true]) {
+    const timeouts = [];
+    const lookup = processTable([123], async (_bin, _args, { timeout }) => {
+      timeouts.push(timeout);
+      if (stalled || timeout < 4000) throw killed;
+      return { stdout: '123 22 22 501 Thu Nov 26 08:33:21 2026 /opt/bin/node\n' };
+    });
+    if (stalled) await assert.rejects(lookup, { code: 'process-enumeration-retry', message: /\(SIGKILL\)$/, cause: killed });
+    else assert.equal((await lookup).get(123).executable, '/opt/bin/node');
+    assert.deepEqual(timeouts, [2000, 3000, 4000]);
+  }
 });
 
 test('session memory sums verified process trees and counts each PID once per project', async () => {

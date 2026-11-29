@@ -11,6 +11,8 @@ export const oarProcessPath = project => join(runtimeDirectory(project), 'oar-pr
 
 const exec = promisify(execFile);
 const fields = 'pid=,ppid=,pgid=,uid=,lstart=,comm=';
+// Keep the first lookup responsive and give retries more time on a busy host.
+const processTimeouts = [2000, 3000, 4000];
 let macPs;
 
 export function processCommand() {
@@ -40,13 +42,14 @@ export function processCommand() {
 export async function processTable(pids, run = exec, { rss = false, cpu = false } = {}) {
   const selected = pids && [...new Set(pids.filter(pid => Number.isSafeInteger(pid) && pid > 0))];
   if (selected?.length === 0) return new Map();
+  const format = (rss ? 'rss=,' : '') + (cpu ? 'time=,' : '') + fields;
+  const args = selected ? ['-p', selected.join(','), '-o', format] : ['-axo', format];
+
   let text;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (const [attempt, timeout] of processTimeouts.entries()) {
     try {
-      const format = (rss ? 'rss=,' : '') + (cpu ? 'time=,' : '') + fields;
-      ({ stdout: text } = await run(run === exec ? processCommand() : '/bin/ps',
-        selected ? ['-p', selected.join(','), '-o', format] : ['-axo', format], {
-        encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL',
+      ({ stdout: text } = await run(run === exec ? processCommand() : '/bin/ps', args, {
+        encoding: 'utf8', timeout, killSignal: 'SIGKILL',
         maxBuffer: 4 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' },
       }));
       break;
@@ -54,7 +57,7 @@ export async function processTable(pids, run = exec, { rss = false, cpu = false 
       if (error.code === 'process-enumeration-sandbox-limited') throw error;
       if (selected && error.code === 1 && !error.stdout?.trim() && !error.stderr?.trim()) return new Map();
       const transient = error.killed || ['ETIMEDOUT', 'EAGAIN', 'EINTR', 'ENOMEM'].includes(error.code);
-      if (!transient || attempt === 2) {
+      if (!transient || attempt === processTimeouts.length - 1) {
         throw Object.assign(new Error(`Process enumeration ${transient ? 'temporarily unavailable; retry the operation' :
           'failed'} (${error.code ?? error.signal ?? 'ps'})`, { cause: error }),
         { code: transient ? 'process-enumeration-retry' : 'process-enumeration-failed' });
