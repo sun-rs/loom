@@ -76,6 +76,13 @@ function batchDeliveryId(batch, dest) {
 }
 
 const continuationGroup = message => message.batchId ?? message.implicitBatch;
+const gateRound = message => message.gateRound ?? 1;
+const gateKey = (project, gate) => JSON.stringify([project, gate]);
+const gateCompletion = event => ['gate-completed', 'gate-complete'].includes(event.type);
+const todoSummaries = {
+  decision: '待裁决', delivery: '待投递回执', gate: '待门禁结论', 'card-step': '卡片待办结',
+  'host-run': '宿主机任务待办结', 'expect-reply': '待回复', 'handover-verify': '待核对换班首报',
+};
 const packetDeliveryId = (project, gate, round) => batchDeliveryId('gate-packet:' + project, round === undefined ? gate : `${gate}\0${round}`);
 const matchesGate = (message, project, gate) => message.gatePacket &&
   (message.gateId === gate && message.gateProject === project || message.id === packetDeliveryId(project, gate));
@@ -433,7 +440,7 @@ export function createSupervisor(project, {
     const message = mail.enqueue({
       id: randomUUID(), createdAt: now(), target, text, requestedMode: 'queue', mode: 'queue', phase: 'queued', ...fields,
     });
-    todos.sync(messageTodos(message));
+    todos.sync(message.gateId ? todoSources() : messageTodos(message));
     return message;
   };
   const extractor = createMemoryExtractor(project, { memory, sessions, now, report,
@@ -1769,9 +1776,9 @@ export function createSupervisor(project, {
       close: event.resolvedAt == null ? undefined : { at: event.resolvedAt, by: event.resolvedBy, reason: event.resolution } };
   }
 
-  function messageTodos(message, completedGates = new Map()) {
+  function messageTodos(message, sources) {
     if (message.idleAlarm || message.projectEvents?.some(id => id.startsWith('idle-decision:'))) return [];
-    const row = sessions.rowFor(message.target.addr);
+    const row = sources ? sources.rows.get(message.target.addr) : sessions.rowFor(message.target.addr);
     const job = sessions.jobs.get(message.target.addr);
     const scope = { project: row?.project ?? message.gateProject ?? project, subject: message.id,
       owner: row?.role ?? 'user', createdAt: message.createdAt };
@@ -1779,18 +1786,27 @@ export function createSupervisor(project, {
     const failedAt = message.refusedAt ?? message.corruption?.at ?? row?.endedAt ?? now();
     const done = message.completion;
     const finished = done?.body && !done.unconfirmed && !['noreply', 'acknowledgement'].includes(replyConclusion(done.body).reason);
+    const key = message.gateId && gateKey(message.gateProject ?? scope.project, message.gateId);
+    const latest = sources?.latestGates.get(key);
+    const completed = sources?.gateCompletions.get(key)?.find(event =>
+      event.round == null ? event.at >= message.createdAt : event.round >= gateRound(message));
+    const gateClose = latest && gateRound(latest) > gateRound(message) ? { at: latest.createdAt, reason: 'superseded' } :
+      completed && { at: completed.at, reason: 'completed' };
     const result = [{ ...scope, id: 'delivery:' + message.id, kind: 'delivery', stage: 'receipt',
       text: `投递 ${message.id} → ${scope.owner}`,
       close: message.received ? { at: message.received.at ?? message.createdAt, reason: 'received' } :
         failed ? { at: failedAt, reason: message.issue ?? message.phase } : undefined }];
-    if (message.expectReply) result.push({ ...scope, id: 'expect-reply:' + message.id, kind: 'expect-reply', stage: 'reply',
-      text: message.text, close: finished ? { at: done.at, reason: 'replied' } :
-        failed ? { at: failedAt, reason: message.issue ?? message.phase } : undefined });
+    if (message.expectReply) {
+      const reply = message.from && sources?.receivedReplies.get(message.id)?.find(item =>
+        item.from?.addr === message.target.addr && (item.target.addr === message.from.addr || item.originalTarget === message.from.addr));
+      const answeredAt = (finished ? done.at : undefined) ?? reply?.received.at ?? reply?.createdAt;
+      result.push({ ...scope, id: 'expect-reply:' + message.id, kind: 'expect-reply', stage: 'reply', text: message.text,
+        close: answeredAt != null ? { at: answeredAt, reason: 'replied' } : gateClose ??
+          (failed ? { at: failedAt, reason: message.issue ?? message.phase } : undefined) });
+    }
     if (message.gateId) {
-      const concluded = completedGates.get(JSON.stringify([scope.project, message.gateId]));
       result.push({ ...scope, id: 'gate:' + message.id, kind: 'gate', subject: message.gateId, text: message.gateId, stage: 'review',
-        close: concluded >= message.createdAt ? { at: concluded, reason: 'completed' } :
-          failed ? { at: failedAt, reason: 'superseded' } : undefined });
+        close: gateClose ?? (failed ? { at: failedAt, reason: 'superseded' } : undefined) });
     }
     if (message.startup && job?.handoverAck) result.push({ ...scope, id: 'handover:' + message.id,
       kind: 'handover-verify', stage: 'first-report', text: `核对 ${scope.owner} 换班首报`,
@@ -1799,40 +1815,48 @@ export function createSupervisor(project, {
     return result;
   }
 
-  function todoSources() {
-    const events = notifications.list(undefined, false, true);
-    const gates = new Map(events.filter(event => event.type === 'gate-completed').map(event =>
-      [JSON.stringify([event.project, event.gate]), event.at]));
+  function todoSources(events = notifications.list(undefined, false, true)) {
+    const rows = new Map(sessions.rows().map(row => [row.addr, row]));
+    const gateCompletions = Map.groupBy(events.filter(gateCompletion), event => gateKey(event.project, event.gate));
+    const latestGates = new Map();
+    for (const message of mail.messages) {
+      if (!message.gateId) continue;
+      const key = gateKey(message.gateProject ?? rows.get(message.target.addr)?.project ?? project, message.gateId);
+      const previous = latestGates.get(key);
+      if (!previous || gateRound(message) > gateRound(previous)) latestGates.set(key, message);
+    }
+    const receivedReplies = Map.groupBy(mail.messages.filter(message =>
+      message.replyTo && message.replyKey && message.received && !deliveryFailed(message)), message => message.replyTo);
+    const sources = { rows, gateCompletions, latestGates, receivedReplies };
     const closedGrants = new Map(events.filter(event => event.type === 'host-tier-expired' && event.id.endsWith(':expired'))
       .map(event => [event.grantId, event.at]));
-    const activeWorkers = workers();
+    const managedWorkers = [...rows.values()].filter(row => row.role === 'worker' && sessions.jobs.has(row.addr));
+    const workerMail = Map.groupBy(mail.messages.filter(message => rows.get(message.target.addr)?.role === 'worker'), message => message.target.addr);
     const activity = new Map(healthRoles.map(row => [row.addr, row]));
-    const latestWorker = new Map(activeWorkers.map(row => [JSON.stringify([row.project, row.task]), row]));
+    const latestWorker = new Map(managedWorkers.map(row => [JSON.stringify([row.project, row.task]), row]));
     return [
       ...unresolvedDecisions(events).map(event => decisionTodo(event)),
-      ...mail.messages.flatMap(message => messageTodos(message, gates)),
+      ...mail.messages.flatMap(message => messageTodos(message, sources)),
       ...events.filter(event => event.type === 'host-tier-grant').map(event => ({
         id: 'host-run:' + event.grantId, kind: 'host-run', project: event.project, subject: event.grantId,
         text: event.text, owner: 'super', stage: 'execution', createdAt: event.at,
         close: closedGrants.has(event.grantId) ? { at: closedGrants.get(event.grantId), reason: 'closed' } : undefined,
       })),
-      ...activeWorkers.flatMap(row => {
-        const reports = deliveries(row.addr).map(message => message.completion).filter(done => done?.body && !done.unconfirmed);
+      ...managedWorkers.map(row => {
+        const reports = (workerMail.get(row.addr) ?? []).map(message => message.completion).filter(done => done?.body && !done.unconfirmed);
         const blocked = reports.findLast(done => isBlockedReply(done.body));
         const later = latestWorker.get(JSON.stringify([row.project, row.task]));
         const superseded = later?.addr !== row.addr && later?.startedAt >= row.startedAt;
         const final = reports.at(-1);
-        if (!blocked) {
-          const progressAt = activity.get(row.addr)?.lastActivityAt ?? row.startedAt;
-          const closedAt = superseded ? later.startedAt : final?.at ?? row.endedAt;
-          return [{ id: 'card-step:' + row.addr, kind: 'card-step', project: row.project, subject: row.task,
-            owner: 'leader', stage: 'work', text: row.task, createdAt: row.startedAt, progressAt, stageEnteredAt: progressAt,
-            close: closedAt != null ? { at: closedAt, reason: superseded ? 'superseded' : 'completed' } : undefined }];
-        }
-        return [{ id: 'card-step:' + row.addr, kind: 'card-step', project: row.project, subject: row.task,
-          text: blocked.body, owner: 'super', stage: 'blocked', createdAt: blocked.at,
+        const endedAt = sessions.jobs.get(row.addr)?.closed?.at ?? row.endedAt;
+        const progressAt = activity.get(row.addr)?.lastActivityAt ?? row.startedAt;
+        return { id: 'card-step:' + row.addr, kind: 'card-step', project: row.project, subject: row.task,
+          owner: rows.get(row.parent)?.role ?? 'leader',
+          ...(blocked ? { text: blocked.body, stage: 'blocked', createdAt: blocked.at } :
+            { text: row.task, stage: 'work', createdAt: row.startedAt, progressAt, stageEnteredAt: progressAt }),
           close: superseded ? { at: later.startedAt, reason: 'superseded' } :
-            blocked !== final ? { at: final.at, reason: 'completed' } : undefined }];
+            final && final !== blocked ? { at: final.at, reason: 'completed' } :
+              endedAt != null ? { at: endedAt, reason: 'closed' } : undefined };
       }),
     ];
   }
@@ -1872,8 +1896,15 @@ export function createSupervisor(project, {
     const availableLines = 6 - (existing ? existing.split('\n').length + 1 : 0);
     const lines = [`逾期待办 ${selected.length} · loom todo --owner ${row.role} --overdue`];
     const included = [];
+    // Only explicit decisions have an authored topic. Delivery bodies and imported text stay in the ledger.
+    const topics = new Map(notifications.list(row.project, false, true).filter(event => event.type === 'needs-decision' &&
+      event.kind === 'decision' && !event.deliveryId).map(event => ['decision:' + event.id, event.text]));
     for (const item of selected.slice(0, 3)) {
-      const line = clip((item.text ?? item.subject).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim(), 280);
+      const topic = item.migrated ? undefined : topics.get(item.id);
+      const title = topic && clip(topic.split(/[\r\n\u2028\u2029]/u, 1)[0].replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim(), 100);
+      const summary = [item.migrated ? '历史记录' : '待办记录', todoSummaries[item.kind] ?? '待处理',
+        title && `裁决主题 ${JSON.stringify(title)}`].filter(Boolean).join(' · ');
+      const line = `${item.id} · ${item.kind} · ${Math.floor(item.waitingMs / 60_000)}m · ${summary}`;
       if (lines.length >= availableLines || Buffer.byteLength([...lines, line].join('\n')) > available) break;
       lines.push(line);
       included.push(item.id);
@@ -2048,6 +2079,8 @@ export function createSupervisor(project, {
           await budget.check(name, rows, policy, { safe: rotationBoundary(name, rows), boundaryKey, leader, auditor })
             .catch(error => report(`Role budget ${name}: ${error.message}`));
         }
+        // Settle observed work before decorating the next turn. New obligations enter on the normal tick.
+        todos.sync(todoSources().filter(item => item.close));
       },
       now,
       messageIssue,
@@ -2282,8 +2315,9 @@ export function createSupervisor(project, {
         close: !delivered.has(event.deliveryId) || delivered.get(event.deliveryId).received || deliveryFailed(delivered.get(event.deliveryId)) ?
           { at, reason: 'migrated-stale' } : undefined,
       })),
+      ...todoSources(events),
     ]);
-  }
+  } else todos.sync(todoSources());
   return {
     tick,
     upgradeSessions: sessions.upgradeSessions,
@@ -2626,9 +2660,9 @@ export function createSupervisor(project, {
           }
           const { gate } = args;
           const rounds = mail.messages.filter(message => matchesGate(message, name, gate));
-          const latest = Math.max(0, ...rounds.map(message => message.gateRound ?? 1));
+          const latest = Math.max(0, ...rounds.map(gateRound));
           const round = args.round ?? (args.reuse || escalation && latest ? latest : latest + 1);
-          const existing = rounds.find(message => (message.gateRound ?? 1) === round);
+          const existing = rounds.find(message => gateRound(message) === round);
           if (args.reuse && !existing) throw new CommandError('not-found', `No saved packet for ${gate} round ${round || '(latest)'}`);
           if (existing && !args.reuse && !escalation) {
             throw new CommandError('gate-round-exists', `Gate ${gate} round ${round} already exists. Use --reuse or pack a new round.`);
@@ -2718,14 +2752,18 @@ export function createSupervisor(project, {
             v2.recordDecision(actor, 'gate-authorization', approval.id, `${gate} ${args.candidate}`);
             return { gate, candidate: args.candidate, authorized: true };
           }
-          const id = 'gate:' + batchDeliveryId(name, gate);
-          if (!notifications.list(name, false, true).some(event => event.id === id)) {
+          const packet = mail.messages.filter(message => matchesGate(message, name, gate)).reduce((latest, message) =>
+            !latest || gateRound(message) > gateRound(latest) ? message : latest, undefined);
+          const completions = notifications.list(name, false, true).filter(event => gateCompletion(event) && event.gate === gate);
+          if (!completions.some(event => !packet || (event.round == null ? event.at >= packet.createdAt : event.round === gateRound(packet)))) {
+            const gateNoticeId = 'gate:' + batchDeliveryId(name, gate);
+            const id = completions.some(event => event.id === gateNoticeId) ? `${gateNoticeId}:${gateRound(packet)}` : gateNoticeId;
             const currentPolicy = policyForTick();
             const scoped = rows.filter(row => row.project === name);
             const auditor = liveRole(name, 'auditor');
             await budget.check(name, scoped, currentPolicy, { completeGate: gate, auditor });
             notifications.add({ id, gate, project: name, at: now(), type: 'gate-completed',
-              ...(actor && { addr: actor.addr }), logOnly: true, text: `门禁 ${gate} 已完成。` });
+              ...(packet && { round: gateRound(packet) }), ...(actor && { addr: actor.addr }), logOnly: true, text: `门禁 ${gate} 已完成。` });
             v2.recordDecision(actor, 'gate-complete', id, gate);
             await budget.check(name, scoped, currentPolicy, { gateRecorded: true, safe: rotationBoundary(name, scoped),
               leader: liveRole(name, 'leader'), auditor });
@@ -2887,6 +2925,7 @@ export function createSupervisor(project, {
         }
         const closed = row.endedAt !== null ? row : row.role === 'worker' && retentionFor(row) ?
           await sessions.closeWorker(row, 'cancelled', now()) : await sessions.stop(row);
+        if (row.role === 'worker') todos.sync(todoSources());
         await wakeSchedule();
         return { addr: row.addr, endedAt: closed.endedAt, ...(row.role === 'super' && { handoffReminder: superHandoffReminder() }) };
       }
