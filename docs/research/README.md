@@ -42,3 +42,4 @@
 - [2026-11-28 角色遵循深入研究与设计选项](2026-11-28-skill-adherence-deep.md)
 - [2026-11-28 loom 命令体系设计（待定稿）](2026-11-28-cli-surface.md)
 - [2026-11-28 Super 与 Auditor 职责重写（待批准）](2026-11-28-role-duties.md)
+- [2026-11-28 角色职责的前人经验与研究](2026-11-28-role-duties-prior-art.md)
