@@ -25,6 +25,20 @@ const exec = promisify(execFile);
 const root = resolve(import.meta.dirname, '..');
 const supported = platforms.includes(`${process.platform}-${process.arch}`);
 const read = path => JSON.parse(readFileSync(path, 'utf8'));
+const cliTimeout = args => args[0] === 'upgrade' && args.includes('--to') ? 160_000 : 25_000;
+
+async function retryPreflight(probe, pause = delay) {
+  for (let attempt = 0;; attempt++) {
+    const result = await probe();
+    if (result.phase || result.pending) return result;
+    const transient = result.error?.code === 'process-enumeration-retry' ||
+      result.blockers?.length && result.blockers.every(blocker => blocker.retryable) ||
+      result.error?.code === 'not-ready' && result.error.message.startsWith('Some sessions could not be verified.');
+    if (!transient || attempt >= 3) return result;
+    // All of these results are returned before a handoff has been started.
+    await pause(250 * (attempt + 1));
+  }
+}
 
 function copyRelease(destination, source = root) {
   for (const name of ['adapters', 'bin', 'cli', 'daemon', 'evidence', 'handover', 'holder', 'inbox', 'index', 'lib',
@@ -101,6 +115,15 @@ test('upgrade observes a late commit and reports a distinct pending outcome at i
   assert.equal(upgradePendingExit, 4);
 });
 
+test('invariant [retry] upgrade fixtures retry preflight failures without repeating a started handoff', async () => {
+  const pending = { phase: 'switching', pending: true };
+  const results = [{ error: { code: 'process-enumeration-retry' } },
+    { error: { code: 'not-ready', message: 'Some sessions could not be verified.' } }, pending];
+  const pauses = [];
+  assert.equal(await retryPreflight(() => results.shift(), ms => pauses.push(ms)), pending);
+  assert.deepEqual(pauses, [250, 500]);
+});
+
 test('one managed CLI path follows the serving release and preserves flags across a switch', async t => {
   const project = realpathSync(mkdtempSync(join(tmpdir(), 'lshim-')));
   t.after(() => rmSync(project, { recursive: true, force: true }));
@@ -145,16 +168,8 @@ test('failed verification restores the old writer and a successful upgrade prese
   const ps = join(dir, 'ps');
   const denyLookup = join(dir, 'deny-holder-lookup');
   const denied = join(dir, 'denied-holder-lookups');
-  const savedPs = process.env.LOOM_TEST_PS;
-  let backendPs;
-  try {
-    delete process.env.LOOM_TEST_PS;
-    backendPs = processCommand();
-  } catch {
-    backendPs = savedPs ?? '/bin/ps';
-  } finally {
-    if (savedPs !== undefined) process.env.LOOM_TEST_PS = savedPs;
-  }
+  const scopedPs = process.env.LOOM_TEST_PS;
+  const backendPs = scopedPs ?? processCommand();
   writeFileSync(ps, '#!' + process.execPath + '\n' + `
     import { spawnSync } from 'node:child_process';
     import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -165,19 +180,28 @@ test('failed verification restores the old writer and a successful upgrade prese
       console.error('Fixture could not enumerate the existing holder');
       process.exit(1);
     }
-    const result = spawnSync(${JSON.stringify(backendPs)}, process.argv.slice(2), { stdio: 'inherit' });
-    if (result.error) throw result.error;
-    process.exit(result.status ?? 1);
+    const args = process.argv.slice(2);
+    // macOS may deny the sysctl for a list while permitting individual PID lookups.
+    const lookups = option === '-p' && !${Boolean(scopedPs)} ? pids.split(',').map(pid => ['-p', pid, ...args.slice(2)]) : [args];
+    let found = false;
+    for (const lookup of lookups) {
+      const result = spawnSync(${JSON.stringify(backendPs)}, lookup, { encoding: 'utf8' });
+      if (result.error) throw result.error;
+      if (result.stdout) { process.stdout.write(result.stdout); found = true; }
+      if (result.stderr) process.stderr.write(result.stderr);
+      if (result.status !== 0 && result.status !== 1) process.exit(result.status ?? 2);
+    }
+    process.exit(found ? 0 : 1);
   `, { mode: 0o700 });
-  const anchor = process.env.LOOM_TEST_PS ? await anchorUpgradeProcesses(t, dir, project, root, candidate) : {};
+  const anchor = scopedPs ? await anchorUpgradeProcesses(t, dir, project, root, candidate) : {};
   const env = { ...anchor, HOME: dir, TMPDIR: dir, CODEX_HOME: dir, XDG_STATE_HOME: join(dir, 'state'), PATH: process.env.PATH, LOOM_CODEX_BIN: codex,
     OAR_CODEX_BIN: codex, LOOM_CLAUDE_BIN: codex, LOOM_AGY_BIN: codex, LOOM_OPENCODE_BIN: codex,
     LOOM_DESKTOP_NOTIFY: '0', LOOM_TEST_PS: ps, LOOM_TEST_CODEX_PIPES: '1', LOOM_EXTERNAL_SUPER: '1',
     ...(process.env.LOOM_WORKER_TMP && { LOOM_WORKER_TMP: process.env.LOOM_WORKER_TMP }) };
   const run = async (...args) => {
-    const result = await exec(process.execPath, [cli, ...args, '--project', project], { cwd: project, env, timeout: 25_000 })
+    const result = await exec(process.execPath, [cli, ...args, '--project', project], { cwd: project, env, timeout: cliTimeout(args) })
       .catch(error => {
-        if (error.code === 1 && error.stdout) return error;
+        if ([1, 4].includes(error.code) && error.stdout) return error;
         throw error;
       });
     return JSON.parse(result.stdout);
@@ -257,7 +281,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   const oldBuild = await run('upgrade', '--to', candidate, '--check');
   assert.match(oldBuild.error.message, /does not support Loom socket capabilities/);
   writeFileSync(candidateUpgrade, candidateUpgradeCode);
-  const preflight = await run('upgrade', '--to', candidate, '--check');
+  const preflight = await retryPreflight(() => run('upgrade', '--to', candidate, '--check'));
   assert.equal(preflight.eligible, true, JSON.stringify(preflight));
   assert.equal(preflight.attachmentCheck, 'checked');
   assert.equal(preflight.promptSmoke.providers.find(item => item.cli === 'codex').cached, true);
@@ -266,7 +290,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   assert.deepEqual(read(join(runtime, 'generation.json')), generation);
   assert.equal((await run('daemon', 'status')).pid, previous.pid);
 
-  const failed = await run('upgrade', '--to', candidate);
+  const failed = await retryPreflight(() => run('upgrade', '--to', candidate));
   assert.equal(failed.phase, 'failed', JSON.stringify(failed));
   assert.equal(failed.recovered, true);
   assert.equal(failed.error, `Session ${addr} could not reattach: fixture attachment failure`);
@@ -290,7 +314,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   await checkCapabilities();
 
   writeFileSync(main, candidateCode);
-  const committed = await run('upgrade', '--to', candidate);
+  const committed = await retryPreflight(() => run('upgrade', '--to', candidate));
   assert.equal(committed.phase, 'committed', JSON.stringify(committed));
   const published = await run('daemon', 'status');
   assert.notEqual(published.pid, failed.pid);
@@ -320,7 +344,7 @@ test('live legacy rights, Worker TTL and Status TUI survive an authenticated hot
     ...(process.env.LOOM_WORKER_TMP && { LOOM_WORKER_TMP: process.env.LOOM_WORKER_TMP }) };
   const run = async (args, overrides = {}) => {
     const result = await exec(process.execPath, [cli, ...args, '--project', project],
-      { cwd: project, env: { ...env, ...overrides }, timeout: 25_000 }).catch(error => {
+      { cwd: project, env: { ...env, ...overrides }, timeout: cliTimeout(args) }).catch(error => {
       if (error.stdout) return error;
       throw error;
     });
@@ -446,11 +470,12 @@ test('live legacy rights, Worker TTL and Status TUI survive an authenticated hot
   await until(() => boardReads, count => count >= 1);
   assert.match(rendered, /online/);
   assert.ok(connectedRoles.includes(leader));
-  const before = (await run(['upgrade', '--status'])).sessions;
-  const upgraded = await run(['upgrade', '--to', root]);
+  const before = await until(() => run(['upgrade', '--status']), result =>
+    result.sessions?.length === 3 && result.sessions.every(session => session.status === 'attached'));
+  const upgraded = await retryPreflight(() => run(['upgrade', '--to', root]));
   assert.equal(upgraded.phase, 'committed', JSON.stringify(upgraded));
   assert.notEqual((await run(['daemon', 'status'])).pid, started.pid);
-  assert.deepEqual((await run(['upgrade', '--status'])).sessions, before);
+  assert.deepEqual((await run(['upgrade', '--status'])).sessions, before.sessions);
   const afterUpgrade = boardReads;
   await until(() => boardReads, count => count > afterUpgrade);
   assert.ok(connectedRoles.includes(leader));

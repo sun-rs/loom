@@ -298,6 +298,10 @@ export function nativeDelivery(message, observation) {
   }
   const agyAttributed = provider === 'agy' &&
     (stop.deliveryId === message.id || transcriptContains(provider, rows(stop), stop, message.id));
+  // The capture hook can provide the final text before its transcript reaches
+  // loomd. An anchored root and its matching Stop already bind that text.
+  const agyCaptured = provider === 'agy' && anchor && !stop.deliveryId && stop.finalReply &&
+    (!newer || stop.receivedAt < newer.receivedAt);
   if (provider === 'opencode' && stop.last_assistant_message?.trim()) {
     reply = { body: stop.last_assistant_message, source: 'OpenCode session export' };
   } else if (provider === 'codex' && stop.last_assistant_message) {
@@ -306,10 +310,11 @@ export function nativeDelivery(message, observation) {
     const turn = claudeTurn(stop);
     if (turn?.prompts.some(prompt => deliveryId(prompt) === message.id) && turn.reply) {
       reply = { body: turn.reply, source: 'claude Stop + transcript' };
-    } else if ((stop === sequentialStop || result.turnId && completion.turnId === result.turnId) && stop.last_assistant_message?.trim()) {
+    } else if (stop.last_assistant_message?.trim() &&
+        (stop.deliveryId === message.id || stop === sequentialStop || result.turnId && completion.turnId === result.turnId)) {
       reply = { body: stop.last_assistant_message, source: 'claude Stop' };
     }
-  } else if (provider !== 'agy' || agyAttributed) {
+  } else if (provider !== 'agy' || agyAttributed || agyCaptured) {
     reply = finalFromStop(provider, stop, rows(stop));
   }
   // agy reports the final reply in its native done status. Use it only while

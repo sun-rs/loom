@@ -101,7 +101,7 @@ export function projectTodos(project, now) {
       if (old?.resolvedAt != null) continue;
       let row = old ?? { pausedFor: [], escalations: [], ...item, stageEnteredAt: item.stageEnteredAt ?? item.createdAt };
       if (old && (item.stage !== old.stage || item.progressAt > old.stageEnteredAt)) row = {
-        ...row, stage: item.stage, stageEnteredAt: item.progressAt ?? now(), pausedFor: [], escalations: [],
+        ...row, stage: item.stage, text: item.text, stageEnteredAt: item.progressAt ?? now(), pausedFor: [], escalations: [],
       };
       if (old && item.owner !== old.owner) row = { ...row, owner: item.owner,
         transfers: [...row.transfers ?? [], { from: old.owner, to: item.owner, at: now() }] };

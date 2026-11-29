@@ -78,5 +78,5 @@ export async function send(args) {
     if (daemonAbsent(error)) throw Object.assign(new Error('loomd is not running for this project'), { code: 'not-ready' });
     throw error;
   }
-  return { ...(wait ? await waitForReply(project, response) : response), ...projectReceipt(project) };
+  return { ...(wait && response.status !== 'recorded' ? await waitForReply(project, response) : response), ...projectReceipt(project) };
 }

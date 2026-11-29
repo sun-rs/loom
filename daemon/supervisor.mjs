@@ -1797,9 +1797,31 @@ export function createSupervisor(project, {
 
   function decisionTodo(event, migratedAt) {
     return { id: 'decision:' + event.id, kind: 'decision', project: event.project, subject: event.id,
-      text: event.text, owner: 'super', stage: 'decision', createdAt: event.at, stageEnteredAt: migratedAt,
+      text: event.text, owner: 'super', stage: event.reason === 'rotation-retry-exhausted' ? 'takeover' : 'decision',
+      createdAt: event.at, stageEnteredAt: migratedAt,
       ...(migratedAt !== undefined && { migrated: true }),
       close: event.resolvedAt == null ? undefined : { at: event.resolvedAt, by: event.resolvedBy, reason: event.resolution } };
+  }
+
+  function recordSuperInbox(args, actor, existing) {
+    if (!actor) throw new CommandError('forbidden', 'An authenticated project session is required to send to the external Super inbox');
+    if (args.mode !== 'queue' || !validInput(args.text) || args.expectReply !== undefined && typeof args.expectReply !== 'boolean' ||
+        args.id !== undefined && !messageIdPattern.test(args.id) || args.from !== undefined && ![actor.addr, actor.pane].includes(args.from) ||
+        args.nextCard !== undefined && args.nextCard !== false ||
+        [args.batch, args.batchSize, args.reason].some(value => value !== undefined)) {
+      throw new CommandError('invalid-arguments', 'Use loom send super in queue mode to record an external Super todo');
+    }
+    const id = args.id ?? randomUUID();
+    if (mail.messages.some(message => message.id === id) || existing &&
+        (existing.addr !== actor.addr || existing.text !== args.text || existing.expectReply !== Boolean(args.expectReply))) {
+      throw new CommandError('id-conflict', 'Delivery ID is already bound to a different request');
+    }
+    const event = existing ?? { id: 'super-inbox:' + id, type: 'needs-decision', kind: 'super-inbox',
+      project: actor.project, addr: actor.addr, at: now(), text: args.text,
+      externalOnly: true, expectReply: Boolean(args.expectReply) };
+    notifications.add(event);
+    todos.sync([decisionTodo(event)]);
+    return { addr: 'super', id, status: 'recorded', deliveryStatus: 'recorded', todoId: 'decision:' + event.id };
   }
 
   function messageTodos(message, sources) {
@@ -1836,9 +1858,18 @@ export function createSupervisor(project, {
         done.relay?.status !== 'suppressed' && (!done.outcome || done.outcome.kind === 'completed') &&
         ['PASS', 'APPROVE', 'REJECT', 'BLOCKED'].includes(conclusion?.tag);
       const replied = verdict ? { at: done.at, reason: 'replied' } : undefined;
-      result.push({ ...scope, id: 'gate:' + message.id, kind: 'gate', subject: message.gateId, text: message.gateId, stage: 'review',
+      const suppression = done?.relay?.status === 'suppressed' && done.relay.reason;
+      const senderRole = message.from?.external ? message.from.role :
+        (sources?.rows.get(message.from?.addr) ?? sessions.rowFor(message.from?.addr))?.role;
+      const needsVerification = senderRole && suppression && !['noreply', 'acknowledgement'].includes(suppression);
+      result.push({ ...scope, id: 'gate:' + message.id, kind: 'gate', subject: message.gateId,
+        ...(needsVerification ? { owner: senderRole, stage: 'verify-reply',
+          text: `${message.gateId} 核对门禁回复 ${message.id}（${suppression}）` } : { text: message.gateId, stage: 'review' }),
         close: gateClose ?? (failed ? { at: failedAt, reason: 'superseded' } : replied) });
     }
+    if (message.superInbox && !message.expectReply) result.push({ ...scope,
+      id: 'super-inbox:' + message.id, kind: 'decision', stage: 'review', text: message.text,
+      close: failed ? { at: failedAt, reason: message.issue ?? message.phase } : undefined });
     if (message.startup && job?.handoverAck) result.push({ ...scope, id: 'handover:' + message.id,
       kind: 'handover-verify', stage: 'first-report', text: `核对 ${scope.owner} 换班首报`,
       close: job.handoverBound ? { at: done?.at ?? now(), reason: 'verified' } :
@@ -1879,6 +1910,9 @@ export function createSupervisor(project, {
     const latestWorker = new Map(managedWorkers.map(row => [JSON.stringify([row.project, row.task]), row]));
     return [
       ...unresolvedDecisions(events).map(event => decisionTodo(event)),
+      ...events.filter(event => event.type === 'super-delivery-reply' ||
+        event.type === 'needs-decision' && !event.auditor && event.resolvedAt != null &&
+        ['self-rotation-overdue', 'rotation-retry-exhausted'].includes(event.reason)).map(event => decisionTodo(event)),
       ...mail.messages.flatMap(message => messageTodos(message, sources)),
       ...hostRenewalTodos(),
       ...events.filter(event => event.type === 'host-tier-grant').map(event => ({
@@ -2895,7 +2929,20 @@ export function createSupervisor(project, {
             ({ addr, state, retention, contextPercent, lastResultTag, compactions, reuse, retirementReason, handoff, firstReportCheck })),
           awaitingUser: live.flatMap(row => row.userPrompt ? [{ addr: row.addr, ...row.userPrompt }] : []) };
       }
-      const row = sessions.resolve(args.target, caller, { latestTask: ['send', 'keep', 'assign', 'release'].includes(command) });
+      const toSuper = command === 'send' && args.target === 'super';
+      if (command === 'send' && args.id !== undefined) {
+        const entry = notifications.list(undefined, false, true).find(event => event.id === 'super-inbox:' + args.id);
+        if (entry) {
+          if (!toSuper) throw new CommandError('id-conflict', 'Delivery ID is already bound to a different request');
+          return recordSuperInbox(args, rpcActor, entry);
+        }
+      }
+      let row;
+      try { row = sessions.resolve(args.target, caller, { latestTask: ['send', 'keep', 'assign', 'release'].includes(command) }); }
+      catch (error) {
+        if (toSuper && error.code === 'not-found') return recordSuperInbox(args, rpcActor);
+        throw error;
+      }
       if (['assign', 'keep', 'release'].includes(command)) {
         const job = sessions.jobs.get(row.addr);
         const actor = caller && sessions.rows().find(item => item.addr === caller || item.pane === caller);
@@ -3057,6 +3104,7 @@ export function createSupervisor(project, {
       const target = sessions.targetBinding(successor);
       const userWake = external || actor?.role === 'super' && actor.endedAt === null;
       const fields = { ...(sender && { from: sender }), ...(args.expectReply && { expectReply: true }),
+        ...(successor.role === 'super' && sender && { superInbox: true }),
         ...(!sender && userWake && { userDelivery: true }),
         ...(userWake && { superPriority: true, ...(successor.role === 'auditor' && { userWake: true }) }),
         ...(row.addr !== successor.addr && { originalTarget: row.addr }),

@@ -457,6 +457,7 @@ async function runCommand(routing, argv) {
       const result = await send(rest);
       if (!result.ok) return reportError(result.error, argv);
       if (rest.includes('--json')) emit(result);
+      else if (result.status === 'recorded') console.log('OK Super todo ' + result.todoId);
       else console.log('OK send ' + (result.id ?? result.deliveryId ?? result.receipt ?? result.addr ?? 'queued'));
       return 0;
     }
@@ -732,6 +733,11 @@ async function runCommand(routing, argv) {
           ![wip, passed, pending].every(value => value?.trim()))) invalid(help[command].join('\n'));
       try { result = await request(directory, command, { target, wip, passed, pending, reason, evidence }); }
       catch (error) {
+        if (command === 'worker-check' && error.syscall === 'connect' && ['EPERM', 'EACCES'].includes(error.code)) {
+          throw new CommandError('not-ready', `Card check cannot reach loomd.sock (${error.code}). ` +
+            'If the card authorizes offline baseline verification, use git rev-parse HEAD and git status --short. ' +
+            'A daemon receipt still requires access to the project socket.');
+        }
         if (!daemonAbsent(error)) throw error;
         throw new CommandError('not-ready', 'loomd is not running for this project');
       }

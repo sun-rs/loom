@@ -218,6 +218,18 @@ test('5a · CLI search is an index, show expands, concurrent updates use CAS, in
   assert.equal((await show(f, auditor, item.id)).item, null);
   assert.deepEqual((await search(f, auditor, entry.title)).rows, []);
 });
+
+test('Auditor can write project preferences and receives the Leader route for lessons', async t => {
+  const f = await fixture(t);
+  const auditor = await f.spawn('auditor');
+  const preference = draft('Project review preference', { kind: 'preference' });
+  assert.equal((await put(f, auditor, preference)).item.kind, 'preference');
+  await assert.rejects(put(f, auditor, { ...preference, kind: 'lesson' }), error => {
+    assert.ok(cliError('forbidden')(error));
+    assert.match(JSON.parse(error.stdout).error.message, /Leader.*证据卡/);
+    return true;
+  });
+});
 const pendingProposal = (id, scope, title) => ({
   id, scope, title, action: 'add', status: 'pending', targets: [], basis: {},
   body: `Why: ${title} preserves release evidence.\nHow to apply: Record the signed manifest at ${id}.`,

@@ -246,6 +246,24 @@ test('gate acknowledgements and explicit NOREPLY are recorded without an automat
   }
 });
 
+for (const provider of ['agy', 'claude']) test(`invariant [egress] a bound ${provider} gate Stop relays its verdict before the transcript flushes`, async t => {
+  const f = fixture(t);
+  const target = f.terminal('t1', provider, 'idle');
+  const sender = f.terminal('t2', 'codex', 'idle');
+  const at = Date.now() - 1000;
+  const id = await f.submit(target, 'queue', sender, { phase: 'sending', attemptAt: at,
+    expectReply: true, gatePacket: '/fixture/gate.md' });
+  if (provider === 'agy') {
+    f.event(target, 'PreInvocation', undefined, { receivedAt: at + 1, deliveryId: id, initialNumSteps: 1 });
+    f.event(target, 'Stop', undefined, { receivedAt: at + 2, fullyIdle: true, executionNum: 0, finalReply: 'APPROVE G1' });
+  } else {
+    f.event(target, 'Stop', undefined, { receivedAt: at + 2, deliveryId: id, last_assistant_message: 'APPROVE G1' });
+  }
+  await f.reopen().step();
+  assert.equal(f.lookup(id).completion.body, 'APPROVE G1');
+  assert.equal(f.reopen().messages.filter(message => message.replyTo === id).length, 1);
+});
+
 test('a native Claude v3 marker with incomplete user text corrects a prior delivered receipt', async t => {
   const f = fixture(t);
   const id = randomUUID();

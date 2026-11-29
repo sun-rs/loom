@@ -13,6 +13,7 @@ import { skillModules } from '../lib/role-skill.mjs';
 
 const timeLimit = 15 * 60_000;
 const turnLimit = 3;
+const retryExhausted = entry => (entry?.failures?.length ?? 0) >= 2;
 const maxNoteBytes = 12_000;
 const validText = text => typeof text === 'string' && text.trim() && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
 
@@ -61,6 +62,9 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
     if (args.reason !== undefined && (!validText(args.reason) || Buffer.byteLength(args.reason) > 512 || /[\r\n]/.test(args.reason)) ||
         Object.values(overrides).some(value => !validText(value))) throw new CommandError('invalid-arguments', 'Invalid rotation reason or runtime override');
     const version2 = v2().enabled();
+    if (retryExhausted(state[row.addr]) && actor.role !== 'super') {
+      throw new CommandError('rotation-retry-exhausted', 'Two handovers failed. Super must take over the rotation.');
+    }
     if (args.passive && (!version2 || actor.role !== 'super' || !v2().passiveEligible(row.addr))) {
       throw new CommandError('permission-denied', 'Only Super can rotate a recorded blocked or changed senior profile with --passive');
     }
@@ -76,9 +80,6 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
     const entry = progress(row.addr);
     if (entry.request) return { rotation: { ...details, status: 'scheduled', requestId: entry.request.id,
       profile: entry.request.profile } };
-    if ((entry.failures?.length ?? 0) >= 2 && !external && actor.role !== 'super') {
-      throw new CommandError('rotation-retry-exhausted', 'Two handovers failed. Loom has notified the supervising role.');
-    }
     const info = lstatSync(details.notePath, { throwIfNoEntry: false });
     const note = info?.isFile() && info.size <= maxNoteBytes ? readText(details.notePath, '') : '';
     if (!validText(note) || note.trimEnd().split(/\r?\n/).length > 60) {
@@ -105,7 +106,7 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
   function propose(row, reason, { v2: version2 } = {}) {
     if (!active(row)) return;
     const entry = progress(row.addr);
-    if (entry.signal || entry.request || entry.completed) return;
+    if (entry.signal || entry.request || entry.completed || retryExhausted(entry)) return;
     ensureNotes();
     entry.signal = { id: randomUUID(), at: now(), reason, ...(version2 && { v2: true }) };
     save();
@@ -123,13 +124,35 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
     save();
   }
 
-  function escalate(row, entry, reason, type = 'overdue') {
-    if (entry.escalated === type) return;
+  const noticeId = (row, type) => `self-rotation:${row.addr}:${type}`;
+  function escalate(row, entry) {
+    if (entry.escalated || retryExhausted(entry)) return;
     const toAuditor = row.role === 'leader';
-    notifications.add({ id: `self-rotation:${row.addr}:${type}`, type: 'needs-decision', project: row.project,
-      addr: row.addr, reason, at: now(), ...(toAuditor && { auditor: true, batch: 'leader-self-rotation' }),
-      text: `Loom ${row.role} ${row.addr} 换班需要处理（${reason}）。` });
-    entry.escalated = type;
+    notifications.add({ id: noticeId(row, 'overdue'), type: 'needs-decision', project: row.project,
+      addr: row.addr, reason: 'self-rotation-overdue', at: now(), ...(toAuditor && { auditor: true, batch: 'leader-self-rotation' }),
+      text: `Loom ${row.role} ${row.addr} 换班需要处理（self-rotation-overdue）。` });
+    entry.escalated = 'overdue';
+  }
+
+  function closeNotice(row, type, reason) {
+    const id = noticeId(row, type);
+    if (notifications.list(row.project, false, true).some(event => event.id === id && event.resolvedAt == null)) {
+      notifications.refresh(id, { resolvedAt: now(), resolvedBy: 'loomd', resolution: reason });
+    }
+  }
+
+  function requireTakeover(row, entry) {
+    if (entry.takeover) return;
+    closeNotice(row, 'overdue', 'rotation-retry-exhausted');
+    const id = noticeId(row, 'retry-exhausted');
+    const notice = { id, type: 'needs-decision', project: row.project, addr: row.addr, at: now(),
+      reason: 'rotation-retry-exhausted',
+      text: `Loom ${row.role} ${row.addr} 换班重试已耗尽，等待 Super 接管（${entry.failures.at(-1).reason}）。` };
+    const existing = notifications.list(row.project, false, true).find(event => event.id === id);
+    if (!existing) notifications.add(notice);
+    else if (existing.reason !== notice.reason) notifications.refresh(id, { reason: notice.reason, text: notice.text,
+      ...(existing.auditor && { auditor: false, pushBatch: undefined, pushedAt: undefined, pushRoute: undefined }) });
+    entry.takeover = true;
   }
 
   function fail(row, entry, reason, handoverRecorded = false) {
@@ -140,7 +163,7 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
     if (version2 && !handoverRecorded && reason !== 'verification-cancelled') v2().attemptFailed(row, reason, id);
     delete entry.request;
     (entry.failures ??= []).push({ id, at: now(), reason: detail });
-    if (!version2 && entry.failures.length >= 2) escalate(row, entry, detail, 'retry-exhausted');
+    if (retryExhausted(entry)) requireTakeover(row, entry);
     save();
   }
 
@@ -150,12 +173,16 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
       if (!row || entry.completed) continue;
       const pending = entry.request;
       if (!pending) {
+        if (retryExhausted(entry)) {
+          if (active(row) && !entry.takeover) { requireTakeover(row, entry); save(); }
+          continue;
+        }
         const started = entry.failures?.at(-1)?.at ?? entry.signal?.at;
         if (!active(row) || started === undefined || entry.escalated || entry.signal?.v2) continue;
         const further = new Set(mail.messages.filter(message => message.target.addr === addr &&
           !message.startup && message.completion?.at > started).map(message => message.completion.turnId ?? message.id));
         if (further.size >= turnLimit || now() - started >= timeLimit) {
-          escalate(row, entry, 'self-rotation-overdue');
+          escalate(row, entry);
           save();
         }
         continue;
@@ -185,6 +212,8 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
           text: `Loom ${row.role} 换班完成：${row.addr} → ${rotation.successor}。` });
         delete entry.request;
         entry.completed = true;
+        closeNotice(row, 'overdue', 'rotation-completed');
+        closeNotice(row, 'retry-exhausted', 'rotation-completed');
         save();
       } else if (!pending.v2 && now() - pending.at >= timeLimit) {
         if (job) {
@@ -193,7 +222,7 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
         } else {
           delete entry.request;
         }
-        if (!pending.v2 && entry.escalated !== 'retry-exhausted') escalate(row, entry, 'self-rotation-overdue');
+        escalate(row, entry);
         save();
       } else if (!job && active(row) && !pendingRotation(row.project)) {
         if (!pending.urgent) {
@@ -246,8 +275,8 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
       const failure = entry.noteChanged ?? entry.failures?.at(-1);
       const notice = failure ?? entry.signal;
       if (notice && !shown.has(notice.id)) {
-        const exhausted = (entry.failures?.length ?? 0) >= 2;
-        const action = exhausted ? '已升级到监督者。' :
+        const exhausted = retryExhausted(entry);
+        const action = exhausted ? '等待 Super 接管。' :
           `模式 ${entry.signal?.v2 ? 'v2' : '旧模式'}。交接路径 ${notePath(row)}。`;
         notices.push({ id: notice.id, text: failure ? `换班失败（${failure.reason}）。前任继续工作。${action}` :
           `换班提示：${rotationReasonText(notice.reason)}。${action}`,

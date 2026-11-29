@@ -98,6 +98,7 @@ function fixture(t) {
     ['senior-override', () => ({ cwd: project, command: '/bin/echo fixture' })],
   ]);
   let dispatch = (command, args) => (responses.get(command) ?? (() => ({ receipt: 'fixture-1' })))(args);
+  let socketError;
   t.mock.method(net, 'createConnection', path => {
     const socket = new EventEmitter();
     socket.setEncoding = socket.setTimeout = () => socket;
@@ -114,7 +115,8 @@ function fixture(t) {
       socket.emit('end');
     };
     queueMicrotask(() => {
-      if (path === socketPath(project)) socket.emit('connect');
+      if (socketError) socket.emit('error', socketError);
+      else if (path === socketPath(project)) socket.emit('connect');
       else socket.emit('error', Object.assign(new Error('Fixture accepts only its own project'), { code: 'ENOENT' }));
     });
     return socket;
@@ -166,7 +168,8 @@ function fixture(t) {
 
   const readNotices = () => readFileSync(join(runtime, 'notifications.json'), 'utf8');
   const reject = (code, message) => () => { throw Object.assign(new Error(message), { code }); };
-  return { root, project, runtime, run, asRole, responses, readNotices, reject, useDaemon(handler) { dispatch = handler; } };
+  return { root, project, runtime, run, asRole, responses, readNotices, reject,
+    refuseSocket(error) { socketError = error; }, useDaemon(handler) { dispatch = handler; } };
 }
 
 function mockBoundary(t, module, source) {
@@ -385,6 +388,18 @@ test('access and state rejection return distinct exits and recovery commands', a
   const invalidState = await f.run(['card', 'resume', 'T1']);
   assert.equal(invalidState.code, 4, invalidState.stderr + invalidState.stdout);
   assert.match(invalidState.stderr + invalidState.stdout, /loom (?:card show|status)\b/);
+});
+
+test('card check reports a restricted daemon socket without recording an offline check', async t => {
+  const f = fixture(t);
+  f.asRole('worker');
+  f.refuseSocket(Object.assign(new Error('Fixture denied Unix connect'), { code: 'EPERM', syscall: 'connect' }));
+  for (const args of [['card', 'check'], ['worker-check']]) {
+    const result = await f.run(args);
+    assert.equal(result.code, 4);
+    assert.match(result.stdout + result.stderr, /loomd\.sock.*EPERM.*git rev-parse HEAD.*git status --short/s);
+    assert.deepEqual(result.calls, []);
+  }
 });
 
 test('read flags cannot acknowledge notifications, add todos, or write card, gate or rule state', async t => {

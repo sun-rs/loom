@@ -78,6 +78,10 @@ export function createProjectMemory(project, { sessions, now, options, report })
     const draft = entry && { ...entry, project: Object.hasOwn(entry, 'project') ? entry.project : binding.project };
     const result = await store.write(binding, { op: action === 'invalidate' ? 'forget' : 'put',
       id: target, entry: draft, requestId, expectedRevision });
+    if (result.code === 'forbidden' && binding.role === 'auditor' &&
+        draft?.project === binding.project && draft.layer === 'shared' && draft.kind === 'lesson') {
+      throw new CommandError('forbidden', 'Auditor 可写本项目裁决和偏好。项目经验由 Leader 写入，请通过证据卡或交接提交。');
+    }
     if (!result.ok) throw new CommandError(result.code, result.error);
     return { item: result.item, receipt: result.receipt };
   }

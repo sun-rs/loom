@@ -1628,14 +1628,16 @@ for (const bound of ['time', 'turns']) test(`an unanswered Leader rotation signa
   assert.equal(overdue[0].pushRoute, auditor.addr);
 });
 
-test('failed self-rotation reports the first failure on a normal wake and escalates after the retry', async t => {
-  const f = fixture(t);
+test('invariant [retry] failed self-rotation stops overdue notices and hands off to Super after two failures', async t => {
+  let advance = 0;
+  const f = fixture(t, { now: () => Date.now() + advance });
   const d = f.daemon();
   t.after(d.shutdown);
   const { session: old } = await f.spawn(d, 'auditor', 'OLD');
   await d.tick();
   const { rotation: { notePath } } = await d.handle('rotate', { self: true, prepare: true }, old.addr);
   writeFileSync(notePath, 'Keep the current gate and wait for the next candidate.');
+  const overdueId = `self-rotation:${old.addr}:overdue`;
   const histories = async () => (await d.handle('notifications', { history: true })).notifications;
   for (let attempt = 0; attempt < 2; attempt++) {
     await d.handle('rotate', { self: true }, old.addr);
@@ -1646,16 +1648,27 @@ test('failed self-rotation reports the first failure on a normal wake and escala
     await d.tick();
     assert.equal((await d.handle('state', { target: 'auditor' })).addr, old.addr);
     const pushed = (await histories()).filter(event => event.id.startsWith('self-rotation:') && event.type === 'needs-decision');
-    assert.equal(pushed.length, attempt);
+    assert.equal(pushed.filter(event => event.id.endsWith(':retry-exhausted')).length, attempt);
     if (attempt) break;
     const existing = await d.handle('send', { target: 'auditor', text: 'HOLD ordinary input', mode: 'queue' });
     await d.tick();
     assert.match(f.prompts.find(row => deliveryId(row.input) === existing.id).input,
       /first-turn-missing-acknowledgement.*role rotate self/s);
     f.sessions.get(old.addr).finish('Preparing the retry.');
+    advance += 16 * 60_000;
     await d.tick();
+    assert.ok((await histories()).some(event => event.id === overdueId && event.resolvedAt == null));
   }
   await assert.rejects(d.handle('rotate', { self: true }, old.addr), { code: 'rotation-retry-exhausted' });
+  await assert.rejects(d.handle('rotate', { self: true, prepare: true }, old.addr), { code: 'rotation-retry-exhausted' });
+  advance += 16 * 60_000;
+  await d.tick();
+  const rows = await todoById(d);
+  assert.ok(isClosedTodo(rows.get('decision:' + overdueId)));
+  const takeover = rows.get(`decision:self-rotation:${old.addr}:retry-exhausted`);
+  assert.deepEqual([takeover?.owner, takeover?.stage, takeover?.resolvedAt ?? null], ['super', 'takeover', null]);
+  assert.match(takeover.text, /Super/);
+  assert.equal((await d.handle('rotate', { target: old.addr })).rotation.status, 'scheduled');
 });
 
 test('an overdue agy TUI handover closes only its successor pane and retries persisted cleanup', async t => {
@@ -1802,6 +1815,28 @@ test('external Super sends to the live role and receives project notification re
   assert.equal(notifications.routineReceipts, 1);
   assert.ok(notifications.last.some(event => event.id === history[1].id));
   assert.ok(notifications.last.every(event => event.id !== history[0].id));
+  assert.equal((await todoById(d)).get('decision:' + history[1].id)?.owner, 'super');
+});
+
+test('invariant [idempotency] a project reply reaches the external Super todo and notification without a pane', async t => {
+  const pushed = [];
+  const f = fixture(t, { externalNotification: async (_, batch) => pushed.push(...batch) });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'LIVE');
+  const args = { target: 'super', mode: 'queue', text: 'Please review the evidence.', expectReply: true, id: randomUUID() };
+  await assert.rejects(d.handle('send', args, undefined, { external: false }), { code: 'forbidden' });
+  const first = await d.handle('send', args, leader.addr);
+  assert.equal(first.status, 'recorded');
+  assert.deepEqual(await d.handle('send', args, leader.addr), first);
+  await assert.rejects(d.handle('send', { ...args, text: 'Changed' }, leader.addr), { code: 'id-conflict' });
+  await assert.rejects(d.handle('send', { ...args, target: leader.addr }, leader.addr), { code: 'id-conflict' });
+  await d.tick();
+  for (const view of ['status', 'board']) {
+    const rows = (await d.handle(view, {})).todos.filter(todo => todo.id === first.todoId);
+    assert.deepEqual(rows.map(({ owner, text }) => [owner, text]), [['super', args.text]]);
+  }
+  assert.equal(pushed.filter(event => 'decision:' + event.id === first.todoId).length, 1);
 });
 
 test('integration is a headless worker profile and Loom records the suite in the evidence card', async t => {
@@ -4778,10 +4813,12 @@ for (const path of ['runtime', 'first migration', 'existing ledger']) {
       ['NOREPLY', { body: 'NOREPLY' }, false],
       ['ack', { body: 'Received the gate packet.' }, false],
       ['suppressed', { body: 'PASS', relay: { status: 'suppressed', reason: 'duplicate-turn' } }, false],
+      ['empty-stop', { noReply: true, relay: { status: 'suppressed', reason: 'no-final-reply' } }, false],
       ['non-verdict', { body: 'DONE' }, false],
     ];
-    const messages = cases.map(([gateId, completion]) => receivedTodoMessage(todoTarget(auditor), now, {
-      gateId, gateProject: f.project, gateRound: 1, gatePacket: `.project/gates/${gateId}.md`,
+    const { session: leader } = await f.spawn(d, 'leader', 'TODO-LEAD');
+    const messages = cases.map(([gateId]) => receivedTodoMessage(todoTarget(auditor), now, {
+      from: todoTarget(leader), gateId, gateProject: f.project, gateRound: 1, gatePacket: `.project/gates/${gateId}.md`,
     }));
     if (path === 'existing ledger') {
       for (const message of messages) publish(f.project, message);
@@ -4803,6 +4840,9 @@ for (const path of ['runtime', 'first migration', 'existing ledger']) {
       d = f.daemon();
     } else await d.tick();
     const rows = await todoById(d);
+    const missing = rows.get('gate:' + messages.find(message => message.gateId === 'empty-stop').id);
+    assert.deepEqual([missing.owner, missing.stage], ['leader', 'verify-reply']);
+    assert.match(missing.text, /no-final-reply/);
     for (const closed of [false, true]) {
       await t.test(closed ? 'confirmed verdicts close' : 'non-verdicts stay open', () => {
         assert.deepEqual(messages.flatMap(({ id, gateId }, index) => cases[index][2] === closed ?
