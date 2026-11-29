@@ -1,6 +1,6 @@
 # CODEX-PRIMITIVES-1
 
-Implemented the three manual Codex primitives authorized by C52 on `goal5/codex-switch`. The branch started at `main` commit `366e7af7169f16126c00cc5afb5833020de48663`. The [Goal 7 research archive](../../docs/research/2026-11-29-codex-account-policy.md) adds the C52 banner to the source from `a4662f678ce2b049a5e26a6baaa1abc92a91318a`. It meets the 200-line limit and contains zero `.project/` references. `holder/` has zero diff against `main`.
+Implemented the three manual Codex primitives authorized by C52 on `goal5/codex-switch`. The branch started at `main` commit `366e7af7169f16126c00cc5afb5833020de48663`. When `main` advanced during testing, the branch merged `acbc9b0c2e08452a3b8d2b0ef26210c1b33c02ca` cleanly. The [Goal 7 research archive](../../docs/research/2026-11-29-codex-account-policy.md) adds the C52 banner to the source from `a4662f678ce2b049a5e26a6baaa1abc92a91318a`. It meets the 200-line limit and contains zero `.project/` references. `holder/` has zero diff against `main`.
 
 ## Entrypoints
 
@@ -43,10 +43,13 @@ node --test --test-name-pattern='no live replacement daemon' lib/accounts/codex-
 npm_config_offline=true npm_config_update_notifier=false npm run lint
 bin/loom-node test-support/run.mjs cli/accounts*.test.mjs lib/accounts/codex-*.test.mjs lib/accounts/view.test.mjs daemon/codex-*.test.mjs daemon/socket-auth.test.mjs cli/consolidate.test.mjs cli/loom.test.mjs
 bin/loom-node test-support/run.mjs daemon/accounts.test.mjs daemon/account-refresh.test.mjs daemon/supervisor.test.mjs cli/schedule-policy.test.mjs
+bin/loom-node test-support/run.mjs --test-name-pattern='TODO-SLA-2|gate verdict receipts|BLOCKED card keeps|supervisor wires account auto-refresh' daemon/supervisor.test.mjs
 ```
 
-Lint passed for 417 files. The card's targeted suites passed 336 tests. The additional account, refresh, supervisor and schedule-policy suites passed 191 tests. Both runs had zero failures or skips. The additional run emitted nonfatal macOS Git cache diagnostics, including `git: error: couldn't create cache file '/var/folders/ln/kr9m4x0d2bg353zcd3mzx_jr0000gn/T/xcrun_db-6frBYf4x' (errno=Operation not permitted)`.
+Before the merge, lint passed for 417 files. The card's targeted suites passed 336 tests. The additional account, refresh, supervisor and schedule-policy suites passed 191 tests. Both runs had zero failures or skips. The additional run emitted nonfatal macOS Git cache diagnostics, including `git: error: couldn't create cache file '/var/folders/ln/kr9m4x0d2bg353zcd3mzx_jr0000gn/T/xcrun_db-6frBYf4x' (errno=Operation not permitted)`.
 
-The task is delivered as one commit with a clean worktree, checked with `git status --short`. The test runs used the existing `node_modules` directory.
+On the merged candidate, lint again passed for 417 files and the full card suite passed 336 tests. The filtered supervisor run covered account refresh and the incoming todo changes and passed 19 tests. Both runs had zero failures or skips.
+
+Implementation commit `090cf76e1af792bcec762bdd3d59c77de3cc9601` and the merge are on `goal5/codex-switch`. The final worktree was checked with `git status --short`. The test runs used the existing `node_modules` directory.
 
 `"$LOOM_BIN" card check` returned `{"ok":false,"error":{"code":"unavailable","message":"connect EPERM /Users/sun/Code/loom-pilot-cell/.project/loomd.sock"}}`. The card permits skipping that receipt. Git verified the branch and base, and `/Users/sun/Code/loom-pilot-cell/.project/rulings.md` contains C52. The abbreviated ruling commit `6d522997` was unavailable locally. The RED/GREEN commands and their output are in the task transcript. Loom's service-side receipt could not be verified. Live-account TUI reattachment awaits separately authorized real-account verification.
