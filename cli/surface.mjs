@@ -8,8 +8,9 @@ const superOnly = ['super'];
 const auditor = ['auditor'];
 const entries = [
   ['up', '', superOnly], ['down', '', superOnly], ['status', '[--live | --cost]', everyone],
+  ['status --live', '[--project DIR | --all] [--once]', everyone],
   ['send', 'TARGET TEXT', everyone], ['todo', '[--owner ROLE] [--overdue]', everyone],
-  ['todo show', 'ID', everyone], ['todo add', 'TEXT --owner ROLE --due 2h', senior], ['todo done', 'ID --reason TEXT', senior],
+  ['todo show', 'ID', everyone], ['todo add', 'TEXT --owner ROLE --due 2h [--kind KIND]', senior], ['todo done', 'ID --reason TEXT', senior],
   ['card check', '', ['worker']], ['card handoff', '--wip TEXT --passed TEXT --pending TEXT', ['worker']],
   ['card start', 'TASK --wave W [--tier sandbox|integration|host]', leader],
   ['card show', 'TASK [--evidence | --log | --diff]', everyone],
@@ -121,7 +122,8 @@ export function routeCommand(argv) {
   if (legacy) {
     if (group === 'ls' && !has(args, '--json')) return route('status', args, legacy.path, legacy);
     if (group === 'memory' && action === 'search' && process.env.LOOM_PROJECT && process.env.LOOM_ADDR) return route('mem', args, legacy.path, legacy);
-    if (group === 'notifications' && legacy.path === 'todo') return route('todo', args, 'todo', legacy);
+    // Legacy JSON consumers read the notification ledger, including non-todo events.
+    if (group === 'notifications' && legacy.path === 'todo' && !has(args, '--json')) return route('todo', args, 'todo', legacy);
     return route(group, args, legacy.path, legacy);
   }
   const path = [group, action].filter(Boolean).join(' ');

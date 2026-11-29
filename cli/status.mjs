@@ -79,7 +79,7 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
     try { remote = await rpc(project, 'status'); }
     catch (error) { if (!daemonAbsent(error)) throw error; }
   }
-  const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, aliasUsage } = remote ?? {};
+  const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, aliasUsage, todos } = remote ?? {};
   let releaseTimeoutCount = remote?.releaseTimeoutCount;
   const scheduleQueue = remote ? remote.scheduleQueue ?? [] : await offlineScheduleQueue(project);
   const rotations = projectIndex(project).rotations();
@@ -256,7 +256,8 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
     jobs.get(row.addr)?.retention?.releaseTimeoutAt != null &&
     jobs.get(row.addr)?.retention?.releasedAt == null).length;
   return { ok: true, accounts, scheduleQueue, releaseTimeoutCount, health,
-    ...(aliasUsage && Object.keys(aliasUsage).length && { aliasUsage }), ...(diagnostics.length && { accountDiagnostics: diagnostics }),
+    ...(aliasUsage && Object.keys(aliasUsage).length && { aliasUsage }), ...(todos && { todos }),
+    ...(diagnostics.length && { accountDiagnostics: diagnostics }),
     ...(snapshotUnavailable && { accountSnapshotUnavailable: true }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
     suppressedReplies: suppressedReplies(messages).sort((a, b) => b.at - a.at),
     sessions: rows.filter(row => row.endedAt == null || retentionFor(row)).map(row => {

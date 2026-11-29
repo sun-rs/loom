@@ -2,6 +2,7 @@ import { validateRotation } from '../lib/rotation-settings.mjs';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readText, writeState } from '../daemon/io.mjs';
+import { validTodoPolicy } from '../daemon/todos.mjs';
 import { CommandError, resolveTarget } from './sessions.mjs';
 import { roles } from '../index/index.mjs';
 import { tierTarget, workerTiers } from '../lib/worker-tiers.mjs';
@@ -183,6 +184,9 @@ export function readPolicy(project, { optional = false, warn = console.error } =
     if (Object.hasOwn(policy, 'maxActiveWorkers')) throw new Error('Set maxActiveWorkers under roles.leader');
     validateProfiles(policy);
     validateRotation(policy.rotation);
+    if (policy.todoSla !== undefined && !validTodoPolicy(policy.todoSla)) {
+      throw new Error('Expected todoSla timing per kind as [owner, Super, user] in minutes, with null for disabled levels');
+    }
     if (policy.idleAlarm !== undefined) {
       const timing = { ...idleAlarmDefaults, ...policy.idleAlarm };
       if (!policy.idleAlarm || typeof policy.idleAlarm !== 'object' || Array.isArray(policy.idleAlarm) ||

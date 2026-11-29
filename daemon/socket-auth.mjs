@@ -123,7 +123,9 @@ export function authorizeSocketCommand(command, args, actor) {
   } else if (command === 'gate-pack' || command === 'handover' || command === 'stop') {
     allowed = role === 'leader' || role === 'super';
   } else if (command === 'escalate') allowed = role === 'leader';
-  else if (['rotate', 'rotation-policy'].includes(command)) allowed = ['leader', 'auditor', 'super'].includes(role);
+  else if (command === 'todo') {
+    allowed = ['list', 'show'].includes(args.action) || ['leader', 'auditor', 'super'].includes(role);
+  } else if (['rotate', 'rotation-policy'].includes(command)) allowed = ['leader', 'auditor', 'super'].includes(role);
   else if (['assign', 'keep', 'release'].includes(command)) allowed = role === 'leader' || role === 'super';
   else if (command === 'audit-findings') {
     allowed = [args.id, args.category, args.evidence, args.regression].every(value => value === undefined) || role === 'auditor';

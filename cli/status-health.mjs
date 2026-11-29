@@ -1,5 +1,14 @@
 import { basename } from 'node:path';
 import { duration } from './status-accounts.mjs';
+
+export const openTodos = todos => (todos ?? []).filter(todo => todo.resolvedAt == null);
+export const liveHealthAlerts = (health, todos) => (health?.alerts ?? []).filter(alert =>
+  !todos || !['decision-overdue', 'delivery-stalled', 'project-idle-warning', 'project-idle-urgent'].includes(alert.kind));
+
+export function todoSummary(todos) {
+  const groups = Map.groupBy(todos, todo => todo.owner);
+  return [...groups].map(([owner, rows]) => `${owner} ${rows.length} (${duration(Math.max(...rows.map(row => row.waitingMs)))})`).join(' · ');
+}
 import { row, safe, truncate } from './status-layout.mjs';
 
 const reasons = { completed: '目标已完成', 'no-open-work': '无在途工作', paused: 'Super 已暂停',

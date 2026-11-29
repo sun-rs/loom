@@ -28,7 +28,8 @@ import { createWatcher } from '../watch/index.mjs';
 import { createLiveness, returnedToShell } from '../watch/liveness.mjs';
 import { opencodeExportFailureLimit, ownedSessions, validDispatchReason, validInput } from './sessions.mjs';
 import { jsonRows, prepareJournal, readText } from './io.mjs';
-import { desktopEnabled, notifyExternal, projectNotifications } from './notifications.mjs';
+import { archiveNotifications, desktopEnabled, notifyExternal, projectNotifications } from './notifications.mjs';
+import { bypassesTodoOwner, projectTodos, retiredTodoNotices } from './todos.mjs';
 import { organization } from './org.mjs';
 import { clip } from '../evidence/checks.mjs';
 import { plannedCardPaths } from '../evidence/facts.mjs';
@@ -58,7 +59,7 @@ import { selfRotation } from './self-rotation.mjs';
 import { approvedWaves, handoffReason, idleForRelease, isReleased, releaseConditions, retainedState, retirementReason, retentionStatus,
   nativeCompaction, reuseStatus, workerCardId, workerContext, workerDetails, workerIdleSince, workerMetrics, workerResultReceiptMs,
   workerStalledSince } from './worker-retention.mjs';
-import { hostGrantSpec, storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs';
+import { durationMs, hostGrantSpec, storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs';
 import { hostGrantWarning, hostGrants, hostWritePaths } from './host-grants.mjs';
 import { roleCore, roleSkillVersion, skillModules } from '../lib/role-skill.mjs';
 import { deliverySkillEvents } from './skill-events.mjs';
@@ -133,6 +134,8 @@ export function createSupervisor(project, {
   }
   const index = projectIndex(project);
   index.initialize();
+  const todos = projectTodos(project, now);
+  if (todos.fresh) archiveNotifications(project);
   const notifications = projectNotifications(project, now);
   let injection;
   const grants = hostGrants(project, { now, notify: (...events) => notifications.add(...events) });
@@ -426,9 +429,13 @@ export function createSupervisor(project, {
     ...(message.dispatch && { dispatch: message.dispatch, dispatchReason: message.dispatchReason }),
     ...(message.nextCard && { nextCard: true }),
     ...(message.issue === auditorWakeFiltered && { reason: auditorWakeFiltered, nextWakeDigest: Boolean(message.from) }) });
-  const saved = (target, text, fields = {}) => mail.enqueue({
-    id: randomUUID(), createdAt: now(), target, text, requestedMode: 'queue', mode: 'queue', phase: 'queued', ...fields,
-  });
+  const saved = (target, text, fields = {}) => {
+    const message = mail.enqueue({
+      id: randomUUID(), createdAt: now(), target, text, requestedMode: 'queue', mode: 'queue', phase: 'queued', ...fields,
+    });
+    todos.sync(messageTodos(message));
+    return message;
+  };
   const extractor = createMemoryExtractor(project, { memory, sessions, now, report,
     options: memoryExtractorOptions, events: () => notifications.list(undefined, false, true),
     enqueueReview(id, text, routedTo) {
@@ -537,7 +544,10 @@ export function createSupervisor(project, {
             ...(batch.every(event => event.retryRoute) && { idleAlarm: true }) });
         return superSession.addr;
       }
-    }, desktop, idleAlarm.routeFilter(history));
+    }, desktop, event => !retiredTodoNotices.has(event.type) && (event.type !== 'needs-decision' ||
+      event.resolvedAt == null && (event.addr || event.reason || history.some(other =>
+        other.project === event.project && other.batch === event.batch && other.pushedAt == null &&
+        !other.logOnly && !retiredTodoNotices.has(other.type) && other.type !== 'needs-decision'))));
   }
 
   const watcher = createWatcher({
@@ -1055,25 +1065,6 @@ export function createSupervisor(project, {
           ...(row.role === 'super' && { externalOnly: true, batch: message.id }) });
         continue;
       }
-    }
-    const byId = new Map(mail.messages.map(message => [message.id, message]));
-    for (const delivery of stalledDeliveries(mail.messages, now())) {
-      const message = byId.get(delivery.id);
-      if (message.idleAlarm) continue;
-      const row = sessions.rowFor(delivery.target);
-      const promptEscalation = row && senior(row) && delivery.reason === 'target-awaiting-user';
-      const briefing = message.startup && sessions.jobs.get(delivery.target)?.handoverAck || sessions.holdsForHandover(message);
-      const upstream = !promptEscalation && row?.role === 'leader' && !message.deliveryEscalations && !briefing;
-      const external = !promptEscalation && (row?.role === 'auditor' || row?.role === 'super' || Boolean(message.deliveryEscalations));
-      const origin = message.deliveryEscalations?.map(id => byId.get(id)).filter(Boolean);
-      const text = [stallText(delivery), ...(origin ?? []).map(item => `Original delivery ${item.id} to ${item.target.addr}`)].join('\n');
-      notifications.add({ id: `${delivery.id}:stalled`, type: 'delivery-stalled',
-        project: row?.project ?? project, at: delivery.stalledAt, addr: delivery.target,
-        deliveryId: delivery.id, from: delivery.from, reason: delivery.reason, ageMs: delivery.ageMs, text,
-        ...(upstream && { auditor: true, batch: 'delivery-stalled:auditor' }),
-        ...(external && { externalOnly: true, batch: 'delivery-stalled:external' }),
-        ...(!upstream && !external && !briefing && { logOnly: true }),
-      });
     }
   }
 
@@ -1768,20 +1759,129 @@ export function createSupervisor(project, {
 
   function recordDecision(event, at, by, reason) {
     notifications.refresh(event.id, { resolvedAt: at, resolvedBy: by, resolution: reason });
+    todos.sync([decisionTodo({ ...event, resolvedAt: at, resolvedBy: by, resolution: reason })]);
   }
 
-  function retireResolvedReminders() {
-    const queued = mail.messages.filter(message => message.idleAlarm && message.phase === 'queued' && message.projectEvents?.length === 1);
-    if (!queued.length) return;
-    const history = notifications.list(undefined, false, true);
-    const resolved = new Set(history.filter(event => event.type === 'needs-decision' && event.resolvedAt != null).map(event => event.id));
-    const retired = new Set(history.filter(event => event.decisionId && resolved.has(event.decisionId)).map(event => event.id));
-    for (const message of queued) {
-      if (retired.has(message.projectEvents[0])) mail.refuseQueued(message, 'decision-resolved');
+  function decisionTodo(event, migratedAt) {
+    return { id: 'decision:' + event.id, kind: 'decision', project: event.project, subject: event.id,
+      text: event.text, owner: 'super', stage: 'decision', createdAt: event.at, stageEnteredAt: migratedAt,
+      ...(migratedAt !== undefined && { migrated: true }),
+      close: event.resolvedAt == null ? undefined : { at: event.resolvedAt, by: event.resolvedBy, reason: event.resolution } };
+  }
+
+  function messageTodos(message, completedGates = new Map()) {
+    if (message.idleAlarm || message.projectEvents?.some(id => id.startsWith('idle-decision:'))) return [];
+    const row = sessions.rowFor(message.target.addr);
+    const job = sessions.jobs.get(message.target.addr);
+    const scope = { project: row?.project ?? message.gateProject ?? project, subject: message.id,
+      owner: row?.role ?? 'user', createdAt: message.createdAt };
+    const failed = deliveryFailed(message);
+    const failedAt = message.refusedAt ?? message.corruption?.at ?? row?.endedAt ?? now();
+    const done = message.completion;
+    const finished = done?.body && !done.unconfirmed && !['noreply', 'acknowledgement'].includes(replyConclusion(done.body).reason);
+    const result = [{ ...scope, id: 'delivery:' + message.id, kind: 'delivery', stage: 'receipt',
+      text: `投递 ${message.id} → ${scope.owner}`,
+      close: message.received ? { at: message.received.at ?? message.createdAt, reason: 'received' } :
+        failed ? { at: failedAt, reason: message.issue ?? message.phase } : undefined }];
+    if (message.expectReply) result.push({ ...scope, id: 'expect-reply:' + message.id, kind: 'expect-reply', stage: 'reply',
+      text: message.text, close: finished ? { at: done.at, reason: 'replied' } :
+        failed ? { at: failedAt, reason: message.issue ?? message.phase } : undefined });
+    if (message.gateId) {
+      const concluded = completedGates.get(JSON.stringify([scope.project, message.gateId]));
+      result.push({ ...scope, id: 'gate:' + message.id, kind: 'gate', subject: message.gateId, text: message.gateId, stage: 'review',
+        close: concluded >= message.createdAt ? { at: concluded, reason: 'completed' } :
+          failed ? { at: failedAt, reason: 'superseded' } : undefined });
     }
+    if (message.startup && job?.handoverAck) result.push({ ...scope, id: 'handover:' + message.id,
+      kind: 'handover-verify', stage: 'first-report', text: `核对 ${scope.owner} 换班首报`,
+      close: job.handoverBound ? { at: done?.at ?? now(), reason: 'verified' } :
+        job.handoverFailure || failed ? { at: failedAt, reason: 'superseded' } : undefined });
+    return result;
   }
 
-  async function checkIdleAlarm() {
+  function todoSources() {
+    const events = notifications.list(undefined, false, true);
+    const gates = new Map(events.filter(event => event.type === 'gate-completed').map(event =>
+      [JSON.stringify([event.project, event.gate]), event.at]));
+    const closedGrants = new Map(events.filter(event => event.type === 'host-tier-expired' && event.id.endsWith(':expired'))
+      .map(event => [event.grantId, event.at]));
+    const activeWorkers = workers();
+    const activity = new Map(healthRoles.map(row => [row.addr, row]));
+    const latestWorker = new Map(activeWorkers.map(row => [JSON.stringify([row.project, row.task]), row]));
+    return [
+      ...unresolvedDecisions(events).map(event => decisionTodo(event)),
+      ...mail.messages.flatMap(message => messageTodos(message, gates)),
+      ...events.filter(event => event.type === 'host-tier-grant').map(event => ({
+        id: 'host-run:' + event.grantId, kind: 'host-run', project: event.project, subject: event.grantId,
+        text: event.text, owner: 'super', stage: 'execution', createdAt: event.at,
+        close: closedGrants.has(event.grantId) ? { at: closedGrants.get(event.grantId), reason: 'closed' } : undefined,
+      })),
+      ...activeWorkers.flatMap(row => {
+        const reports = deliveries(row.addr).map(message => message.completion).filter(done => done?.body && !done.unconfirmed);
+        const blocked = reports.findLast(done => isBlockedReply(done.body));
+        const later = latestWorker.get(JSON.stringify([row.project, row.task]));
+        const superseded = later?.addr !== row.addr && later?.startedAt >= row.startedAt;
+        const final = reports.at(-1);
+        if (!blocked) {
+          const progressAt = activity.get(row.addr)?.lastActivityAt ?? row.startedAt;
+          const closedAt = superseded ? later.startedAt : final?.at ?? row.endedAt;
+          return [{ id: 'card-step:' + row.addr, kind: 'card-step', project: row.project, subject: row.task,
+            owner: 'leader', stage: 'work', text: row.task, createdAt: row.startedAt, progressAt, stageEnteredAt: progressAt,
+            close: closedAt != null ? { at: closedAt, reason: superseded ? 'superseded' : 'completed' } : undefined }];
+        }
+        return [{ id: 'card-step:' + row.addr, kind: 'card-step', project: row.project, subject: row.task,
+          text: blocked.body, owner: 'super', stage: 'blocked', createdAt: blocked.at,
+          close: superseded ? { at: later.startedAt, reason: 'superseded' } :
+            blocked !== final ? { at: final.at, reason: 'completed' } : undefined }];
+      }),
+    ];
+  }
+
+  function stepTodos() {
+    const history = notifications.list(undefined, false, true);
+    const pauses = new Map(idleAlarm.status(history, now(), policy.idleAlarm).map(scope => [scope.project, scope.pause]));
+    todos.step(todoSources(), todo => {
+      if (pauses.get(todo.project)) return 'project-paused';
+      const role = liveRole(todo.project, todo.owner);
+      if (!role) return;
+      const observation = observations.get(role.addr);
+      if (observation?.awaitingUser) return 'awaiting-user';
+      const health = progress.get(role.addr)?.health?.status;
+      if (health === 'quota-wait' || health === 'auth-expired') return health;
+      const job = sessions.jobs.get(role.addr);
+      const startup = startupBlockers.get(job?.firstId);
+      if (startup) return startup.blocker;
+    }, policy.todoSla);
+  }
+
+  function todoAppendix(row, message, previous, existing) {
+    if (!row || !['super', 'leader', 'auditor'].includes(row.role)) return;
+    if (message.startup && row.role !== 'super' && !sessions.jobs.get(row.addr)?.handoverAck) return;
+    if (!message.startup && previous.some(item => item.todoReminderAt > now() - 3_600_000 &&
+        sessions.rowFor(item.target.addr)?.role === row.role && sessions.rowFor(item.target.addr)?.project === row.project)) return;
+    const sent = new Set(previous.flatMap(item => item.todoReminders ?? []));
+    const pending = todos.list({ all: false }, policy.todoSla).filter(item => item.project === row.project);
+    const selected = pending.filter(item => {
+      const isOwner = item.owner === row.role;
+      if (isOwner && bypassesTodoOwner(item)) return false;
+      if (message.startup) return isOwner && item.overdue;
+      return (item.escalations.some(event => event.to === row.role) || item.migrated && isOwner) && !sent.has(item.id);
+    }).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    if (!selected.length) return;
+    const available = 1200 - Buffer.byteLength(existing ?? '') - 2;
+    const availableLines = 6 - (existing ? existing.split('\n').length + 1 : 0);
+    const lines = [`逾期待办 ${selected.length} · loom todo --owner ${row.role} --overdue`];
+    const included = [];
+    for (const item of selected.slice(0, 3)) {
+      const line = clip((item.text ?? item.subject).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim(), 280);
+      if (lines.length >= availableLines || Buffer.byteLength([...lines, line].join('\n')) > available) break;
+      lines.push(line);
+      included.push(item.id);
+    }
+    if (included.length) return { text: lines.join('\n'), ids: included };
+  }
+
+  async function refreshProjectHealth() {
     const at = now();
     const workRole = row => ['leader', 'auditor', 'worker'].includes(row.role);
     if (at >= nextProcessSample) {
@@ -1877,7 +1977,7 @@ export function createSupervisor(project, {
             waiting: observed?.awaitingUser || waiting.has(row.addr) && observed?.idle };
         }) };
     });
-    notifications.add(...idleAlarm.step(scopes, events, at, policy.idleAlarm));
+    idleAlarm.step(scopes, events, at, policy.idleAlarm);
   }
 
   async function tick() {
@@ -1886,7 +1986,11 @@ export function createSupervisor(project, {
     await reconcileHostCards();
     grants.sweep();
     await sessions.refresh(mail);
-    retireResolvedReminders();
+    for (const message of mail.messages) {
+      if ((message.idleAlarm || message.deliveryEscalations?.length) && message.phase === 'queued') {
+        mail.refuseQueued(message, 'sla-replaced');
+      }
+    }
     if (v2.enabled()) v2.checkProtectedRefs();
     await queueInterruptedWorkers();
     for (const job of sessions.jobs.values()) {
@@ -1916,6 +2020,7 @@ export function createSupervisor(project, {
       async beforeDispatch() {
         await reconcileHostCards();
         await settleHandovers();
+        routed.clear();
         await followUpHandoverWork();
         await org.collect(sessions.rows());
         await rotation.advance();
@@ -1956,9 +2061,13 @@ export function createSupervisor(project, {
       stallMs: policy.delivery?.stallMs ?? uncertainWindow ?? defaultStallMs,
       coalesceMs: policy.delivery?.coalesceMs ?? defaultCoalesceMs,
       async decorate(message, peers) {
-        // Defer delivery notices until after the compact TUI briefing.
-        if (message.startup && sessions.jobs.get(message.target.addr)?.compactHandover) return;
         const row = sessions.rowFor(message.target.addr);
+        const previous = mail.messages.filter(item => item.id !== message.id && item.payloadFrozen && !deliveryFailed(item));
+        if (message.startup && sessions.jobs.get(message.target.addr)?.compactHandover) {
+          const digest = todoAppendix(row, message, previous);
+          if (digest) return { deliveryAppendix: digest.text, todoReminders: digest.ids };
+          return;
+        }
         const rotationContext = v2.enabled() && senior(row ?? {}) ? budget.freshContext(row) : budget.context(row?.addr);
         const rotationNotices = [...v2.decorate(message, row, rotationContext), ...rotation.decorate(message, row)];
         const byId = new Map(mail.messages.map(item => [item.id, item]));
@@ -2076,8 +2185,11 @@ export function createSupervisor(project, {
           ...names, ...lastModules?.skillDeferred ?? []]);
         if (modules.deferred.length) report(`Loom skill modules deferred for ${message.id}: ${modules.deferred.join(', ')}`);
         if (modules.text) deliveryAppendix = [deliveryAppendix, modules.text].filter(Boolean).join('\n\n');
+        const todoDigest = todoAppendix(row, message, previous, deliveryAppendix);
+        if (todoDigest) deliveryAppendix = [deliveryAppendix, todoDigest.text].filter(Boolean).join('\n\n');
         return { ...(deliveryAppendix && { deliveryAppendix }), ...(workerDigest && { resultContext: workerDigest }),
           ...(refreshCore && { roleSkillVersion, roleSkillRecipient: row.addr }),
+          ...(todoDigest && { todoReminders: todoDigest.ids, ...(!message.startup && { todoReminderAt: now() }) }),
           ...(modules.names.length && { skillModules: modules.names }),
           ...(modules.deferred.length || lastModules ? { skillDeferred: modules.deferred } : {}),
           ...(workerDenied && { skillDenialOf: lastWorkerTurn.id }),
@@ -2100,6 +2212,9 @@ export function createSupervisor(project, {
 
       },
     });
+    const awaitingReceipts = new Set(mail.messages.filter(message =>
+      message.expectReply && message.phase === 'sending' && !message.received).map(message => message.target.addr));
+    if (awaitingReceipts.size) await mail.observe(awaitingReceipts, now(), policy.delivery?.stallMs ?? uncertainWindow ?? defaultStallMs);
     await memory.recordExplicit();
     for (const row of sessions.rows()) {
       const job = sessions.jobs.get(row.addr);
@@ -2117,7 +2232,8 @@ export function createSupervisor(project, {
     publishNotifications();
     accounts.publishWarnings();
     await reapSessions();
-    await checkIdleAlarm();
+    await refreshProjectHealth();
+    stepTodos();
     await pushNotifications();
   }
 
@@ -2153,6 +2269,21 @@ export function createSupervisor(project, {
     return lines.length ? 'Loom Workers\n' + clip(lines.join('\n'), 1400) : undefined;
   }
 
+  if (todos.fresh) {
+    const events = notifications.list(undefined, false, true);
+    const delivered = new Map(mail.messages.map(message => [message.id, message]));
+    const at = now();
+    todos.sync([
+      ...unresolvedDecisions(events).map(event => decisionTodo(event, at)),
+      ...events.filter(event => event.type === 'delivery-stalled' && event.deliveryId).map(event => ({
+        id: 'delivery:' + event.deliveryId, kind: 'delivery', project: event.project,
+        subject: event.deliveryId, text: event.text, owner: sessions.rowFor(event.addr)?.role ?? 'auditor',
+        stage: 'receipt', createdAt: event.at, stageEnteredAt: at, migrated: true,
+        close: !delivered.has(event.deliveryId) || delivered.get(event.deliveryId).received || deliveryFailed(delivered.get(event.deliveryId)) ?
+          { at, reason: 'migrated-stale' } : undefined,
+      })),
+    ]);
+  }
   return {
     tick,
     upgradeSessions: sessions.upgradeSessions,
@@ -2196,11 +2327,53 @@ export function createSupervisor(project, {
         }
         return result;
       }
-      const read = ['ls', 'status', 'state', 'board'].includes(command) ||
+      const read = ['ls', 'status', 'state', 'board'].includes(command) || command === 'todo' && ['list', 'show'].includes(args.action) ||
         command === 'audit-findings' && [args.id, args.category, args.evidence, args.regression].every(value => value === undefined) ||
         command === 'notifications' && ![args.take, args.complete, args.gateComplete, args.decision, args.resolveDecision].some(value => value != null && value !== false);
       if (caller && v2.restricted(caller) && !read && !(command === 'rotate' && v2.canRequest(caller))) {
         throw new CommandError('permission-denied', 'The role is in read-only verification');
+      }
+      if (command === 'todo') {
+        const { action, subject, owner, all, overdue, reason, due, kind = 'manual' } = args;
+        if (args.project !== undefined && args.project !== project) throw new CommandError('forbidden', 'Choose your own project');
+        const list = filters => todos.list(filters, policy.todoSla).filter(item => item.project === project);
+        if (action === 'list') return { todos: list({ owner, all: all === true, overdue: overdue === true }) };
+        const find = id => {
+          const rows = list();
+          return rows.find(item => item.id === id) ??
+            rows.find(item => item.id === 'decision:' + id && item.subject === id);
+        };
+        if (action === 'show') {
+          const todo = find(subject);
+          if (!todo) throw new CommandError('not-found', 'No todo with that ID');
+          return { todo };
+        }
+        if (!external && !['leader', 'auditor', 'super'].includes(rpcActor?.role)) {
+          throw new CommandError('forbidden', 'Only an operator or senior role may write todos');
+        }
+        if (action === 'add') {
+          const dueMs = durationMs(due);
+          if (!validInput(subject) || !Number.isSafeInteger(dueMs) || typeof owner !== 'string' ||
+              !/^(?:super|leader|auditor|user|w[1-9]\d*)$/.test(owner) ||
+              typeof kind !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(kind)) {
+            throw new CommandError('invalid-arguments', 'Supply a subject, --owner ROLE and --due 2h');
+          }
+          const item = todos.add({ subject: subject.trim(), owner, kind, dueMs });
+          return { todo: list().find(row => row.id === item.id) };
+        }
+        if (action !== 'done' || !validInput(reason)) throw new CommandError('invalid-arguments', 'todo done ID requires --reason TEXT');
+        const item = find(subject);
+        if (!item) throw new CommandError('not-found', 'No todo with that ID');
+        const decision = item.id === 'decision:' + item.subject;
+        if (decision && !external && rpcActor?.role !== 'super') {
+          throw new CommandError('forbidden', 'Only authenticated Super can resolve a project decision');
+        }
+        const by = rpcActor?.addr ?? 'user';
+        const resolved = todos.finish(item.id, by, reason.trim());
+        if (decision) {
+          notifications.refresh(item.subject, { resolvedAt: resolved.resolvedAt, resolvedBy: resolved.resolvedBy, resolution: resolved.resolution });
+        }
+        return { todo: list().find(row => row.id === item.id) };
       }
       if (rpcActor && v2.enabled() && command === 'switch') v2.ruleChange(rpcActor, 'budget');
       if (rpcActor && v2.enabled() && command === 'senior-override') v2.ruleChange(rpcActor, 'merge');
@@ -2213,6 +2386,7 @@ export function createSupervisor(project, {
         const name = rpcActor?.project ?? (names.size === 1 ? names.values().next().value : project);
         const pause = args.clear === true ? null : { at: now(), reason: args.reason.trim(), by: rpcActor?.addr ?? 'external-super' };
         idleAlarm.pause(name, pause);
+        stepTodos();
         return { pause };
       }
       if (command === 'mem') return memory.handle(args, rpcActor?.addr);
@@ -2267,6 +2441,7 @@ export function createSupervisor(project, {
         if (!requestOnly) {
           if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Only authenticated Super can grant host access');
           const grant = grants.grant(name, desired, rpcActor?.addr ?? 'external-super');
+          todos.sync(todoSources());
           return { grant, warning: hostGrantWarning(grant), handoffReminder: superHandoffReminder() };
         }
         if (rpcActor?.role !== 'leader' || liveRole(name, 'leader')?.addr !== rpcActor.addr) {
@@ -2279,6 +2454,7 @@ export function createSupervisor(project, {
           text: `请求 host${spec.unconfined ? ' (unconfined)' : ''} 权限 · ${spec.wave ? 'wave' : 'task'} ${spec.target} · ${spec.reason} · ${spec.uses} 次` +
             (spec.ttlMs ? ` · TTL ${spec.ttlMs / 1000}s` : '') +
             (spec.write.length ? ` · 写入路径 ${desired.write.join(', ')}` : '') + ` · ${hostGrantWarning(spec)}` });
+        todos.sync(todoSources());
         return { requested: desired, notificationId: id };
       }
       if (command === 'worker-handoff' && args.target !== undefined) return seniorWorkerHandoff(args, caller, external);
@@ -2352,6 +2528,7 @@ export function createSupervisor(project, {
         return {
           layout: readLayout(project),
           scheduleQueue: scheduleQueue.list(),
+          todos: todos.list({}, policy.todoSla),
           health: idleHealth(),
           accounts: accounts.read(),
           roles, workers, releaseTimeoutCount: workers.filter(worker => worker.releaseTimedOut).length, delivery, gates,
@@ -2565,6 +2742,7 @@ export function createSupervisor(project, {
           notifications.add({ id: randomUUID(), project: name, at: now(), type: 'needs-decision', text: args.decision,
             ...(plain && { kind: 'decision' }), addr: actor?.addr, reason: args.auditEscalation });
         }
+        if (args.gateComplete !== undefined || args.decision !== undefined) todos.sync(todoSources());
         const listed = notifications.list(name, args.take === true, args.history === true);
         const tookDecision = args.take === true && listed.some(event => event.type === 'needs-decision');
         return { notifications: listed, ...(tookDecision && { handoffReminder: superHandoffReminder() }) };
@@ -2598,6 +2776,7 @@ export function createSupervisor(project, {
             ...status }] : [];
         });
         if (command === 'status') return { sessions: [...live, ...closedWorkers], aliasUsage: cliAliasUsage(project),
+          todos: todos.list({}, policy.todoSla),
           health: idleHealth(),
           releaseTimeoutCount: live.filter(row => row.retention?.releaseTimedOut).length,
           workerMetrics: metrics(rows), scheduleQueue: scheduleQueue.list(),

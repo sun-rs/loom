@@ -15,6 +15,8 @@ import { withTuiVersionWarnings } from './tui-version.mjs';
 import { pendingWork } from '../inbox/engine.mjs';
 import { readText } from '../daemon/io.mjs';
 import { readNotifications } from '../daemon/notifications.mjs';
+import { readProjectTodos } from '../daemon/todos.mjs';
+import { readPolicy } from './policy.mjs';
 import { indexLine, searchMemory } from '../memory/project.mjs';
 import { join } from 'node:path';
 import { runSeniorTool, seniorToolUsage } from './senior-tool.mjs';
@@ -300,56 +302,101 @@ function evidencePath(value) {
   return /^[^\0\r\n:]+(?::[1-9]\d*)?$/.test(value) && Boolean(value.split(':')[0].trim());
 }
 
-const todoSort = (a, b) => a.at - b.at;
 const unavailable = name => { throw new CommandError('not-implemented', name + ' is not implemented yet'); };
+
+function displayTodo(row) {
+  // Keep decision notice IDs and their summaries usable from the CLI.
+  if (row.id === 'decision:' + row.subject) return { ...row, id: row.subject, subject: row.text };
+  return row;
+}
+
+function renderTodos(rows, invocation, all) {
+  render(rows.map(row => {
+    const title = (row.text ?? row.subject ?? row.type).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
+    const age = row.waitingMs === undefined ? '' :
+      ` ${row.owner} ${row.stage} ${Math.floor(row.waitingMs / 60_000)}m${row.overdue ? ' overdue' : ''}`;
+    return `${row.id}${age} · ${title}`;
+  }), invocation, all);
+}
 
 async function todo(directory, values, positionals) {
   const [verb, ...tail] = positionals;
-  if (!verb || verb === 'show') {
-    if (verb === 'show' && tail.length !== 1 || ['due', 'reason', 'kind', 'phase', 'evidence'].some(key => values[key] !== undefined)) {
+  const { owner, overdue, due, kind, reason, phase, evidence } = values;
+  const all = values.all || values.history;
+  if (!verb || verb === 'list' || verb === 'show') {
+    const show = verb === 'show';
+    const [subject] = tail;
+    if (tail.length !== (show ? 1 : 0) || show && !subject.trim() ||
+        [due, reason, kind, phase, evidence].some(value => value !== undefined)) {
       invalid('Use loom todo to read, or an explicit write verb.');
     }
     let result;
-    try { result = await request(directory, 'notifications', { history: values.all || values.history }); }
-    catch (error) {
-      if (!daemonAbsent(error)) throw error;
-      result = { notifications: readNotifications(directory).filter(row => values.all || values.history || row.takenAt == null && row.resolvedAt == null) };
+    try {
+      result = await request(directory, 'todo', { action: show ? 'show' : 'list', subject, owner, overdue, all });
     }
-    const rows = (result.notifications ?? []).filter(row =>
-      (!values.owner || (row.owner ?? 'super') === values.owner) &&
-      (!values.overdue || Number.isFinite(row.dueAt) && row.dueAt <= Date.now() && row.resolvedAt == null)).sort(todoSort);
-    if (verb === 'show') {
-      const row = rows.find(row => row.id === tail[0]);
-      if (!row) throw new CommandError('not-found', 'Todo not found: ' + tail[0]);
-      if (values.json) emit(row);
-      else render([row.id + ' · ' + (row.subject ?? row.text)], 'todo show ' + row.id, values.all);
-    } else if (values.json) emit({ ok: true, ...projectReceipt(directory), notifications: rows });
-    else render(rows.map(row => row.id + ' · ' + (row.subject ?? row.text ?? row.type)), 'todo', values.all || values.history);
+    catch (error) {
+      const olderDaemon = error.code === 'invalid-arguments' && error.message === 'Unknown loomd request';
+      if (!olderDaemon && !daemonAbsent(error)) throw error;
+      const stored = readProjectTodos(directory, Date.now(), readPolicy(directory, { optional: true }).todoSla);
+      if (stored) result = { todos: stored.filter(row => row.project === directory) };
+      else {
+        const notifications = olderDaemon ? (await request(directory, 'notifications', { history: all })).notifications :
+          readNotifications(directory).filter(row => all || row.takenAt == null && row.resolvedAt == null);
+        result = { notifications: notifications.sort((a, b) => a.at - b.at) };
+      }
+    }
+    const rows = (result.todos ?? result.notifications ?? [result.todo]).filter(row =>
+      (show || all || row.resolvedAt == null) && (!owner || (row.owner ?? 'super') === owner) &&
+      (!overdue || (row.overdue ?? (row.dueAt <= Date.now() && row.resolvedAt == null))));
+    const receipt = { ok: true, ...projectReceipt(directory) };
+    if (show) {
+      const selected = rows.find(row => row.id === subject || displayTodo(row).id === subject);
+      if (!selected) throw new CommandError('not-found', 'Todo not found: ' + subject);
+      const displayed = displayTodo(selected);
+      if (values.json) emit({ ...receipt, todo: displayed });
+      else renderTodos([displayed], 'todo show ' + displayed.id, all);
+    } else {
+      const displayed = rows.map(displayTodo);
+      if (values.json) emit({ ...receipt, [result.notifications ? 'notifications' : 'todos']: displayed });
+      else renderTodos(displayed, 'todo', all);
+    }
     return;
   }
 
   if (tail.length !== 1 || !tail[0].trim() || values.overdue || values.all || values.peek || values.history) invalid('Expected a todo ID or subject');
   const [subject] = tail;
   if (verb === 'done') {
-    if (!values.reason?.trim() || [values.kind, values.due, values.owner, values.phase].some(value => value !== undefined)) {
+    if (!reason?.trim() || [kind, due, owner, phase, evidence].some(value => value !== undefined)) {
       invalid('Todo done requires --reason TEXT');
     }
-    emit({ ...await request(directory, 'notifications', { resolveDecision: subject, reason: values.reason }), ...projectReceipt(directory) });
+    await writeTodo(directory, values, { action: 'done', subject, reason });
     return;
   }
   if (verb !== 'add') invalid('Unknown todo verb: ' + verb);
-  if (values.due !== undefined && durationMs(values.due) === undefined) invalid('Expected a positive duration, such as 30m or 2h');
+  if (due !== undefined && durationMs(due) === undefined) invalid('Expected a positive duration, such as 30m or 2h');
   let args;
-  if (values.kind === 'decision') args = { decision: subject, kind: 'decision' };
-  else if (values.kind === 'audit-escalation') args = { decision: subject, auditEscalation: values.reason ?? 'blocking-disagreement' };
-  else if (values.kind === 'phase-complete') {
-    if (!values.phase || values.owner && values.owner !== 'super') invalid('Phase completion requires --phase ID and owner super');
-    args = { complete: subject, phase: values.phase };
+  if (evidence !== undefined) invalid('Unexpected --evidence');
+  if (kind === 'decision' && due === undefined && owner === undefined && phase === undefined && reason === undefined) {
+    args = { decision: subject, kind };
+  } else if (kind === 'audit-escalation' && due === undefined && owner === undefined && phase === undefined) {
+    args = { decision: subject, auditEscalation: reason ?? 'blocking-disagreement' };
+  } else if (kind === 'phase-complete' && due === undefined) {
+    if (!phase || owner && owner !== 'super' || reason !== undefined) invalid('Phase completion requires --phase ID and owner super');
+    args = { complete: subject, phase };
   } else {
-    if (!values.owner || values.due === undefined) invalid('Todo add requires --owner ROLE and --due DURATION');
-    unavailable('Todo creation');
+    if (!owner || due === undefined) invalid('Todo add requires --owner ROLE and --due DURATION');
+    if (phase !== undefined || reason !== undefined) invalid('Unexpected --phase or --reason');
+    await writeTodo(directory, values, { action: 'add', subject, owner, due, kind });
+    return;
   }
   emit({ ...await request(directory, 'notifications', args), ...projectReceipt(directory) });
+}
+
+async function writeTodo(directory, values, args) {
+  const result = await request(directory, 'todo', args);
+  const row = displayTodo(result.todo);
+  if (values.json) emit({ ...result, ...projectReceipt(directory), todo: row });
+  else console.log(`OK todo ${row.id} owner=${row.owner}`);
 }
 
 function reportError(error, args) {
@@ -786,9 +833,12 @@ async function runCommand(routing, argv) {
         if (gateComplete !== undefined && !routing.alias && routing.path === 'gate pass' && roleForHelp() === 'auditor') {
           unavailable('Auditor gate disposition');
         }
+        if (resolveDecision !== undefined) {
+          await writeTodo(directory, values, { action: 'done', subject: resolveDecision, reason: values.reason });
+          return 0;
+        }
         try { result = await request(directory, command, { take: values.take, history: values.history,
-          decision, kind: values.kind, auditEscalation, gateComplete, candidate: values.candidate, complete: values.complete, phase: values.phase,
-          resolveDecision, reason: values.reason }); }
+          decision, kind: values.kind, auditEscalation, gateComplete, candidate: values.candidate, complete: values.complete, phase: values.phase }); }
         catch (error) {
           if (!daemonAbsent(error)) throw error;
           if (values.take || writes) {

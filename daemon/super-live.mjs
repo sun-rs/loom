@@ -6,6 +6,8 @@ import { readText, writeState } from './io.mjs';
 import { readNotifications } from './notifications.mjs';
 import { recoverAllProjects } from './recover.mjs';
 import { unresolvedDecisions } from './idle-alarm.mjs';
+import { readProjectTodos } from './todos.mjs';
+import { readPolicy } from '../cli/policy.mjs';
 
 export const maxLiveLines = 12;
 export const maxLiveChars = 1500;
@@ -75,6 +77,7 @@ export async function generateSuperLive({ env = process.env, checkDaemon, ccpBri
   const recoveryByDir = new Map(recovery.projects.map(item => [item.project, item]));
   const body = [];
   const pendingDecisions = [];
+  let hasTodoTable = false;
   const unrecoveredSessions = [];
   const rulings = [];
 
@@ -88,9 +91,16 @@ export async function generateSuperLive({ env = process.env, checkDaemon, ccpBri
 
   for (const rec of recovery.projects) {
     if (rec.missing) continue;
-    const decisions = unresolvedDecisions(readNotifications(rec.project));
-    for (const event of decisions) {
-      pendingDecisions.push({ project: rec.project, id: event.id, text: event.text, at: event.at });
+    let policy;
+    try { policy = readPolicy(rec.project, { optional: true }).todoSla; } catch {}
+    const todos = readProjectTodos(rec.project, Date.now(), policy);
+    hasTodoTable ||= todos !== undefined;
+    if (todos) {
+      pendingDecisions.push(...todos.filter(item => item.owner === 'super' && item.overdue)
+        .map(item => ({ project: rec.project, id: item.id, text: item.text ?? item.subject, at: item.createdAt })));
+    } else {
+      pendingDecisions.push(...unresolvedDecisions(readNotifications(rec.project))
+        .map(event => ({ project: rec.project, id: event.id, text: event.text, at: event.at })));
     }
     for (const session of rec.sessions) {
       unrecoveredSessions.push({ project: rec.project, ...session });
@@ -99,10 +109,12 @@ export async function generateSuperLive({ env = process.env, checkDaemon, ccpBri
     if (ruling) rulings.push(ruling);
   }
 
+  if (hasTodoTable && pendingDecisions.length) body.push(`逾期待办 ${pendingDecisions.length} · loom todo --owner super --overdue`);
+  pendingDecisions.sort((a, b) => a.at - b.at);
   for (const item of pendingDecisions.slice(0, 3)) {
     body.push(`待决: [${basename(item.project)}] ${singleLine(item.text, 100)}`);
   }
-  if (pendingDecisions.length > 3) {
+  if (!hasTodoTable && pendingDecisions.length > 3) {
     body.push(`待决: 另有 ${pendingDecisions.length - 3} 条未处理 needs-decision`);
   }
   if (unrecoveredSessions.length) {

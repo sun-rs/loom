@@ -73,6 +73,7 @@ function fixture(t) {
   }
 
   const calls = [];
+  let todoDaemon;
   const responses = new Map([
     ['daemon-status', () => ({ running: true, protocol: 1, attachmentCheck: true })],
     ['daemon-stop', () => ({ running: false, pid: 2147483647 })],
@@ -84,6 +85,13 @@ function fixture(t) {
     ['board', () => board],
     ['ls', () => ({ workers: [] })],
     ['state', ({ target }) => ({ addr: target === 'T1' ? addr('worker') : addr(target), state: 'idle', deliveries: [] })],
+    ['todo', args => {
+      if (!todoDaemon) {
+        todoDaemon = createSupervisor(project, { report: () => {} });
+        t.after(todoDaemon.shutdown);
+      }
+      return todoDaemon.handle('todo', args, undefined, { external: process.env.LOOM_ADDR === addr('super') });
+    }],
     ['notifications', args => Object.keys(args).every(key => ['take', 'history'].includes(key)) ?
       { notifications: notices } : { receipt: 'notification-1' }],
     ['mem', () => ({ id: 'entry-1' })],
