@@ -17,3 +17,7 @@
 - ROT-LOOP-1：rotate --self 返回 rotation-retry-exhausted 后，status 仍持续报 self-rotation-overdue。C20 要求由 Super 触发，提示与规则互相矛盾。
 - WORKER-SOCK-1：Codex sandbox worker 首步 worker-check 命中 loomd.sock EPERM，造成假 BLOCKED（ACCT-4O-R2-FIX、CODEX-SWITCH-2-VAULT）。
 - LEADER-FF-1：已获 APPROVE 的 --ff-only 快进，以及纯只读的 rev-parse/diff --stat，被 pre-tool hook 拦截，需要 senior-tool 绕道。并入 STATE-GATE-1 的窄入口处理。
+
+## 2026-11-29 SUPER-INBOX-1（优先，并入 TODO-SLA-1）：项目角色回给外部 Super 的消息没有送到
+- 现象：2026-11-28 19:33，4 个 pilot 角色已经写好第 2 轮职责讨论的答复。我请他们"用 loom send super 回一句"，但 pilot-2 Leader 反馈 `loom send super` 返回 not-found。Super 直到用户来问才发现，比答复晚了约 10 小时以上。
+- 要求：发给 Super 的消息、请求 Super 回复的消息，一律落成 owner=super 的待办。外部 Super（`LOOM_EXTERNAL_SUPER`）没有 hc 收件地址时，也要能在 status 和 TUI 里看到并收到提醒。`loom send super` 必须可用，或者明确提示应该走哪条路径。
