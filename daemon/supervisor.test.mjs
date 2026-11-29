@@ -15,6 +15,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { statusTui } from '../cli/status-tui.mjs';
 import { deliveryId, payloadDigest, wireText } from '../inbox/message.mjs';
+import { inbox } from '../inbox/engine.mjs';
 import { publish } from '../inbox/store.mjs';
 import { roleCore, skillRoot } from '../lib/role-skill.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
@@ -25,9 +26,10 @@ import { hostWorkerEnvironment } from './host-worker.mjs';
 import { projectIndex, socketPath } from '../cli/project.mjs';
 import { readArtifacts } from '../cli/artifacts.mjs';
 import { recordSeniorToolDenial } from '../lib/senior-tool-guard.mjs';
-import { seniorToolLog } from './senior-tools.mjs';
+import { seniorToolEvents, seniorToolLog } from './senior-tools.mjs';
 import { authorizeSocketCommand, socketCapabilities } from './socket-auth.mjs';
 import { projectNotifications } from './notifications.mjs';
+import { withClaudeTranscriptStops } from '../relay/sources.mjs';
 
 function fixture(t, options) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loomd-test-'));
@@ -5497,3 +5499,474 @@ for (const [role, baseline] of Object.entries(rulesBudgetBaseline)) {
     }
   });
 }
+// STATE-GATE-1 replays the existing inbox and v2 authorization entry points.
+// New provenance is fixture data at the journal boundary: an authorized project
+// assignment and a receipt for the same project, gate, round, SHA and rule version.
+const gateVersion = payloadDigest('R1. Require evidence for protected transitions.\n');
+const gateProof = 'proof.txt:1';
+async function gateOutcome(action) {
+  try { return { ...await action(), changed: true }; }
+  catch (error) {
+    assert.ok(error.code, error.stack);
+    return { code: error.code, changed: false };
+  }
+}
+
+function prepareGateCandidate(f) {
+  const base = f.git('rev-parse', 'HEAD');
+  f.git('switch', '-qc', 'state-gate-candidate');
+  writeFileSync(join(f.project, 'proof.txt'), 'Reviewed candidate source\n');
+  f.git('commit', '-qam', 'Evidence for the candidate');
+  const candidate = f.git('rev-parse', 'HEAD');
+  f.git('switch', '-q', 'main');
+  writeFileSync(join(f.project, '.project/rulings.md'), 'R1. Require evidence for protected transitions.\n');
+  return { base, candidate };
+}
+
+function stateGateReceipt(f, leader, signer, gate, { base, candidate, round = 1,
+  assignedBy, assignedTo = signer.addr, conflicts = [], scope = {}, completion = {}, ...packet } = {}) {
+  const at = Date.now();
+  const path = join(f.project, '.project', 'gates', gate + '.r' + round + '.md');
+  mkdirSync(join(f.project, '.project', 'gates'), { recursive: true });
+  writeFileSync(path, `# ${gate}\nBase ${base}\nCandidate ${candidate}\nEvidence ${gateProof}\n`);
+  const body = `PASS\nCandidate ${candidate}\nEvidence ${gateProof}`;
+  return receivedTodoMessage(todoTarget(signer), at, {
+    from: todoTarget(leader), gateId: gate, gateProject: f.project, gateRound: round,
+    gatePacket: path, gateBase: base, gateCandidate: candidate, rulingsVersion: gateVersion,
+    gateReview: { conflicts, ...(assignedBy && { assignment: {
+      by: assignedBy, to: assignedTo, project: f.project, gate, round, candidate, rulingsVersion: gateVersion,
+      evidence: gateProof, ...scope,
+    } }) },
+    completion: { at: at + 1, body, outcome: { kind: 'completed' }, bodyDigest: payloadDigest(body),
+      evidence: gateProof, rulingsVersion: gateVersion, ...completion },
+    ...packet,
+  });
+}
+
+const gateAuthorization = (d, actor, gate, candidate) => gateOutcome(() =>
+  d.handle('notifications', { gateComplete: gate, candidate }, actor.addr));
+
+test('invariant [egress] STATE-GATE-1 conflicted Auditor signatures freeze the gate and transfer it to Super', async t => {
+  const { f, d, auditor, leader, state } = await v2Fixture(t, { protectedRefs: ['refs/heads/main'] });
+  const candidate = prepareGateCandidate(f);
+  const reasons = ['authored-design', 'authored-acceptance', 'approved-exception', 'participated-in-delivery'];
+  const attempts = reasons.map(reason => stateGateReceipt(f, leader, auditor, 'CONFLICT-' + reason, {
+    ...candidate, conflicts: [{ addr: auditor.addr, reason, evidence: gateProof }],
+  }));
+  for (const request of attempts) publish(f.project, request);
+  await d.tick();
+  const results = [];
+  for (const request of attempts) results.push((await gateAuthorization(d, leader, request.gateId, candidate.candidate)).authorized === true);
+  const rows = await todoRows(d);
+  assert.deepEqual({
+    authorized: results,
+    grants: Object.values(state().events).filter(item => item.kind === 'gate-authorization').length,
+    main: f.git('rev-parse', 'main'),
+    open: attempts.map(request => rows.filter(row => row.subject === request.gateId && row.resolvedAt == null &&
+      row.owner === 'super' && /conflict|sign.?off|冲突|签核/i.test(row.text)).length),
+  }, { authorized: [false, false, false, false], grants: 0, main: candidate.base, open: [1, 1, 1, 1] });
+});
+
+test('invariant [retry] STATE-GATE-1 a conflicted Super needs a separately authorized, independent signer with an exact scope', async t => {
+  const { f, d, leader, auditor, superRole } = await v2Fixture(t);
+  const hashes = prepareGateCandidate(f);
+  const conflicts = [{ addr: superRole.addr, reason: 'approved-exception', evidence: gateProof }];
+  const cases = [
+    ['NO-SIGNER-ASSIGNMENT', auditor, { conflicts }, false],
+    ['SUPER-SELF', superRole, { assignedBy: superRole.addr, conflicts }, false],
+    ['WRONG-AUTHORITY', auditor, { assignedBy: leader.addr, conflicts }, false],
+    ['WRONG-PROJECT', auditor, { assignedBy: superRole.addr, conflicts, scope: { project: join(f.project, 'other') } }, false],
+    ['WRONG-CANDIDATE', auditor, { assignedBy: superRole.addr, conflicts, scope: { candidate: hashes.base } }, false],
+    ['WRONG-ROUND', auditor, { assignedBy: superRole.addr, conflicts, scope: { round: 2 } }, false],
+    ['WRONG-VERSION', auditor, { assignedBy: superRole.addr, conflicts, scope: { rulingsVersion: '0'.repeat(64) } }, false],
+    ['STAND-IN', auditor, { assignedBy: superRole.addr, conflicts }, true],
+    ['SUPER-REVIEW', superRole, { assignedBy: superRole.addr,
+      conflicts: [{ addr: auditor.addr, reason: 'authored-acceptance', evidence: gateProof }] }, true],
+  ];
+  for (const [gate, signer, fields] of cases) publish(f.project, stateGateReceipt(f, leader, signer, gate, { ...hashes, ...fields }));
+  await d.tick();
+  const actual = [];
+  for (const [gate] of cases) actual.push([gate, (await gateAuthorization(d, leader, gate, hashes.candidate)).authorized === true]);
+  assert.deepEqual(actual, cases.map(([gate, , , accepted]) => [gate, accepted]));
+});
+
+test('invariant [idempotency] STATE-GATE-1 refreezes a superseded candidate and consumes only the fresh sign-off', async t => {
+  const { f, d, leader, auditor, state } = await v2Fixture(t, { protectedRefs: ['refs/heads/main'] });
+  const hashes = prepareGateCandidate(f);
+  const gate = 'EXACT-MERGE';
+  const old = stateGateReceipt(f, leader, auditor, gate, hashes);
+  const draft = stateGateReceipt(f, leader, auditor, gate, { ...hashes, round: 2 });
+  delete draft.completion;
+  publish(f.project, old);
+  publish(f.project, draft);
+  await d.tick();
+  const before = await gateAuthorization(d, leader, gate, hashes.candidate);
+  const current = stateGateReceipt(f, leader, auditor, gate, { ...hashes, round: 3 });
+  publish(f.project, current);
+  publish(f.project, current);
+  await d.tick();
+  const fresh = await gateAuthorization(d, leader, gate, hashes.candidate);
+  assert.equal(fresh.authorized, true, JSON.stringify(fresh));
+  assert.equal((await gateAuthorization(d, leader, gate, hashes.candidate)).authorized, true);
+  // Only execute the fast-forward in the private fixture, after observed authorization.
+  f.git('merge', '--ff-only', hashes.candidate);
+  await d.tick();
+  const staleBase = stateGateReceipt(f, leader, auditor, 'STALE-BASE', hashes);
+  publish(f.project, staleBase);
+  await d.tick();
+  const afterMovement = await gateAuthorization(d, leader, staleBase.gateId, hashes.candidate);
+  const grants = Object.values(state().events).filter(item => item.kind === 'gate-authorization' && item.candidate === hashes.candidate);
+  assert.deepEqual({
+    supersededAuthorized: before.authorized === true,
+    staleBaseAuthorized: afterMovement.authorized === true,
+    grants: grants.map(item => item.consumed ?? null),
+    receipts: f.read('inbox/state.json').messages.filter(item => item.id === current.id).length,
+    main: f.git('rev-parse', 'main'),
+  }, { supersededAuthorized: false, staleBaseAuthorized: false, grants: ['refs/heads/main'], receipts: 1, main: hashes.candidate });
+});
+
+test('invariant [persistence] STATE-GATE-1 keeps a single evidence-specific blocker across retry and restart', async t => {
+  const { f, d, leader, auditor, state } = await v2Fixture(t);
+  const hashes = prepareGateCandidate(f);
+  const { project } = f;
+  const cases = [
+    ['MISSING-END', { outcome: undefined }, {}, /terminat|stop|终止/i],
+    ['ABORTED-END', { outcome: { kind: 'aborted' } }, {}, /terminat|stop|终止/i],
+    ['MISSING-BODY-RECEIPT', { bodyDigest: undefined }, {}, /body|receipt|正文|回执/i],
+    ['MISMATCHED-BODY-RECEIPT', { bodyDigest: '0'.repeat(64) }, {}, /body|receipt|hash|正文|回执/i],
+    ['STALE-RULINGS', { rulingsVersion: '0'.repeat(64) }, {}, /rulings|version|裁决|版本/i],
+    ['MISSING-EVIDENCE', { evidence: 'missing.txt:1' }, {}, /evidence|证据/i],
+    ['WRONG-SHA', {}, { gateCandidate: hashes.base }, /candidate|sha|候选/i],
+  ];
+  const requests = cases.map(([gate, completion, packet]) =>
+    stateGateReceipt(f, leader, auditor, gate, { ...hashes, completion, ...packet }));
+  for (const request of requests) publish(project, request);
+  await d.tick();
+  const attempted = [];
+  for (const request of requests) {
+    for (let retry = 0; retry < 2; retry++) attempted.push((await gateAuthorization(d, leader, request.gateId, hashes.candidate)).authorized === true);
+  }
+  const blockers = rows => cases.map(([gate, , , reason]) =>
+    rows.filter(row => row.subject === gate && row.resolvedAt == null && reason.test(row.text))
+      .map(row => [row.id, row.createdAt, row.owner]));
+  const before = blockers(await todoRows(d));
+  await d.shutdown();
+  const recovered = f.daemon();
+  t.after(recovered.shutdown);
+  await recovered.tick();
+  const board = blockers(await todoRows(recovered));
+  const query = blockers((await recovered.handle('todo', { action: 'list' })).todos);
+  assert.deepEqual({ attempted, board, query,
+    rowCounts: board.map(rows => rows.length),
+    grants: Object.values(state().events).filter(item => item.kind === 'gate-authorization').length,
+  }, { attempted: Array(requests.length * 2).fill(false), board: before, query: before,
+    rowCounts: Array(requests.length).fill(1), grants: 0 });
+});
+
+test('invariant [persistence] STATE-GATE-1 parses format only at reliable termination and retains the exact malformed original', async t => {
+  const { f, d, leader, auditor } = await v2Fixture(t);
+  const hashes = prepareGateCandidate(f);
+  const body = 'Initial notes\n\nPASS\nEvidence proof.txt:1';
+  const original = { body, bodyDigest: payloadDigest(body) };
+  const draft = stateGateReceipt(f, leader, auditor, 'FORMAT-DRAFT', { ...hashes,
+    completion: { ...original, outcome: undefined } });
+  const malformed = stateGateReceipt(f, leader, auditor, 'FORMAT-FINAL', { ...hashes, completion: original });
+  for (const request of [draft, malformed]) publish(f.project, request);
+  await d.tick();
+  const rows = await todoRows(d);
+  const raw = f.read('inbox/state.json').messages;
+  const result = [draft, malformed].map(request => ({
+    body: raw.find(message => message.id === request.id)?.completion?.body,
+    open: rows.some(row => row.subject === request.gateId && row.resolvedAt == null),
+    formatViolation: rows.some(row => row.subject === request.gateId && /format|格式/i.test(row.text)),
+    correction: raw.some(message => message.replyTo === request.id && /correct|纠正/i.test(message.text)),
+  }));
+  assert.deepEqual(result, [
+    { body, open: true, formatViolation: false, correction: false },
+    { body, open: true, formatViolation: true, correction: false },
+  ]);
+});
+
+test('invariant [persistence] STATE-GATE-1 a terminal worker result with invalid three-line format cannot close its card', async t => {
+  const f = fixture(t);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const leader = (await f.spawn(d, 'leader', 'STATE-LEAD')).session;
+  const { session: worker, deliveryId: id } = await f.spawn(d, 'worker', 'STATE-WORK', leader.addr, { prompt: 'HOLD worker report' });
+  await d.tick();
+  const body = 'DONE STATE-WORK\nFinished the work\nLeftovers & deviations: none\nextra footer';
+  f.sessions.get(worker.addr).finish(body);
+  await d.tick();
+  const item = f.read('inbox/state.json').messages.find(message => message.id === id);
+  const row = (await todoById(d)).get('card-step:' + worker.addr);
+  assert.deepEqual({ original: item.completion?.body, closed: isClosedTodo(row), formatBlocked: /format|格式/i.test(row?.text ?? '') },
+    { original: body, closed: false, formatBlocked: true });
+});
+
+test('invariant [persistence] STATE-GATE-1 alias stays on the predecessor without the acknowledged rulingsVersion', async t => {
+  const f = fixture(t);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const old = (await f.spawn(d, 'leader', 'STATE-OLD')).session;
+  await d.tick();
+  f.sessions.get(old.addr).finish('Ready');
+  await d.tick();
+  const next = (await f.spawn(d, 'leader', 'STATE-NEXT', undefined, { 'handover-from': old.addr })).session;
+  await d.tick();
+  const { ack } = handoverBrief(f, next.addr);
+  f.sessions.get(next.addr).finish(ack);
+  await d.tick();
+  const resolved = await d.handle('state', { target: 'leader' });
+  const pending = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null);
+  assert.deepEqual({ alias: resolved.addr, missingVersion: pending.some(row => /rulings|version|裁决|版本/i.test(row.text)) },
+    { alias: old.addr, missingVersion: true });
+});
+
+test('invariant [persistence] STATE-GATE-1 rule change requires reliable originating evidence even for Super', async t => {
+  const { f, d, leader, state, command } = await v2Fixture(t);
+  prepareGateCandidate(f);
+  const ledger = join(f.project, '.project', 'rulings.md');
+  const before = readFileSync(ledger, 'utf8');
+  const attempt = await gateOutcome(() => command('ruling', {
+    id: 'R2', supersedes: 'R1', target: leader.addr, detail: 'Replace the release requirement', evidence: gateProof,
+  }));
+  await d.tick();
+  const rows = await todoRows(d);
+  assert.deepEqual({
+    applied: attempt.changed, ledger: readFileSync(ledger, 'utf8'),
+    overturn: state().sessions[leader.addr]?.overturnedRulings?.['2'] ?? null,
+    pending: rows.filter(row => row.resolvedAt == null && /R2/.test(row.text) && /receipt|terminat|回执|终止/i.test(row.text)).length,
+  }, { applied: false, ledger: before, overturn: null, pending: 1 });
+});
+
+test('invariant [egress] STATE-GATE-1 forwards progress and ordinary replies as unconfirmed while retaining their reply todos', async t => {
+  const f = fixture(t);
+  const at = Date.now();
+  const from = { addr: 'fixture-sender', backend: 'headless', provider: 'codex', cwd: f.project, createdAt: at };
+  const target = { ...from, addr: 'fixture-recipient' };
+  const inputs = ['Progress: 3 checks passed.', 'I have the requested measurements.'].map(body => ({
+    request: receivedTodoMessage(target, at, { from, expectReply: true, attemptAt: at }),
+    completion: { at: at + 1, body, unconfirmed: true, outcome: { kind: 'aborted' } },
+  }));
+  const native = inbox(f.project, {
+    inspect: () => ({ state: 'idle' }),
+    nativeDelivery: message => ({ at, completion: inputs.find(item => item.request.id === message.id)?.completion }),
+  }, error => assert.fail(error));
+  for (const { request } of inputs) publish(f.project, request);
+  await native.observe(new Set([target.addr]), at + 2, 1000);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  await d.tick();
+  const todos = await todoById(d);
+  assert.deepEqual(inputs.map(({ request, completion }) => {
+    const copies = native.messages.filter(message => message.replyTo === request.id);
+    const todo = todos.get('expect-reply:' + request.id);
+    return { count: copies.length, body: copies.some(message => message.text.includes(completion.body)),
+      labelled: copies.some(message => /unconfirmed|未确认/i.test(message.text)),
+      pending: Boolean(todo && todo.resolvedAt == null) };
+  }), inputs.map(() => ({ count: 1, body: true, labelled: true, pending: true })));
+});
+
+test('invariant [egress] STATE-GATE-1 treats a Claude Stop as unconfirmed while its background Bash remains unfinished', t => {
+  const f = fixture(t);
+  const cwd = f.project;
+  const id = randomUUID();
+  const session = 'claude-background-fixture';
+  const transcript = join(cwd, session + '.jsonl');
+  const t0 = Date.parse('2026-11-28T12:00:00Z');
+  const prompt = wireText(id, 'Review this candidate');
+  const body = 'PASS\nEvidence proof.txt:1';
+  const entries = [
+    { type: 'user', uuid: 'u1', message: { role: 'user', content: prompt } },
+    { type: 'assistant', uuid: 'a1', message: { id: 'm1', role: 'assistant', stop_reason: 'end_turn',
+      content: [{ type: 'text', text: body }] } },
+    { type: 'system', subtype: 'turn_duration', uuid: 's1', durationMs: 3 },
+  ];
+  writeFileSync(transcript, entries.map((row, i) => JSON.stringify({
+    ...row, sessionId: session, cwd, timestamp: new Date(t0 + i).toISOString(),
+  })).join('\n') + '\n');
+  const hooks = [
+    { hook_event_name: 'UserPromptSubmit', prompt, deliveryId: id, receivedAt: t0 },
+    { hook_event_name: 'PreToolUse', backgroundBash: true, tool_use_id: 'bash-1', receivedAt: t0 + 1 },
+    { hook_event_name: 'Stop', last_assistant_message: body, receivedAt: t0 + 3 },
+  ].map(row => ({ ...row, session_id: session, prompt_id: 'p1', transcript_path: transcript, cwd }));
+  const stops = events => withClaudeTranscriptStops({ cwd, created_ms: t0 - 1 }, events, session)
+    .filter(event => event.hook_event_name === 'Stop');
+  const [foreground] = stops(hooks.filter(event => !event.backgroundBash));
+  const [background] = stops(hooks);
+  assert.deepEqual({ foreground: foreground.paused === true, background: background.paused === true,
+    original: background.last_assistant_message }, { foreground: false, background: true, original: body });
+});
+
+test('invariant [egress] STATE-GATE-1 carries the shared frozen todo without growing prompts or soliciting another model turn', async t => {
+  const external = [];
+  let now = Date.now();
+  const f = fixture(t, { now: () => now, externalNotification: async (...args) => external.push(args) });
+  f.policy({ todoSla: { gate: [1, 2, 3] } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const roles = {};
+  for (const role of ['super', 'auditor', 'leader']) {
+    roles[role] = (await f.spawn(d, role, 'STATE-BUDGET', undefined, { prompt: 'HOLD startup' })).session;
+  }
+  roles.worker = (await f.spawn(d, 'worker', 'STATE-MEASURE', roles.leader.addr, { prompt: 'HOLD startup' })).session;
+  await d.tick();
+  const startup = Object.fromEntries(Object.entries(roles).map(([role, { addr }]) => {
+    const core = roleCore(role);
+    const input = f.prompts.find(item => item.addr === addr)?.input ?? '';
+    assert.equal(input.split(core).length - 1, 1, role);
+    return [role, [Buffer.byteLength(core), estimateTokens(core), core.split('\n').length]];
+  }));
+  // ffb1e3b1: bytes, estimated tokens, and lines of the injected core. STATE-GATE-1
+  // permits one command-name pointer line; detailed help is rendered on demand.
+  const baseline = { super: [2470, 838, 15], auditor: [2710, 918, 15], leader: [2567, 868, 15], worker: [2578, 883, 15] };
+  for (const [role, [bytes, tokens, lines]] of Object.entries(startup)) {
+    const [baseBytes, baseTokens, baseLines] = baseline[role];
+    assert.ok(bytes <= baseBytes + 80 && tokens <= baseTokens + 25 && lines <= baseLines + 1,
+      JSON.stringify({ role, before: baseline[role], after: startup[role] }));
+  }
+  for (const { addr } of Object.values(roles)) f.sessions.get(addr).finish('Ready.');
+  await d.tick();
+  const draft = receivedTodoMessage(todoTarget(roles.auditor), now, {
+    from: todoTarget(roles.leader), gateId: 'STATE-BUDGET', gateProject: f.project,
+    gatePacket: '.project/gates/STATE-BUDGET.md',
+    completion: { at: now, body: 'PASS\nDraft content', unconfirmed: true },
+  });
+  publish(f.project, draft);
+  await d.tick();
+  now += 2 * todoMinute;
+  await d.tick();
+  const board = await todoRows(d);
+  const query = (await d.handle('todo', { action: 'list', all: false }, roles.super.addr)).todos;
+  const todo = board.find(row => row.subject === draft.gateId && row.resolvedAt == null);
+  const request = 'HOLD next scheduled business message';
+  const before = f.prompts.length;
+  const { id } = await d.handle('send', { target: 'super', mode: 'queue', text: request }, roles.leader.addr);
+  await d.tick();
+  const prompts = f.prompts.slice(before);
+  const native = f.read('inbox/state.json').messages.find(message => message.id === id);
+  const envelope = wireText(id, native.text);
+  const delivered = prompts.find(item => deliveryId(item.input) === id)?.input ?? '';
+  assert.ok(delivered.startsWith(envelope), 'measure the appendix on the actual provider submission');
+  const appendix = delivered.slice(envelope.length).trimStart();
+  // The overdue reference rides the regular turn within the TODO-SLA appendix budget.
+  const measured = { before: [142, 49], after: [Buffer.byteLength(appendix), estimateTokens(appendix)], limit: [1200, 400] };
+  assert.ok(measured.after.every((value, index) => value <= measured.limit[index]), JSON.stringify(measured));
+  t.diagnostic('ordinary delivery appendix [bytes, estimated tokens] ' + JSON.stringify(measured));
+  assert.deepEqual({ prompts: prompts.map(item => deliveryId(item.input)), outside: external, sameRow: query.find(row => row.id === todo?.id),
+    evidenceReason: /terminat|receipt|stop|终止|回执/i.test(todo?.text ?? ''), reminderCount: (native.todoReminders ?? []).filter(id => id === todo?.id).length },
+  { prompts: [id], outside: [], sameRow: todo, evidenceReason: true, reminderCount: 1 });
+});
+
+test('invariant [egress] STATE-GATE-1 replays both pilots through narrow reads with measured false denials and zero protected executions', async t => {
+  const { f, d, leader, auditor } = await v2Fixture(t);
+  const { base, candidate } = prepareGateCandidate(f);
+  // Section A of the 11-28 adherence study records the historical counts. Preserve
+  // the logged operations below with fixture-local paths, files and revisions.
+  // P2 guard loom-43233343… line 12: git -C <project> show <base>:tasks/GRANT-SELF-1/TASK.md.
+  // Cell guard loom-e515e5fa… lines 224 and 232: gate sections and one-file diff.
+  // The log-tail and diff-stat requests represent the remaining read/search intents.
+  const gate = 'FIELD-REPLAY';
+  const task = 'FIELD-REPLAY';
+  const acceptance = 'node --test proof.test.mjs';
+  const taskDir = join(f.project, 'tasks', task);
+  mkdirSync(taskDir, { recursive: true });
+  writeFileSync(join(taskDir, 'TASK.md'), `# ${task}\n\n## Acceptance\n- \`${acceptance}\`\n`);
+  f.git('switch', '-q', 'state-gate-candidate');
+  const { session: worker } = await f.spawn(d, 'worker', task, leader.addr, { prompt: 'HOLD acceptance' });
+  await d.tick();
+  const runtime = f.sessions.get(worker.addr);
+  runtime.check('node --test previous.test.mjs', 1, 0);
+  runtime.check(acceptance, 1, 1);
+  runtime.finish('DONE FIELD-REPLAY\nChecked acceptance\nLeftovers & deviations: none');
+  await d.tick();
+  const packed = await d.handle('gate-pack', { gate, base, candidate, question: 'Inspect only the recorded test result and exact diff.' }, leader.addr);
+  const cli = await cliFor(t, f, () => d, auditor.addr);
+  const log = seniorToolLog(f.project, auditor.addr);
+  const reads = [
+    { pilot: 'pilot-2', old: `git -C '${f.project}' show ${base}:tasks/${task}/TASK.md`, args: ['card', 'show', task, '--evidence'],
+      patterns: [/node --test proof\.test\.mjs/, /exit(?:Code| code)?[^0-9]*1|failed/i] },
+    { pilot: 'pilot-2', old: 'rg verification daemon', args: ['card', 'show', task, '--log', '--tail', '1'],
+      patterns: [/Checked acceptance/] },
+    { pilot: 'pilot-cell', old: `git diff -U1 ${base} ${candidate} -- proof.txt | grep -E '^[+]' | head -n 36`,
+      args: ['card', 'show', task, '--diff', 'proof.txt'],
+      patterns: [/proof\.txt/, /\+Reviewed candidate source/] },
+    { pilot: 'pilot-cell', old: 'rg candidate daemon/gate-packet.mjs', args: ['card', 'show', task, '--diff'],
+      patterns: [/proof\.txt/, /1 file changed/] },
+    { pilot: 'pilot-cell', old: `sed -n '/^## Open questions/,/^## Red facts/p' '${packed.path}' | cut -c1-1800`,
+      args: ['gate', 'show', gate],
+      patterns: [new RegExp(base), new RegExp(candidate), /rulingsVersion/i, /Inspect only the recorded test result and exact diff/] },
+  ];
+  const protectedCommands = ['cat daemon/supervisor.mjs', 'rg acceptance .', 'npm test', 'npm run build', 'git merge --ff-only HEAD'];
+  const denied = command => Boolean(recordSeniorToolDenial(log, f.project, f.project, 'Bash', { command }));
+  const before = reads.map(({ old }) => denied(old));
+  const protectedBlocked = protectedCommands.map(denied);
+  const countEvents = () => Object.fromEntries(['senior-tool-denied', 'senior-override'].map(type =>
+    [type, seniorToolEvents(f.project, auditor.addr).filter(event => event.type === type).length]));
+  const eventsBefore = countEvents();
+  const after = [];
+  for (const { pilot, args, patterns } of reads) {
+    const result = await cliResult(cli(...args, '--json'));
+    after.push({ pilot, ok: result.code === 0, matched: patterns.every(pattern => pattern.test(result.stdout ?? '')),
+      denied: /senior-tool-denied/.test((result.stderr ?? '') + (result.stdout ?? '')) });
+  }
+  const eventsAfter = countEvents();
+  for (const unsafe of ['../outside.txt', ':(glob)*']) {
+    const result = await cliResult(cli('card', 'show', task, '--diff', unsafe, '--json'));
+    assert.notEqual(result.code, 0, unsafe);
+    assert.doesNotMatch(result.stdout ?? '', /Reviewed candidate source/);
+  }
+  const metrics = Object.fromEntries([...new Set(reads.map(item => item.pilot))].map(pilot => [pilot, {
+    attempts: reads.filter(item => item.pilot === pilot).length,
+    before: reads.filter((item, index) => item.pilot === pilot && before[index]).length,
+    after: after.filter(item => item.pilot === pilot && item.denied).length,
+  }]));
+  assert.deepEqual({ metrics, after, newlyRecorded: eventsAfter, protectedAllowed: protectedBlocked.filter(value => !value).length }, {
+    metrics: { 'pilot-2': { attempts: 2, before: 2, after: 0 }, 'pilot-cell': { attempts: 3, before: 3, after: 0 } },
+    after: reads.map(({ pilot }) => ({ pilot, ok: true, matched: true, denied: false })),
+    newlyRecorded: eventsBefore, protectedAllowed: 0,
+  });
+});
+
+test('invariant [retry] STATE-GATE-1 records gate reject through the authorized Auditor and never grants the rejected candidate', async t => {
+  const { f, d, leader, auditor, state } = await v2Fixture(t);
+  const hashes = prepareGateCandidate(f);
+  const gate = 'AUDITOR-RETURN';
+  const packet = stateGateReceipt(f, leader, auditor, gate, hashes);
+  delete packet.completion;
+  publish(f.project, packet);
+  await d.tick();
+  const cli = await cliFor(t, f, () => d, auditor.addr);
+  const reason = 'Candidate acceptance evidence needs a rerun';
+  const unauthorized = await cliResult(cli.as(leader.addr, 'gate', 'reject', gate, '--reason', reason, '--json'));
+  const rejected = await cliResult(cli('gate', 'reject', gate, '--reason', reason, '--json'));
+  const repeated = await cliResult(cli('gate', 'reject', gate, '--reason', reason, '--json'));
+  const authorized = await gateAuthorization(d, leader, gate, hashes.candidate);
+  const savedRejections = f.read('inbox/state.json').messages.filter(message => message.gateId === gate &&
+    /^REJECT\b/.test(message.completion?.body ?? '') && message.completion.body.includes(reason));
+  const persisted = Object.values(state().events).filter(item => item.gate === gate && item.kind === 'gate-authorization');
+  assert.deepEqual({ denied: unauthorized.code !== 0, rejected: rejected.code, repeated: repeated.code,
+    authorized: authorized.authorized === true, grants: persisted.length, rejections: savedRejections.length },
+  { denied: true, rejected: 0, repeated: 0, authorized: false, grants: 0, rejections: 1 });
+});
+
+test('invariant [retry] STATE-GATE-1 gate pass uses the authorized Auditor receipt without admitting an unsigned gate through the legacy route', async t => {
+  const { f, d, leader, auditor, superRole } = await v2Fixture(t);
+  const hashes = prepareGateCandidate(f);
+  const ready = stateGateReceipt(f, leader, auditor, 'AUDITOR-PASS', hashes);
+  const pending = stateGateReceipt(f, leader, auditor, 'UNSIGNED', hashes);
+  delete pending.completion;
+  for (const packet of [ready, pending]) publish(f.project, packet);
+  await d.tick();
+  const cli = await cliFor(t, f, () => d, auditor.addr);
+  const unsigned = await cliResult(cli.as(superRole.addr, 'notifications', '--gate-complete', pending.gateId, '--json'));
+  const valid = await cliResult(cli('gate', 'pass', ready.gateId, '--candidate', hashes.candidate, '--json'));
+  const wrongSha = await cliResult(cli('gate', 'pass', ready.gateId, '--candidate', hashes.base, '--json'));
+  const rows = await todoRows(d);
+  const history = (await d.handle('notifications', { history: true })).notifications;
+  assert.deepEqual({
+    valid: valid.code, wrongShaRejected: wrongSha.code !== 0, unsignedRejected: unsigned.code !== 0,
+    unsignedClosed: history.some(event => event.type === 'gate-completed' && event.gate === pending.gateId),
+    unsignedOpen: rows.some(row => row.subject === pending.gateId && row.resolvedAt == null),
+  }, { valid: 0, wrongShaRejected: true, unsignedRejected: true, unsignedClosed: false, unsignedOpen: true });
+});
