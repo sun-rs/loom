@@ -10,3 +10,10 @@
 ## 2026-11-28 CLI-CONSOLIDATE-1（已定稿，见 tasks/CLI-CONSOLIDATE-1/TASK.md）：命令体系清晰化
 - 现状：`loom` 帮助里列出约 60 个子命令用法。用户的目标是让命令体系更清晰好用、降低复杂度，**不是**把所有功能都并进 status（用户已更正）。
 - 做法：先由高级角色评估并设计（讨论信 ~/.loom-next/runs/loom-next/briefing/DISCUSS-cli-surface.md），用户定稿后再派实现卡。
+
+## 2026-11-28 来自 pilot-cell Leader 职责讨论的现场缺陷（.project/notes/DISCUSS-ANSWER-cell-leader-role-duties-r2.md）
+- GRANT-SELF-1：用户已批准 Leader 自签三类宿主机卡授权（R53/C49），loomd 仍拒（forbidden），只能走 --request。需要按 release 的常设授权机制（对象/TTL/次数/撤销/回执）。
+- DLV-SUPPRESS-1：Auditor 门禁结论被 no-final-reply 抑制，未送达 Leader（gate-goal4-accounts r3 Turn 32）；发回 Auditor 的确认包被 auditor-wake-filtered 延迟。被抑制的结论必须进入待办，不能静默。
+- ROT-LOOP-1：rotate --self 返回 rotation-retry-exhausted 后，status 仍持续报 self-rotation-overdue。C20 要求由 Super 触发，提示与规则互相矛盾。
+- WORKER-SOCK-1：Codex sandbox worker 首步 worker-check 命中 loomd.sock EPERM，造成假 BLOCKED（ACCT-4O-R2-FIX、CODEX-SWITCH-2-VAULT）。
+- LEADER-FF-1：已获 APPROVE 的 --ff-only 快进，以及纯只读的 rev-parse/diff --stat，被 pre-tool hook 拦截，需要 senior-tool 绕道。并入 STATE-GATE-1 的窄入口处理。
