@@ -33,9 +33,19 @@ export function formatResetsUsedLines(rows = []) {
   });
 }
 
+function requireManualCodexCaller(env, action) {
+  const role = env.LOOM_ROLE;
+  const managed = env.LOOM_ADDR || env.OAR_SESSION_ID || env.LOOM_HOST_ADDR || env.LOOM_CAPABILITY !== undefined;
+  if (role === 'super' || (!role && (env.LOOM_EXTERNAL_SUPER === '1' || !managed))) return;
+  throw new CommandError('forbidden', `${action} requires a local operator shell or a Super session`);
+}
+
 // Ported from magpie internal/cli/quota_cli.go@3b7a657:quotaResetCmd.
-export async function runCodexResetCardConsume(input, { confirm = false, cardId, consume = consumeCodexResetCard, preview = previewCodexResetConsume } = {}) {
-  if (!confirm) return preview(input);
+export async function runCodexResetCardConsume(input, {
+  env = process.env, confirm = false, cardId, consume = consumeCodexResetCard, preview = previewCodexResetConsume,
+} = {}) {
+  requireManualCodexCaller(env, 'Codex reset-card consume');
+  if (confirm !== true) return preview(input);
   return consume(input, { confirm: true, cardId });
 }
 
@@ -396,6 +406,7 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
     if (rest.length !== 2 || rest[0] !== 'codex') {
       throw new CommandError('invalid-arguments', 'Usage: loom accounts switch codex <account|next> [--codex-home <dir>] [--offline] [--json]');
     }
+    requireManualCodexCaller(env, 'Codex account switch');
     const targetAccount = rest[1];
     const targetCodexHome = resolveCodexHome({ codexHome: values['codex-home'], env });
     if (!values.offline && values.project) {
@@ -447,10 +458,12 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
     if (rest.length > 3) throw new CommandError('invalid-arguments', 'Usage: loom accounts codex reset-card consume [account]');
     const input = deps.resetInput ?? { user: rest[2] ?? null, cards: [], windows: [] };
     if (!values.confirm) return { action: 'reset-preview', result: await runCodexResetCardConsume(input, {
+      env,
       confirm: false,
       preview: deps.previewCodexResetConsume ?? previewCodexResetConsume,
     }) };
     const result = await runCodexResetCardConsume(input, {
+      env,
       confirm: true,
       cardId: values.card,
       consume: (target, options) => (deps.consumeCodexResetCard ?? consumeCodexResetCard)(target, {

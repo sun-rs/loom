@@ -12,13 +12,22 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { inDirectory, socketPath } from '../cli/project.mjs';
 import { connectUnix } from '../lib/unix-socket.mjs';
-import { clientCapability, socketCapabilities } from './socket-auth.mjs';
+import { authorizeSocketCommand, clientCapability, socketCapabilities } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
 import { createSupervisor } from './supervisor.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/loom', import.meta.url));
 const daemon = fileURLToPath(new URL('../bin/loomd', import.meta.url));
+
+test('Codex switch socket routes require an authenticated Super', () => {
+  for (const command of ['accounts.codexHotswap', 'accounts-codex-hotswap']) {
+    for (const actor of [undefined, ...['leader', 'auditor', 'worker'].map(role => ({ role }))]) {
+      assert.throws(() => authorizeSocketCommand(command, {}, actor), { code: 'forbidden' });
+    }
+    assert.doesNotThrow(() => authorizeSocketCommand(command, {}, { role: 'super' }));
+  }
+});
 
 function wire(project, command, args, identity = {}) {
   return new Promise((resolve, reject) => {

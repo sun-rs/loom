@@ -63,7 +63,7 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
       ? { CLAUDE_CONFIG_DIR: job.accountDir } : {}
   ) : {};
   const { [claudeSecureStorageConfigDir]: secureStorage, ...providerEnv } = accountEnvironment(row.cli, job.account);
-  const env = { ...managedEnvironment(project, row.addr),
+  const env = { ...managedEnvironment(project, row.addr, row.role),
     ...(runner && { LOOM_HOOK_RELEASE: releaseRoot }),
     ...seniorToolEnvironment(project, row),
     ...accountEnv,

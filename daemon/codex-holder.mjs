@@ -31,7 +31,7 @@ async function launch(project, row, job, dir, socket, capabilities, memory) {
   const { incarnation, holderRelease } = job.host;
   const asset = holderAsset(holderRelease.root);
   if (asset.digest !== holderRelease.digest) throw holderError('HOLDER_BUILD');
-  const managed = managedEnvironment(project, row.addr);
+  const managed = managedEnvironment(project, row.addr, row.role);
   const isolated = workerEnvironment(row);
   const env = { ...process.env, ...managed, ...isolated, ...workerProviderEnvironment(row),
     ...(job.accountDir && { CODEX_HOME: job.accountDir }), ...seniorToolEnvironment(project, row), ...codexHomeEnvironment(row, job),

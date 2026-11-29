@@ -2003,10 +2003,8 @@ ${details}`, {
         return formatRefreshResponse(batch);
       }
       if (command === 'accounts.codexHotswap' || command === 'accounts-codex-hotswap') {
-        const job = rpcActor?.role === 'worker' && sessions.jobs.get(rpcActor.addr);
-        if ((sessionOptions?.capabilities || caller) && !external && rpcActor?.role !== 'super' &&
-            !(job?.hostGrant && grants.active(rpcActor, job.hostGrant.id))) {
-          throw new CommandError('forbidden', 'Codex hotswap requires authenticated Super or a Worker with an active host grant');
+        if ((sessionOptions?.capabilities || caller) && !external && rpcActor?.role !== 'super') {
+          throw new CommandError('forbidden', 'Codex account switch requires authenticated Super through loomd');
         }
         return codexHotswap.switchCodexAccount({
           codexHome: args?.codexHome ?? resolveCodexHome({ env: codexVaultEnv }),

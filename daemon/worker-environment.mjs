@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { inDirectory } from '../cli/project.mjs';
+import { readPolicy } from '../cli/policy.mjs';
+import { codexUserHomes } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { readText, writeState } from './io.mjs';
 
 const workerAddress = /^(?:oar|loom)-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
@@ -96,6 +98,42 @@ export function workerNativeLogin(row) {
 
 const shellWord = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
+function credentialPaths(project, row) {
+  const env = process.env;
+  const { accounts } = readPolicy(project, { optional: true });
+  const homes = codexUserHomes(env);
+  const vaults = [...homes.map(home => join(home, '.loom', 'accounts', 'codex')), env.LOOM_CODEX_VAULT_DIR];
+  const codexHomes = [
+    ...homes.flatMap(home => [join(home, '.loom', 'codex-home'), join(home, '.codex')]),
+    env.LOOM_CODEX_HOME, env.CODEX_HOME, row.codexHome,
+    ...(row.cli === 'codex' ? [row.accountDir] : []),
+    accounts?.codexAutoSwitch?.codexHome,
+    ...(accounts?.profiles ?? []).filter(profile => profile.cli === 'codex').map(profile => profile.configDir),
+  ];
+  const paths = new Map();
+  for (const [directories, scope] of [[vaults, 'subpath'], [codexHomes, 'literal']]) {
+    for (const directory of directories) {
+      if (typeof directory !== 'string' || !isAbsolute(directory.trim())) continue;
+      const path = resolve(directory.trim());
+      // Resolve directory aliases without opening auth.json.
+      let canonical = path;
+      try { canonical = realpathSync(path); }
+      catch (error) {
+        if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+      }
+      for (const entry of [path, canonical]) {
+        const target = scope === 'literal' ? join(entry, 'auth.json') : entry;
+        if (!paths.has(target)) paths.set(target, scope);
+      }
+    }
+  }
+  return paths;
+}
+
+export function codexCredentialSeatbeltRules(project, row) {
+  return [...credentialPaths(project, row)].map(([path, scope]) => `(deny file-read* (${scope} ${quote(path)}))`);
+}
+
 export function sandboxNativeWorker(project, row, login, isolated, command) {
   const agy = row.cli === 'agy';
   const configured = agy
@@ -127,7 +165,8 @@ export function sandboxNativeWorker(project, row, login, isolated, command) {
       }
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
-  const policy = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write* (literal "/dev/null"))',
+  const policy = ['(version 1)', '(allow default)', ...codexCredentialSeatbeltRules(project, row),
+    '(deny file-write*)', '(allow file-write* (literal "/dev/null"))',
     '(allow file-write-data (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))',
     ...(helper ? [`(allow file-write* (literal ${quote(helper)}))`] : []),
     ...writes.map(path => `(allow file-write* (subpath ${quote(path)}))`),
@@ -212,9 +251,7 @@ export function workerCodexArgs(project, row, env) {
   // provider home for authentication, separate from the shell environment.
   const home = homedir();
   const protectedPaths = [
-    join(home, '.codex', 'auth.json'), join(home, '.codex', 'memories'),
-    join(workerProviderEnvironment({ ...row, cli: 'codex' }).CODEX_HOME, 'auth.json'),
-    ...(row.codexHome ? [join(row.codexHome, 'auth.json')] : []),
+    ...credentialPaths(project, row).keys(), join(home, '.codex', 'memories'),
     join(home, '.claude', '.credentials.json'), join(home, '.claude.json'),
     join(home, '.gemini', 'oauth_creds.json'), join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
     join(home, '.local', 'share', 'opencode', 'auth.json'), join(home, 'Library', 'Keychains'),

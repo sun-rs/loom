@@ -22,11 +22,12 @@ export function installManagedCli(project) {
   chmodSync(executable, 0o700);
 }
 
-export function managedEnvironment(project, addr) {
+export function managedEnvironment(project, addr, role) {
   const executable = managedCliPath(project);
   const bin = join(runtimeDirectory(project), 'bin');
   const inherited = (process.env.PATH ?? '').split(delimiter).filter(path => path && path !== bin);
-  return { LOOM_PROJECT: project, LOOM_ADDR: addr, LOOM_BIN: executable, PATH: [bin, ...inherited].join(delimiter) };
+  return { LOOM_PROJECT: project, LOOM_ADDR: addr, ...(role && { LOOM_ROLE: role }),
+    LOOM_BIN: executable, PATH: [bin, ...inherited].join(delimiter) };
 }
 export const activeReleaseFile = project => join(runtimeDirectory(project), 'release.json');
 export const activeRelease = project => JSON.parse(readText(activeReleaseFile(project), 'null'));

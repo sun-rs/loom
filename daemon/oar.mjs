@@ -52,7 +52,7 @@ export function checkedTranscript(path, row) {
 export async function openOar(row, project, resume, { account, beforeLaunch, codexHome } = {}) {
   const runtime = registry.require(row.runtimeId);
   const executable = row.cli === 'claude' ? nativeClaude() : row.role === 'worker' ? nativeWorkerExecutable(row.cli) : undefined;
-  const managed = managedEnvironment(project, row.addr);
+  const managed = managedEnvironment(project, row.addr, row.role);
   const host = Boolean(row.hostGrant);
   const isolated = host ? hostWorkerEnvironment(project, row) : workerEnvironment(row);
   const login = host ? undefined : workerNativeLogin(row);

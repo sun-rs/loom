@@ -2,13 +2,47 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync, mkdtempSync, registerIntegrationDirectory } from '../fixtures/test-process.mjs';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { sandboxNativeWorker, workerCodexArgs, workerEnvironment, workerGitWritePaths } from './worker-environment.mjs';
+import { sandboxNativeWorker, workerCodexArgs, workerEnvironment, workerGitWritePaths, workerProviderEnvironment } from './worker-environment.mjs';
+import { hostWriteBoundary } from './host-worker.mjs';
 import { nestedSeatbeltLimited } from './sandbox-test-capability.mjs';
 import { integrationPs, integrationProcessRows } from './integration-processes.mjs';
+
+for (const profile of ['Codex tools', 'native Seatbelt', 'host Seatbelt']) {
+  test(`${profile} deny reading default and configured Codex credentials`, { skip: profile === 'host Seatbelt' && process.platform !== 'darwin' }, t => {
+    const root = mkdtempSync(join(realpathSync(tmpdir()), 'loom-credential-boundary-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const cwd = join(root, 'work');
+    const login = { HOME: join(root, 'login') };
+    const env = { HOME: join(root, 'isolated'), TMPDIR: join(root, 'tmp') };
+    const custom = { LOOM_CODEX_VAULT_DIR: join(root, 'vault'), LOOM_CODEX_HOME: join(root, 'managed'), CODEX_HOME: join(root, 'native-codex') };
+    const policyHome = join(root, 'policy-codex');
+    for (const path of [cwd, login.HOME, env.HOME, env.TMPDIR, join(root, '.project')]) mkdirSync(path);
+    writeFileSync(join(root, '.project', 'policy.json'), JSON.stringify({ accounts: { codexAutoSwitch: { codexHome: policyHome } } }));
+    for (const [key, value] of Object.entries({ HOME: login.HOME, ...custom })) {
+      const old = process.env[key];
+      t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+      process.env[key] = value;
+    }
+    const row = { cli: 'codex', addr: `oar-${randomUUID()}`, role: 'worker', cwd, codexHome: join(root, 'session-codex') };
+    const nativeRow = { ...row, cli: 'agy', hostGrant: { write: [] } };
+    const policy = profile === 'Codex tools' ? workerCodexArgs(root, row, env)[3] : readFileSync(profile === 'native Seatbelt'
+      ? sandboxNativeWorker(root, nativeRow, login, env, '/bin/sh')
+      : hostWriteBoundary(root, nativeRow, env, '/bin/sh'), 'utf8');
+    const defaults = [login.HOME, userInfo().homedir].flatMap(home => [
+      [join(home, '.loom', 'accounts', 'codex'), 'subpath'], [join(home, '.loom', 'codex-home', 'auth.json'), 'literal'],
+    ]);
+    for (const [path, scope] of [...defaults, [custom.LOOM_CODEX_VAULT_DIR, 'subpath'],
+      ...[custom.LOOM_CODEX_HOME, custom.CODEX_HOME, policyHome, row.codexHome].map(home => [join(home, 'auth.json'), 'literal'])]) {
+      const rule = profile === 'Codex tools' ? `${JSON.stringify(path)}="deny"` : `(deny file-read* (${scope} ${JSON.stringify(path)}))`;
+      assert.ok(policy.includes(rule), `missing ${rule}`);
+    }
+    assert.equal(workerProviderEnvironment(row).CODEX_HOME, custom.CODEX_HOME);
+  });
+}
 
 test('worker launch grants only its worktree Git metadata and private HOME, XDG and socket paths', t => {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-worker-'));

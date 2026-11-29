@@ -6,8 +6,36 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from '../fixtures/test-process.mjs';
 import { refreshAccounts } from '../daemon/account-refresh.mjs';
+import { runCodexVaultCommand } from './accounts.mjs';
 
 const AUTH_FILE = ['auth', 'json'].join('.');
+
+for (const [positionals, valueSets] of [
+  [['codex', 'reset-card', 'consume'], [{ confirm: true }]],
+  [['switch', 'codex', 'next'], [{ project: '/fixture-project' }, { offline: true }]],
+]) {
+  test(`account CLI gates ${positionals.join(' ')} before side effects`, async () => {
+    let calls = 0;
+    const execute = async () => { calls++; return { ok: true }; };
+    const deps = { consumeCodexResetCard: execute, request: execute, codexVault: { switchAccount: execute } };
+    const forbidden = ['leader', 'auditor', 'worker'].map(LOOM_ROLE => ({ LOOM_ROLE })).concat(
+      { LOOM_ADDR: 'loom-fixture' }, { OAR_SESSION_ID: 'oar-fixture' }, { LOOM_CAPABILITY: '' },
+      { LOOM_ROLE: 'worker', LOOM_EXTERNAL_SUPER: '1' });
+    for (const values of valueSets) {
+      for (const env of forbidden) {
+        await assert.rejects(runCodexVaultCommand(positionals, values, { ...deps, env }), { code: 'forbidden' });
+        assert.equal(calls, 0);
+      }
+    }
+    for (const values of valueSets) {
+      for (const env of [{}, { LOOM_ROLE: 'super', LOOM_ADDR: 'loom-fixture' }, { LOOM_EXTERNAL_SUPER: '1' }]) {
+        const before = calls;
+        await runCodexVaultCommand(positionals, values, { ...deps, env });
+        assert.equal(calls, before + 1);
+      }
+    }
+  });
+}
 
 function makeJwt(payload) {
   const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');

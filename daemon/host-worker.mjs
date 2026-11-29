@@ -5,7 +5,7 @@ import { runtimeDirectory } from '../cli/project.mjs';
 import { prepareJournal, writeState } from './io.mjs';
 import { hostWritePaths } from './host-grants.mjs';
 import { workerExecutableLog } from './worker-executables.mjs';
-import { workerProviderEnvironment, workerTemporary } from './worker-environment.mjs';
+import { codexCredentialSeatbeltRules, workerProviderEnvironment, workerTemporary } from './worker-environment.mjs';
 
 export function hostWorkerEnvironment(project, row) {
   const { tmp } = workerTemporary(row);
@@ -38,7 +38,7 @@ export function hostWriteBoundary(project, row, env, executable) {
     ...(row.cli === 'agy' && agy ? [join(agy, 'bin', 'agentapi')] : []),
     ...(row.cli === 'opencode' ? ['opencode.db', 'opencode.db-shm', 'opencode.db-wal'].map(name => join(opencode, name)) : [])];
   const quote = path => JSON.stringify(path);
-  const policy = ['(version 1)', '(allow default)', '(deny file-write*)',
+  const policy = ['(version 1)', '(allow default)', ...codexCredentialSeatbeltRules(project, row), '(deny file-write*)',
     ...localWrites.map(path => `(allow file-write* (subpath ${quote(path)}))`),
     `(deny file-write* (subpath ${quote(runtimeDirectory(project))}) (subpath ${quote(join(project, '.project'))}))`,
     ...fileWrites.map(path => `(allow file-write-data (literal ${quote(path)}))`),
