@@ -71,9 +71,9 @@ function enforceLiveCaps(candidates) {
   return { text: lines.join('\n'), lines: lines.length, chars: lines.join('\n').length, truncated };
 }
 
-export async function generateSuperLive({ env = process.env, checkDaemon, ccpBridge } = {}) {
+export async function generateSuperLive({ env = process.env, checkDaemon } = {}) {
   const registered = listGlobalProjects(env);
-  const recovery = await recoverAllProjects({ env, checkDaemon, ccpBridge });
+  const recovery = await recoverAllProjects({ env, checkDaemon });
   const recoveryByDir = new Map(recovery.projects.map(item => [item.project, item]));
   const body = [];
   const pendingDecisions = [];

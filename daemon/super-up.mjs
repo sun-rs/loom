@@ -222,7 +222,7 @@ export async function superUp(options = {}, deps = {}) {
     const effort = options.effort ?? config.effort ?? previous?.effort ?? null;
     const accountDir = options.accountDir ? resolve(options.accountDir) : config.accountDir ?? resolveAccountDir(cli, env);
     const entry = await resolveSuperEntry(cli, options.entry ?? config.entry, env);
-    const live = await generateSuperLive({ env, checkDaemon: deps.checkDaemon, ccpBridge });
+    const live = await generateSuperLive({ env, checkDaemon: deps.checkDaemon });
     const handoff = readSuperHandoff(env);
     const handoffPath = previous?.handoffPath ?? config.handoffPath ?? superHandoffPath(env);
     const openingMessage = buildSuperOpeningMessage({ live, handoff, livePath: live.path, handoffPath });

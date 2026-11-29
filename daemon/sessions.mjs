@@ -29,7 +29,7 @@ import { managedCliPath, releaseId, releaseRoot, upgradeState } from './release.
 import { projectMemoryPrompt, workerMemoryPrompt } from '../memory/project.mjs';
 import { sessionMemoryBinding } from './memory-injection.mjs';
 import { disposeSession, withDeadline } from './session-close.mjs';
-import { createClaudeCcpBridge, defaultCcpClaudeEntry, validateCcpClaudeEntry } from './claude-ccp.mjs';
+import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { markSuperCleanExit, resolveAccountDir } from './global-registry.mjs';
 import { freshHandoffCommand, nativeResumeCapability } from './resume-capabilities.mjs';
 import { accountEnvironment, workerEnvironment } from './worker-environment.mjs';
@@ -96,7 +96,6 @@ function defaultTrustWorkspace(project, cwd) {
 export function ownedSessions(project, index, report, {
   open, exportOpenCode, openPane = openTui, getPane = ownedPane, callHc = hc, controller, layout, capabilities, hostGrants, memoryInjection,
   observeAccounts, observeAccountDiagnostics, observeAccountIncidents, accountBinding, accountStatusline,
-  ccpBridge = createClaudeCcpBridge(),
 } = {}) {
   const path = join(runtimeDirectory(project), 'sessions');
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -543,6 +542,12 @@ export function ownedSessions(project, index, report, {
     return live[0];
   }
 
+  function checkClaudeLaunch(backend, entry) {
+    if (entry != null) validateCcpClaudeEntry(entry);
+    if (backend === 'headless' ? !open : openPane === openTui) nativeClaude();
+    else validateCcpClaudeEntry(process.env.LOOM_CLAUDE_BIN ?? process.env.OAR_CLAUDE_BIN);
+  }
+
   async function prepareJob(input, caller, checkBarrier, occupies, handoverState, selfHandoff) {
     const resumeSession = input['resume-session'];
     const validPrompt = resumeSession !== undefined
@@ -595,10 +600,7 @@ export function ownedSessions(project, index, report, {
     const { requested, selected, deny, warnings, fastRequested, trustWorkspace } = spawnProfile(project,
       input.role === 'worker' ? { ...input, workerCaller: caller ?? null } : input, addr => routeParent(addr)?.addr, occupies);
     const { cli, mode, model, effort } = selected;
-    if (cli === 'claude') {
-      validateCcpClaudeEntry(process.env.LOOM_CLAUDE_BIN ?? process.env.OAR_CLAUDE_BIN ?? undefined, process.env);
-      if (mode === 'headless' && !open || mode === 'tui' && openPane === openTui) nativeClaude();
-    }
+    if (cli === 'claude') checkClaudeLaunch(mode);
     if ((integration || workerTier === 'host') && mode !== 'headless') {
       throw new ErrorCode('invalid-arguments', `The ${workerTier} tier requires a headless Worker`);
     }
@@ -1334,12 +1336,11 @@ export function ownedSessions(project, index, report, {
     enforceDeny({ cli: row.cli, model: row.model, effort: row.effort }, readPolicy(project, { optional: true }).deny ?? []);
 
     if (row.cli === 'claude') {
-      const entry = validateCcpClaudeEntry(options.entry ?? job.launchEntry ?? defaultCcpClaudeEntry(), process.env);
-      await ccpBridge.resumeSession({ project, row, job, sessionId: row.sessionId, entry, accountDir: recordedAccount, env: process.env });
+      checkClaudeLaunch(row.backend, options.entry ?? job.launchEntry);
     } else {
       const cap = nativeResumeCapability({
         cli: row.cli, backend: row.backend, sessionId: row.sessionId,
-        cliVersion: options.cliVersion ?? job.cliVersion, ccpBridge, project, row, job,
+        cliVersion: options.cliVersion ?? job.cliVersion, project, row, job,
       });
       if (!cap.supported) {
         throw Object.assign(
@@ -1355,6 +1356,10 @@ export function ownedSessions(project, index, report, {
       }
     }
 
+    // CCP is hookless. Preserve native input evidence from before the new pane's start.
+    const priorClaudeEvents = row.cli === 'claude' && row.backend === 'tui'
+      ? withClaudeTranscriptStops(row, events(row.addr), row.sessionId)
+      : undefined;
     const previousEndedAt = row.endedAt;
     const previousPane = row.pane;
     const previousJob = structuredClone(job);
@@ -1406,7 +1411,7 @@ export function ownedSessions(project, index, report, {
       throw error;
     }
 
-    const journal = events(row.addr);
+    const journal = priorClaudeEvents ?? events(row.addr);
     const confirmedIds = new Set();
     for (const event of journal) {
       if (event.inputId) confirmedIds.add(event.inputId);

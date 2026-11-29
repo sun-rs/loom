@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { mkdtempSync } from '../fixtures/test-process.mjs';
 import { control } from '../cli/control.mjs';
+import { deliveryId } from '../inbox/message.mjs';
 import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { openNativeTui } from '../runtimes/tui/transport.mjs';
 import { nativeState } from '../tui/native.mjs';
@@ -356,4 +357,76 @@ test('hookless Claude TUI delivers post-compaction skill module via transcript c
   assert.deepEqual(delivered.skillModules, ['post-compaction']);
   assert.match(delivered.wireBody, /\[loom-skill:post-compaction\]/);
   assert.match(delivered.wireBody, /当前事实卡/);
+});
+
+test('invariant [idempotency] Claude resume recognizes a transcript receipt after exit before inbox confirmation', async t => {
+  const project = tempDir(t, 'loom-ccp-replay-');
+  const configDir = join(project, '.claude');
+  const savedConfig = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = configDir;
+  t.after(() => {
+    if (savedConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = savedConfig;
+  });
+  mkdirSync(join(project, '.project'), { recursive: true });
+  writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({
+    preferred: [{ cli: 'claude', model: 'claude-sonnet-5-5', effort: 'high', mode: 'tui' }],
+  }));
+  const sessionId = randomUUID();
+  const bucket = join(configDir, 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'));
+  mkdirSync(bucket, { recursive: true });
+  const transcript = join(bucket, `${sessionId}.jsonl`);
+  let clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
+  function record(type, fields) {
+    appendFileSync(transcript, JSON.stringify({ type, sessionId, cwd: project, uuid: randomUUID(),
+      timestamp: new Date(++clock).toISOString(), ...fields }) + '\n');
+  }
+
+  let pane;
+  const requests = [];
+  const screen = readFileSync(new URL('../adapters/claude/fixtures/live-idle.txt', import.meta.url), 'utf8');
+  const supervisor = createSupervisor(project, {
+    report: () => {},
+    externalNotification: async () => {},
+    sessionOptions: {
+      async openPane(job, row) {
+        pane = { address: 't1', name: 'loom-auditor', cwd: row.cwd, pid: process.pid, created_ms: clock,
+          status_ms: clock, state: 'live', status: { state: 'idle' } };
+        return { terminal: pane, nativeId: job.resumeNativeId };
+      },
+      async getPane() { return pane; },
+      async callHc(command, _address, prompt) {
+        if (command === 'get') return pane;
+        if (command === 'read') return { how: 'screen', complete: true, text: screen };
+        assert.equal(command, 'send');
+        requests.push(prompt);
+        return { ok: true };
+      },
+    },
+  });
+  t.after(() => supervisor.shutdown());
+  const external = { external: true };
+  const { session: { addr } } = await supervisor.handle('spawn',
+    { role: 'auditor', cwd: project, 'resume-session': sessionId }, undefined, external);
+  record('user', { message: { role: 'user', content: 'Prior turn' } });
+  record('assistant', { message: { id: 'm0', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'OK' }] } });
+  record('system', { subtype: 'turn_duration' });
+  const { id } = await supervisor.handle('send', { target: addr, mode: 'queue', text: 'Resume exactly once' }, undefined, external);
+  await supervisor.tick();
+  assert.deepEqual(requests.map(deliveryId), [id]);
+  record('user', { message: { role: 'user', content: requests[0] } });
+  pane.state = 'finished';
+  pane.finished_ms = ++clock;
+  await supervisor.tick();
+  const delivery = () => JSON.parse(readFileSync(join(project, '.project/inbox/state.json'), 'utf8'))
+    .messages.find(message => message.id === id);
+  assert.equal(delivery().received, undefined);
+
+  const resumed = await supervisor.handle('resume', { target: addr }, undefined, external);
+  assert.deepEqual(resumed.deduplicatedDeliveries, [id]);
+  assert.deepEqual(resumed.replayedDeliveries, []);
+  await supervisor.tick();
+  assert.equal(delivery().received.sessionId, sessionId);
+  assert.deepEqual(requests.map(deliveryId), [id]);
 });

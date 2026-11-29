@@ -5,7 +5,6 @@ import { projectIndex, projectSessions, socketPath } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { deliveryFailed, isBlockedReply, replyConclusion } from '../inbox/message.mjs';
 import { storedWorkerTier } from '../lib/worker-tiers.mjs';
-import { createClaudeCcpBridge } from './claude-ccp.mjs';
 import { listGlobalProjects, readGlobalRegistry, resolveAccountDir } from './global-registry.mjs';
 import { herdrProjects } from './herdr-layout.mjs';
 import { readNotifications } from './notifications.mjs';
@@ -85,7 +84,7 @@ function exitReasonFor(row, job, daemonRunning) {
   return 'offline';
 }
 
-export async function recoverProject(project, { env = process.env, checkDaemon, liveStatus, ccpBridge = createClaudeCcpBridge() } = {}) {
+export async function recoverProject(project, { env = process.env, checkDaemon, liveStatus } = {}) {
   const directory = resolve(project);
   if (!exists(directory)?.isDirectory()) {
     return { project: directory, missing: true, daemonRunning: false, sessions: [] };
@@ -186,20 +185,20 @@ export async function recoverProject(project, { env = process.env, checkDaemon, 
     accountDir: job?.accountDir ?? resolveAccountDir(row.cli, env),
     nativeResume: nativeResumeCapability({
       cli: row.cli, backend: row.backend, sessionId: row.sessionId,
-      cliVersion: job?.cliVersion, ccpBridge, project: directory, row, job,
+      cliVersion: job?.cliVersion, project: directory, row, job, env,
     }),
   }));
 
   return { project: directory, daemonRunning, sessions };
 }
 
-export async function recoverAllProjects({ env = process.env, checkDaemon, ccpBridge = createClaudeCcpBridge() } = {}) {
+export async function recoverAllProjects({ env = process.env, checkDaemon } = {}) {
   const registered = listGlobalProjects(env).map(item => item.dir);
   const layoutProjects = herdrProjects(env);
   const dirs = [...new Set([...registered, ...layoutProjects])].sort((a, b) => a.localeCompare(b, 'en'));
   const projects = [];
   for (const dir of dirs) {
-    projects.push(await recoverProject(dir, { env, checkDaemon, ccpBridge }));
+    projects.push(await recoverProject(dir, { env, checkDaemon }));
   }
   const totalUnrecovered = projects.reduce((sum, item) => sum + item.sessions.length, 0);
   return { ok: true, projects, totalUnrecovered };

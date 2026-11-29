@@ -2483,10 +2483,10 @@ export function createSupervisor(project, {
         try {
           return await (command === 'spawn' ? spawnSession(args, caller) : sessions.resumeSession(args.target, args, mail));
         } catch (error) {
-          if (error.code === 'ccp-required' || error.code === 'not-ready' && /\bvia CCP\b/.test(error.message)) {
+          if (error.code === 'ccp-required') {
             const name = rpcActor?.project ?? sessions.rowFor(args.target)?.project ?? project;
             const at = now();
-            const reason = error.code === 'ccp-required' ? error.code : 'ccp-not-ready';
+            const reason = error.code;
             notifications.add({ id: 'guard:' + batchDeliveryId(name, [reason, Math.floor(at / 60_000)].join(':')),
               project: name, addr: rpcActor?.addr, at, type: 'ccp-guard', reason, text: 'CCP 守卫阻止了 Claude 会话操作。' });
           }
@@ -2495,7 +2495,7 @@ export function createSupervisor(project, {
       }
       if (command === 'recover') {
         const liveStatus = await this.handle('status', {}, caller, { external });
-        return recoverProject(project, { liveStatus, ccpBridge: sessionOptions?.ccpBridge });
+        return recoverProject(project, { liveStatus });
       }
       if (command === 'accounts-refresh') {
         const job = rpcActor?.role === 'worker' && sessions.jobs.get(rpcActor.addr);

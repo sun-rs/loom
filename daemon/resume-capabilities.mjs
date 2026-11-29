@@ -1,4 +1,6 @@
 import { accountVersion } from '../adapters/accounts/versions.mjs';
+import { validateCcpClaudeEntry } from './claude-ccp.mjs';
+import { nativeClaude } from './executables.mjs';
 
 const fixedResumeVersions = {
   codex: new Set(['0.171.0', '0.172.0']),
@@ -32,7 +34,7 @@ function normalizedVersion(version) {
   return parsed ? parsed.replace(/^v/i, '') : null;
 }
 
-export function nativeResumeCapability({ cli, backend = 'tui', sessionId, cliVersion, ccpBridge, project, row, job } = {}) {
+export function nativeResumeCapability({ cli, backend = 'tui', sessionId, cliVersion, ccpBridge, project, row, job, env } = {}) {
   const effectiveSessionId = sessionId ?? row?.sessionId ?? null;
   const effectiveCli = cli ?? row?.cli;
   const effectiveBackend = backend ?? row?.backend ?? 'tui';
@@ -54,21 +56,22 @@ export function nativeResumeCapability({ cli, backend = 'tui', sessionId, cliVer
   }
 
   if (effectiveCli === 'claude') {
-    if (ccpBridge?.ready) {
-      return {
-        supported: true,
-        status: 'supported',
-        viaCcp: true,
-        reason: '经 CCP-ROUTE-1 接口续接',
-        ...(resumeCommand && { resumeCommand }),
-        freshCommand,
-      };
+    let supported = Boolean(ccpBridge?.ready);
+    if (job) {
+      try {
+        if (job.launchEntry != null) validateCcpClaudeEntry(job.launchEntry, env);
+        nativeClaude({ env });
+        supported = true;
+      } catch {
+        supported = false;
+      }
     }
     return {
-      supported: false,
-      status: 'not-ready',
+      supported,
+      status: supported ? 'supported' : 'not-ready',
       viaCcp: true,
-      reason: 'Claude 续接依赖 CCP-ROUTE-1 经 CCP 接口（尚未交付）',
+      reason: supported ? '经 Claude CCP 入口续接' : 'Claude CCP 续接不可用：检查 CCP 入口与会话记录',
+      ...(supported && resumeCommand && { resumeCommand }),
       freshCommand,
     };
   }

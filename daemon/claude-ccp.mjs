@@ -41,7 +41,7 @@ export function validateCcpClaudeEntry(entry, env = process.env) {
 
 export function claudeCcpNotReady(operation = 'Claude operation') {
   return new CommandError('not-ready',
-    `${operation} via CCP depends on CCP-ROUTE-1 (not yet delivered); direct native Claude launch is forbidden`);
+    `${operation} via CCP requires an available CCP launcher`);
 }
 
 export function createClaudeCcpBridge(impl = {}) {
