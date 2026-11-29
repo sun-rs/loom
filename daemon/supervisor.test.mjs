@@ -3935,6 +3935,42 @@ test('todo SLA excludes time spent waiting for a native user answer', async t =>
   assert.equal(resumed.waitingMs, 3 * todoMinute);
 });
 
+for (const [blocker, failure] of [['awaiting-user'], ['quota-wait', 'rate_limited'], ['auth-expired', 'auth']]) {
+  test(`invariant [egress] ${blocker} routes pending delivery and gate to Super then user on wall time`, async t => {
+    let now = Date.now();
+    const f = fixture(t, { now: () => now });
+    const d = f.daemon();
+    t.after(d.shutdown);
+    const { session: auditor } = await f.spawn(d, 'auditor', 'TODO-AUDIT', undefined, { prompt: 'HOLD startup' });
+    await d.tick();
+    const start = now = Date.now();
+    const runtime = f.sessions.get(auditor.addr);
+    if (failure) runtime.finish('', { kind: 'failed', failure }, now);
+    else runtime.question('Choose a route', now);
+    const id = randomUUID();
+    const target = { addr: auditor.addr, backend: auditor.backend, provider: auditor.cli, createdAt: auditor.startedAt, cwd: f.project };
+    publish(f.project, { id, target, gateId: 'TODO-REVIEW', text: 'Review the candidate', phase: 'sending', issue: 'uncertain',
+      createdAt: start, attemptAt: start, mode: 'queue', requestedMode: 'queue' });
+    const rows = async minutes => {
+      now = start + minutes * todoMinute;
+      await d.tick();
+      const { todos } = await d.handle('status', {});
+      return ['delivery', 'gate'].map(kind => todos.find(row => row.id === `${kind}:${id}`));
+    };
+    assert.deepEqual((await rows(0)).map(row => [row.owner, row.pausedFor.at(-1)?.reason]),
+      [['auditor', blocker], ['auditor', blocker]]);
+    const actual = [];
+    for (const minutes of [2, 10, 30, 60, 120, 240, 241]) {
+      actual.push((await rows(minutes)).map(row => [row.overdue, todoRecipients(row)]));
+    }
+    assert.deepEqual(actual, [
+      [[true, []], [false, []]], [[true, ['super']], [false, []]], [[true, ['super']], [true, []]],
+      [[true, ['super', 'user']], [true, []]], [[true, ['super', 'user']], [true, ['super']]],
+      [[true, ['super', 'user']], [true, ['super', 'user']]], [[true, ['super', 'user']], [true, ['super', 'user']]],
+    ]);
+  });
+}
+
 test('invariant [idempotency] gate pack opens one Auditor todo and gate completion closes it', async t => {
   const f = fixture(t);
   f.git('init', '-q');

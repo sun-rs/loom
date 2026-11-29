@@ -67,6 +67,17 @@ test('parked projects show a reason and quota expiry releases the project alarm'
   assert.equal(status(60, { sessions: [{ addr: 'leader', health: { status: 'quota-wait' } }] }).severity, 'warning');
 });
 
+test('startup-blocked pauses both SLA clocks until an owner blocker takes over', t => {
+  const step = sla(t);
+  const items = ['delivery', 'gate'].map(kind => ({ id: kind, kind, owner: 'auditor', subject: kind }));
+  step(0, items, 'trust-dialog');
+  const state = rows => rows.map(row => [row.overdue, row.waitingMs, row.escalations.map(event => event.to)]);
+  const paused = [false, 0, []];
+  assert.deepEqual(state(step(300, items, 'trust-dialog')), [paused, paused]);
+  assert.deepEqual(state(step(300, items, 'quota-wait')), [paused, paused]);
+  assert.deepEqual(state(step(540, items, 'quota-wait')), Array(2).fill([true, 0, ['super', 'user']]));
+});
+
 test('taking a decision leaves it pending; SLA levels are recorded once until the matched decision is resolved', t => {
   const taken = { ...decision, takenAt: start + minute, pushedAt: start, pushRoute: 'super' };
   const second = { ...decision, id: 'decision-2', at: start + 10 * minute };
