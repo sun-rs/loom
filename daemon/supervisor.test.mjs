@@ -1431,6 +1431,23 @@ async function acceptedHandover(f, d, addr, extra = '') {
 
 const nextWork = '## Do now\n- Reconcile the pending work against the handover evidence.';
 
+test('rotation reports missing, oversized and overlong handoff notes', async t => {
+  const f = fixture(t);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session } = await f.spawn(d, 'leader', 'L');
+  const rotate = (prepare = false) => d.handle('rotate', { self: true, prepare }, session.addr);
+  const { rotation: { notePath } } = await rotate(true);
+  await assert.rejects(rotate(), /handoff document is missing/i);
+  writeFileSync(notePath, '文'.repeat(4097));
+  await assert.rejects(rotate(), /12 KiB size limit/);
+  const sixtyLines = nextWork + '\n## Background' + '\nReviewed.'.repeat(57);
+  writeFileSync(notePath, sixtyLines + '\nReviewed.\n');
+  await assert.rejects(rotate(), /61\/60 lines/);
+  writeFileSync(notePath, sixtyLines + '.'.repeat(12 * 1024 - Buffer.byteLength(sixtyLines)));
+  assert.equal((await rotate()).rotation.status, 'scheduled');
+});
+
 test('holds queued input and worker results until the Leader’s native briefing turn acknowledges the complete file', async t => {
   const f = fixture(t);
   writeFileSync(join(f.project, '.project/charter.md'), '## 目标\n- 验证交接\n');

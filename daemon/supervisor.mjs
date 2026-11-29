@@ -2695,7 +2695,7 @@ export function createSupervisor(project, {
       }
       if (command === 'recover') {
         const liveStatus = await this.handle('status', {}, caller, { external });
-        return recoverProject(project, { liveStatus });
+        return recoverProject(project, { liveStatus, all: args.all === true });
       }
       if (command === 'accounts-refresh') {
         const job = rpcActor?.role === 'worker' && sessions.jobs.get(rpcActor.addr);

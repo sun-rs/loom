@@ -476,6 +476,41 @@ for (const command of [['resume'], ['role', 'resume']]) {
   });
 }
 
+test('recover keeps pending and unfinished work and lists settled history with --all', async t => {
+  const f = restartFixture(t);
+  const runtime = join(f.project, '.project', 'loomd');
+  mkdirSync(join(runtime, 'sessions'), { recursive: true });
+  mkdirSync(join(f.project, '.project', 'inbox'));
+  const stopped = { stopping: true };
+  const closed = { ...stopped, closed: { reason: 'gate-approved' } };
+  for (const [addr, role, job] of [
+    ['settled-leader', 'leader', stopped], ['open-card-leader', 'leader', stopped], ['pending-auditor', 'auditor', stopped],
+    ['closed-worker', 'worker', closed], ['pending-worker', 'worker', closed],
+    ['open-worker', 'worker', stopped], ['interrupted-worker', 'worker', { exit: { code: 137 } }],
+  ]) {
+    projectIndex(f.project).register({ addr, project: f.project, role, cli: 'codex', backend: 'headless',
+      startedAt: 1, endedAt: 2, ...(role === 'worker' && { task: addr }),
+      ...(addr === 'open-worker' && { parent: 'open-card-leader' }) });
+    writeFileSync(join(runtime, 'sessions', `${addr}.json`), JSON.stringify(job));
+  }
+  writeFileSync(join(f.project, '.project', 'inbox', 'state.json'), JSON.stringify({ messages:
+    ['pending-auditor', 'pending-worker'].map(addr => ({ target: { addr }, phase: 'target-ended' })) }));
+  registerGlobalProject(f.project, {}, f.env);
+  const otherProject = join(f.root, 'proj-2');
+  mkdirSync(otherProject);
+  registerGlobalProject(otherProject, {}, f.env);
+  const cli = new URL('../bin/loom', import.meta.url);
+  const lookup = async (...args) => JSON.parse((await promisify(execFile)(process.execPath, [fileURLToPath(cli), 'project',
+    'recover', ...args, '--json'], { env: { ...f.env, LOOM_EXTERNAL_SUPER: '1' } })).stdout);
+  const list = report => report.sessions.map(item => item.addr);
+  assert.deepEqual(list(await lookup('--project', f.project)),
+    ['pending-auditor', 'open-card-leader', 'interrupted-worker', 'open-worker', 'pending-worker']);
+  const all = await lookup('--all-projects', '--all');
+  assert.deepEqual(all.projects.map(item => item.project), [f.project, otherProject]);
+  assert.deepEqual(list(all.projects[0]),
+    ['pending-auditor', 'open-card-leader', 'settled-leader', 'closed-worker', 'interrupted-worker', 'open-worker', 'pending-worker']);
+});
+
 test('recover advertises native Claude resume through CCP without the obsolete CCP-ROUTE-1 hint', async t => {
   const f = await claudeResumeFixture(t, { eligible: true });
   await f.stop();

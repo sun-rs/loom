@@ -84,7 +84,7 @@ function exitReasonFor(row, job, daemonRunning) {
   return 'offline';
 }
 
-export async function recoverProject(project, { env = process.env, checkDaemon, liveStatus } = {}) {
+export async function recoverProject(project, { env = process.env, checkDaemon, liveStatus, all = false } = {}) {
   const directory = resolve(project);
   if (!exists(directory)?.isDirectory()) {
     return { project: directory, missing: true, daemonRunning: false, sessions: [] };
@@ -122,44 +122,43 @@ export async function recoverProject(project, { env = process.env, checkDaemon, 
   const replaced = new Set(rotations.filter(item => item.boundAt != null && item.failedAt == null).map(item => item.predecessor));
   const fullCompletions = notifications.filter(event => event.type === 'project-completed' && event.phase === undefined);
 
-  const candidates = [];
+  const history = rows.map(row => ({ row, job: artifacts.job(row.addr) }));
+  const seniors = Map.groupBy(history.filter(({ row }) => ['auditor', 'leader'].includes(row.role)),
+    ({ row }) => JSON.stringify([row.project, row.role]));
+  const latestSeniors = new Set([...seniors.values()].filter(list => !list.some(({ row }) => isLive(row)))
+    .map(list => list.findLast(({ row, job }) => !replaced.has(row.addr) && !job?.handoverFailure)));
 
-  for (const role of ['auditor', 'leader']) {
-    const roleRows = rows.filter(row => row.role === role);
-    if (!roleRows.length) continue;
-    const byProject = Map.groupBy(roleRows, row => row.project);
-    for (const [name, list] of byProject) {
-      if (list.some(isLive)) continue;
-      const eligible = list.filter(row => !replaced.has(row.addr) && !artifacts.job(row.addr)?.handoverFailure);
-      const latest = eligible.at(-1);
-      if (!latest) continue;
-      const job = artifacts.job(latest.addr);
-      const incoming = incomingByAddr.get(latest.addr) ?? [];
-      const journal = artifacts.journal(latest.addr);
-      const pending = pendingCount(latest, job, incoming, journal);
-      const completedAfter = fullCompletions.some(event => event.project === name && event.at >= (latest.startedAt ?? 0));
-      if (completedAfter && latest.endedAt !== null && !job?.exit && pending === 0) continue;
-      candidates.push({ row: latest, job, incoming, journal, pending });
-    }
-  }
-
-  const workers = rows.filter(row => row.role === 'worker');
   const latestWorkerByTask = new Map();
-  for (const row of workers) {
-    const key = JSON.stringify([row.project, row.task]);
+  for (const entry of history.filter(({ row }) => row.role === 'worker')) {
+    const { row } = entry;
+    const key = JSON.stringify([row.project, row.task ?? row.addr]);
     const prior = latestWorkerByTask.get(key);
-    if (!prior || (row.startedAt ?? 0) >= (prior.startedAt ?? 0)) latestWorkerByTask.set(key, row);
+    if (!prior || (row.startedAt ?? 0) >= (prior.row.startedAt ?? 0)) latestWorkerByTask.set(key, entry);
   }
-  for (const row of latestWorkerByTask.values()) {
-    if (isLive(row)) continue;
-    const job = artifacts.job(row.addr);
-    if (job?.closed) continue;
-    if (workerSettled(row, job, messages)) continue;
+  const unsettledWorkers = new Set([...latestWorkerByTask.values()].filter(({ row, job }) => !workerSettled(row, job, messages)));
+  const openCardParents = new Set([...unsettledWorkers].filter(({ row }) => row.task).map(({ row }) => row.parent));
+
+  function needsRecovery(entry) {
+    const { row, job } = entry;
+    if (row.role === 'worker') return !job?.closed && (job?.exit || job?.error ||
+      unsettledWorkers.has(entry) && (row.task || row.endedAt === null || !job?.stopping));
+    if (replaced.has(row.addr) || job?.handoverFailure) return false;
+    if (job?.exit || job?.error || openCardParents.has(row.addr)) return true;
+    if (!latestSeniors.has(entry)) return false;
+    const completedAfter = fullCompletions.some(event => event.project === row.project && event.at >= (row.startedAt ?? 0));
+    return row.endedAt === null || !(job?.stopping || completedAfter);
+  }
+
+  const candidates = history.flatMap(entry => {
+    const { row, job } = entry;
+    if (isLive(row) && !job?.closed || !all && !Object.hasOwn(roleOrder, row.role)) return [];
+    const include = all || needsRecovery(entry);
     const incoming = incomingByAddr.get(row.addr) ?? [];
+    if (!include && !incoming.length) return [];
     const journal = artifacts.journal(row.addr);
     const pending = pendingCount(row, job, incoming, journal);
-    candidates.push({ row, job, incoming, journal, pending });
-  }
+    return include || pending ? [{ row, job, incoming, journal, pending }] : [];
+  });
 
   candidates.sort((a, b) => (roleOrder[a.row.role] ?? 9) - (roleOrder[b.row.role] ?? 9) ||
     (a.row.startedAt ?? 0) - (b.row.startedAt ?? 0) || a.row.addr.localeCompare(b.row.addr, 'en'));
@@ -189,16 +188,16 @@ export async function recoverProject(project, { env = process.env, checkDaemon, 
     }),
   }));
 
-  return { project: directory, daemonRunning, sessions };
+  return { project: directory, daemonRunning, sessions, ...(all && { all }) };
 }
 
-export async function recoverAllProjects({ env = process.env, checkDaemon } = {}) {
+export async function recoverAllProjects({ env = process.env, checkDaemon, all = false } = {}) {
   const registered = listGlobalProjects(env).map(item => item.dir);
   const layoutProjects = herdrProjects(env);
   const dirs = [...new Set([...registered, ...layoutProjects])].sort((a, b) => a.localeCompare(b, 'en'));
   const projects = [];
   for (const dir of dirs) {
-    projects.push(await recoverProject(dir, { env, checkDaemon }));
+    projects.push(await recoverProject(dir, { env, checkDaemon, all }));
   }
   const totalUnrecovered = projects.reduce((sum, item) => sum + item.sessions.length, 0);
   return { ok: true, projects, totalUnrecovered };
@@ -210,9 +209,9 @@ export function formatRecoverText(report) {
   const lines = [];
   for (const project of projects) {
     const status = project.missing ? 'missing' : project.daemonRunning ? 'loomd online' : 'loomd offline';
-    lines.push(`${basename(project.project)} (${project.project}) · ${status} · 待恢复 ${project.sessions.length}`);
+    lines.push(`${basename(project.project)} (${project.project}) · ${status} · ${project.all ? '历史会话' : '待恢复'} ${project.sessions.length}`);
     if (!project.sessions.length) {
-      lines.push('  无应在而不在的会话');
+      lines.push(project.all ? '  无历史会话' : '  无应在而不在的会话');
       continue;
     }
     for (const item of project.sessions) {

@@ -69,7 +69,7 @@ const help = {
     'Starts or resumes Super in the global "Loom" space. Legacy: loom up --project DIR (use loom project up DIR).',
   ],
   project: ['loom project up [DIR] [--project DIR]'],
-  recover: ['loom recover [--project DIR | --all-projects] [--json]'],
+  recover: ['loom project recover [--project DIR | --all-projects] [--all] [--json]'],
   resume: ['loom resume <addr> [--project DIR] [--cli CLI] [--model MODEL] [--account-dir DIR] [--entry PATH] [--timeout-ms N] [--json]'],
   tui: ['loom tui [--project DIR | --all] [--once]'],
   layout: [
@@ -136,7 +136,7 @@ const commands = {
   },
   up: { ...projectArgs, ...flags('resume', 'fresh', 'json'), ...strings('cli', 'model', 'effort', 'entry', 'account-dir', 'cwd', 'timeout-ms', 'cli-version') },
   project: projectArgs,
-  recover: { ...projectArgs, ...flags('all-projects', 'json') },
+  recover: { ...projectArgs, ...flags('all-projects', 'all', 'json') },
   resume: { ...projectArgs, ...strings('cli', 'model', 'account-dir', 'entry', 'timeout-ms', 'cli-version'), ...flags('json') },
   tui: { ...projectArgs, ...flags('all', 'once') },
   layout: { ...projectArgs, ...strings('leader', 'auditor'), ...flags('json') },
@@ -552,14 +552,15 @@ async function runCommand(routing, argv) {
         const { formatRecoverText, recoverAllProjects, recoverProject, requireSuperCaller } = await import('../daemon/recover.mjs');
         const scope = values['all-projects'] ? undefined : projectDirectory(values.project);
         requireSuperCaller(process.env, scope);
+        const options = values.all ? { all: true } : {};
         let result;
         if (values['all-projects']) {
-          result = await recoverAllProjects();
+          result = await recoverAllProjects(options);
         } else {
-          try { result = { ok: true, ...await request(scope, 'recover') }; }
+          try { result = { ok: true, ...await request(scope, 'recover', options) }; }
           catch (error) {
             if (!daemonAbsent(error)) throw error;
-            result = { ok: true, ...await recoverProject(scope) };
+            result = { ok: true, ...await recoverProject(scope, options) };
           }
         }
         if (values.json) emit(result);

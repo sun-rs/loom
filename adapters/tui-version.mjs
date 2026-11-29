@@ -19,18 +19,17 @@ export function parseTuiVersion(provider, stdout) {
   return Object.hasOwn(versions, provider) ? versions[provider].exec(stdout.trim())?.[1] : undefined;
 }
 
+export async function readTuiVersion(provider, probe) {
+  try { return parseTuiVersion(provider, (await probe()).stdout); }
+  catch { return undefined; }
+}
+
 export async function tuiVersionLabels(provider, command, { cwd, env } = {}) {
   if (!Object.hasOwn(verifiedTuiVersions, provider)) return {};
-  let version = 'unknown';
-  try {
-    const { stdout } = await exec(command, ['--version'], { cwd, env, timeout: 3_000, maxBuffer: 16_384 });
-    version = parseTuiVersion(provider, stdout) ?? version;
-  } catch {
-    // An unavailable probe must not prevent the actual launch from trying.
-  }
+  const version = await readTuiVersion(provider, () => exec(command, ['--version'], { cwd, env, timeout: 3_000, maxBuffer: 16_384 }));
   return {
     'loom-tui-provider': provider,
-    'loom-tui-version': version,
+    'loom-tui-version': version ?? 'unknown',
   };
 }
 

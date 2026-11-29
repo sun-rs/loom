@@ -1,25 +1,21 @@
-# 任务卡状态（草稿）
+# 任务卡状态
 
-盘点基线为 `main@d77269e7`，当前队列以 `.project/rulings.md` 的 R60–R65 和 R64/C55 收口记录为准。覆盖 `tasks/` 中的任务目录、独立子卡、仅有结果的记录，以及裁决和 [小项清单](BACKLOG-small.md) 中涉及本次收口的事项。夹具、阶段报告和同编号的续作说明随所属卡归档。
+盘点基线为 `main@85857ae2`，当前队列以 `.project/rulings.md` 的 R60–R66 和 R64/C55 收口记录为准。覆盖 `tasks/` 中的任务目录、独立子卡、仅有结果的记录，以及裁决和 [小项清单](BACKLOG-small.md) 中涉及本次收口的事项。夹具、阶段报告和同编号的续作说明随所属卡归档。
 
-## 进行中 · B 级批次待合
+## G10-BATCH-B2 候选 · 待批次集成
 
 | 卡 | 进展与交付 |
 | --- | --- |
-| `RESUME-CCP-2` | 已有 RED `0e0ffca1`。补齐 Claude 的 CCP resume 桥，复用 `spawn --resume-session` 路径并清理过期恢复提示（R63–R65）。 |
-| `FIX-BATCH-1` | 合并处理 `DLV-SUPPRESS-1`、`ROT-LOOP-1`、`WORKER-SOCK-1`、`MEM-AUDITOR-1`、`upgrade.test` 偶发失败，并核验 `TODO-SLA-1` 中的 `SUPER-INBOX-1`（R63、R65）。 |
-| [ROLE-TEXT-1](ROLE-TEXT-1/TASK.md) | 收口记录确认实现 `0a9ef0d6` 已交付，待批次集成及按 CLI 做小样本对照（R57、R63、R65）。 |
+| [换班单超长提示](BACKLOG-small.md) | B 级已实现。区分缺文件、文件超 12 KiB 和行数超 60 行，超行提示带实际行数。 |
+| [recover 过滤正常停止会话](BACKLOG-small.md) | B 级已实现。默认隐藏已正常停止且无未结卡或待投递的历史会话，可用 `--all` 查看历史。 |
+| `promptSmoke` Claude 诊断 | B 级已实现。区分 CCP 入口缺失与包装器未返回可识别版本，升级预检保持非阻塞。 |
 
 ## 待做
 
 | 卡或事项 | 排期与范围 |
 | --- | --- |
-| [ROLE-RULES-1](ROLE-RULES-1/TASK.md) | A 级。B 级批次合入后推进角色规则的机械检查与按需查询（R54、R63）。 |
-| [STATE-GATE-1](STATE-GATE-1/TASK.md) | A 级。紧随 `ROLE-RULES-1`，优先做独立签核，含 `LEADER-FF-1` 的受控快进与窄取证入口（R63）。 |
-| 换班／重启恢复演练 | C 级。接在 `STATE-GATE-1` 之后（R63）。 |
+| 生命周期换班／重启恢复演练 | C 级，待办。接在 `STATE-GATE-1` 之后（R63）。 |
 | [HOLDER-HARDEN-1](HOLDER-HARDEN-1/TASK.md) | 仅见卡面 `080b1497`，待排期。范围为 sanitizer、模糊测试、长跑、故障注入和独立复核。 |
-| [换班单超长提示](BACKLOG-small.md) | 待排期。超过 60 行仍报通用 `rotation-note-required`，具体行数仍未显示。 |
-| [recover 过滤正常停止会话](BACKLOG-small.md) | 待排期。已关闭 Worker 有过滤，正常停止但未结算的历史会话仍需按小项清单区分。 |
 | [CLI 旧别名退场](../docs/research/2026-11-28-cli-surface.md) | 第 2 批待双 pilot 连续 7 天零使用且角色均完成换班后隐藏旧别名，第 3 批待连续两个发布零使用后删除。 |
 
 ## 已被取代／作废
@@ -75,6 +71,7 @@ SHA 指向 `main` 可达的交付提交、集成提交或历史成果归档。�
 | [FIX-2A](FIX-2A/RESULT.md) | `4fe28b25` | 归档协议、daemon、CLI 和 skill 前辈复审修复。 |
 | [FIX-2B](FIX-2B/RESULT.md) | `4fe28b25` | 归档机械 Git 事实、L1 活动摘要和三行 Worker 回报。 |
 | [GATE-NOTIFY-1](GATE-NOTIFY-1/RESULT.md) | `6239687c` | 持久化并投递门禁通知，补按轮取证和去重。 |
+| `G10-BATCH-B1` | `ffb1e3b1` | 已升级双 pilot。含 `RESUME-CCP-2` 的 CCP 原生续接与恢复提示、`FIX-BATCH-1`、[ROLE-TEXT-1](ROLE-TEXT-1/TASK.md) 和本状态表（R66）。 |
 | [GRANT-SELF-1](GRANT-SELF-1/TASK.md) | `d77269e7` | 常设宿主机授权及集成 Worker 只读升级预检已上线双 pilot（R65）。 |
 | [GUARD-ARGV-1](GUARD-ARGV-1/RESULT.md) | `c99d1a90` | pre-tool 守卫仅检查原生 CLI 的可执行位置。 |
 | [HANDOVER-0](HANDOVER-0/RESULT.md) | `b8477c8f` | 交付高级角色的历史留存与机械交接简报。 |
@@ -142,6 +139,7 @@ SHA 指向 `main` 可达的交付提交、集成提交或历史成果归档。�
 | [RESEARCH-ORCH-0](RESEARCH-ORCH-0/RESULT.md) | `4fe28b25` | 归档多角色编排与 Worker 寿命的前例调研。 |
 | [RESUME-1](RESUME-1/RESULT.md) | `68f90a91` | 交付项目启动、全局注册、恢复盘点与续接入口。 |
 | [ROLE-BUDGET-1](ROLE-BUDGET-1/RESULT.md) | `8a88b9ad` | 交付按角色用量、上下文预算和层级用量倒挂提醒。 |
+| [ROLE-RULES-1](ROLE-RULES-1/TASK.md) | `41881ecc` | 角色规则版本化、机械检查、按需查询与换班屏障（R54、R66）。 |
 | [ROT-AGY-1](ROT-AGY-1/RESULT.md) | `5dd8b2d6` | 识别 agy 欢迎页输入框，避免首条换班投递卡住。 |
 | [ROT-AGY-2](ROT-AGY-2/RESULT.md) | `373ea98a` | 修复 agy 空状态行导致继任首投误判为已有草稿。 |
 | [ROT-PASTE-1](ROT-PASTE-1/RESULT.md) | `a885b8c0` | 修复 holder 短写续传并验证折叠草稿。 |
@@ -154,6 +152,7 @@ SHA 指向 `main` 可达的交付提交、集成提交或历史成果归档。�
 | [SKILL-SPLIT-1](SKILL-SPLIT-1/MERGE-RESULT.md) | `b497efd0` | 合入短角色核心、按事件附模块与三阶段评估。 |
 | [SKILL-VERIFY-1](SKILL-VERIFY-1/RESULT.md) | `09f93b22` | 交付机械验证、lint 与漏判记录。 |
 | [SOCK-AUTH-1](SOCK-AUTH-1/RESULT.md) | `4e39219a` | 对 socket 调用者认证并接管存量会话角色。 |
+| [STATE-GATE-1](STATE-GATE-1/TASK.md) | `85857ae2` | 门禁状态机、独立签核、Leader 受控快进与窄取证入口（R63、R66）。 |
 | [STUCK-0](STUCK-0/RESULT.md) | `1e93ae87` | 交付卡死巡检、单边沿告警与恢复通知。 |
 | [TESTHARNESS-INTEG-1](TESTHARNESS-INTEG-1/RESULT.md) | `e230bbd0` | 使全量测试在 integration Worker 沙箱内可运行。 |
 | [TODO-SLA-1](TODO-SLA-1/TASK.md) | `a2f9d7b5` | 统一待办、SLA 提醒和实时状态（R61）。 |

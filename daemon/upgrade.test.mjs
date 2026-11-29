@@ -100,6 +100,23 @@ test('release self-check lets a pre-pin daemon hand off to a pinned release with
   await assert.rejects(validateHandoff(project, id, false), /Target release changed since self-check/);
 });
 
+test('prompt smoke distinguishes a missing Claude entry from a wrapper with unrecognized output', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'l-smoke-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const entry = join(dir, 'ccp', 'claude');
+  const probe = () => exec(process.execPath, [join(root, 'bin', 'loom'), 'admin', 'doctor', '--prompts', '--project', dir], {
+    env: { ...process.env, LOOM_CLAUDE_CCP_BIN: entry, LOOM_CLAUDE_BIN: entry,
+      LOOM_CODEX_BIN: entry, LOOM_AGY_BIN: entry, LOOM_OPENCODE_BIN: entry + '-missing' },
+  }).catch(error => { if (error.code === 1 && error.stdout) return error; throw error; });
+  const claude = async () => JSON.parse((await probe()).stdout).providers.find(item => item.cli === 'claude');
+  assert.deepEqual(await claude(), { cli: 'claude', status: 'unavailable', diagnostic: 'missing' });
+  mkdirSync(join(dir, 'ccp'));
+  writeFileSync(entry, '#!/bin/sh\n[ "$1" = --version ] || exit 42\nprintf "CCP wrapper\n"\n', { mode: 0o700 });
+  const wrapper = await claude();
+  assert.deepEqual([wrapper.status, wrapper.diagnostic, wrapper.binary], ['unavailable', 'version-unrecognized', entry]);
+  assert.match(wrapper.reason, /wrapper/i);
+});
+
 test('upgrade observes a late commit and reports a distinct pending outcome at its deadline', async () => {
   const result = { upgradeId: 'this-upgrade', phase: 'switching' };
   let at = 0;

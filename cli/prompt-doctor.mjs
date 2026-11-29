@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isolatedVersion, smokePrompts } from '../adapters/prompt-smoke.mjs';
-import { parseTuiVersion } from '../adapters/tui-version.mjs';
+import { readTuiVersion } from '../adapters/tui-version.mjs';
 import { nativeClaude } from '../daemon/executables.mjs';
 import { readText, writeState } from '../daemon/io.mjs';
 import { absoluteCommand } from '../runtimes/tui/transport.mjs';
@@ -20,13 +20,13 @@ export async function promptDoctor(project, { changedOnly = false, persist = tru
       await mkdir(fixture, { mode: 0o700 });
       let binary;
       try { binary = cli === 'claude' ? nativeClaude() : await absoluteCommand(cli); }
-      catch { return { cli, status: 'unavailable' }; }
-      let version;
-      try {
-        const { stdout } = await isolatedVersion(binary, fixture);
-        version = parseTuiVersion(cli, stdout);
-      } catch { /* The binary exists but could not report its version. */ }
-      if (!version) return { cli, status: 'unavailable', binary, reason: 'Installed CLI did not report a recognised version' };
+      catch (error) {
+        const diagnostic = ['ENOENT', 'ENOTDIR'].includes(error.code) ? 'missing' : 'entry-unavailable';
+        return { cli, status: 'unavailable', diagnostic };
+      }
+      const version = await readTuiVersion(cli, () => isolatedVersion(binary, fixture));
+      if (!version) return { cli, status: 'unavailable', binary, diagnostic: 'version-unrecognized', reason: cli === 'claude'
+        ? 'Claude CCP wrapper did not report a recognised version' : 'Installed CLI did not report a recognised version' };
       const prior = previous[cli];
       if (changedOnly && prior?.version === version && prior.binary === binary) return { ...prior, cached: true };
       try {
@@ -40,6 +40,7 @@ export async function promptDoctor(project, { changedOnly = false, persist = tru
       const old = previous[item.cli]?.version;
       if (changedOnly && item.version && old !== item.version) warnings.push(
         `${item.cli} ${item.version}${old ? ` (was ${old})` : ''}: prompt smoke ${item.status}.`);
+      if (item.cli === 'claude' && item.diagnostic === 'missing') warnings.push('claude: CCP entry binary is missing.');
       if (item.reason) warnings.push(`${item.cli}: ${item.reason}.`);
     }
     if (persist && providers.some(item => !item.cached && item.version)) {

@@ -15,7 +15,8 @@ import { skillModules } from '../lib/role-skill.mjs';
 const timeLimit = 15 * 60_000;
 const turnLimit = 3;
 const retryExhausted = entry => (entry?.failures?.length ?? 0) >= 2;
-const maxNoteBytes = 12_000;
+const maxNoteBytes = 12 * 1024;
+const maxNoteLines = 60;
 const validText = text => typeof text === 'string' && text.trim() && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
 
 export function selfRotation(project, { sessions, index, mail, notifications, now, spawn, failHandover, inFlight, report, v2, cleanBoundary }) {
@@ -82,10 +83,17 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
     if (entry.request) return { rotation: { ...details, status: 'scheduled', requestId: entry.request.id,
       profile: entry.request.profile } };
     const info = lstatSync(details.notePath, { throwIfNoEntry: false });
-    const note = info?.isFile() && info.size <= maxNoteBytes ? readText(details.notePath, '') : '';
-    if (!validText(note) || note.trimEnd().split(/\r?\n/).length > 60) {
-      throw new CommandError('rotation-note-required', `Write your handoff judgment in ${details.notePath} (up to 60 lines and 12 KB)`);
+    if (!info?.isFile()) {
+      throw new CommandError('rotation-note-required', `Handoff document is missing. Write a regular file at ${details.notePath}`);
     }
+    if (info.size > maxNoteBytes) {
+      throw new CommandError('rotation-note-required', `Handoff document exceeds the 12 KiB size limit (${info.size}/${maxNoteBytes} bytes): ${details.notePath}`);
+    }
+    const note = readText(details.notePath, '');
+    if (!validText(note)) throw new CommandError('rotation-note-required', `Write your handoff judgment in ${details.notePath}`);
+    const lines = note.trimEnd().split(/\r?\n/).length;
+    if (lines > maxNoteLines) throw new CommandError('rotation-note-required',
+      `Handoff document has ${lines}/${maxNoteLines} lines. Shorten ${details.notePath}`);
     const missingFields = version2 && missingHandoverFields(note);
     if (missingFields?.length) throw new CommandError('rotation-note-required', `Add these note headings: ${missingFields.join(', ')}`);
     if (version2) {
