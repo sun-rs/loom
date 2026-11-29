@@ -251,9 +251,9 @@ test('failed verification restores the old writer and a successful upgrade prese
   const generation = read(join(runtime, 'generation.json'));
   const candidateUpgrade = join(candidate, 'daemon', 'upgrade.mjs');
   const candidateUpgradeCode = readFileSync(candidateUpgrade, 'utf8');
-  const marker = 'daemonProtocol, socketAuthVersion, hostProtocol';
+  const marker = 'daemonProtocol, socketAuthVersion, cliAliases: supportedAliases, hostProtocol';
   assert.ok(candidateUpgradeCode.includes(marker));
-  writeFileSync(candidateUpgrade, candidateUpgradeCode.replace(marker, 'daemonProtocol, hostProtocol'));
+  writeFileSync(candidateUpgrade, candidateUpgradeCode.replace(marker, marker.replace('socketAuthVersion, ', '')));
   const oldBuild = await run('upgrade', '--to', candidate, '--check');
   assert.match(oldBuild.error.message, /does not support Loom socket capabilities/);
   writeFileSync(candidateUpgrade, candidateUpgradeCode);
