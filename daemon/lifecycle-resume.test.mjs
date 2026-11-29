@@ -18,7 +18,8 @@ import { readGlobalRegistry, registerGlobalProject, resolveAccountDir, superHand
 import { formatRecoverText, recoverAllProjects, recoverProject, requireSuperCaller } from './recover.mjs';
 import { eventPath } from './io.mjs';
 import { superUp } from './super-up.mjs';
-import { roleCore } from '../lib/role-skill.mjs';
+import { roleCore, skillModules } from '../lib/role-skill.mjs';
+import { estimateTokens } from '../lib/token-budget.mjs';
 
 function restartFixture(t, extraOptions = {}) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'loom-restart-'));
@@ -538,6 +539,55 @@ test('Super skill documents restart/recovery steps in 3-5 lines', () => {
   assert.match(skill, /loom project up/);
   assert.match(skill, /loom role resume/);
   assert.match(skill, /handoff\.md/);
+});
+
+test('invariant [egress] ROLE-TEXT-1 startup, native resume and compaction use existing deliveries', async t => {
+  const f = restartFixture(t);
+  const d = f.startDaemon();
+  t.after(d.shutdown);
+  const { session: leader, deliveryId: startup } = await d.handle('spawn', {
+    role: 'leader', cwd: f.project, project: f.project, cli: 'codex',
+    model: 'gpt-6.2-sol', effort: 'high', mode: 'headless', prompt: 'Start the project',
+  });
+  const startupVersion = f.read(`loomd/sessions/${leader.addr}.json`).roleSkillVersion;
+  await d.tick();
+  const wake = async text => {
+    const { id } = await d.handle('send', { target: leader.addr, text, mode: 'queue' });
+    await d.tick();
+    await d.tick();
+    return id;
+  };
+  f.liveSessions.get(leader.addr).crash();
+  await d.tick();
+  await d.handle('resume', { target: leader.addr });
+  const resumed = await wake('Continue the original project');
+  const { emit } = f.liveSessions.get(leader.addr);
+  emit('compaction_started');
+  emit('compaction_ended', { outcome: 'completed' });
+  await d.tick();
+  const compacted = await wake('Review the next card after compaction');
+  const ordinary = await wake('Review the following card');
+  assert.deepEqual(f.prompts.map(item => item.id), [startup, resumed, compacted, ordinary]);
+
+  const core = roleCore('leader');
+  const postCompaction = skillModules(['post-compaction']).text;
+  const sizes = f.prompts.map(({ input }) => {
+    const cores = input.split(core).length - 1;
+    const modules = input.split(postCompaction).length - 1;
+    assert.ok(cores <= 1, 'A single delivery can carry at most one role core.');
+    const injected = [cores && core, modules && postCompaction].filter(Boolean).join('\n\n');
+    return { cores, modules, bytes: Buffer.byteLength(injected), tokens: estimateTokens(injected) };
+  });
+  assert.equal(sizes[0].cores, 1);
+  assert.deepEqual(sizes.map(size => size.modules), [0, 0, 1, 0]);
+  const average = field => sizes.reduce((sum, size) => sum + size[field], 0) / sizes.length;
+  const perTurn = { bytes: average('bytes'), tokens: average('tokens') };
+  // Approved Leader startup (2550 bytes / 866 tokens) and one compaction module
+  // (236 bytes / 83 tokens), with 10% headroom over the four deliveries.
+  const limit = { bytes: (2550 + 236) * 11 / 40, tokens: (866 + 83) * 11 / 40 };
+  t.diagnostic(JSON.stringify({ startup: sizes[0], perTurn, limit }));
+  assert.ok(startupVersion > 2, 'Startup must record a rule version newer than CLI-CONSOLIDATE-1.');
+  assert.ok(perTurn.bytes <= limit.bytes && perTurn.tokens <= limit.tokens, 'Mean role guidance injection exceeds its budget.');
 });
 
 test('invariant [idempotency] repeated resume never duplicates delivered messages and rejects expired host grants', async t => {
