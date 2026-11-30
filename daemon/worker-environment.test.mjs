@@ -196,3 +196,19 @@ test('restricted worker runs zsh heredocs and commits with hooks without the sha
     assert.deepEqual(readFileSync(packed), original);
     assert.equal(lstatSync(packed + '.lock', { throwIfNoEntry: false }), undefined);
   });
+
+test('Worker hc launch scope comes from its project layout and the canonical executable', async t => {
+  const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-hc-scope-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { workerHcEnvironment } = await import('./worker-environment.mjs');
+  assert.deepEqual(await workerHcEnvironment(project), {});
+  const layout = join(project, '.project', 'loomd');
+  mkdirSync(layout, { recursive: true });
+  writeFileSync(join(layout, 'layout.json'), '{"space":{"id":"s1"}}');
+  const hc = join(project, 'hc');
+  writeFileSync(hc, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const original = process.env.LOOM_HC_BIN;
+  t.after(() => { if (original === undefined) delete process.env.LOOM_HC_BIN; else process.env.LOOM_HC_BIN = original; });
+  process.env.LOOM_HC_BIN = hc;
+  assert.deepEqual(await workerHcEnvironment(project), { LOOM_WORKER_HC_BIN: hc, LOOM_WORKER_HC_SPACE: 's1' });
+});

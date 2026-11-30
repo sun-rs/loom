@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { protocolEvents } from './events.mjs';
 import { oarDelivery } from '../../daemon/oar.mjs';
-import { spawnHeadless } from './index.mjs';
+import { codexRuntime } from '@botiverse/oar/runtimes/codex';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnHeadless } from './entry.mjs';
 
 function fixture(cli, nativeReply = () => null) {
   const events = [];
@@ -86,4 +90,16 @@ test('OAR delivery binds root input, session and stream across loss, replay, fai
     { kind: 'aborted' });
   assert.deepEqual(observe([{ ...frame, type: 'input-failed', action: 'prompt', inputId: message.id, reason: 'request-timeout' }]),
     { failed: 'request-timeout', at: 20 });
+});
+
+test('standalone headless Codex pins noninteractive launch arguments', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'loom-oar-launch-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  t.mock.method(codexRuntime, 'installation', async () => ({ kind: 'available' }));
+  const stop = new Error('fixture captured the launch');
+  const session = t.mock.method(codexRuntime, 'session', async () => { throw stop; });
+  await assert.rejects(spawnHeadless({ cli: 'codex', cwd, project: cwd, task: 'T1', wave: 'W1', prompt: 'test' }), stop);
+  const argv = session.mock.calls[0].arguments[1].launchArgs;
+  assert.ok(argv.includes('approval_policy="never"'));
+  assert.ok(argv.includes('features.default_mode_request_user_input=false'));
 });

@@ -161,6 +161,30 @@ try {
   }
 });
 
+test('new Claude headless Worker denies questions and launches without permission prompts', async t => {
+  const cwd = await mkdtemp(join(await realpath(tmpdir()), 'loom-claude-launch-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const seen = join(cwd, 'argv.json');
+  await writeClaudeCcpStub(cwd, `#!${process.execPath}
+import { writeFileSync } from 'node:fs';
+if (process.argv.includes('--version')) { console.log('2.1.331 (Claude Code)'); process.exit(0); }
+writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)));
+process.exit(23);
+`);
+  const script = `import { openOar } from ${JSON.stringify(new URL('./oar.mjs', import.meta.url).href)};
+const [cwd] = process.argv.slice(1);
+try {
+  await openOar({ addr: 'oar-00000000-0000-4000-8000-000000000003', cli: 'claude', role: 'worker',
+    runtimeId: 'claude', cwd, hostGrant: { expiresAt: Date.now() + 30000, unconfined: true } }, cwd);
+} catch (error) { if (!/exited|closed/i.test(error.message)) throw error; }`;
+  await exec(process.execPath, ['--input-type=module', '-e', script, cwd], { cwd, timeout: 10_000,
+    env: { HOME: cwd, TMPDIR: cwd, PATH: '/usr/bin:/bin', LOOM_WORKER_TMP: cwd } });
+  const args = JSON.parse(await readFile(seen, 'utf8'));
+  assert.ok(args.includes('-p'));
+  assert.equal(args[args.indexOf('--disallowed-tools') + 1], 'AskUserQuestion');
+  assert.ok(args.includes('--permission-prompts=none'));
+});
+
 test('a stuck OAR dispose is bounded and preserves late settlement', async () => {
   const pending = Promise.withResolvers();
   await assert.rejects(disposeSession({ dispose: () => pending.promise }, 15), { code: 'close-timeout' });
