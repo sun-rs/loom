@@ -7,6 +7,8 @@ import { projectDirectory, projectOption, runtimeDirectory, socketPath } from '.
 import { claimProject } from '../relay/lock.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { maxLine, request } from './rpc.mjs';
+import { createAgentState } from '../agent-state/index.mjs';
+import { agentStateDirectory } from './agent-status.mjs';
 import { projectLayout } from './herdr-layout.mjs';
 import { readText, syncDirectory } from './io.mjs';
 import { activeRelease, installManagedCli, nextController, releaseDigest, releaseId, releaseRoot, upgradeState } from './release.mjs';
@@ -93,6 +95,12 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
     if (!previous.isSocket()) throw new Error('loomd socket path is occupied');
     unlinkSync(path);
   }
+  const agentState = createAgentState({ directory: agentStateDirectory(project), hc: false });
+  const layout = options.sessionOptions?.layout ?? projectLayout(project, { observeSpace: agentState.connectHc });
+  const stopAgentState = agentState.subscribe(event => {
+    if (event.type === 'source-error') console.error(`agent-state ${event.source}: ${event.code}`);
+  });
+  void layout.observe?.().catch(error => console.error(`agent-state layout: ${error.message}`));
   const supervisor = createSupervisor(project, {
     window: optionalTimeout('LOOM_WAVE_WINDOW_MS'), sealWindow: optionalTimeout('LOOM_WAVE_SEAL_MS'),
     partialWindow: optionalTimeout('LOOM_WAVE_PARTIAL_MS'), uncertainWindow: optionalTimeout('LOOM_UNCERTAIN_MS'),
@@ -102,7 +110,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
       lastPollError = error;
       console.error(error.message);
     }),
-    sessionOptions: { layout: projectLayout(project), ...options.sessionOptions, controller, capabilities },
+    sessionOptions: { layout, agentState, ...options.sessionOptions, controller, capabilities },
   });
   const legacy = new Set(supervisor.legacySessions().map(row => row.addr));
   const peers = legacy.size ? preparePeerAuth() : undefined;
@@ -254,6 +262,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
       clearInterval(timer);
       server.close();
       await chain;
+      stopAgentState();
       await supervisor.shutdown();
       try { markProjectShutdown(project, 'normal', process.env, Date.now()); }
       catch (error) { console.error(`global registry shutdown: ${error.message}`); }

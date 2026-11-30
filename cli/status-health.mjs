@@ -23,6 +23,7 @@ const reasons = { completed: '目标已完成', 'no-open-work': '无在途工作
 const states = {
   working: ['◉ 工作中', 'good'], idle: ['○ 空闲', 'muted'], 'waiting-user': ['◷ 等用户', 'warn'],
   'waiting-super': ['◷ 等 Super', 'warn'], 'quota-wait': ['◷ 等额度', 'warn'], 'auth-expired': ['× 登录失效', 'bad'],
+  done: ['○ 已完成', 'muted'], error: ['× 错误', 'bad'], unreported: ['— 未上报', 'muted'],
   stuck: ['! 卡住', 'bad'], blocked: ['◆ BLOCKED', 'warn'], exited: ['— 已退出', 'muted'],
 };
 const alertLabels = {
@@ -50,11 +51,11 @@ export function decisionSummary(item) {
 
 export function healthRoleRows(roles, width, paint, selected) {
   return roles.map(item => {
-    const [label, tone] = states[item.state] ?? states.idle;
+    const [label, tone] = states[item.state] ?? states.unreported;
     const access = [item.cli, item.model].filter(Boolean).map(safe).join('/');
     const subject = [roleName(item.role), item.task].filter(Boolean).map(safe).join(' ');
     const id = 'health-role:' + item.addr;
-    const summary = [subject, label, item.retryAt != null && '重置 ' + stamp(item.retryAt), access,
+    const summary = [subject, label, item.offline && '离线', item.detail, item.limitation, item.retryAt != null && '重置 ' + stamp(item.retryAt), access,
       '活动 ' + stamp(item.lastActivityAt)].filter(Boolean).join(' · ');
     return row(paint(selected === id ? 'selected' : tone, truncate('  ' + summary, width)), {
       id, title: subject, addr: item.addr, singleClick: true,

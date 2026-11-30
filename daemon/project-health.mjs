@@ -1,4 +1,7 @@
 import { readIdleAlarm } from './idle-alarm.mjs';
+import { agentStatus, offlineAgentRows } from './agent-status.mjs';
+import { projectSessions } from '../cli/project.mjs';
+import { readArtifacts } from '../cli/artifacts.mjs';
 import { readNotifications } from './notifications.mjs';
 import { readPolicy } from '../cli/policy.mjs';
 
@@ -10,6 +13,14 @@ const accessGuard = /^(?:ccp(?:[-_ ].*)?|guard-ccp)$/i;
 
 function roleState(row, pending) {
   if (row.endedAt != null || ['exited', 'ended', 'finished'].includes(row.state)) return 'exited';
+  if (row.agent) {
+    if (row.agent.state === 'needs-you' || row.agent.reason === 'auth') return 'auth-expired';
+    if (row.agent.reason === 'quota') return 'quota-wait';
+    if (row.agent.reason === 'request-timeout') return 'stuck';
+    if (row.agent.state === 'blocked') return 'waiting-user';
+    if (pending && row.agent.state !== 'working') return 'waiting-super';
+    return row.agent.state;
+  }
   if (['quota-wait', 'auth-expired'].includes(row.health?.status)) return row.health.status;
   if (['quota-wait', 'auth-expired'].includes(row.state)) return row.state;
   if (row.awaitingUser || waitingKinds.has(row.state)) return 'waiting-user';
@@ -42,10 +53,12 @@ export function projectHealth(scopes, { roles: observed = [], events = [], deliv
   const pending = new Set(scopes.flatMap(scope => scope.pendingDecisions.map(item => item.addr)));
   const roles = observed.filter(row => row.role !== 'worker' || row.inFlight || row.lastResultTag === 'BLOCKED').map(row => ({
     project: row.project, role: row.role, addr: row.addr, cli: row.cli ?? null, model: row.model ?? null, task: row.task ?? null,
+    ...(row.agent && { runtimeState: row.agent.state }),
     state: roleState(row, pending.has(row.addr)), lastActivityAt: row.lastActivityAt ?? row.startedAt ?? null,
-    ...(row.health?.since != null && { since: row.health.since }),
+    ...(row.agent ? { since: row.agent.stateSince, offline: row.agent.offline, limitation: row.agent.limitation } :
+      row.health?.since != null && { since: row.health.since }),
     ...(row.health?.retryAt != null && { retryAt: row.health.retryAt }),
-    ...((row.health?.reason ?? row.reason) && { detail: row.health?.reason ?? row.reason }),
+    detail: row.agent ? row.agent.reason : row.health?.reason ?? row.reason,
   })).sort((a, b) => a.project.localeCompare(b.project) || Number(a.state === 'exited') - Number(b.state === 'exited') ||
     roleRank[a.role] - roleRank[b.role]);
   const byAddr = new Map(roles.map(role => [role.addr, role]));
@@ -83,5 +96,11 @@ export function readOfflineHealth(project, at, events = readNotifications(projec
   if (options === undefined) {
     try { options = readPolicy(project, { optional: true }).idleAlarm; } catch {}
   }
-  return projectHealth(readIdleAlarm(project, events, at, options), { events });
+  const table = offlineAgentRows(project);
+  const artifacts = readArtifacts(project);
+  const rows = projectSessions(project, true, undefined, { endedAt: null }).flatMap(row => {
+    const agent = agentStatus(row, address => table.get(address), { offline: true, job: artifacts.job(row.addr) });
+    return agent.state === 'released' ? [] : [{ ...row, agent, inFlight: row.role === 'worker' }];
+  });
+  return projectHealth(readIdleAlarm(project, events, at, options), { events, roles: rows });
 }

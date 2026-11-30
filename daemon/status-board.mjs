@@ -88,7 +88,7 @@ export function workerBoard(rows, messages, jobs, observations, sessionFields) {
     const result = job?.retention?.resultUnconfirmedAt != null ? 'UNCONFIRMED' : replyConclusion(completion?.body).tag;
     const releaseTimedOut = job?.retention?.releaseTimeoutAt != null && endedAt == null;
     return { ...session, state, task: row.task, wave: row.wave, endedAt, releasedAt, releaseAt,
-      awaitingUser: observations.get(row.addr)?.awaitingUser,
+      awaitingUser: session.stateSince != null ? ['blocked', 'needs-you'].includes(session.state) && !session.offline : observations.get(row.addr)?.awaitingUser,
       ...(releaseTimedOut && { releaseTimedOut: true, releaseTimeoutAt: job.retention.releaseTimeoutAt }),
       lastResult: ['DONE', 'BLOCKED', 'FAILED', 'UNCONFIRMED'].includes(result) ? result : undefined };
   });
@@ -148,9 +148,11 @@ export function attentionBoard(delivery, roles, workers, gates, events, roleFor)
   const live = [...roles, ...workers.filter(worker => worker.endedAt == null)];
   const open = new Set(live.map(row => row.addr));
   for (const row of live) {
-    if (['quota-wait', 'auth-expired'].includes(row.state) || row.awaitingUser) attention.push({
-      id: 'session:' + row.addr, kind: ['quota-wait', 'auth-expired'].includes(row.state) ? row.state : 'awaiting-user',
-      addr: row.addr, area: row.task ? 'workers' : 'roles', subject: row.task ?? row.role,
+    const incident = row.reason === 'quota' ? 'quota-wait' : row.reason === 'auth' ? 'auth-expired' :
+      ['quota-wait', 'auth-expired'].includes(row.state) ? row.state : undefined;
+    if (incident || row.awaitingUser) attention.push({
+      id: 'session:' + row.addr, kind: incident ?? 'awaiting-user',
+      addr: row.addr, area: row.task ? 'workers' : 'roles', subject: row.task ?? row.role, at: row.stateSince,
     });
     if (row.releaseTimedOut) attention.push({
       id: 'release-timeout:' + row.addr, kind: 'release-timeout',

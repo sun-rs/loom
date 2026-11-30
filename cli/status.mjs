@@ -1,3 +1,4 @@
+import { agentStatus, offlineAgentRows } from '../daemon/agent-status.mjs';
 import { spawnSync } from 'node:child_process';
 import { basename } from 'node:path';
 import { readScheduleQueue as offlineScheduleQueue } from '../lib/cell/queue.mjs';
@@ -80,7 +81,7 @@ export function scheduleQueueLines(queue = []) {
   });
 }
 
-function unfilledRoles(project, rows, states, rotations) {
+function unfilledRoles(project, rows, states, rotations, latestRole) {
   const unbound = new Set(rotations.filter(row => row.failedAt != null || row.boundAt == null).map(row => row.successor));
   const candidates = Map.groupBy(rows.filter(row => row.project === project && rotatingRoles.includes(row.role) &&
     !unbound.has(row.addr)), row => row.role);
@@ -90,7 +91,7 @@ function unfilledRoles(project, rows, states, rotations) {
       const live = states.get(row.addr);
       return row.endedAt == null && !closedRoleState(live?.state) && !closedRoleState(live?.runtimeState);
     })) return [];
-    const last = incumbents.at(-1);
+    const last = latestRole?.(project, role) ?? incumbents.at(-1);
     return last ? [{ role, addr: last.addr, since: last.endedAt ?? states.get(last.addr)?.lastProgressAt ?? last.startedAt }] : [];
   });
 }
@@ -128,10 +129,14 @@ export async function projectStatus(project, { all = false, view, rpc = request,
         createdAt: row.at, resolvedAt: row.resolvedAt }));
   if (!all) todos = openTodos(todos);
   if (view === 'todos') return { ok: true, todos: todos.map(displayTodo) };
-  const rows = projectSessions(project);
+  const rows = projectSessions(project, true, undefined, compact && !all ? { endedAt: null } : undefined);
   const activeRows = rows.filter(row => row.endedAt == null);
   const activeAddresses = new Set(activeRows.map(row => row.addr));
-  const states = new Map((live ?? []).map(row => [row.addr, row]));
+  const table = live ? undefined : offlineAgentRows(project);
+  const states = new Map((live ?? activeRows.map(row => ({
+    addr: row.addr, cli: row.cli,
+    ...agentStatus(row, address => table.get(address), { offline: true, job: artifacts.job(row.addr) }),
+  }))).map(row => [row.addr, row]));
   const jobs = new Map((compact ? activeRows : rows).map(row => [row.addr, artifacts.job(row.addr)]));
   const livenessFor = row => states.get(row.addr)?.liveness ??
     (!live && row.endedAt == null && jobs.get(row.addr)?.liveness?.health);
@@ -148,7 +153,7 @@ export async function projectStatus(project, { all = false, view, rpc = request,
   if (compact) {
     const sessions = activeRows.filter(row => row.project === project).map(row => {
       const observed = states.get(row.addr);
-      return { ...observed, addr: row.addr, role: row.role, task: row.task, startedAt: row.startedAt,
+      return { ...observed, addr: row.addr, role: row.role, cli: row.cli, task: row.task, startedAt: row.startedAt,
         state: observed?.state ?? 'offline', retention: retentionFor(row), liveness: livenessFor(row) };
     });
     const active = remote?.release ? undefined : activeRelease(project)?.current;
@@ -163,7 +168,8 @@ export async function projectStatus(project, { all = false, view, rpc = request,
       return null;
     });
     const orphanProcesses = processes ? processes.filter(row => row.residual).length : null;
-    const roleDown = unfilledRoles(project, rows, states, projectIndex(project).rotations());
+    const db = projectIndex(project);
+    const roleDown = unfilledRoles(project, rows, states, db.currentUnboundRotations(), db.latestRole);
     return { ok: true, running: Boolean(live), release: basename(release), health, accounts, todos, sessions, roleDown,
       orphanProcesses, releaseTimeoutCount, deliveries: statusDeliveries(messages, rows, now, false) };
   }
@@ -345,7 +351,9 @@ export async function projectStatus(project, { all = false, view, rpc = request,
       const job = jobs.get(row.addr);
       const authMode = row.cli === 'claude' ? job?.authMode : undefined;
       const unconfined = states.get(row.addr)?.unconfined ?? storedHostUnconfined(job);
+      const { stateSince, reason, limitation, offline } = states.get(row.addr) ?? {};
       return { role: row.role, addr: row.addr, cli: row.cli, task: row.task, state: lifecycle(row),
+        stateSince, reason, limitation, offline,
         ...(states.get(row.addr)?.rules && { rules: states.get(row.addr).rules }),
         ...(seniorByAddress.has(row.addr) && { metrics: seniorByAddress.get(row.addr),
           rotationsToday: rotationsToday[row.role].length }),
@@ -403,7 +411,7 @@ export function printStatus(result, options = {}) {
   print('Loom · ' + safe(result.project) + (result.running ? ' · online' : ' · offline'));
   if (result.sessions.some(row => row.rules)) section('Rules', result.sessions.filter(row => row.rules), ({ role, rules }) =>
     [role, rules.state, rules.ruleVersion, rules.rulingsVersion].filter(Boolean).join(' · '), 8);
-  section('Roles', result.sessions, row => [row.role ?? 'unassigned', row.cli, row.state,
+  section('Roles', result.sessions, row => [row.role ?? 'unassigned', row.cli, row.state, row.offline && 'offline', row.reason, row.limitation,
     row.awaitingHandoverAck ? 'awaiting handover acknowledgement' :
       row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? row.addr,
     row.rotationDue && 'rotate at card boundary'].filter(Boolean).join(' '), 6);
@@ -517,7 +525,7 @@ export function printStatusSection(section, result, write = console.log) {
     deliveries: row => [row.id, row.status, row.role, row.target, row.reason, row.waitingForWritable?.missing,
       Number.isFinite(row.ageMs) && `${Math.floor(row.ageMs / 60_000)}m`],
     todos: row => [row.id, row.owner, row.resolvedAt != null ? 'resolved' : row.overdue && 'overdue', row.text ?? row.subject],
-    roles: row => [row.addr, row.role, row.cli, row.state, row.task, row.authMode, row.rules?.state, row.rules?.ruleVersion,
+    roles: row => [row.addr, row.role, row.cli, row.state, row.stateSince != null && new Date(row.stateSince).toISOString(), row.reason, row.offline && 'offline', row.limitation, row.task, row.authMode, row.rules?.state, row.rules?.ruleVersion,
       row.rules?.rulingsVersion, ...(row.pathWarnings ?? []).map(warning => warning.reason)],
   }[section];
   for (const row of rows) write('  ' + format(row).filter(Boolean).map(safe).join(' · '));

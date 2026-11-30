@@ -1,3 +1,6 @@
+import * as observe from '@botiverse/oar/observe';
+import { agyAuthEvidence } from './agy-auth.mjs';
+import { createOarObserver } from '../agent-state/oar.mjs';
 import { accountTime, parseClaudeRateLimitEvent } from '../adapters/accounts/passive.mjs';
 import { approval, choice, codexPrompt, promptDetails } from '../adapters/prompt-state.mjs';
 import { appendFileSync, constants, lstatSync, realpathSync, rmSync } from 'node:fs';
@@ -33,6 +36,7 @@ const rateFailure = new Set(['rate_limited', 'quota']);
 const acpProviders = new Set(['agy', 'opencode']);
 const activeEvents = new Set(['turn_active', 'user_message', 'text_delta', 'reasoning', 'tool_call_started', 'turn_ended']);
 const installationVersions = new WeakMap();
+const agyAuthLogs = new WeakMap();
 const safeId = /^[0-9a-f-]{36}$/;
 
 export function checkedTranscript(path, row) {
@@ -66,6 +70,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     ...(executable && { [workerBinaryKeys[row.cli]]: executable }) };
   let launchArgs;
   let agyWorkspace;
+  let agyLog;
   let integration;
   const questions = allowNativeQuestions(project, row.role);
   if (row.cli === 'opencode' && (host || !questions || guard.LOOM_SENIOR_TOOL_LOG)) {
@@ -84,8 +89,9 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     Object.assign(env, { AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_HOME: host ? process.env.GEMINI_HOME ?? null : login?.GEMINI_HOME ?? null });
     // The macOS worker already inherits Seatbelt. agy's inner sandbox tries
     // to generate profiles in the real login home before running a command.
-    launchArgs = [host || login ? '--sandbox=false' : '--sandbox', '--log-file', host || login ? join(isolated.TMPDIR, 'agy.log') :
-      eventPath(project, row.addr).replace(/\.jsonl$/, '.agy.log')];
+    agyLog = host || login ? join(isolated.TMPDIR, `agy-${randomUUID()}.log`) :
+      eventPath(project, row.addr).replace(/\.jsonl$/, `.${randomUUID()}.agy.log`);
+    launchArgs = [host || login ? '--sandbox=false' : '--sandbox', '--log-file', agyLog];
   } else if (row.cli === 'claude') {
     Object.assign(env, { OAR_CLAUDE_BIN: executable ?? nativeClaude(), CLAUDE_CODE_ENTRYPOINT: 'loom', DISABLE_AUTOUPDATER: '1' });
     if (account) env[claudeSecureStorageConfigDir] = null;
@@ -143,6 +149,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
       ...(row.cli === 'claude' && !questions && { disallowedTools: ['AskUserQuestion'] }),
       ...(row.cli === 'codex' && { endTurnProcessesOnAbort: true }), ...(resume ? { resume } : {}) });
     installationVersions.set(session, installation.version);
+    if (agyLog) agyAuthLogs.set(session, agyLog);
     if (agyWorkspace || integration) {
       const dispose = session.dispose.bind(session);
       session.dispose = async () => {
@@ -336,6 +343,15 @@ export function trackOar(project, row, session, onError, incarnation, onExit, ac
     active = pending = undefined;
   }
 
+  let agentObservation;
+  const statusObserver = typeof session.rawEvents === 'function' ? createOarObserver({
+    session, observe, cli: row.cli, id: row.addr, streamId, initialTurn: number,
+    emit: state => { agentObservation = state; },
+    onError: error => { agentObservation = undefined; onError(error); },
+  }) : undefined;
+  try { statusObserver?.connect(); }
+  catch (failure) { onError(failure); }
+
   let error;
   append({ seq: -1, receivedAt: Date.now() }, 'stream-opened',
     typeof cliVersion === 'string' && /^v?\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(cliVersion) ? { cliVersion } : {});
@@ -357,7 +373,9 @@ export function trackOar(project, row, session, onError, incarnation, onExit, ac
     append({ seq, receivedAt: Date.now() }, 'turn-unconfirmed', { turn, turnId, sinceSeq });
     active = pending = undefined;
   }
-  return { session, provider: row.cli, streamId, rows, active: () => active, userPrompt: () => prompts.values().next().value, clearInactive, unsubscribe: () => { stopRaw(); unsubscribe(); },
+  return { session, provider: row.cli, streamId, rows, active: () => active, userPrompt: () => prompts.values().next().value, clearInactive, agentObservation: () => agentObservation,
+    agyAuth: expected => agyAuthEvidence(agyAuthLogs.get(session), expected),
+    unsubscribe: () => { statusObserver?.disconnect(); stopRaw(); unsubscribe(); },
     sampleInputHead: () => { nextHead = headAt(row.cwd); },
     noteAbort: () => {
       const turn = active;

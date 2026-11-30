@@ -17,9 +17,9 @@ export async function readHcTerminal(address, { signal, binary = hc } = {}) {
   return row;
 }
 
-export function reconcileHc(table, snapshot, at, { label, change = () => {} } = {}) {
+export function reconcileHc(table, snapshot, at, { label, accept = () => true, change = () => {} } = {}) {
   if (!isTurn(snapshot?.seq) || !Array.isArray(snapshot.terminals)) throw new Error('缺少 hc 订阅快照');
-  const live = snapshot.terminals.filter(row => row.state === 'live' && terminalAddress.test(row.address) && matches(row, label));
+  const live = snapshot.terminals.filter(row => row.state === 'live' && terminalAddress.test(row.address) && matches(row, label) && accept(row));
   const addresses = new Set(live.map(row => row.address));
   for (const row of table.terminals.values()) {
     if (row.source === 'hc' && !addresses.has(row.address)) {
@@ -38,7 +38,7 @@ function updateTerminal(table, row, at, seq, change) {
     previous = undefined;
   }
   const provider = providerFor(row.status?.app ?? row.labels?.['loom-tui-provider']);
-  table.register({ address, created, source: 'hc', provider });
+  table.register({ address, created, pid: row.pid, loomAddr: row.labels?.['loom.session'], source: 'hc', provider });
   const event = hcSnapshotEvent(row, at, seq);
   if (event) {
     table.apply(event, { reconcile: true });
@@ -65,7 +65,7 @@ const topology = new Set(['added', 'created', 'started', 'started_terminal', 'te
   'labels', 'label', 'foreground', 'restarted', 'revived']);
 const removed = new Set(['finished', 'exited', 'removed', 'closed']);
 
-export async function watchHc(table, { label, signal, change = () => {}, binary = hc } = {}) {
+export async function watchHc(table, { label, accept = () => true, signal, change = () => {}, binary = hc } = {}) {
   const args = ['events', '--json', ...(label ? ['--label', `${label.name}=${label.value}`] : [])];
   let retryMs = 100;
   while (!signal?.aborted) {
@@ -82,7 +82,7 @@ export async function watchHc(table, { label, signal, change = () => {}, binary 
         const at = Date.now();
         const frame = JSON.parse(line);
         if (cursor == null) {
-          reconcileHc(table, frame, at, { label, change });
+          reconcileHc(table, frame, at, { label, accept, change });
           cursor = frame.seq;
           retryMs = 100;
           change({ type: 'connected', at, pid: child.pid, seq: cursor });
@@ -104,12 +104,12 @@ export async function watchHc(table, { label, signal, change = () => {}, binary 
         }
         if (topology.has(type) || (!prior && ['status', 'turn'].includes(type))) {
           const row = await readHcTerminal(address, { binary, signal }).catch(() => null);
-          if (row?.state === 'live' && matches(row, label) && (!prior || prior.created !== row.created_ms ||
+          if (row?.state === 'live' && matches(row, label) && accept(row) && (!prior || prior.created !== row.created_ms ||
               (row.status?.app && prior.provider !== providerFor(row.status.app)))) {
             // terminal.get can be ahead of this queued event. Resubscribe to obtain an atomic cursor.
             break;
           }
-          if (prior && row && !matches(row, label)) {
+          if (prior && row && (!matches(row, label) || !accept(row))) {
             table.retire(address, at);
             change({ type: 'removed', at, address });
           }

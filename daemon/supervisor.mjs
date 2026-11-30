@@ -77,6 +77,8 @@ import { workerCheckpoint, workerCheckpointMismatch, workerCheckpointText } from
 import { superHandoffReminder } from './global-registry.mjs';
 import { recoverProject } from './recover.mjs';
 import { noticeReply, projectIdleAlarm, sessionProcessActivity, unresolvedDecisions, watchCharter } from './idle-alarm.mjs';
+import { agentStatus } from './agent-status.mjs';
+import { agentPrompt } from './notifications.mjs';
 import { projectHealth } from './project-health.mjs';
 import { processTable } from './processes.mjs';
 
@@ -929,10 +931,17 @@ export function createSupervisor(project, {
     }
   }
 
+  function agentView(row) {
+    if (sessions.agentState) return agentStatus(row, sessions.agentState.lookup, {
+      offline: !sessions.observationOnline(row), job: sessions.jobs.get(row.addr),
+    });
+  }
+
   async function inspectSession(row) {
     const snapshot = await Promise.resolve().then(() => sessions.transport.inspect(sessions.targetBinding(row))).catch(() => undefined);
-    const userPrompt = sessions.rememberUserPrompt(row.addr, snapshot, now());
-    return { snapshot, userPrompt };
+    const legacyPrompt = sessions.rememberUserPrompt(row.addr, snapshot, now());
+    const agent = agentView(row);
+    return { snapshot, agent, userPrompt: agent ? agentPrompt(agent) : legacyPrompt };
   }
 
   async function observeSessions(stallMs) {
@@ -952,7 +961,7 @@ export function createSupervisor(project, {
         }
         return;
       }
-      const { snapshot, userPrompt } = await inspectSession(row);
+      const { snapshot, userPrompt, agent } = await inspectSession(row);
       if (!job.stopping && (snapshot?.exit || snapshot?.livenessScreen?.kind === 'unknown' &&
           (row.transcriptPath || snapshot.events.length) &&
           await returnedToShell(snapshot.terminal, snapshot.livenessScreen.text).catch(() => false))) {
@@ -965,6 +974,11 @@ export function createSupervisor(project, {
         report(`${row.addr} liveness: ${error.message}`);
       });
       const incident = result?.health;
+      if (agent?.reason === 'quota' && !agent.offline && agent.stateSince != null) {
+        notifications.add({ id: `${row.addr}:agent-quota:${agent.stateSince}`, type: 'session-liveness',
+          project: row.project, addr: row.addr, role: row.role, at: now(), reason: 'quota-wait',
+          summary: 'quota', text: `Loom ${row.role} ${row.addr} · quota`, externalOnly: true });
+      }
       if (result?.authWarning) {
         const { account, text } = result.authWarning;
         notifications.add({ id: `agy-auth-warning:${account}`, type: 'session-liveness', project: row.project,
@@ -979,7 +993,7 @@ export function createSupervisor(project, {
           appendFileSync(watchJournal, JSON.stringify(event) + '\n', { mode: 0o600, flush: true });
           recordedLiveness.set(row.addr, event);
         }
-        notifications.add({ id, type: 'session-liveness',
+        if (!agent) notifications.add({ id, type: 'session-liveness',
           project: row.project, addr: row.addr, role: row.role, at: now(), reason: status,
           summary: reason, text: `${row.role} ${row.addr} · ${status} · ${reason}${retry}`, externalOnly: true });
       }
@@ -1016,17 +1030,19 @@ export function createSupervisor(project, {
         roleStatus.compactions = compactions;
         roleStatus.rotationDue = !v2.enabled() && compactions >= policy.roles?.[row.role]?.rotateAtCompactions;
       }
-      observations.set(row.addr, { state: userPrompt?.kind ?? result?.health?.status ?? reportedState(snapshot, health.get(row.addr)),
+      if (agent) roleStatus.activityAt = agent.stateSince ?? row.startedAt;
+      observations.set(row.addr, { state: agent?.state ?? userPrompt?.kind ?? result?.health?.status ?? reportedState(snapshot, health.get(row.addr)),
         awaitingUser: Boolean(userPrompt), awaitingUserAt: userPrompt?.since, idle: idleForRelease(snapshot), ...roleStatus });
-      if (!userPrompt || now() - userPrompt.since < stallMs ||
-          !(senior(row) || row.role === 'super' || ['awaiting-user', 'overlay'].includes(userPrompt.kind))) return;
+      if (!userPrompt || userPrompt.kind !== 'needs-you' && now() - userPrompt.since < stallMs ||
+          !(agent || senior(row) || row.role === 'super' || ['awaiting-user', 'overlay'].includes(userPrompt.kind))) return;
       const { kind, since, summary } = userPrompt;
       notifications.add({ id: `${row.addr}:user-prompt:${kind}:${since}`, type: 'target-awaiting-user',
         project: row.project, addr: row.addr, at: now(), reason: kind, role: row.role, summary,
         text: `Loom ${row.role} ${row.addr} ${kind} · ${summary}`,
-        ...(row.role === 'leader' ? { auditor: true, batch: 'user-prompt:auditor',
-          ...([approval, choice, 'awaiting-user', 'overlay'].includes(kind) && { desktopAlso: true }) } :
-          { externalOnly: true, batch: 'user-prompt:external' }),
+        ...(kind === 'needs-you' ? { batch: 'agent-auth', ...(row.role === 'super' && { externalOnly: true }) } :
+          row.role === 'leader' ? { auditor: true, batch: 'user-prompt:auditor',
+            ...([approval, choice, 'awaiting-user', 'overlay'].includes(kind) && { desktopAlso: true }) } :
+            { externalOnly: true, batch: 'user-prompt:external' }),
       });
     }));
   }
@@ -1037,12 +1053,12 @@ export function createSupervisor(project, {
       const mark = (event, reason) => notifications.add({ id: `${row.addr}:${reason}:${event.at}`,
         type: 'stuck', project: row.project, addr: row.addr, at: event.at, reason,
         ...(row.role === 'worker' && { logOnly: true }) });
-      if (job?.exportFailure?.count >= opencodeExportFailureLimit) mark(job.exportFailure, 'opencode-export-failed');
+      if (!sessions.agentState && job?.exportFailure?.count >= opencodeExportFailureLimit) mark(job.exportFailure, 'opencode-export-failed');
       if (job?.pipeRecovery?.exhausted) mark(job.pipeRecovery, 'codex-resume-exhausted');
     }
     for (const event of jsonRows(readText(watchJournal)).filter(event => event.type === 'stuck')) {
       const row = sessions.rowFor(event.addr);
-      if (!row || event.liveness || ['picker', 'trust', 'rate-limit', 'auth'].includes(event.reason)) continue;
+      if (!row || sessions.agentState || event.liveness || ['picker', 'trust', 'rate-limit', 'auth'].includes(event.reason)) continue;
       const job = sessions.jobs.get(row.addr);
       notifications.add({ id: event.incidentId, type: 'stuck', project: row.project, addr: row.addr,
         at: event.at, reason: event.reason, ...(row.role === 'worker' && { logOnly: true }) });
@@ -1104,6 +1120,7 @@ export function createSupervisor(project, {
   }
 
   async function checkStartupBlockers() {
+    if (sessions.agentState) return;
     const pending = mail.messages.filter(message => message.startup && message.target.backend === 'tui' &&
       ['queued', 'sending'].includes(message.phase) && sessions.rowFor(message.target.addr)?.endedAt === null);
     const active = new Set(pending.map(message => message.id));
@@ -1794,7 +1811,7 @@ export function createSupervisor(project, {
   function idleHealth() {
     const events = notifications.list(undefined, false, true);
     return projectHealth(idleAlarm.status(events, now(), policy.idleAlarm), {
-      roles: healthRoles, events, deliveries: stalledDeliveries(mail.messages.filter(message => !message.idleAlarm), now())
+      roles: healthRoles.map(row => ({ ...row, agent: agentView(row) })), events, deliveries: stalledDeliveries(mail.messages.filter(message => !message.idleAlarm), now())
         .map(item => ({ ...item, project: sessions.rowFor(item.target)?.project ?? project })),
     });
   }
@@ -2197,7 +2214,8 @@ export function createSupervisor(project, {
           ...times.filter(Number.isFinite), ...(ownedGoals?.at <= at ? [ownedGoals.at] : [])),
         sessions: live.map(row => {
           const observed = observations.get(row.addr);
-          return { addr: row.addr, health: progress.get(row.addr)?.health, waitingSince: observed?.awaitingUserAt,
+          const agent = agentView(row);
+          return { addr: row.addr, agent, health: progress.get(row.addr)?.health, waitingSince: observed?.awaitingUserAt,
             waiting: observed?.awaitingUser || waiting.has(row.addr) && observed?.idle };
         }) };
     });
@@ -2447,7 +2465,7 @@ export function createSupervisor(project, {
       },
       canDispatch(target) {
         const job = sessions.jobs.get(target.addr);
-        return job?.row.role !== 'worker' || seats.has(target.addr);
+        return sessions.checkAgyAuth(target.addr) && (job?.row.role !== 'worker' || seats.has(target.addr));
 
       },
     });
@@ -2858,8 +2876,11 @@ export function createSupervisor(project, {
         if (!names.size) names.add(project);
         const rolesByAddr = new Map(rows.map(row => [row.addr, row.role]));
         const roleFor = addr => rolesByAddr.get(addr);
-        const sessionFields = ({ addr, cli, model, sessionId, cwd, transcriptPath, startedAt }) =>
-          ({ addr, cli, model, sessionId, cwd, transcriptPath, startedAt, state: observations.get(addr)?.state ?? 'starting' });
+        const sessionFields = row => {
+          const { addr, cli, model, sessionId, cwd, transcriptPath, startedAt } = row;
+          return { addr, cli, model, sessionId, cwd, transcriptPath, startedAt,
+            ...(agentView(row) ?? { state: observations.get(addr)?.state ?? 'starting' }) };
+        };
         const roles = rows.filter(row => row.endedAt === null && ['super', 'leader', 'auditor'].includes(row.role)).map(row => ({
           ...sessionFields(row), role: row.role, backend: row.backend, rules: ruleStatus(row),
           ...contextBoard(budget.context(row.addr), observations.get(row.addr)?.context),
@@ -2867,14 +2888,15 @@ export function createSupervisor(project, {
           ...(row.role === 'auditor' && budget.context(row.addr)?.callsPerTurn != null && { callsPerTurn: budget.context(row.addr).callsPerTurn }),
           ...(observations.get(row.addr)?.rotationDue && { rotationDue: true }),
           activityAt: observations.get(row.addr)?.activityAt ?? row.startedAt,
-          awaitingUser: observations.get(row.addr)?.awaitingUser,
+          awaitingUser: sessions.agentState ? Boolean(agentPrompt(agentView(row))) : observations.get(row.addr)?.awaitingUser,
           awaitingHandover: Boolean(sessions.jobs.get(row.addr)?.handoverAck && !sessions.jobs.get(row.addr)?.handoverBound),
         }));
         const workers = workerBoard(rows, mail.messages, sessions.jobs, observations, sessionFields).map(entry => {
           const job = sessions.jobs.get(entry.addr);
           const worker = { ...entry, rules: ruleStatus(sessions.rowFor(entry.addr)), workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) };
           const details = workerStatus(sessions.rowFor(worker.addr));
-          return details ? { ...worker, ...details, releasedAt: details.retention.releasedAt ?? worker.releasedAt } : worker;
+          return details ? { ...worker, ...details, ...(sessions.agentState && { state: worker.state }),
+            releasedAt: details.retention.releasedAt ?? worker.releasedAt } : worker;
         });
         const gates = gateBoard(mail.messages, events, roleFor, packet => packet.gateBlockReason ??
           (versionedGate(packet) ? gateReceiptBlock(packet.gateProject, packet, gateActor) : undefined));
@@ -3130,21 +3152,23 @@ export function createSupervisor(project, {
         return { notifications: listed, ...(tookDecision && { handoffReminder: superHandoffReminder() }) };
       }
       if (command === 'status' || command === 'ls') {
-        const rows = sessions.rows();
+        const rows = command === 'status' && args.summary === true && !args.all ? index.query({ endedAt: null }) : sessions.rows();
         const live = await Promise.all(rows.filter(row => row.endedAt === null).map(async row => {
+          const agent = agentView(row);
+          const { snapshot, userPrompt } = agent ? { userPrompt: agentPrompt(agent) } : await inspectSession(row);
           const incident = health.get(row.addr);
-          const { snapshot, userPrompt } = await inspectSession(row);
           const observed = progress.get(row.addr);
           const liveness = observed?.health;
           const pathWarnings = sessions.pathWarnings(row);
-          const runtimeState = userPrompt?.kind ?? liveness?.status ?? reportedState(snapshot, incident);
-          const worker = workerStatus(row, snapshot);
+          const runtimeState = agent?.state ?? userPrompt?.kind ?? liveness?.status ?? reportedState(snapshot, incident);
+          const worker = agent && args.summary === true ? { retention: retentionFor(row) } : workerStatus(row, snapshot);
           const job = sessions.jobs.get(row.addr);
           return { addr: row.addr, state: runtimeState, rules: ruleStatus(row),
             ...(row.role === 'worker' && { workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) }),
             ...(sessions.jobs.has(row.addr) && { memoryIsolation: memoryIsolationCoverage(row.cli) }),
             lastProgressAt: observed?.lastProgressAt ?? row.startedAt, ...(liveness && { liveness }),
             ...(worker && { ...worker, runtimeState }),
+            ...(agent && agent),
             ...((senior(row) || row.role === 'super') && { compactions: observations.get(row.addr)?.compactions ?? 0,
               ...(observations.get(row.addr)?.rotationDue && { rotationDue: true }) }),
             ...(pathWarnings.length && { pathWarnings }),
@@ -3256,10 +3280,10 @@ export function createSupervisor(project, {
         const incident = health.get(row.addr);
         const job = sessions.jobs.get(row.addr);
         const tui = job?.tui;
-        const { snapshot, userPrompt } = row.endedAt === null ? await inspectSession(row) : {};
+        const { snapshot, userPrompt, agent } = row.endedAt === null ? await inspectSession(row) : {};
         const observed = progress.get(row.addr);
         const liveness = row.endedAt !== null ? job?.exit : isReleased(job) ? undefined : observed?.health;
-        const runtimeState = userPrompt?.kind ?? liveness?.status ?? reportedState(snapshot, incident);
+        const runtimeState = agent?.state ?? userPrompt?.kind ?? liveness?.status ?? reportedState(snapshot, incident);
         const worker = workerStatus(row, snapshot);
         return { addr: row.addr, state: row.endedAt !== null ? 'exited' : runtimeState,
           ...(row.role === 'worker' && { workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) }),
@@ -3274,6 +3298,7 @@ export function createSupervisor(project, {
           ...(snapshot?.hookGap && { hookGap: snapshot.hookGap }),
           ...(userPrompt && { userPrompt }),
           ...(snapshot?.runtimeStatus && { runtimeStatus: snapshot.runtimeStatus }),
+          ...(agent && { ...agent, ...(worker && { state: worker.state }), runtimeState }),
           deliveries: deliveries(row.addr).map(receiptFor), notifications: notifications.list(row.project),
           rotations: index.rotations().filter(item => item.project === row.project),
           ...pendingWork(mail.messages, row.addr, parentFor, targetEnded) };

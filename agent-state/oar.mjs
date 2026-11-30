@@ -28,7 +28,7 @@ function isRoot(record, session) {
 // The host already owns the OAR Session. Observing it neither opens a runtime
 // nor asks the application to authenticate to a different host.
 export function createOarObserver({
-  session, observe, cli, id = session.id, emit, initialTurn = 0, streamId = randomUUID(),
+  session, observe, cli, id = session.id, emit, onError, initialTurn = 0, streamId = randomUUID(),
 }) {
   let status = observe.initialStatus;
   let settled = { state: 'idle' };
@@ -118,12 +118,17 @@ export function createOarObserver({
       if (unsubscribe) return;
       reconcile();
       unsubscribe = session.rawEvents(record => {
-        if (record.seq <= seq) return;
-        if (record.seq > seq + 1) reconcile();
-        if (record.seq <= seq) return;
-        const before = row;
-        apply(record);
-        if (row !== before) emit(row);
+        try {
+          if (record.seq <= seq) return;
+          if (record.seq > seq + 1) reconcile();
+          if (record.seq <= seq) return;
+          const before = row;
+          apply(record);
+          if (row !== before) emit(row);
+        } catch (error) {
+          if (!onError) throw error;
+          onError(error);
+        }
       }, { sessionId: session.id, afterSeq: seq });
     },
     disconnect() {
@@ -153,7 +158,7 @@ export function bindOar(table, { session, id = session.id, task, change = () => 
 
 // The loom relay journal carries turn outcomes and exits. Interactive requests
 // are available on the native Session subscription above.
-export function applyOarRelay(table, record) {
+export function applyOarRelay(table, record, provider) {
   const { addr, eventId, streamId, seq, sessionId, at, type } = record;
   if (typeof addr !== 'string' || !/^oar-[a-z0-9-]+$/i.test(addr) || typeof eventId !== 'string' ||
       typeof streamId !== 'string' || !Number.isSafeInteger(seq) || !Number.isSafeInteger(at)) return null;
@@ -169,7 +174,7 @@ export function applyOarRelay(table, record) {
   else if (type === 'exited' && record.exitCode != null && record.exitCode !== 0) {
     result = { state: 'error', outcome: 'exited' };
   } else return null;
-  table.register({ address, source: 'oar' });
+  table.register({ address, source: 'oar', ...(provider && { provider }) });
   return table.apply({ ...result, address, source: 'oar', sessionId, at, seq, streamId, eventId,
     turn: record.turn ?? prior?.turn ?? 0 }, { reconcile: true });
 }

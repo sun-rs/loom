@@ -51,7 +51,7 @@ export function nextController(project) {
   return controller;
 }
 
-const source = ['adapters', 'bin', 'cli', 'daemon', 'evidence', 'handover', 'inbox', 'index', 'lib', 'memory', 'relay', 'runtimes',
+const source = ['adapters', 'agent-state', 'bin', 'cli', 'daemon', 'evidence', 'handover', 'inbox', 'index', 'lib', 'memory', 'relay', 'runtimes',
   'schema', 'tui', 'watch', 'package.json', 'package-lock.json'];
 
 export const includeReleaseEntry = name => !/^\.(?:env|test-|build-)|^\.[\w-]+-test-/i.test(name) &&
@@ -80,6 +80,8 @@ export function releaseDigest(root, { legacy = false, managedSkills = true } = {
   }
   for (const name of source) {
     const path = join(root, name);
+    // Older releases predate the state observer and retain their original digest.
+    if (name === 'agent-state' && !existsSync(path)) continue;
     if (name.endsWith('.json')) file(path);
     else visit(path);
   }

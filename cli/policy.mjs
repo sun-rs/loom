@@ -76,6 +76,7 @@ function validateProfiles({ preferred = [], deny = [] }) {
   }
 }
 
+const agyAccountName = /^[a-z0-9][a-z0-9_.+-]{0,127}(?:@[a-z0-9][a-z0-9.-]{0,127})?$/i;
 const accountRefPattern = /^[a-z0-9][a-z0-9_.:-]{0,127}$/i;
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isPercent = value => Number.isFinite(value) && value >= 0 && value <= 100;
@@ -86,7 +87,7 @@ function validateAccountProfiles(profiles) {
   const directories = new Set();
   for (const [index, profile] of profiles.entries()) {
     const field = `accounts.profiles[${index}]`;
-    if (!isObject(profile) || Object.keys(profile).some(key => !['cli', 'accountRef', 'configDir', 'models', 'alias'].includes(key))) {
+    if (!isObject(profile) || Object.keys(profile).some(key => !['cli', 'accountRef', 'configDir', 'models', 'alias', 'authAccount'].includes(key))) {
       throw new Error(`Invalid ${field}`);
     }
     const { cli, accountRef, configDir, models, alias } = profile;
@@ -98,6 +99,8 @@ function validateAccountProfiles(profiles) {
     if (!Array.isArray(models) || !models.length || !models.every(hasText) || new Set(models).size !== models.length) {
       throw new Error(`Invalid ${field}.models`);
     }
+    if (profile.authAccount !== undefined && (cli !== 'agy' || typeof profile.authAccount !== 'string' ||
+        !agyAccountName.test(profile.authAccount))) throw new Error(`Invalid ${field}.authAccount`);
     if (alias !== undefined && !hasText(alias)) throw new Error(`Invalid ${field}.alias`);
     const refKey = cli + ':' + accountRef;
     const directoryKey = cli + ':' + resolve(configDir);
@@ -143,7 +146,7 @@ function validateCodexAutoSwitch(codexAutoSwitch) {
 
 function validateAccounts(accounts) {
   if (accounts === undefined) return;
-  if (!isObject(accounts) || Object.keys(accounts).some(key => !['warningPercent', 'profiles', 'scheduling', 'aliases', 'codexAutoSwitch'].includes(key))) {
+  if (!isObject(accounts) || Object.keys(accounts).some(key => !['warningPercent', 'profiles', 'scheduling', 'aliases', 'codexAutoSwitch', 'agyAuthAccount'].includes(key))) {
     throw new Error('Invalid accounts');
   }
   const { warningPercent, profiles, scheduling, aliases, codexAutoSwitch } = accounts;
@@ -155,6 +158,8 @@ function validateAccounts(accounts) {
     throw new Error('Invalid accounts.aliases');
   }
   if (profiles !== undefined) validateAccountProfiles(profiles);
+  if (accounts.agyAuthAccount !== undefined && (typeof accounts.agyAuthAccount !== 'string' ||
+      !agyAccountName.test(accounts.agyAuthAccount))) throw new Error('Invalid accounts.agyAuthAccount');
   if (codexAutoSwitch !== undefined) validateCodexAutoSwitch(codexAutoSwitch);
   if (scheduling === undefined) return;
   if (!isObject(scheduling) || Object.keys(scheduling).some(key => !['maxUsedPercent', 'nearResetMs'].includes(key))) {

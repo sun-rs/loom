@@ -813,12 +813,11 @@ async function runCommand(routing, argv) {
           if (!daemonAbsent(error)) throw error;
           if (command === 'stop') throw new CommandError('not-ready', 'loomd is not running for this project');
           session = resolveSession();
-          result = { ok: true, addr: session.addr, state: session.endedAt === null ? 'offline' : 'exited',
-            deliveries: [], ...readPendingWork(directory, session.addr) };
+          result = { ok: true, addr: session.addr, ...await readState(session, directory), ...readPendingWork(directory, session.addr) };
         }
       } else if (command === 'state') {
         session = resolveSession();
-        result = { ok: true, addr: session.addr, ...await readState(session), ...readPendingWork(directory, session.addr) };
+        result = { ok: true, addr: session.addr, ...await readState(session, directory), ...readPendingWork(directory, session.addr) };
       } else {
         throw new CommandError('unsupported', 'loom stop requires a daemon-managed session');
       }

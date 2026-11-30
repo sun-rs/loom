@@ -57,7 +57,12 @@ function main() {
       ...(process.env.LOOM_TEST_PS && { LOOM_TEST_PS: process.env.LOOM_TEST_PS, LOOM_TEST_PS_BACKEND: process.env.LOOM_TEST_PS }),
       ...(integrationBin && { LOOM_TEST_INTEGRATION_BIN: integrationBin }),
     };
-    const child = spawnSync(process.execPath, ['--test', ...process.argv.slice(2)], { env, stdio: 'inherit' });
+    const args = process.argv.slice(2);
+    const fromRoot = args[0] === '--project-root';
+    if (fromRoot) args.shift();
+    // Discover root tests, including agent-state/test, from the same root as targeted paths.
+    const cwd = fromRoot ? fileURLToPath(new URL('../', import.meta.url)) : process.cwd();
+    const child = spawnSync(process.execPath, ['--test', ...args], { cwd, env, stdio: 'inherit' });
     const violations = join(root, 'spawn-violations');
     if (existsSync(violations)) {
       process.stderr.write(readFileSync(violations, 'utf8'));

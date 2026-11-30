@@ -84,7 +84,7 @@ export function buildSuperArgv({ mode, profile, openingMessage, resumeSessionId 
   if (cli === 'opencode') {
     if (mode === 'resume') throw new CommandError('resume-unsupported', '无法原生续接 OpenCode TUI Super；请使用 loom up --fresh');
     const variant = effort && model ? `${model}#${effort}` : model;
-    const argv = [entry ?? 'opencode', 'mini', '--standalone', ...(variant ? ['--model', variant] : [])];
+    const argv = [entry ?? 'opencode', '--standalone', ...(variant ? ['--model', variant] : [])];
     return argv;
   }
   throw new CommandError('invalid-arguments', `Unsupported Super CLI: ${cli}`);

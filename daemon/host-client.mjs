@@ -91,6 +91,7 @@ export async function attachHost(project, row, job, save, controller, { stop = f
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeState(join(dir, 'launch.json'), JSON.stringify({ row: { ...row, sessionId: resume,
       ...(memory && { memory }),
+      ...(row.cli === 'agy' && { verifyAgyAuth: true }),
       ...(job.accountDir && { accountDir: job.accountDir }),
       ...(job.integration && { integration: true }),
       ...(hostGrant && { hostGrant }),
@@ -206,6 +207,8 @@ export async function attachHost(project, row, job, save, controller, { stop = f
     get session() { return { id: current.sessionId, status: () => ({ value: current.status }),
       effort: () => ({ value: current.effort }), model: () => ({ value: current.model }), steer: current.steer }; },
     get rows() { return readRows(); },
+    agentObservation: () => current.agentObservation,
+    agyAuth: () => current.agyAuth,
     get endedAt() { return current.endedAt; },
     get transcriptPath() { return current.transcriptPath; },
     get stuck() { return current.stuck; },

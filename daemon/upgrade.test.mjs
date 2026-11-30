@@ -42,8 +42,9 @@ async function retryPreflight(probe, pause = delay) {
 }
 
 function copyRelease(destination, source = root) {
-  for (const name of ['adapters', 'bin', 'cli', 'daemon', 'evidence', 'handover', 'holder', 'inbox', 'index', 'lib',
+  for (const name of ['adapters', 'agent-state', 'bin', 'cli', 'daemon', 'evidence', 'handover', 'holder', 'inbox', 'index', 'lib',
     'memory', 'relay', 'runtimes', 'schema', 'tui', 'watch', 'package.json', 'package-lock.json']) {
+    if (name === 'agent-state' && !existsSync(join(source, name))) continue;
     cpSync(join(source, name), join(destination, name), { recursive: true, filter: path => includeReleaseEntry(basename(path)) });
   }
   const skill = join(source, 'skills', 'loom');

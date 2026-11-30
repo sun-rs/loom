@@ -69,6 +69,8 @@ function withDatabase(path, writable, use) {
     db.exec('BEGIN IMMEDIATE');
     db.exec(schema);
     db.exec(rotationSchema);
+    db.exec(`CREATE INDEX IF NOT EXISTS sessions_current ON sessions (endedAt, startedAt, addr) WHERE endedAt IS NULL;
+      CREATE INDEX IF NOT EXISTS sessions_role_latest ON sessions (project, role, startedAt DESC, addr DESC)`);
     const present = new Set(db.prepare('PRAGMA table_info(sessions)').all().map(column => column.name));
     for (const key of ['effort', 'pane']) {
       if (!present.has(key)) db.exec(`ALTER TABLE sessions ADD COLUMN ${key} ${columns[key]}`);
@@ -149,17 +151,38 @@ export function openIndex(path = process.env.LOOM_INDEX_PATH ||
       });
     },
 
+    currentUnboundRotations() {
+      if (!statSync(path, { throwIfNoEntry: false })) return [];
+      return withDatabase(path, false, db => {
+        const present = db.prepare("SELECT count(*) AS count FROM sqlite_schema WHERE type = 'table' AND name IN ('sessions','rotations')").get();
+        if (present.count !== 2) return [];
+        return db.prepare(`SELECT successor, boundAt, failedAt FROM sessions JOIN rotations ON addr = successor
+          WHERE endedAt IS NULL AND (boundAt IS NULL OR failedAt IS NOT NULL)`).all();
+      });
+    },
+
+    latestRole(project, role) {
+      if (!statSync(path, { throwIfNoEntry: false })) return;
+      return withDatabase(path, false, db => {
+        if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sessions'").get()) return;
+        const rotated = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'rotations'").get();
+        return db.prepare(`SELECT addr, role, startedAt, endedAt FROM sessions WHERE project = ? AND role = ?
+          ${rotated ? 'AND NOT EXISTS (SELECT 1 FROM rotations WHERE successor = sessions.addr AND (boundAt IS NULL OR failedAt IS NOT NULL))' : ''}
+          ORDER BY startedAt DESC NULLS LAST, addr DESC LIMIT 1`).get(project, role);
+      });
+    },
+
     query(filters = {}) {
       checkFields(filters);
       if (!statSync(path, { throwIfNoEntry: false })) return [];
       const entries = Object.entries(filters).filter(([, value]) => value !== undefined);
-      const where = entries.length ? ` WHERE ${entries.map(([key]) => `${key} IS ?`).join(' AND ')}` : '';
+      const where = entries.length ? ` WHERE ${entries.map(([key, value]) => value === null ? `${key} IS NULL` : `${key} IS ?`).join(' AND ')}` : '';
       return withDatabase(path, false, db => {
         if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sessions'").get()) return [];
         const present = new Set(db.prepare('PRAGMA table_info(sessions)').all().map(column => column.name));
         const select = fields.map(key => present.has(key) ? key : `NULL AS ${key}`).join(', ');
         const rows = db.prepare(`SELECT * FROM (SELECT ${select} FROM sessions)${where} ORDER BY startedAt NULLS LAST, addr`)
-          .all(...entries.map(([, value]) => value));
+          .all(...entries.flatMap(([, value]) => value === null ? [] : [value]));
         return rows.map(row => ({ ...row }));
       });
     },

@@ -21,6 +21,8 @@ import { roleCore, skillRoot } from '../lib/role-skill.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
 import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { writeMemory } from '../memory/project.mjs';
+import { createAgentState } from '../agent-state/index.mjs';
+import { agentStateDirectory } from './agent-status.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { hostWorkerEnvironment } from './host-worker.mjs';
 import { projectIndex, socketPath } from '../cli/project.mjs';
@@ -795,6 +797,51 @@ test('Auditor dispatch admits only user messages and one Leader gate or red esca
   const status = await projectStatus(f.project);
   assert.deepEqual(status.routing.filtered.map(item => item.id), [invalid.deliveryId, legacy]);
   assert.equal(status.routing.filtered[0].digest, 'received');
+});
+
+test('agent-state reports agy startup mismatch and leaves another role writable through the old gate', async t => {
+  let terminal, log;
+  let sends = 0;
+  const sessionOptions = {
+    async openPane(job, row) {
+      log = job.agyAuthLog;
+      writeFileSync(log, 'Authenticated as conquer9799@example.test\n');
+      terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, state: 'live', status: { state: 'idle' } };
+      return { terminal };
+    },
+    async getPane() { return terminal; },
+    async callHc(command) {
+      if (command === 'get') return terminal;
+      if (command === 'read') return { text: '', complete: true };
+      if (command === 'send') sends++;
+      return {};
+    },
+  };
+  const f = fixture(t, { sessionOptions });
+  sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+  f.policy({ accounts: { agyAuthAccount: 'target@example.test' } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'AGY-ACCOUNT', undefined, { cli: 'agy', mode: 'tui' });
+  const { session: auditor } = await f.spawn(d, 'auditor', 'OTHER-ROLE');
+  const observation = sessionOptions.agentState.lookup(`oar:${auditor.addr}`);
+  sessionOptions.agentState.observeHost(auditor.addr, 'codex', {
+    sessionId: auditor.sessionId, streamId: observation.streamId, state: 'blocked', kind: 'question',
+    eventAt: Date.now(), seq: observation.seq + 1,
+  });
+  await d.tick();
+  await d.tick();
+  const state = (await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr);
+  const board = (await d.handle('board', {})).roles.find(row => row.addr === leader.addr);
+  assert.deepEqual([state.state, state.reason, board.state, board.stateSince], ['needs-you', 'auth', 'needs-you', state.stateSince]);
+  assert.equal(sends, 0);
+  assert.ok(f.prompts.some(prompt => prompt.addr === auditor.addr));
+  const notices = (await d.handle('notifications', { history: true })).notifications;
+  assert.equal(notices.filter(event => event.addr === leader.addr && event.type === 'target-awaiting-user').length, 1);
+  writeFileSync(log, 'Authenticated as target@example.test\n');
+  await d.tick();
+  const recovered = (await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr);
+  assert.equal(recovered.state, 'unreported');
 });
 
 test('agy sign-in warnings notify Super once per account without stopping sessions', async t => {

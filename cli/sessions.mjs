@@ -1,16 +1,12 @@
-import { execFile } from 'node:child_process';
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { promisify } from 'node:util';
+import { agentStatus, offlineAgentRows } from '../daemon/agent-status.mjs';
 import agy from '../adapters/agy/index.mjs';
 import claude from '../adapters/claude/index.mjs';
 import codex from '../adapters/codex/index.mjs';
 import opencode from '../adapters/opencode/index.mjs';
-import { protectedPath } from './artifacts.mjs';
+import { protectedPath, readArtifacts } from './artifacts.mjs';
 
 const adapters = new Map([agy, claude, codex, opencode].map(adapter => [adapter.id, adapter]));
-const run = promisify(execFile);
-const blocked = new Map([['trust-dialog', 'trust'], ['picker', 'picker'], ['rate-limit', 'rate-limit'], ['auth-fail', 'auth']]);
-
 export class CommandError extends Error {
   constructor(code, message) {
     super(message);
@@ -96,16 +92,11 @@ export function readTranscript(path) {
   }
 }
 
-export async function readState(session) {
+export async function readState(session, project = session.project) {
   if (session.endedAt !== null) return { state: 'exited', deliveries: [] };
-  if (session.backend === 'headless') throw new CommandError('unsupported', 'Headless state is not connected to the runtime');
-  const adapter = adapterFor(session);
-  const { stdout } = await run(process.env.LOOM_HC_BIN ?? 'hc', ['read', '--json', '--', session.addr], { timeout: 5000 });
-  const { text } = JSON.parse(stdout);
-  if (typeof text !== 'string') throw new Error(`No screen returned for ${session.addr}`);
-  const screen = adapter.screen.classify(text);
-  const reason = blocked.get(screen);
-  return { state: reason ? 'stuck' : screen, ...(reason ? { reason } : {}), deliveries: [] };
+  const table = offlineAgentRows(project);
+  return { ...agentStatus(session, address => table.get(address), { offline: true, job: readArtifacts(project).job(session.addr) }),
+    deliveries: [] };
 }
 
 export { activitySummary, turnActivityFacts } from '../lib/activity-digest.mjs';

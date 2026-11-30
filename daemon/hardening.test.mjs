@@ -261,10 +261,10 @@ test(`real OAR and hc-shaped TUI prompts share durable idempotency for two concu
   const terminal = await f.spawn('auditor', 'TUI', { mode: 'tui' });
   await f.waitMail(leader.deliveryId);
   await f.waitMail(terminal.deliveryId);
-  assert.equal((await f.rpc('state', { target: leader.session.addr })).state, 'idle');
+  assert.equal((await f.rpc('state', { target: leader.session.addr })).state, 'done');
   const receipt = await f.send(leader.session.addr, 'HOLD for two publishers');
   await f.waitMail(receipt.id, message => message?.received);
-  assert.equal((await f.rpc('state', { target: leader.session.addr })).state, 'busy');
+  assert.equal((await f.rpc('state', { target: leader.session.addr })).state, 'working');
   const ids = [[], []];
   const producer = async (target, sender) => {
     for (let i = 0; i < perSender; i++) {
@@ -469,7 +469,7 @@ test('definitive Codex native refusals do not escalate as uncertain', { timeout:
   assert.deepEqual(refusedTodo.escalations, []);
 });
 
-test('an unanswered OAR control is bounded, reported stuck, and never resubmitted', { timeout: 28_000 }, async t => {
+test('an unanswered OAR control is bounded, reported as an error, and never resubmitted', { timeout: 28_000 }, async t => {
   const f = fixtureProject(t);
   await f.start();
   const { session, deliveryId } = await f.spawn('leader', 'ACK-DEADLINE');
@@ -481,7 +481,7 @@ test('an unanswered OAR control is bounded, reported stuck, and never resubmitte
   const input = await f.send(session.addr, 'No native acknowledgement');
   await f.waitMail(input.id, message => message?.issue === 'uncertain');
   const state = await f.rpc('state', { target: session.addr });
-  assert.equal(state.state, 'stuck');
+  assert.equal(state.state, 'error');
   assert.equal(state.reason, 'request-timeout');
   assert.equal(f.lines('silent-requests.jsonl').length, 1);
   assert.equal(f.deliveries(input.id).length, 0);
@@ -589,7 +589,7 @@ process.exit(result.status ?? 1);
       const state = await f.rpc('state', { target: session.addr });
       return state.reason === 'liveness-unknown' && state;
     }, 'missing socket and ps row leave the host protected');
-    assert.equal(observed.state, 'stuck');
+    assert.equal(observed.offline, true);
     assert.deepEqual(binding(), original);
   } finally { renameSync(socket + '.hidden', socket); }
 });

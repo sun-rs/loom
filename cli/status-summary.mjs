@@ -13,7 +13,7 @@ export const closedRoleState = state => ['closed', 'exited', 'ended', 'finished'
 
 const roleOrder = ['super', 'leader', 'auditor', 'worker', 'unassigned'];
 const roleName = role => roleOrder.includes(role) ? role : 'unassigned';
-const idleWorker = row => row.role === 'worker' && ['idle', 'idle-warm', 'ready'].includes(row.runtimeState ?? row.state);
+const idleWorker = row => row.role === 'worker' && ['idle', 'done', 'idle-warm', 'ready'].includes(row.runtimeState ?? row.state);
 const runningWorker = row => row.role === 'worker' && row.task &&
   ['starting', 'busy', 'running', 'working', 'sending', 'steering', 'interrupting'].includes(row.runtimeState ?? row.state);
 const brief = (value, bytes) => clip(String(value ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' '), bytes);
@@ -53,7 +53,7 @@ const issueLabels = {
 const decisionKinds = new Set(['needs-decision', 'overdue-decisions', 'awaiting-user']);
 const issueKind = state => ({
   'auth-expired': 'auth-expired', 'quota-wait': 'quota-wait', 'stuck': 'stuck', 'silent-hang': 'stuck',
-  'waiting-poll': 'stuck', 'blocked': 'blocked',
+  'waiting-poll': 'stuck', 'blocked': 'blocked', 'needs-you': 'awaiting-user',
 })[state];
 
 function attentionGroups(result, sessions, todos, scope, now) {
@@ -96,7 +96,7 @@ function attentionGroups(result, sessions, todos, scope, now) {
     if (row.rules?.state === 'stale') add('stale-rules', row.addr, row.rules.since ?? at, subject);
     if (row.userPrompt || isDialog(runtime) || isStartupBlocker(runtime)) add('awaiting-user', row.addr, row.userPrompt?.since ?? at, subject);
     const liveness = row.liveness ?? sessionHealth.get(row.addr);
-    const kind = issueKind(liveness?.status ?? runtime);
+    const kind = issueKind(row.stateSince != null || runtime === 'unreported' ? runtime : liveness?.status ?? runtime);
     if (kind) add(kind, row.addr, liveness?.since ?? at, subject);
     if (row.pathWarnings?.length) add('release-paths', row.addr, at, subject);
     if (row.retention?.releaseTimedOut) add('release-timeouts', row.addr, row.retention.releaseTimeoutAt, subject);
@@ -144,6 +144,11 @@ function summarize(result, now) {
   const sessions = (result.sessions ?? []).filter(row => !closedRoleState(row.state) && !closedRoleState(row.runtimeState));
   const idleWorkers = sessions.filter(idleWorker);
   const roles = Map.groupBy(sessions.filter(row => !idleWorker(row)), row => roleName(row.role));
+  const roleStates = sessions.filter(row => row.role !== 'worker' || !idleWorker(row)).map(row => ({
+    role: roleName(row.role), cli: row.cli, ...(row.role === 'worker' && row.task && { task: brief(row.task, 48) }), state: row.runtimeState ?? row.state, stateSince: row.stateSince,
+    reason: row.reason, limitation: row.limitation, offline: row.offline,
+  }));
+  const limitations = [...new Set(sessions.flatMap(row => row.limitation ? [`${row.cli}: ${row.limitation}`] : []))];
   const cards = new Map();
   for (const row of sessions.filter(runningWorker).sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0))) {
     if (!cards.has(row.task)) cards.set(row.task, { task: brief(row.task, 64), ageMs: elapsed(row.startedAt, now) });
@@ -155,7 +160,7 @@ function summarize(result, now) {
     release: brief(result.release, 48) || '—', lastProgressAt: scope?.lastProgressAt ?? (progress || null),
     attention: attentionGroups(result, sessions, todos, scope, now), runningCards: cards.size, cards: [...cards.values()],
     roles: roleOrder.flatMap(role => roles.has(role) ? [{ role, count: roles.get(role).length }] : []),
-    accounts: providerSummaries(result.accounts, now),
+    roleStates, limitations, accounts: providerSummaries(result.accounts, now),
     hygiene: { orphanProcesses: result.orphanProcesses === undefined ? 0 : result.orphanProcesses, idleWorkers: idleWorkers.length, openTodos: todos.length },
   };
 }
@@ -163,7 +168,7 @@ function summarize(result, now) {
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value)) + 1;
 export function compactStatus(result, now = Date.now()) {
   const view = summarize(result, now);
-  const output = { ...view, cards: [], accounts: [], attention: view.attention.map(({ ids, ...group }) =>
+  const output = { ...view, cards: [], accounts: [], roleStates: [], attention: view.attention.map(({ ids, ...group }) =>
     ({ ...group, ids: [], ...(ids.length && { omitted: ids.length }) })) };
   // Keep totals and alert classes when a backlog exceeds the number of IDs that fit.
   if (jsonBytes(output) > 4096) {
@@ -176,6 +181,7 @@ export function compactStatus(result, now = Date.now()) {
     rows.pop();
     return false;
   }
+  for (const row of view.roleStates) if (!append(output.roleStates, row)) break;
   for (const row of view.accounts) if (!append(output.accounts, row)) break;
   // A vacancy has at most two IDs. Reserve both, then give other classes their oldest ID.
   for (const [i, group] of view.attention.entries()) {
@@ -207,7 +213,10 @@ export function printStatusSummary(result, now, write) {
     if (view.runningCards > shown.length) shown.push(`+${view.runningCards - shown.length} more`);
     lines.push('Running cards · ' + shown.join(' · '));
   }
-  lines.push('Roles · ' + (view.roles.map(row => `${row.role} ${row.count}`).join(' · ') || 'none'));
+  const roleStatus = new Map([...Map.groupBy(view.roleStates, row => row.role)].map(([role, rows]) => [role,
+    [...new Set(rows.map(row => [row.state, row.reason, row.offline && 'offline'].filter(Boolean).join('/')))].slice(0, 3).join(',')]));
+  const roleLine = view.roles.map(row => `${row.role} ${row.count}${roleStatus.has(row.role) ? ' ' + roleStatus.get(row.role) : ''}`).join(' · ');
+  lines.push('Roles · ' + brief([roleLine || 'none', ...view.limitations].join(' · '), 352));
   if (view.accounts.length) lines.push('Accounts · ' + brief(view.accounts.map(({ cli, remainingPercent, resetsAt }) => {
     const values = [Number.isFinite(remainingPercent) && `${remainingPercent}% left`,
       Number.isFinite(resetsAt) && `reset ${duration(resetsAt - now)}`].filter(Boolean);
@@ -236,7 +245,10 @@ export function printStatusSummary(result, now, write) {
 
   const decisions = view.attention.filter(row => decisionKinds.has(row.kind));
   const attention = view.attention.filter(row => !decisionKinds.has(row.kind));
-  if (decisions.length) lines.splice(1, 0, issueLine('Decisions · ', decisions, 220));
+  if (decisions.length) {
+    const available = 1024 - bytes(lines.join('\n') + '\n') - (attention.length ? 81 : 1);
+    lines.splice(1, 0, issueLine('Decisions · ', decisions, Math.min(220, available)));
+  }
   if (attention.length) {
     const available = 1024 - bytes(lines.join('\n') + '\n') - 1;
     lines.splice(1, 0, issueLine('Needs attention · ', attention, available));

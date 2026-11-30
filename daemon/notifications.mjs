@@ -42,6 +42,12 @@ export async function notifyExternal(project, events, execute = exec) {
     body], { timeout: 3000 });
 }
 
+export function agentPrompt(observed) {
+  if (!observed || observed.offline && observed.state !== 'needs-you' || !['blocked', 'needs-you'].includes(observed.state) || observed.stateSince == null) return;
+  const kind = ({ permission: 'awaiting-approval', question: 'awaiting-choice', auth: 'needs-you' })[observed.reason] ?? 'awaiting-user';
+  return { kind, since: observed.stateSince, summary: observed.reason ?? 'blocked' };
+}
+
 export function projectNotifications(project, now = Date.now) {
   const path = readText(activePath(project), null) === null ? logPath(project) : activePath(project);
   const events = readNotifications(project);

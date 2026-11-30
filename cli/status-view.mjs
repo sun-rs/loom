@@ -63,15 +63,20 @@ export function overlayRows(view, width, height, paint) {
     ...block.map(line => row(x + line.text))] };
 }
 
-export function boardView(project, { board: liveBoard, error, offlineAccounts, offlineHealth, offlineQueue, offlineTodos } = {}, { width = 80, now = Date.now(),
+export function boardView(project, { board: liveBoard, error, offlineAccounts, offlineHealth, offlineQueue, offlineTodos, offlineRelease } = {}, { width = 80, now = Date.now(),
   page = 0, selected, showEnded = false, interactive = false, depth = 1, timeZone, aliases } = {}) {
-  const board = liveBoard ?? (offlineHealth && { health: offlineHealth, todos: offlineTodos });
+  const offlineRole = role => ({ ...role, state: role.runtimeState ?? role.state, stateSince: role.since, reason: role.detail, offline: true, activityAt: role.lastActivityAt });
+  const board = liveBoard ?? (offlineHealth && {
+    health: offlineHealth, todos: offlineTodos,
+    roles: (offlineHealth.roles ?? []).filter(role => role.role !== 'worker').map(offlineRole),
+    workers: (offlineHealth.roles ?? []).filter(role => role.role === 'worker').map(offlineRole),
+  });
   const paint = theme(depth);
   const marker = (item, text) => interactive && selected === item.id ? paint('selected', '› ' + text) : text;
   const tableLabel = (item, text) => interactive && selected !== item.id ? '  ' + text : marker(item, text);
   const panel = (w, title, lines) => box(title, lines.length ? lines : [row(paint('muted', 'None'))], w, paint);
   const connection = error ? 'disconnected' : board ? 'online' : 'connecting';
-  const release = board?.release;
+  const release = board?.release ?? offlineRelease;
   const time = new Date(now).toISOString().slice(11, 19) + 'Z';
   const right = [release && 'loomd ' + short(release.id), time].filter(Boolean).join(' · ');
   const headerWidth = inside(width);
@@ -115,7 +120,7 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
       const tab = !slot?.addr || slot.addr === role.addr ? slot : undefined;
       const item = itemFor('role:' + role.addr, title + ' · ' + show(role.addr), [
         ['Role', role.role], ['CLI / model', [role.cli, role.model].filter(Boolean).join(' · ')],
-        ['State', role.state], ['Herdr space ID', layout?.space?.id], ['Herdr tab ID', tab?.id],
+        ['State', role.state], ['State since', role.stateSince], ['Block reason', role.reason], ['Reporting', role.limitation], ['Herdr space ID', layout?.space?.id], ['Herdr tab ID', tab?.id],
         ['Compactions', role.compactions], ['Rotation', role.rotationDue ? 'Rotate at card boundary' : undefined],
         ['Terminal ID', tab?.terminal], ['Session UUID', role.sessionId], ['Working directory', role.cwd],
         ['Transcript path', role.transcriptPath], ['Context input tokens', role.contextTokens],
@@ -132,7 +137,8 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
         role.callsPerTurn > auditorCallsPerTurnTarget ? 'warn' : 'good',
         `Calls/turn ${role.callsPerTurn.toFixed(1)} (target ≤ ${auditorCallsPerTurnTarget})`))] : [];
       return [row(marker(item, [show(role.cli), role.model && show(role.model)].filter(Boolean).join('·')) +
-        '  ' + badge(role.state, paint), item), context, ...callsLine,
+        '  ' + badge(role.offline ? `${role.state}/offline` : role.state, paint), item), context,
+        ...(role.limitation ? [row(truncate(role.limitation, inside(w)), item)] : []), ...callsLine,
       ...(role.rotationDue ? [row(paint('warn', 'Rotate at card boundary'))] : []),
       ...(role.awaitingHandover ? [row(paint('warn', 'Awaiting handover'))] : [])];
     });
@@ -158,8 +164,9 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
     const snapshot = board.health;
     const visibleAlerts = liveHealthAlerts(snapshot, board.todos);
     const issueCount = attention.length + visibleAlerts.length + openTodos(board.todos).filter(todo => todo.overdue).length;
-    const severity = issueCount ? 'warn' : 'good';
-    const health = paint(severity, 'Health · ' + (issueCount ? issueCount + ' 项待处理' : '正常'));
+    const incomplete = error || [...roles, ...liveWorkers].some(role => role.limitation || role.offline || role.state === 'unreported');
+    const severity = issueCount || incomplete ? 'warn' : 'good';
+    const health = paint(severity, 'Health · ' + (issueCount ? issueCount + ' 项待处理' : incomplete ? '状态未确认' : '正常'));
     const issues = attention.length ? attention.map(issue => {
       const label = attentionLabels[issue.kind] ?? show(issue.kind);
       const subject = issue.area === 'roles' ? roleName(issue.subject) : issue.subject && show(issue.subject);
@@ -170,7 +177,7 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
         ...(issue.area === 'delivery' ? deliveryDetails : []),
       ]);
       return row(marker(item, paint(severity, body)), item);
-    }) : [row(paint('good', '一切正常'))];
+    }) : [row(paint(severity, incomplete ? '部分状态未确认' : '一切正常'))];
     const labels = Object.entries(delivery?.counts ?? {}).map(([state, count]) =>
       paint(count && ['refused', 'stalled'].includes(state) ? 'warn' : 'muted', state + ' ' + count));
     const idle = liveWorkers.filter(worker => worker.state === 'idle').length;
@@ -239,7 +246,7 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
       const tierLabel = worker.workerTier === 'host' && worker.unconfined ? 'host/unconfined' : worker.workerTier;
       const item = itemFor('worker:' + worker.addr, 'Worker · ' + show(worker.task), [
         ['Address', worker.addr], ['CLI / model', [worker.cli, worker.model].filter(Boolean).join(' · ')],
-        ['Wave', worker.wave], ['State', worker.state], ['Tier', tierLabel], ['Result', worker.lastResult], ['Session UUID', worker.sessionId],
+        ['Wave', worker.wave], ['State', worker.state], ['State since', worker.stateSince], ['Block reason', worker.reason], ['Reporting', worker.limitation], ['Tier', tierLabel], ['Result', worker.lastResult], ['Session UUID', worker.sessionId],
         ['Working directory', worker.cwd], ['Transcript path', worker.transcriptPath],
         ['Warm countdown', countdown], ['Context', context], ['Last result', worker.lastResultTag],
         ['Compactions', worker.compactions], ['Reuse', reuse === 'same card' ? 'Same card only' : reuse],
@@ -252,7 +259,7 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
         ['Closure', retention?.closeReason], ['Release', retention?.releasedBy],
         ['Release timeout', worker.releaseTimedOut ? '超时未释放' : undefined],
       ]);
-      let state = show(worker.state);
+      let state = show(worker.state) + (worker.offline ? '/offline' : '');
       if (state === 'idle' && Number.isFinite(worker.releaseAt)) {
         state += worker.releaseAt > now ? ` · 释放于 ${duration(worker.releaseAt - now, Math.ceil)}` : ' · 待释放';
       }

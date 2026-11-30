@@ -284,16 +284,23 @@ function panels(project, path, name, slug, roles, commands) {
   return { prepare, finishPlacement, adopt, publish, get, labelsFor, load, save };
 }
 
-export function projectLayout(project, { connect = herdrCommands } = {}) {
+export function projectLayout(project, { connect = herdrCommands, observeSpace } = {}) {
   const path = layoutPath(project);
   const slug = projectSlug(project);
   let client;
   let layout;
+  function observe(state) {
+    if (client?.core && state?.space?.id) observeSpace?.({
+      binary: client.core, label: { name: 'herdr.space', value: state.space.id },
+      accept: terminal => /^loom-[a-f0-9-]{36}$/.test(terminal.labels?.['loom.session'] ?? ''),
+    });
+  }
   async function ensure(required) {
     client ??= await connect({ optional: !required });
     if (!client) return;
     layout ??= panels(project, path, `Loom ${basename(project)}`, slug, [...visibleRoles, 'status'], client);
     const state = await layout.prepare([managedCliPath(project), 'tui', '--project', project]);
+    observe(state);
     const roster = join(localState(), 'herdr-projects');
     const registration = join(roster, createHash('sha256').update(project).digest('hex') + '.json');
     if (readLayoutFile(registration) !== project) {
@@ -305,6 +312,26 @@ export function projectLayout(project, { connect = herdrCommands } = {}) {
 
   return {
     ensure,
+    async observe() {
+      const state = readLayout(project);
+      if (!state?.space?.id || !observeSpace) return;
+      client ??= await connect({ optional: true });
+      observe(state);
+    },
+    async labelForObservation(row, terminal) {
+      const state = readLayout(project);
+      if (!state?.space?.id || !observeSpace) return;
+      client ??= await connect({ optional: true });
+      if (!client) return;
+      const found = await client.hc('get', terminal.address);
+      if (found.state !== 'live' || !sameTerminal(found, terminal)) return;
+      if (found.labels?.['herdr.space'] && found.labels['herdr.space'] !== state.space.id) return;
+      if (found.labels?.['loom.session'] && found.labels['loom.session'] !== row.addr) return;
+      if (!found.labels?.['herdr.space'] || !found.labels?.['loom.session']) {
+        await client.hc('label', terminal.address, `herdr.space=${state.space.id}`, `loom.session=${row.addr}`);
+      }
+      observe(state);
+    },
     async placement(row) {
       const state = await ensure(false);
       if (!state) return;

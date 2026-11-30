@@ -92,6 +92,7 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     stateDir: join(project, '.project', 'pty'),
     ...(row.cli === 'claude' && { env: { ...env, DISABLE_AUTOUPDATER: '1' },
       authMode: job.authMode, unset: [...guardUnset, 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDECODE'] }),
+    ...(row.cli === 'agy' && job.agyAuthLog && { extraArgs: ['--log-file', job.agyAuthLog] }),
     ...(row.cli === 'codex' && { extraArgs: ['--disable', 'memories', ...codexEnvironmentArgs(codexToolsEnv), ...codexFastArgs(job.fast)] }),
   });
   try {

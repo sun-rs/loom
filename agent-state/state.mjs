@@ -188,17 +188,28 @@ export class Current {
     try { this.save(); } catch (error) { this.items = old; throw error; }
   }
 
-  archive(entry, at) {
-    if (this.archiveDir) {
-      const date = new Date(at).toISOString().slice(0, 10);
-      appendFileSync(join(this.archiveDir, `${date}.jsonl`), JSON.stringify(entry) + '\n', { mode: 0o600 });
+  archive(entry, at, retirementId) {
+    if (!this.archiveDir) return;
+    const date = new Date(at).toISOString().slice(0, 10);
+    const path = join(this.archiveDir, `${date}.jsonl`);
+    if (retirementId && this.archiveDate !== date) {
+      let history = '';
+      try { history = readFileSync(path, 'utf8'); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      this.retirements = new Set(history.split('\n').filter(Boolean).map(line => JSON.parse(line).retirementId));
+      this.archiveDate = date;
     }
+    if (retirementId && this.retirements.has(retirementId)) return;
+    appendFileSync(path, JSON.stringify({ ...entry, ...(retirementId && { retirementId }) }) + '\n', { mode: 0o600, flush: true });
+    if (retirementId) this.retirements.add(retirementId);
   }
 
-  retire(address, at) {
-    const row = this.terminals.get(address);
+  retire(address, at, observation) {
+    const row = this.terminals.get(address) ?? observation;
     if (!row) return;
-    this.archive({ address, state: row.event?.state, closedAt: at }, at);
-    this.setRow(this.terminals, address, undefined);
+    const { state, kind, turn, streamId } = row.event ?? {};
+    const retirementId = JSON.stringify([address, streamId, row.created, at]);
+    this.archive({ address, source: row.source, cli: row.provider, state, kind, turn, streamId, closedAt: at }, at, retirementId);
+    if (this.terminals.has(address)) this.setRow(this.terminals, address, undefined);
   }
 }

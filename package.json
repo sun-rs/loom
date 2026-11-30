@@ -12,7 +12,7 @@
   "scripts": {
     "lint": "bin/loom admin lint --source-only --project \"$PWD\"",
     "pretest": "npm run lint",
-    "test": "bin/loom-node test-support/run.mjs",
+    "test": "bin/loom-node test-support/run.mjs --project-root",
     "postinstall": "bin/loom-node tui/install-pty.mjs",
     "release:smoke": "bin/loom-node test-support/run.mjs --test-name-pattern='release CLI and daemon|release self-check|failed verification restores' daemon/node-runtime.test.mjs daemon/upgrade.test.mjs"
   },

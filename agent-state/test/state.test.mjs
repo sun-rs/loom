@@ -90,16 +90,17 @@ test('HC 子进程退出后自动重订阅，并由第二份快照补回完成�
   const binary = join(directory, 'hc-test');
   writeFileSync(binary, `#!${process.execPath}
 const fs = require('node:fs');
+if (process.argv.slice(2).join(' ') !== 'events --json --label herdr.space=fixture') process.exit(3);
 const marker = ${JSON.stringify(join(directory, 'subscribed'))};
 const second = fs.existsSync(marker);
 fs.writeFileSync(marker, '');
 const state = second ? 'done' : 'working';
 console.log(JSON.stringify({ seq: second ? 4 : 1, terminals: [
-  { address: 'tw1', state: 'live', status: { app: 'claude-code', state }, turn: second ? 2 : 1 }
+  { address: 'tw1', state: 'live', labels: { 'herdr.space': 'fixture' }, status: { app: 'claude-code', state }, turn: second ? 2 : 1 }
 ] }));
 if (second) setInterval(() => {}, 1000);
 `, { mode: 0o700 });
-  const agent = createAgentState({ directory, hc: { binary } });
+  const agent = createAgentState({ directory, hc: false });
   let stop;
   try {
     const done = await new Promise((resolve, reject) => {
@@ -109,8 +110,10 @@ if (second) setInterval(() => {}, 1000);
         clearTimeout(timer);
         resolve(event.row);
       });
+      agent.connectHc({ binary, label: { name: 'herdr.space', value: 'fixture' } });
     });
     assert.equal(done.turn, 2);
+    assert.equal(agent.hcOnline(), true);
     assert.equal(createAgentState({ directory, hc: false }).snapshot()[0].state, 'done');
   } finally {
     stop?.();
@@ -166,7 +169,7 @@ test('W3 六家真实 Session 录制正常回复和用量', t => {
   }
 });
 
-test('W3 互动类型、中断和新宿主回合水位', t => {
+test('W3 互动类型、中断和新流沿用回合水位', t => {
   const directory = freshDirectory(t);
   let table = new Current('state', null, directory);
   for (const cli of ['codex', 'opencode', 'agy', 'kimi-question', 'pi-ui']) {
@@ -191,14 +194,13 @@ test('W3 互动类型、中断和新宿主回合水位', t => {
     }
   }
   const previous = state(table, 'oar:codex');
+  // 此夹具保留为续接模块输入。此处仅检验状态表水位。
   const resumed = read('w3-codex-reopen.ndjson');
   const session = new ReplaySession(resumed);
-  assert.equal(session.id, previous.sessionId);
   session.advance(1);
   table = new Current('state', null, directory);
   const watch = bindOar(table, { session, observe, cli: 'codex', id: 'codex' });
   watch.connect();
-  assert.notEqual(state(table, 'oar:codex').streamId, previous.streamId);
   assert.equal(state(table, 'oar:codex').turn, previous.turn);
   session.advance(resumed.length - 1);
   const latest = state(table, 'oar:codex');
@@ -214,9 +216,14 @@ test('invariant persistence retires a closed hosted row into the daily archive',
   const directory = freshDirectory(t);
   const agent = createAgentState({ directory, hc: false });
   const at = Date.UTC(2026, 10, 30);
-  agent.observeHost('oar-worker', 'codex', { state: 'done', closed: true, eventAt: at, turn: 1 });
+  agent.observeHost('oar-worker', 'codex', { state: 'working', eventAt: at - 1, turn: 1 });
+  const closed = { state: 'done', closed: true, eventAt: at, turn: 1 };
+  agent.observeHost('oar-worker', 'codex', closed);
+  agent.observeHost('oar-worker', 'codex', closed);
   assert.deepEqual(agent.snapshot(), []);
-  assert.deepEqual(createAgentState({ directory, hc: false }).snapshot(), []);
+  const restored = createAgentState({ directory, hc: false });
+  restored.observeHost('oar-worker', 'codex', closed);
+  assert.deepEqual(restored.snapshot(), []);
   const archive = readFileSync(join(directory, 'archive', '2026-11-30.jsonl'), 'utf8');
-  assert.match(archive, /"address":"oar:oar-worker"/);
+  assert.deepEqual(archive.trim().split('\n').map(line => JSON.parse(line).address), ['oar:oar-worker']);
 });

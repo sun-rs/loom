@@ -9,6 +9,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { createAgentState } from '../agent-state/index.mjs';
+import { agentStateDirectory } from '../daemon/agent-status.mjs';
 import { openIndex } from '../index/index.mjs';
 import { readPolicy, spawnProfile } from './policy.mjs';
 import { projectIndex, socketPath } from './project.mjs';
@@ -306,25 +308,22 @@ test('queries parent chains and role timelines by time and turn across sessions'
   assert.deepEqual(undated.turns.map(turn => turn.addr), ['t-z', 't-a']);
 });
 
-test('classifies hc read JSON and reports the headless stub, exits and read errors', t => {
+test('offline state reads the current checkpoint and reports unobserved sessions', t => {
   const f = fixture(t);
-  const screen = readFileSync(file('../adapters/codex/fixtures/live/trust.txt'), 'utf8');
-  f.env.LOOM_TEST_SCREEN = JSON.stringify({ text: screen });
-  f.env.LOOM_HC_BIN = join(f.cwd, 'hc');
-  writeFileSync(join(f.cwd, 'hc'), '#!/bin/sh\n[ "$*" = "read --json -- t1" ] || exit 8\nprintf "%s\\n" "$LOOM_TEST_SCREEN"\n', { mode: 0o700 });
-  f.register('t1');
-  f.register('t2', { backend: 'headless' });
-  f.register('t3', { endedAt: 100 });
-  f.register('t4');
-  const { state, reason, project, signals } = f.run(0, 'state', 't1');
-  assert.equal(state, 'stuck');
-  assert.equal(reason, 'trust');
+  const agent = createAgentState({ directory: agentStateDirectory(f.cwd), hc: false });
+  const addr = 'oar-fixture';
+  const startedAt = Date.now() - 1000;
+  projectIndex(f.cwd).register({ project: f.cwd, cwd: f.cwd, addr, backend: 'headless', cli: 'codex', startedAt });
+  projectIndex(f.cwd).register({ project: f.cwd, cwd: f.cwd, addr: 't3', backend: 'tui', endedAt: 100 });
+  projectIndex(f.cwd).register({ project: f.cwd, cwd: f.cwd, addr: 't4', backend: 'tui' });
+  agent.observeHost(addr, 'codex', { state: 'blocked', kind: 'question', eventAt: startedAt });
+  const { state, stateSince, reason, offline, project, signals } = f.run(0, 'state', addr);
+  assert.deepEqual([state, stateSince, reason, offline], ['blocked', startedAt, 'question', true]);
   assert.equal(project, f.cwd);
   assert.deepEqual(signals.context, { tokens: null, contextWindow: null, percent: null });
-  assert.equal(f.run(1, 'state', 't2').error.code, 'unsupported');
   assert.equal(f.run(0, 'state', 't3').state, 'exited');
-  assert.equal(f.run(1, 'state', 't4').error.code, 'unavailable');
-  assert.equal(f.run(4, 'hist', 't1', '--json').error.code, 'not-ready');
+  assert.equal(f.run(0, 'state', 't4').state, 'unreported');
+  assert.equal(f.run(4, 'hist', addr, '--json').error.code, 'not-ready');
 });
 
 test('validates the policy example and rejects malformed capacity, drift, fast and model guidance', t => {
@@ -448,7 +447,7 @@ test('prints the project board while offline and sends an explicit switch profil
   assert.equal(board.running, false);
   assert.deepEqual(board.roles, [{ role: 'leader', count: 1 }]);
   assert.deepEqual(board.attention, []);
-  assert.match(f.cli('status', '--all', '--project', f.cwd).stdout, /Roles.*leader codex offline.*\n.*Waves and cards/s);
+  assert.match(f.cli('status', '--all', '--project', f.cwd).stdout, /Roles.*leader codex unreported offline.*\n.*Waves and cards/s);
   const server = createServer(socket => {
     socket.once('data', body => {
       const { command, args } = JSON.parse(body);

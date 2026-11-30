@@ -65,7 +65,7 @@ function launch({ model, effort, sessionId, hookSink, allowNativeQuestions, tool
     ...((promptSink || toolGuard) && { plugins: [promptObserver] }),
   }) };
   if (promptSink) Object.assign(env, { LOOM_OPENCODE_PROMPT_SINK: promptSink, LOOM_OPENCODE_PROMPT_SESSION: sessionId });
-  return { argv: ['opencode', 'mini', '--standalone', '--session', sessionId, '--agent', 'loom', '--model', variant], env, promptSink };
+  return { argv: ['opencode', '--standalone', '--session', sessionId, '--agent', 'loom', '--model', variant], env, promptSink };
 }
 
 const miniMenuFooter = / · ctrl\+p menu\s*$/i;

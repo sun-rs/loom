@@ -164,11 +164,11 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
         const board = await rpc(directory, 'board', {}, { timeout: 3_000 });
         snapshots.set(directory, { board, ...(!board.accounts && { offlineAccounts: readAccounts(directory, { now }) }) });
       } catch (error) {
-        const previous = snapshots.get(directory);
+        const offlineRelease = snapshots.get(directory)?.board?.release ?? snapshots.get(directory)?.offlineRelease;
         let offlineHealth, offlineTodos;
         try { offlineHealth = readOfflineHealth(directory, now()); } catch {}
         try { offlineTodos = readProjectTodos(directory, now(), readPolicy(directory, { optional: true }).todoSla); } catch {}
-        snapshots.set(directory, { ...previous, offlineHealth, offlineTodos, offlineAccounts: readAccounts(directory, { now }),
+        snapshots.set(directory, { offlineHealth, offlineTodos, offlineRelease, offlineAccounts: readAccounts(directory, { now }),
           offlineQueue: await offlineScheduleQueue(directory), error: ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'not-ready'].includes(error.code) ?
           'Waiting for loomd to reconnect.' : error.message });
       }
