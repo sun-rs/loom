@@ -6,7 +6,8 @@ import { checksDeliveryIntegrity, combinedDeliveryText, deliveryFailed, gateVerd
 import { replyForDelivery } from './reply-file.mjs';
 import { defaultReplyBytes } from '../cli/policy.mjs';
 import { maxSkillModules } from '../lib/role-skill.mjs';
-import { disposeDelivery, heldDelivery, manuallySettled, protectUpgradeQueue, queueObservation, releasedDelivery } from './admin.mjs';
+import { disposeDelivery, heldDelivery, manuallySettled, protectQueuedFollowers, protectUpgradeQueue, queueObservation,
+  releasedDelivery, upgradeQueueBlockers } from './admin.mjs';
 
 export const defaultStallMs = 120_000;
 const awaitingDelivery = message => !message.received && !deliveryFailed(message) && !heldDelivery(message);
@@ -770,17 +771,20 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   async function step(routeTarget, { quotaTarget, beforeDispatch, canDispatch, canDispatchMessage, messageIssue,
     now = Date.now, coalesceMs = 0, stallMs = defaultStallMs, decorate } = {}) {
     store.ingest();
+    const dispatchAllowed = blocked => message => !blocked.has(message.id) && canDispatchMessage?.(message) !== false;
     function reroute() {
+      protectQueuedFollowers(store, now());
+      const blocked = upgradeQueueBlockers(store);
       const routed = new Set();
       for (const message of messages) {
-        if (!mayReroute(message)) continue;
+        if (blocked.has(message.id) || !mayReroute(message)) continue;
         const quota = quotaTarget?.(message);
         const target = quota ?? routeTarget?.(message);
         if (!target || target.addr === message.target.addr) continue;
         rerouteMessage(message, target, Boolean(quota));
         routed.add(targetScope(message));
       }
-      if (routed.size) save();
+      if (routed.size && !protectQueuedFollowers(store, now())) save();
       return routed;
     }
     reroute();
@@ -808,18 +812,23 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       const rerouted = reroute();
       if (messageIssue) filterMessages();
       const at = now();
+      const allowed = dispatchAllowed(upgradeQueueBlockers(store));
       await Promise.all([...groups()].filter(([key, group]) => observed.has(key) || rerouted.has(key) ||
         group.some(message => !known.has(message.id) && message.streamAt != null)).map(async ([key, group]) =>
         processTarget(group, observed.has(key) ? observed.get(key) : await observeTarget(group, at, stallMs, canDispatchMessage),
-          { canDispatch, canDispatchMessage, known, at, coalesceMs, decorate })));
+          { canDispatch, canDispatchMessage: allowed, known, at, coalesceMs, decorate })));
     } else {
-      await Promise.all(active.map(async ([, group]) => processTarget(group, await observeTarget(group, now(), stallMs, canDispatchMessage),
-        { canDispatch, canDispatchMessage, at: now(), coalesceMs, decorate })));
+      await Promise.all(active.map(async ([, group]) => {
+        const observation = await observeTarget(group, now(), stallMs, canDispatchMessage);
+        return processTarget(group, observation,
+          { canDispatch, canDispatchMessage: dispatchAllowed(upgradeQueueBlockers(store)), at: now(), coalesceMs, decorate });
+      }));
     }
   }
 
   async function observe(targets, at, stallMs) {
     store.ingest();
+    protectQueuedFollowers(store, at);
     const groups = Map.groupBy(messages.filter(message => targets.has(message.target.addr)), targetScope);
     await Promise.all([...groups.values()].filter(group => group.some(message => needsIntegrity(message) || pendingReply(message)))
       .map(group => observeTarget(group, at, stallMs)));
@@ -838,7 +847,8 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const existing = messages.find(item => item.id === message.id);
     if (existing) return existing;
     messages.push(message);
-    try { save(); } catch (error) { messages.pop(); throw error; }
+    try { if (!protectQueuedFollowers(store, Date.now())) save(); }
+    catch (error) { messages.pop(); throw error; }
     return message;
   }
 

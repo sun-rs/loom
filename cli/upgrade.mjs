@@ -10,22 +10,29 @@ import { projectDirectory, projectIndex, projectReceipt } from './project.mjs';
 import { CommandError } from './sessions.mjs';
 import { startDaemon } from './control.mjs';
 
-export const upgradeUsage = 'loom upgrade [--project DIR] (--to RELEASE [--check] | --rollback [--check] | --status) [--holder SESSION] [--json]';
+export const upgradeUsage = 'loom upgrade [--project DIR] (--to RELEASE [--check] | --rollback [--check] | --status | --post-check) [--holder SESSION] [--json]';
 export const upgradePendingExit = 4;
 const terminalPhases = new Set(['committed', 'rolled-back', 'failed']);
+
+export async function checkDeliveryQueue(project) {
+  const { check } = await request(project, 'delivery-admin', { action: 'check' });
+  return { ok: check.status === 'ok' && check.protectedCount === 0, check };
+}
 
 export async function upgrade(args) {
   let values;
   try {
     ({ values } = parseArgs({ args, options: { project: { type: 'string' }, to: { type: 'string' },
       check: { type: 'boolean' }, rollback: { type: 'boolean' }, status: { type: 'boolean' }, holder: { type: 'string' },
-      json: { type: 'boolean' } } }));
+      'post-check': { type: 'boolean' }, json: { type: 'boolean' } } }));
   } catch (error) { throw new CommandError('invalid-arguments', error.message); }
-  if ([values.to !== undefined, values.rollback, values.status].filter(Boolean).length !== 1 ||
-      values.status && (values.check || values.holder !== undefined) || values.to !== undefined && !isAbsolute(values.to)) {
+  if ([values.to !== undefined, values.rollback, values.status, values['post-check']].filter(Boolean).length !== 1 ||
+      (values.status || values['post-check']) && (values.check || values.holder !== undefined) ||
+      values.to !== undefined && !isAbsolute(values.to)) {
     throw new CommandError('invalid-arguments', upgradeUsage);
   }
   const project = projectDirectory(values.project);
+  if (values['post-check']) return checkDeliveryQueue(project);
   const context = projectReceipt(project);
   let daemon;
   try { daemon = await request(project, 'daemon-status'); }

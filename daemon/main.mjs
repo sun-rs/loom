@@ -235,7 +235,10 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
           result = await pending;
         } else {
           result = await serial(async () => {
-            if (!canDispatch()) throw Object.assign(new Error('loomd is switching releases'), { code: 'not-ready' });
+            const readDeliveryCheck = command === 'delivery-admin' && args.action === 'check';
+            if (readDeliveryCheck ? !activated || closing || switching : !canDispatch()) {
+              throw Object.assign(new Error('loomd is switching releases'), { code: 'not-ready' });
+            }
             const actor = await authorize();
             return supervisor.handle(command, args, actor?.addr, { external: actor?.external });
           });

@@ -5,7 +5,7 @@ import { memoryCommand } from './memory.mjs';
 import { roles } from '../index/index.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { control, daemonUsage, grantUsage, spawnHelp, spawnUsage, startDaemon, workerGrant } from './control.mjs';
-import { upgrade, upgradePendingExit, upgradeUsage } from './upgrade.mjs';
+import { checkDeliveryQueue, upgrade, upgradePendingExit, upgradeUsage } from './upgrade.mjs';
 import { history, historyReader, waveHistory } from './history.mjs';
 import { callerAddress, managedProject, projectDirectory, projectIndex, projectOption, projectReceipt, projectSessions } from './project.mjs';
 import { send, sendAdvancedHelp, sendHelp, sendUsage } from './send.mjs';
@@ -480,15 +480,21 @@ async function runCommand(routing, argv) {
         (action !== 'release' || reason !== undefined) && !reason?.trim())) {
         invalid('Use loom admin delivery mark-delivered|cancel ID --reason TEXT, release ID [--reason TEXT], or check');
       }
-      const result = await request(projectDirectory(project), command, { action, id, reason });
-      if (json || action === 'check') emit(result);
+      const directory = projectDirectory(project);
+      if (action === 'check') {
+        const result = await checkDeliveryQueue(directory);
+        emit(result);
+        return result.ok ? 0 : upgradePendingExit;
+      }
+      const result = await request(directory, command, { action, id, reason });
+      if (json) emit(result);
       else console.log(`OK delivery ${id} ${result.delivery.status}`);
-      return action === 'check' && result.check.status !== 'ok' ? upgradePendingExit : 0;
+      return 0;
     }
     if (command === 'upgrade') {
       const result = await upgrade(rest);
       emit(result);
-      return result.eligible === false ? 4 : result.ok ? 0 : result.pending ? upgradePendingExit : 1;
+      return result.eligible === false ? 4 : result.ok ? 0 : result.pending || result.check ? upgradePendingExit : 1;
     }
     if (command === 'handover') {
       const { main: handover, queueBrief } = await import('../handover/cli.mjs');

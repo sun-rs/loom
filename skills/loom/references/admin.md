@@ -17,6 +17,8 @@
 
 先跑 `loom admin upgrade --project "$PROJECT" --release "$RELEASE" --check`。通过后按授权升级。用 `loom admin upgrade --status` 查回执；TUI 或布局用 `loom status`、`loom internal layout get` 检查。
 
+R59 现场验收在升级提交后 30 分钟内由 Super 执行 `loom admin upgrade --post-check --project "$PROJECT" --json`。该命令共用 `loom admin delivery check` 的只读 inbox 检查，模型请求为零。保留 `ok: true` 与 `protectedCount: 0` 的回执后再登记通过。按原投递 ID 处置保护项。
+
 ## Claude CCP 与恢复
 
 项目恢复顺序和 `up`、`project recover`、`project up`、`role resume` 的适用场景见 `references/role-quickref.md`「中断与恢复」。

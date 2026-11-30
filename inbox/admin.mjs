@@ -6,39 +6,89 @@ const minute = 60_000;
 export const heldDelivery = message => message?.phase === 'upgrade-held';
 export const manuallySettled = message => message?.phase === 'cancelled' || message?.received?.manual === true;
 export const releasedDelivery = message => message.deliveryActions?.at(-1)?.action === 'release';
+const barrierReasons = new Set(['waiting-turn-end', 'waiting-writable']);
 
-export function protectUpgradeQueue(store, { id, startedAt, finishedAt }) {
-  if (store.state.queueUpgrade?.id === id) return;
-  store.ingest();
-  const upgrade = { id, startedAt, finishedAt };
-  // The release marker and all holds commit together before the dispatcher can run.
-  const previous = store.state.queueUpgrade;
-  const affected = store.messages.filter(message => message.phase === 'queued' && !message.received &&
-    message.createdAt < startedAt - 60 * minute);
-  const holds = affected.map(message => message.upgradeHold);
-  for (const message of affected) {
+function initialHoldReason(message, startedAt) {
+  if (message.createdAt >= startedAt) return;
+  if (message.stalledAt != null) return 'stalled';
+  if (barrierReasons.has(message.pendingReason)) return message.pendingReason;
+  if (message.barrier || message.waitingForWritable) return 'barrier';
+  if (message.createdAt < startedAt - 60 * minute) return 'age';
+}
+
+function holdQueue(store, upgrade, at, initial) {
+  const heads = new Map();
+  const changes = [];
+  for (const message of store.messages) {
+    const target = message.target.addr;
+    if (heldDelivery(message)) {
+      if (!heads.has(target)) heads.set(target, message.id);
+      continue;
+    }
+    if (message.phase !== 'queued' || message.received || message.upgradeHold?.id === upgrade.id) continue;
+    const blockedBy = heads.get(target);
+    const reason = blockedBy ? 'behind-protected' : initial ? initialHoldReason(message, upgrade.startedAt) : undefined;
+    if (!reason) continue;
+    heads.set(target, blockedBy ?? message.id);
+    changes.push([message, message.upgradeHold]);
     message.phase = 'upgrade-held';
-    message.upgradeHold = { id, at: finishedAt, ageMs: startedAt - message.createdAt };
+    message.upgradeHold = { id: upgrade.id, at, ageMs: Math.max(0, (initial ? upgrade.startedAt : at) - message.createdAt),
+      reason, target, ...(blockedBy && { blockedBy }) };
   }
+  if (!initial && !changes.length) return false;
+  const previous = store.state.queueUpgrade;
+  // The release marker and all holds commit together before dispatch.
   store.state.queueUpgrade = upgrade;
   try { store.save(); }
   catch (error) {
-    for (const [index, message] of affected.entries()) {
+    for (const [message, hold] of changes) {
       message.phase = 'queued';
-      message.upgradeHold = holds[index];
+      message.upgradeHold = hold;
     }
     store.state.queueUpgrade = previous;
     throw error;
   }
+  return true;
+}
+
+export function protectUpgradeQueue(store, { id, startedAt, finishedAt }) {
+  if (store.state.queueUpgrade?.id === id) return;
+  store.ingest();
+  holdQueue(store, { id, startedAt, finishedAt }, finishedAt, true);
+}
+
+export function protectQueuedFollowers(store, at) {
+  const upgrade = store.state.queueUpgrade;
+  return Boolean(upgrade && holdQueue(store, upgrade, at, false));
+}
+
+export function upgradeQueueBlockers(store) {
+  const blocked = new Set();
+  if (!store.state.queueUpgrade) return blocked;
+  const targets = new Set();
+  for (const message of store.messages) {
+    const addr = message.target.addr;
+    const original = message.upgradeHold?.target ?? addr;
+    if (targets.has(addr) || targets.has(original)) blocked.add(message.id);
+    // A release records consent immediately. Its queue position stays reserved
+    // until the native receipt or a terminal disposition is recorded.
+    if (heldDelivery(message) || message.upgradeHold && releasedDelivery(message) && !message.received &&
+        ['queued', 'sending', 'stopped', 'stopping'].includes(message.phase)) {
+      targets.add(addr);
+      targets.add(original);
+    }
+  }
+  return blocked;
 }
 
 export function deliveryDecision(message, project) {
   if (!message.upgradeHold) return [];
-  const { id, ageMs, at } = message.upgradeHold;
+  const { id, ageMs, at, reason, blockedBy } = message.upgradeHold;
   const disposition = message.deliveryActions?.find(event => event.upgradeId === id);
   return [{ id: `delivery-upgrade:${id}:${message.id}`, kind: 'decision', stage: 'upgrade-delivery', project,
     subject: message.id, owner: 'super', createdAt: at,
-    text: `投递 ${message.id} 排队 ${Math.floor(ageMs / minute)}m。用 loom admin delivery mark-delivered / cancel / release 加此 ID，前两项需 --reason。`,
+    text: `投递 ${message.id} 排队 ${Math.floor(ageMs / minute)}m${reason ? ` · ${reason}` : ''}${blockedBy ? ` · 前序 ${blockedBy}` : ''}。` +
+      '用 loom admin delivery mark-delivered / cancel / release 加此 ID，前两项需 --reason。',
     close: disposition && { at: disposition.at, by: disposition.by, reason: disposition.action } }];
 }
 
@@ -50,6 +100,7 @@ export function disposeDelivery(store, { action, id, reason }, at, by) {
     throw new CommandError('invalid-arguments', 'Expected a delivery action, full ID and applicable --reason TEXT');
   }
   store.ingest();
+  protectQueuedFollowers(store, at);
   const message = store.messages.find(entry => entry.id === id);
   if (!message) throw new CommandError('not-found', 'No delivery with that ID');
   const upgradeId = message.upgradeHold?.id;
@@ -88,12 +139,18 @@ export function checkUpgradeQueue(project, at) {
   const { queueUpgrade, messages } = readInbox(project);
   const start = queueUpgrade?.finishedAt;
   const findings = [];
-  if (start == null) return { status: 'no-upgrade', checkedAt: at, findings };
+  const protectedItems = messages.filter(heldDelivery).map(({ id, target, upgradeHold }) => ({
+    id, target: target.addr, reason: upgradeHold?.reason ?? 'age',
+    ...(upgradeHold?.blockedBy && { blockedBy: upgradeHold.blockedBy }),
+  }));
+  const protectedCount = protectedItems.length;
+  const evidence = { checkedAt: at, findings, protectedCount,
+    ...(protectedCount && { reason: 'pending-super-disposition', protected: protectedItems }) };
+  if (start == null) return { ...evidence, ok: false, status: 'no-upgrade' };
   const windowEnd = start + 30 * minute;
-  const scope = { upgradeId: queueUpgrade.id, windowStart: start, windowEnd, checkedAt: at, findings };
-  if (at < start || at > windowEnd) return { ...scope, status: 'outside-window' };
+  const scope = { ...evidence, upgradeId: queueUpgrade.id, windowStart: start, windowEnd };
+  if (at < start || at > windowEnd) return { ...scope, ok: false, status: 'outside-window' };
   let unobserved = 0;
-  const protectedCount = messages.filter(heldDelivery).length;
   for (const message of messages) {
     const ageMs = at - message.createdAt;
     if (message.phase !== 'queued' || ageMs <= 5 * minute) continue;
@@ -103,7 +160,8 @@ export function checkUpgradeQueue(project, at) {
       findings.push({ id: message.id, target: message.target.addr, ageMs, idleSince: observation.since });
     }
   }
-  return { ...scope, status: findings.length ? 'blocked' : unobserved ? 'incomplete' : 'ok', protectedCount, unobserved };
+  const status = protectedCount || findings.length ? 'blocked' : unobserved ? 'incomplete' : 'ok';
+  return { ...scope, ok: status === 'ok', status, unobserved };
 }
 
 export function queueObservation(upgrade, message, observation, at) {

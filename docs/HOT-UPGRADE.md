@@ -16,12 +16,15 @@ From a clean release checkout, prepare the runtime and the build:
 For a running project, send the upgrade through the existing writer:
 
 ```sh
-./bin/loom upgrade --project /absolute/project --to /absolute/candidate --check
-./bin/loom upgrade --project /absolute/project --to /absolute/candidate
-./bin/loom upgrade --status --project /absolute/project
-./bin/loom doctor --project /absolute/project
+./bin/loom admin upgrade --project /absolute/project --release /absolute/candidate --check
+./bin/loom admin upgrade --project /absolute/project --release /absolute/candidate
+./bin/loom admin upgrade --status --project /absolute/project
+./bin/loom admin upgrade --post-check --project /absolute/project --json
+./bin/loom admin doctor --project /absolute/project
 ```
 
 Preflight uses the candidate runtime and reports its path, version and native ABI as `target.nodeRuntime`. A pre-pin daemon can invoke the candidate with its original Node. The candidate entry replaces that process in place with the pinned executable, so the old upgrade launcher still sees the same PID. During this compatibility probe, `node` holds the requesting process's version and `nodeRuntime` holds the actual candidate runtime. On commit the release pointer records runtime identities, and the managed `LOOM_BIN` launcher follows the serving daemon. Doctor reports the installed pin and the CLI and daemon runtime identities under `report.nodeRuntime`.
 
 The hot upgrade reattaches live holders and session hosts. Retained sessions keep their original runtime and hook entry arguments. Keep the old release, its dependencies and its Node executable available until those sessions drain, and while rollback is available. `loom upgrade --rollback` selects the recorded previous runtime when rolling back across the pin boundary.
+
+For R59 live acceptance, authenticated Super runs `loom admin upgrade --post-check --project DIR --json` within 30 minutes of the upgrade commit. It runs the same read-only inbox check as `loom admin delivery check --project DIR --json` and makes zero model requests. Record `ok: true` only when `protectedCount` is zero and there are no deliveries queued more than five minutes while their targets are idle. A blocked or incomplete check exits 4 and reports the evidence, including the IDs and reasons for protected deliveries. Resolve those IDs through `loom admin delivery mark-delivered`, `cancel`, or `release` before recording a passing check.

@@ -37,7 +37,7 @@ const entries = [
   ['admin accounts codex reset-card history', '[--json]', superOnly],
   ['admin daemon', 'start|stop|restart|status', superOnly],
   ['admin delivery', 'mark-delivered|cancel ID --reason TEXT | release ID [--reason TEXT] | check [--json]', superOnly],
-  ['admin doctor', '', senior], ['admin lint', '', senior], ['admin upgrade', '--release DIR [--check] | --status', superOnly],
+  ['admin doctor', '', senior], ['admin lint', '', senior], ['admin upgrade', '--release DIR [--check] | --status | --post-check', superOnly],
 ];
 
 const groups = new Set(entries.map(([name]) => name.split(' ')[0]));
