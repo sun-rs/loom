@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { printStatus } from './status.mjs';
+import { printStatus, printStatusSection } from './status.mjs';
 import { boardLines } from './status-tui.mjs';
 
 function captureConsole(fn) {
@@ -11,8 +11,8 @@ function captureConsole(fn) {
   return lines.join('\n');
 }
 
-test('printStatus displays Accounts short line while preserving live quota-wait and auth-expired incidents untouched', () => {
-  const output = captureConsole(() => printStatus({
+test('printStatus keeps a short Accounts line and preserves live quota and auth alerts', () => {
+  const report = {
     project: '/tmp/demo',
     running: true,
     stalledDeliveries: [],
@@ -32,10 +32,11 @@ test('printStatus displays Accounts short line while preserving live quota-wait 
         since: Date.parse('2026-11-26T14:21:00Z'),
         reason: 'login required',
       },
+      { addr: 'archived-worker', role: 'worker', status: 'auth-expired' },
     ],
     exits: [],
     suppressedReplies: [],
-    sessions: [],
+    sessions: ['loom-worker-1', 'loom-worker-2'].map(addr => ({ addr, role: 'worker', state: 'idle' })),
     waves: [],
     pendingContinuations: [],
     cards: [],
@@ -57,14 +58,15 @@ test('printStatus displays Accounts short line while preserving live quota-wait 
         windows: [{ label: '5h', usedPercent: 58, resetsAt: '2026-12-03T07:00:00.000Z', stale: true }],
       },
     ],
-  }));
+  };
 
-  assert.ok(output.includes('Accounts ·'), 'printStatus must include Accounts short line');
-  assert.ok(output.includes('a***@example.com'));
-  assert.ok(output.includes('58%'));
-  assert.ok(output.includes('Quota and authentication ·'), 'live Quota and authentication section must remain');
-  assert.ok(output.includes('quota-wait'), 'stale account snapshot must never override live quota-wait');
-  assert.ok(output.includes('auth-expired'), 'stale account snapshot must never override live auth-expired');
+  const output = captureConsole(() => printStatus(report));
+  assert.match(output, /^Accounts · codex —$/m);
+  assert.match(output, /^Needs attention · .*auth expired 1.*quota waits 1/m);
+  assert.doesNotMatch(output, /example\.com|58%|429 rate limit exceeded|archived-worker/);
+  const expanded = captureConsole(() => printStatus(report, { all: true }));
+  assert.match(expanded, /^Accounts · .*a\*\*\*@example\.com.*58%/m);
+  assert.match(expanded, /^Quota and authentication · .*quota-wait.*auth-expired/m);
 });
 
 test('boardLines renders Accounts section in Status TUI and stays compatible with legacy boards lacking accounts', () => {
@@ -154,7 +156,7 @@ test('ACCT-4A: loom accounts JSON, text, and Status TUI consume the same dedupli
   }
 });
 
-test('ACCT-4F: projectStatus (--json), printStatus, loom accounts, and Status TUI share deduplicated 4-CLI view and policy aliases', async t => {
+test('ACCT-4F: compact status shows one quota fragment per provider and account details preserve policy aliases', async t => {
   const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -218,16 +220,15 @@ test('ACCT-4F: projectStatus (--json), printStatus, loom accounts, and Status TU
   const statusAgy = status.accounts.find(a => a.cli === 'agy');
   assert.match(statusAgy.displayName, /未知/);
 
-  // 2. loom status text (printStatus)
+  // 2. Compact status shows quota while account details retain aliases.
   const statusText = captureConsole(() => printStatus({ ...status, project }, { now: fixedNow, timeZone: 'UTC' }));
   const accountsText = statusText.split('\n').find(line => line.startsWith('Accounts · '));
-  assert.ok(accountsText.includes('工作主号'), 'loom status must show configured alias');
-  assert.ok(accountsText.includes('私人Max'), 'loom status must show CLI alias for claude');
-  assert.equal((accountsText.match(/codex pro/g) ?? []).length, 1, 'loom status must not duplicate codex rows');
-  for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
-    assert.ok(accountsText.includes(cli), `loom status Accounts section must include ${cli}`);
-  }
-  assert.match(accountsText, /43%/);
+  assert.equal(accountsText, 'Accounts · codex 57% left reset 2h30m · claude — · agy — · opencode —');
+  const section = await projectStatus(project, { view: 'accounts', now: fixedNow, timeZone: 'UTC' });
+  assert.deepEqual(section.accounts, status.accounts);
+  const sectionText = captureConsole(() => printStatusSection('accounts', section));
+  assert.match(sectionText, /codex.*工作主号/);
+  assert.match(sectionText, /claude.*私人Max/);
   const fullAccountsText = captureConsole(() => printStatus({ ...status, project }, { all: true, now: fixedNow, timeZone: 'UTC' }));
   assert.match(fullAccountsText, /57%/);
   assert.match(fullAccountsText, /17:30/);

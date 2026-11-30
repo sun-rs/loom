@@ -571,6 +571,7 @@ exit 99
     createAccountStore(project).observe([{ cli: 'codex', source: 'codex-wham-direct', observed_at: new Date().toISOString(),
       masked_account: 'a***@example.com', limit_id: 'codex', bucket: 'primary', used_percent: 42, window_minutes: 300 }]);
 
+    const reset = Date.now() + 3 * 60 * 60_000;
     const agyBin = join(binDir, 'agy');
     writeFileSync(agyBin, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
     writeFileSync(agyBin + '.cjs', `
@@ -588,7 +589,7 @@ exit 99
               plan_tier: 'google_ai_ultra',
               groups: [{
                 name: 'Gemini Models',
-                buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.85, reset_time: '2026-11-26T18:00:00.000Z' }],
+                buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.85, reset_time: ${JSON.stringify(new Date(reset).toISOString())} }],
               }],
             },
           },
@@ -670,12 +671,17 @@ exit 99
 
     const statusJson = run(['status', '--json']);
     assert.equal(statusJson.status, 0, statusJson.stderr);
-    assert.equal(JSON.parse(statusJson.stdout).counts.accounts, 4);
-    const fullStatus = run(['status', '--all', '--json']);
-    assert.equal(fullStatus.status, 0, fullStatus.stderr);
-    const statusParsed = JSON.parse(fullStatus.stdout);
-    assert.equal(statusParsed.accounts.find(a => a.cli === 'codex').windows[0].usedPercent, 42);
-    assert.equal(statusParsed.accounts.find(a => a.cli === 'agy').windows[0].usedPercent, 15);
+    assert.deepEqual(JSON.parse(statusJson.stdout).accounts, [
+      { cli: 'codex', remainingPercent: 58 }, { cli: 'claude' },
+      { cli: 'agy', remainingPercent: 85, resetsAt: reset }, { cli: 'opencode' },
+    ]);
+    for (const args of [['--all'], ['--section', 'accounts']]) {
+      const detail = run(['status', ...args, '--json']);
+      assert.equal(detail.status, 0, detail.stderr);
+      const { accounts } = JSON.parse(detail.stdout);
+      assert.equal(accounts.find(a => a.cli === 'codex').windows[0].usedPercent, 42);
+      assert.equal(accounts.find(a => a.cli === 'agy').windows[0].usedPercent, 15);
+    }
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
