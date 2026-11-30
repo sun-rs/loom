@@ -12,7 +12,7 @@ import { boundTranscript, finalFromStop, terminalEvents, withClaudeTranscriptSto
 import { agyDeliveryParts, checksDeliveryIntegrity, claudeDigestVersion, claudeNativeDigest, deliveryId, payloadDigest } from './message.mjs';
 import { controlTui } from '../runtimes/tui/transport.mjs';
 import { screenPrompt } from '../adapters/prompt-state.mjs';
-import { corroboratePrompt, hcStatus } from '../adapters/hc-status.mjs';
+import { corroboratePrompt, hcBusy, hcStatus, hcWritable } from '../adapters/hc-status.mjs';
 import { readRequestBook } from '../tui/request-book.mjs';
 
 const exec = promisify(execFile);
@@ -94,7 +94,7 @@ function book(observation) {
   return observation.book ??= observation.tui?.bookPath ? readRequestBook(observation.tui.bookPath) : new Map();
 }
 
-export function turnEnd(frame, observation) {
+export function turnEnd(frame, observation, { forQueue = false } = {}) {
   if (frame.pty && observation.tui?.bookPath) {
     const abort = [...book(observation).values()].find(entry =>
       entry.receipt?.kind === 'confirmed' &&
@@ -108,6 +108,12 @@ export function turnEnd(frame, observation) {
       row.backgroundPromptId === frame.turnId ||
       frame.pty && observation.provider === 'claude' && !row.turn_id && !row.prompt_id));
   if (stop) return { at: stop.receivedAt, canceled: canceled(stop) };
+  // A fresh hc idle or done can release the queue once the holder can prove it
+  // is safe to write. It cannot acknowledge a delivery or an interrupt.
+  const status = observation.hcStatus;
+  if (forQueue && frame.pty && observation.state === 'idle' && frame.sessionId &&
+      frame.sessionId === observation.holderSessionId && hcWritable(status?.state) &&
+      status.at >= frame.since && observation.terminal.turn >= frame.hcTurn) return { at: status.at };
 }
 
 function nativeInputState(provider, events) {
@@ -363,11 +369,12 @@ export function tui(project, call = hc, fixtureSend, control = controlTui) {
       const active = frame.phase === 'busy' && holderNative.activeSince !== undefined && {
         pty: true, hcTurn: terminal.turn, since: holderNative.activeSince, sessionId: holderNative.sessionId, turnId: holderNative.activeTurn,
       };
-      const veto = ['working', 'blocked', 'error'].includes(status);
+      const veto = hcBusy(status) || ['blocked', 'error'].includes(status);
       const state = frame.exit ? 'finished' : userPrompt?.kind ?? frame.blocker ?? (native.background ? 'busy' : frame.ready && !veto ? 'idle' :
         ['blocked', 'error'].includes(status) ? 'blocked' : screen.kind === 'busy' && active ? 'busy' :
           ['idle', 'busy'].includes(screen.kind) ? 'unknown' : screen.kind);
       return { ...snapshot, state, active, generation: host.generation, livenessScreen: screen,
+        holderSessionId: holderNative.sessionId,
         ...(frame.exit && { exit: frame.exit }),
         ...(userPrompt && !frame.exit && { userPrompt }), urgentReady: !userPrompt && frame.urgentReady && !veto, writeEvidence: {
         transport: binding.transport, screen: screen.kind, native: native.background ? 'background-in-progress' : holderNative.phase ?? 'unknown', hc: status ?? null,
@@ -396,8 +403,8 @@ export function tui(project, call = hc, fixtureSend, control = controlTui) {
     if (status === 'blocked' || status === 'error') state = 'blocked';
     else if (['idle', 'busy', 'unknown'].includes(screen)) {
       if (native.background) state = 'busy';
-      else if (screen === 'idle' && native.state === 'idle' && status !== 'working') state = 'idle';
-      else if (screen === 'busy' && native.state === 'busy' && !['idle', 'done'].includes(status)) state = 'busy';
+      else if (screen === 'idle' && native.state === 'idle' && !hcBusy(status)) state = 'idle';
+      else if (screen === 'busy' && native.state === 'busy' && !hcWritable(status)) state = 'busy';
       else state = 'unknown';
     }
     const active = native.state === 'busy' ? activeTurn(terminal, native.opened) : undefined;

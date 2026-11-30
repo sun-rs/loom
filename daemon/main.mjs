@@ -124,7 +124,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
     const state = upgradeState(project);
     if (state?.id !== handoff.id || state.pid !== process.pid) return false;
     const committed = recovering ? state.phase === 'failed' :
-      state.phase === 'committed' && activeRelease(project)?.upgradeId === handoff.id;
+      state.phase === 'committed' && (handoff.restart || activeRelease(project)?.upgradeId === handoff.id);
     if (!committed) return false;
     installManagedCli(project);
     return activated = true;

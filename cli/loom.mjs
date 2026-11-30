@@ -464,7 +464,7 @@ async function runCommand(routing, argv) {
     if (command === 'spawn' || command === 'daemon') {
       const result = await control(command, rest);
       if (result) emit(result);
-      return 0;
+      return result?.ok === false ? result.pending ? upgradePendingExit : 1 : 0;
     }
     if (command === 'grant') {
       emit(await workerGrant(rest));

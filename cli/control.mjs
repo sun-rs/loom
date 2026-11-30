@@ -22,7 +22,7 @@ const named = entries => Object.fromEntries(entries.map(key => [key, { type: 'st
 export const spawnUsage = 'loom spawn <role> --cwd DIR [--project DIR] [--task T --wave W] [--keep-warm] [--reason TEXT] [--expect-red] [--tier sandbox|integration|host | --integration] [--deliver stream | --deliver barrier --barrier SET] [--cli CLI] [--mode tui|headless] [--model MODEL] [--effort EFFORT] [--parent ADDR] [--handover-from OLD_ADDR] [--resume-session UUID] [--trust-workspace] ["<prompt>"]';
 export const spawnHelp = 'Roles: super, leader, auditor, worker. Workers require --task and --wave. Worker results stream by default with delivery.coalesceMs (45 seconds). Use --deliver barrier --barrier SET for a set that must arrive together. --parent defaults to LOOM_ADDR in managed sessions. The required .project/policy.json supplies per-role runtime defaults, roles.leader.maxActiveWorkers (default 3, maximum 4). --handover-from includes the brief on startup. A Leader or Auditor successor must acknowledge the brief in its first native turn before the predecessor retires. --resume-session UUID resumes a stopped resident session (super, leader, auditor) through its native session ID (Claude always routes through CCP); <prompt> is optional with --resume-session.';
 export const grantUsage = 'loom grant host <task|wave> --reason REASON [--ttl 30m] [--uses N] [--write PATH]... [--wave] [--request] [--unconfined] [--project DIR]';
-export const daemonUsage = 'loom daemon start|stop|status [--project DIR] [--foreground]';
+export const daemonUsage = 'loom admin daemon start|stop|restart|status [--project DIR] [--foreground]';
 
 async function status(project) {
   try { return await request(project, 'daemon-status'); }
@@ -146,10 +146,14 @@ export async function control(command, args, { cardId } = {}) {
   }
 
   const [action] = positionals;
-  if (positionals.length !== 1 || !['start', 'stop', 'status'].includes(action) ||
+  if (positionals.length !== 1 || !['start', 'stop', 'restart', 'status'].includes(action) ||
       values.foreground && action !== 'start') throw invalid(daemonUsage);
   const project = projectDirectory(values.project);
   if (action === 'status') return { ...await status(project), ...projectReceipt(project) };
+  if (action === 'restart') {
+    const { restartDaemon } = await import('./upgrade.mjs');
+    return restartDaemon(project);
+  }
   if (action === 'start' && values.foreground) {
     const active = activeRelease(project)?.current;
     if (active) {

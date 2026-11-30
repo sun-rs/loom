@@ -271,7 +271,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   function barrierPassed(barrier, observation, group) {
-    return transport.turnEnd(barrier, observation) ||
+    return transport.turnEnd(barrier, observation, { forQueue: true }) ||
       transport.turnReplaced?.(barrier, observation) ||
       group.some(message => message.allowIdleWithoutEnd && message.received && message.attemptAt > barrier.since) ||
       group.some(message => message.stoppedAt && transport.sameTurn(barrier, message.active));

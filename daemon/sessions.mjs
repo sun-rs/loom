@@ -9,6 +9,7 @@ import { roles, rotatingRoles } from '../index/index.mjs';
 import { hc, hcAt, tui, addressPattern } from '../inbox/tui.mjs';
 import { deliveryId, messageIdPattern, payloadDigest, wireText } from '../inbox/message.mjs';
 import claude from '../adapters/claude/index.mjs';
+import { hcWritable } from '../adapters/hc-status.mjs';
 import { nativeClaude } from './executables.mjs';
 import { claudeRecoveryProfile, claudeRecoveryProof, requiresClaudeRecoveryProof } from './claude-recovery.mjs';
 import { recordLifecycle } from '../handover/index.mjs';
@@ -194,7 +195,8 @@ export function ownedSessions(project, index, report, {
         [{ kind: 'hook', path: launch.hook, reason: 'Hook is pinned to an older Loom release' }] : []),
     ];
     const upgrade = upgradeState(project);
-    if (upgrade?.phase !== 'committed' || row.startedAt >= upgrade.finishedAt) return [];
+    const upgradedAt = upgrade?.restart ? upgrade.lastUpgradeAt : upgrade?.phase === 'committed' ? upgrade.finishedAt : undefined;
+    if (!upgradedAt || row.startedAt >= upgradedAt) return [];
     const shimBorn = row.cli === 'claude' && statSync(join(runtimeDirectory(project), 'hook.mjs'), { throwIfNoEntry: false })?.birthtimeMs;
     return [{ kind: 'cli', reason: 'Session uses a legacy CLI path. Existing LOOM_BIN cannot pick up gate/escalate through upgrades. Use a successor.' },
       ...(row.cli !== 'claude' && row.backend === 'tui' && !(shimBorn && shimBorn <= row.startedAt) ? [
@@ -220,8 +222,10 @@ export function ownedSessions(project, index, report, {
   }
 
   // Injected protocol fixtures emulate the preexisting hc-shaped native peer.
-  const fixtureSend = callHc !== hc && ((message, snapshot) => managedHc('send', message.target.addr,
-    wireText(message.id, message.text), ...(snapshot.terminal.status?.state === 'idle' ? ['--if', 'idle'] : [])));
+  const fixtureSend = callHc !== hc && ((message, snapshot) => {
+    const status = snapshot.terminal.status?.state;
+    return managedHc('send', message.target.addr, wireText(message.id, message.text), ...(hcWritable(status) ? ['--if', status] : []));
+  });
   const local = tui(project, managedHc, fixtureSend, async (binding, method, params, addr) => {
     if (binding.transport !== 'holder-v3') return controlTui(binding, method, params);
     const row = rowFor(addr);
@@ -266,9 +270,9 @@ export function ownedSessions(project, index, report, {
       return frame?.streamId ? current?.streamId === frame.streamId && current?.sinceSeq === frame.sinceSeq :
         Boolean(frame && local.sameTurn(frame, current));
     },
-    turnEnd(frame, observation) {
+    turnEnd(frame, observation, options) {
       return frame?.streamId ? oarEnd(frame, observation) ?? recoverCodexEnd(observation.row, frame) :
-        local.turnEnd(frame, observation);
+        local.turnEnd(frame, observation, options);
     },
     turnReplaced(frame, observation) {
       return Boolean(frame.streamId && observation.streamId && observation.streamId !== frame.streamId);

@@ -116,12 +116,17 @@ const recordedDigest = build => build?.fullReleaseDigest ?? build?.digest;
 
 async function verifyUpgradeBuilds(args, current, active, env) {
   const { previous, currentDigest, rollbackNode } = active;
-  const [target, verifiedCurrent] = await Promise.all([
-    verifyRelease(args.rollback ? previous.root : args.target, args.rollback ? previous.nodeRuntime ?? rollbackNode : undefined, env),
+  const [verifiedCurrent, requested] = await Promise.all([
     verifyRelease(current.root, current.nodeRuntime, env),
+    args.restart ? undefined : verifyRelease(args.rollback ? previous.root : args.target,
+      args.rollback ? previous.nodeRuntime ?? rollbackNode : undefined, env),
   ]);
+  const serving = { ...verifiedCurrent, id: current.id };
+  const target = requested ?? serving;
   if (target.socketAuthVersion !== socketAuthVersion) throw new Error('Release does not support Loom socket capabilities');
-  if (target.root === current.root) throw new CommandError('invalid-arguments', 'Prepare the new build in a different release directory');
+  if (!args.restart && target.root === current.root) {
+    throw new CommandError('invalid-arguments', 'Prepare the new build in a different release directory');
+  }
   if (current.digest !== verifiedCurrent.digest || currentDigest &&
       ![verifiedCurrent.digest, verifiedCurrent.legacyDigest].includes(currentDigest)) {
     throw new Error('Active release changed since it was verified');
@@ -134,10 +139,13 @@ async function verifyUpgradeBuilds(args, current, active, env) {
       !verifiedCurrent.ptyProtocols.includes(target.ptyProtocol) || !target.ptyProtocols.includes(verifiedCurrent.ptyProtocol)) {
     throw new Error('Releases cannot attach each other’s session protocols');
   }
-  return { current: { ...verifiedCurrent, id: current.id }, target };
+  return { current: serving, target };
 }
 
 function upgradeReleaseState(project, args) {
+  if (args.restart !== undefined && (args.restart !== true || args.rollback || args.target !== undefined)) {
+    throw new CommandError('invalid-arguments', 'A restart uses the currently serving release');
+  }
   const active = activeRelease(project);
   if (args.rollback && !active?.previous) throw new CommandError('not-ready', 'No previous compatible release');
   return { currentDigest: recordedDigest(active?.current),
@@ -163,7 +171,7 @@ function upgradePlan(args, builds, { version, sessions, aliasUsage, legacy }) {
       blockers.push({ ...session, reason: 'Target cannot authenticate this legacy session by its kernel peer' });
     }
   }
-  return { ...builds, sessions, blockers, storageVersion: version, rollback: Boolean(args.rollback) };
+  return { ...builds, sessions, blockers, storageVersion: version, rollback: Boolean(args.rollback), ...(args.restart && { restart: true }) };
 }
 
 export async function planUpgrade(project, args, current, sessions) {
@@ -221,14 +229,16 @@ export async function checkUpgradeAttachments(project, plan, env) {
 
 export async function beginUpgrade(project, plan, id = randomUUID()) {
   if (!hostUUID.test(id)) throw new CommandError('invalid-arguments', 'Invalid upgrade ID');
+  const retry = plan.restart ? 'Retry loom admin daemon restart.' : 'Retry loom upgrade.';
   plan = await checkUpgradeAttachments(project, {
     ...plan, blockers: [...blockersFor(plan.sessions, plan.target), ...aliasBlockers(cliAliasUsage(project), plan.target)],
   });
   if (plan.blockers.length) {
     if (plan.blockers.every(blocker => blocker.retryable)) {
-      throw new CommandError('process-enumeration-retry', 'Process enumeration temporarily unavailable. Retry loom upgrade.');
+      throw new CommandError('process-enumeration-retry', `Process enumeration temporarily unavailable. ${retry}`);
     }
-    throw new CommandError('not-ready', 'Some sessions could not be verified. Run loom upgrade --check for details.');
+    const detail = plan.restart ? plan.blockers[0].reason ?? 'Check session attachments and retry.' : 'Run loom upgrade --check for details.';
+    throw new CommandError('not-ready', `Some sessions could not be verified. ${detail}`);
   }
   const prior = upgradeState(project);
   if (prior?.id === id || prior?.phase === 'switching' || prior?.recoveryPending && await liveHandoff(project, prior.id)) {
@@ -236,7 +246,9 @@ export async function beginUpgrade(project, plan, id = randomUUID()) {
   }
   const predecessor = (await processTable([process.pid])).get(process.pid);
   if (!predecessor) throw new Error('Previous loomd identity unavailable');
-  const state = { id, phase: 'switching', startedAt: Date.now(), predecessorPid: process.pid, predecessor, ...plan };
+  const lastUpgradeAt = prior?.restart ? prior.lastUpgradeAt : prior?.phase === 'committed' ? prior.finishedAt : undefined;
+  const state = { id, phase: 'switching', startedAt: Date.now(), predecessorPid: process.pid, predecessor, ...plan,
+    ...(plan.restart && { lastUpgradeAt }) };
   const path = upgradeFile(project);
   writeState(path, JSON.stringify(state));
   try {
@@ -252,7 +264,7 @@ export async function beginUpgrade(project, plan, id = randomUUID()) {
     writeState(path, JSON.stringify({ ...state, phase: 'failed', error: error.message }));
     throw error;
   }
-  return { upgradeId: state.id, phase: state.phase, sessions: plan.sessions };
+  return { upgradeId: state.id, phase: state.phase, sessions: plan.sessions, ...(plan.restart && { restart: true }) };
 }
 
 export async function validateHandoff(project, id, recovery) {
@@ -366,7 +378,9 @@ async function handoff(project, id) {
   let candidate;
   try {
     candidate = await start(state.target, 'handoff');
-    writeState(activeReleaseFile(project), JSON.stringify({ current: state.target, previous: state.current, upgradeId: id }));
+    if (!state.restart) {
+      writeState(activeReleaseFile(project), JSON.stringify({ current: state.target, previous: state.current, upgradeId: id }));
+    }
     save('committed', { pid: candidate.daemon.pid, sessions: candidate.daemon.sessions });
   } catch (error) {
     await terminate(candidate?.child);
@@ -390,7 +404,7 @@ async function handoff(project, id) {
     }
   }
   const completed = upgradeState(project);
-  if (completed?.id === id && completed.phase === 'committed' && !nodeVersion(state.target.root)) {
+  if (!state.restart && completed?.id === id && completed.phase === 'committed' && !nodeVersion(state.target.root)) {
     // Legacy rollback targets do not update their pre-existing launcher.
     installManagedCli(project, { node: state.target.nodeRuntime.path, root: state.target.root });
   }

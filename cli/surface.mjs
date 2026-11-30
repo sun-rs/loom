@@ -35,7 +35,7 @@ const entries = [
   ['admin accounts switch codex', '<account> [--codex-home DIR] [--json]', superOnly],
   ['admin accounts codex reset-card consume', '[account] [--card ID] [--confirm] [--codex-home DIR] [--json]', superOnly],
   ['admin accounts codex reset-card history', '[--json]', superOnly],
-  ['admin daemon', 'start|stop|status', superOnly],
+  ['admin daemon', 'start|stop|restart|status', superOnly],
   ['admin doctor', '', senior], ['admin lint', '', senior], ['admin upgrade', '--release DIR [--check] | --status', superOnly],
 ];
 

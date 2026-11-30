@@ -25,7 +25,8 @@ const exec = promisify(execFile);
 const root = resolve(import.meta.dirname, '..');
 const supported = platforms.includes(`${process.platform}-${process.arch}`);
 const read = path => JSON.parse(readFileSync(path, 'utf8'));
-const cliTimeout = args => args[0] === 'upgrade' && args.includes('--to') ? 160_000 : 25_000;
+const cliTimeout = args => (args[0] === 'upgrade' && args.includes('--to') ||
+  args.slice(0, 3).join(' ') === 'admin daemon restart') ? 160_000 : 25_000;
 
 async function retryPreflight(probe, pause = delay) {
   for (let attempt = 0;; attempt++) {
@@ -343,6 +344,28 @@ test('failed verification restores the old writer and a successful upgrade prese
   assert.equal((await run('send', addr, '--json', '--id', after, 'Delivered after the successful hot upgrade')).ok, true);
   await answered(after);
   assert.equal((await run('doctor')).report.nodeRuntime.ok, true);
+
+  const held = await run('send', addr, '--json', 'HOLD across daemon restart');
+  const delivery = (id, status) => until(state, result => result.deliveries?.some(d => d.id === id && d.deliveryStatus === status));
+  await delivery(held.id, 'delivered');
+  const queued = await run('send', addr, '--json', 'Queued across daemon restart');
+  assert.equal(queued.deliveryStatus, 'accepted');
+  const pointer = readFileSync(join(runtime, 'release.json'), 'utf8');
+  await assert.rejects(request(project, 'upgrade-apply', { restart: true }, { capability: 'invalid' }), { code: 'forbidden' });
+  const restarted = await retryPreflight(() => run('admin', 'daemon', 'restart'));
+  assert.equal(restarted.phase, 'committed', JSON.stringify(restarted));
+  assert.notEqual(restarted.pid, published.pid);
+  assert.deepEqual((await run('daemon', 'status')).release, published.release);
+  assert.deepEqual(restarted.sessions, current.sessions);
+  assert.equal(readFileSync(join(runtime, 'release.json'), 'utf8'), pointer);
+  await answered(after);
+  await delivery(queued.id, 'accepted');
+  const released = await run('send', addr, '--json', '--mode', 'interrupt', 'Release the fixture turn');
+  await answered(released.id);
+  await answered(queued.id);
+  const attempts = readFileSync(join(project, 'native-deliveries.jsonl'), 'utf8');
+  for (const id of [after, held.id, queued.id, released.id]) assert.equal(attempts.split(`[loom:${id}]`).length, 2);
+  await checkCapabilities();
 });
 
 test('live legacy rights, Worker TTL and Status TUI survive an authenticated hot upgrade', { skip: !supported }, async t => {

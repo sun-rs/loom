@@ -64,11 +64,23 @@ export async function upgrade(args) {
     if (values.check) return { ok: true, ...verified, ...context, eligible, ...await smoke() };
     if (!eligible) throw new CommandError('not-ready', 'Some sessions could not be verified. Run loom upgrade --check for details.');
   }
+  return applyUpgrade(project, plan, context);
+}
+
+export async function restartDaemon(project) {
+  try { return await applyUpgrade(project, { restart: true }, projectReceipt(project)); }
+  catch (error) {
+    if (!daemonAbsent(error)) throw error;
+    throw new CommandError('not-ready', 'loomd must be running to restart. Use loom admin daemon start if it is stopped.');
+  }
+}
+
+async function applyUpgrade(project, plan, context) {
   const upgradeId = randomUUID();
   const result = await request(project, 'upgrade-apply', { ...plan, upgradeId }).catch(error => {
     if (!(error instanceof SyntaxError) && !['uncertain', 'ECONNRESET', 'EPIPE'].includes(error.code)) throw error;
     // A handoff may already own the requested ID even if its acknowledgement was lost.
-    return { upgradeId, phase: 'unconfirmed' };
+    return { upgradeId, phase: 'unconfirmed', ...(plan.restart && { restart: true }) };
   });
   const completed = await waitForUpgrade(result, () => upgradeState(project), async state => {
     // Startup repairs an orphaned switching record under the writer lock.
@@ -111,10 +123,13 @@ export async function waitForUpgrade(result, readState, recover, {
         }
       }
     }
-    if (now() >= deadline) return { ...result, ...(state?.id === result.upgradeId && state), ok: false, pending: true,
-      error: state?.id === result.upgradeId || result.phase === 'switching'
-        ? 'Upgrade is still switching or recovering. Run loom upgrade --status.'
-        : 'Upgrade outcome is still unconfirmed. Run loom upgrade --status.' };
+    if (now() >= deadline) {
+      const operation = result.restart ? 'Restart' : 'Upgrade';
+      return { ...result, ...(state?.id === result.upgradeId && state), ok: false, pending: true,
+        error: state?.id === result.upgradeId || result.phase === 'switching'
+          ? `${operation} is still switching or recovering. Run loom upgrade --status.`
+          : `${operation} outcome is still unconfirmed. Run loom upgrade --status.` };
+    }
     await pause(Math.min(150, deadline - now()));
   }
 }

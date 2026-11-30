@@ -809,6 +809,52 @@ test('records missing or conflicting readiness and sends only after both signals
   assert.equal(f.lookup(id).waitingForWritable, undefined);
 });
 
+test('a fresh hc done releases a queued turn when the holder independently confirms idle', async t => {
+  const f = fixture(t);
+  const pane = f.terminal('leader');
+  const since = Date.now();
+  const id = randomUUID();
+  const submitted = [];
+  let ready = false;
+  const transport = tui(f.root, f.call, undefined, async (binding, action, params) => {
+    if (action === 'submit') {
+      submitted.push(params.id);
+      f.event(pane, 'UserPromptSubmit', 'submitted', { deliveryId: params.id });
+      return { kind: 'confirmed' };
+    }
+    assert.equal(action, 'state');
+    const phase = ready ? 'idle' : 'busy';
+    return { phase, ready, screen: { kind: phase, empty: ready }, host: { generation: '1' },
+      native: { phase, sessionId: 'leader', activeSince: since, activeTurn: 'original' } };
+  });
+  publish(f.root, { id, phase: 'queued', createdAt: since, mode: 'queue', text: 'queued while the pane was busy',
+    target: { addr: pane.address, cwd: pane.cwd, provider: 'codex', createdAt: pane.created_ms, tui: { transport: 'holder-v3' } } });
+  const step = () => inbox(f.root, transport, () => {}).step();
+  await step();
+  assert.equal(f.lookup(id).barrier.turnId, 'original');
+  pane.status = { app: 'codex', state: 'done' };
+  pane.status_ms = since + 1;
+  await step();
+  assert.equal(f.lookup(id).phase, 'queued');
+  ready = true;
+  pane.status_ms = since - 1;
+  await step();
+  assert.equal(f.lookup(id).phase, 'queued');
+  pane.status_ms = since + 1;
+  for (const state of ['busy', 'running']) {
+    pane.status.state = state;
+    await step();
+    assert.equal(f.lookup(id).phase, 'queued');
+  }
+  pane.status.state = 'done';
+  await step();
+  assert.deepEqual(submitted, [id]);
+  assert.equal(f.lookup(id).waitingForWritable, undefined);
+  await step();
+  assert.equal(f.lookup(id).phase, 'received');
+  assert.deepEqual(submitted, [id]);
+});
+
 test('delivery SLA rechecks native evidence before one guarded same-ID retry and survives reopen', async t => {
   const { root } = fixture(t);
   const target = { addr: 'leader', provider: 'claude', backend: 'tui' };
