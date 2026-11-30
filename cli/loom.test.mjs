@@ -473,6 +473,76 @@ test('prints the project board while offline and sends an explicit switch profil
   }
 });
 
+test('status stays within both byte budgets with heavy history and --all retains history', async t => {
+  const f = fixture(t);
+  const runtime = join(f.cwd, '.project', 'loomd');
+  const inbox = join(f.cwd, '.project', 'inbox');
+  mkdirSync(join(runtime, 'sessions'), { recursive: true });
+  mkdirSync(inbox);
+  const now = Date.now();
+  const old = now - 25 * 60 * 60_000;
+  const rules = { state: 'sent', ruleVersion: 'active-rules', rulingsVersion: 'active-rulings' };
+  const active = { addr: 'active-leader', state: 'idle', rules };
+  const recentExit = { addr: 'recent-exit', role: 'worker', since: now, reason: 'recent-exit-marker' };
+  const index = projectIndex(f.cwd);
+  index.register({ addr: active.addr, project: f.cwd, role: 'leader', cwd: f.cwd, cli: 'codex', backend: 'headless' });
+  const closed = Array.from({ length: 45 }, (_, i) => {
+    const addr = `closed-worker-${i}`;
+    const row = { addr, task: addr, wave: `past-wave-${i}`, project: f.cwd, role: 'worker', cwd: f.cwd,
+      cli: 'codex', backend: 'headless', endedAt: old };
+    index.register(row);
+    writeFileSync(join(runtime, 'sessions', addr + '.json'), JSON.stringify({ row, closed: { at: old, reason: 'closed' } }));
+    return { addr, state: 'closed', rules: { ...rules, ruleVersion: 'old-worker-rules' } };
+  });
+  for (const [role, at] of [['leader', old], ['auditor', now]]) {
+    const successor = `${role}-failed-rotation`;
+    index.beginRotation({ project: f.cwd, role, predecessor: active.addr, successor, startedAt: at - 1000 });
+    index.failRotation(successor, at, `${role}-failure`);
+  }
+  writeFileSync(join(runtime, 'notifications.json'), JSON.stringify([['leader', old], ['auditor', now]].map(([role, at]) =>
+    ({ type: `${role}-handover-failed`, addr: `${role}-failed-rotation`, text: `${role}-failure`, at, project: f.cwd }))));
+  const suppressed = (id, at) => ({ id, target: { addr: active.addr }, expectReply: true,
+    completion: { at, relay: { status: 'suppressed', reason: 'no-final-reply' } } });
+  writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [suppressed('recent-reply', now),
+    ...Array.from({ length: 600 }, (_, i) => suppressed('old-reply-' + i, old))] }));
+  const snapshot = { ok: true, sessions: [active, ...closed], exits: [recentExit, ...closed.map(({ addr }) =>
+    ({ addr, role: 'worker', since: old, reason: 'old-exit-marker' }))],
+  todos: [{ id: 'open-todo' }, ...Array.from({ length: 1300 }, (_, i) => ({ id: `closed-todo-${i}`, resolvedAt: old }))] };
+  const server = createServer(socket => socket.once('data', () => socket.end(JSON.stringify(snapshot)))).listen(socketPath(f.cwd));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, 'listening');
+  const run = (...args) => promisify(execFile)(process.execPath, [executable, 'status', ...args], { cwd: f.cwd, env: f.env })
+    .then(({ stdout }) => stdout);
+  const [json, text, allJson, allText] = await Promise.all([run('--json'), run(), run('--all', '--json'), run('--all')]);
+  const [jsonBytes, textBytes] = [json, text].map(value => Buffer.byteLength(value));
+  t.diagnostic(`default JSON ${jsonBytes} B, text ${textBytes} B`);
+  await t.test('default JSON has active roles, open todos and recent anomalies', () => {
+    assert.ok(jsonBytes <= 32768, `${jsonBytes} B exceeds the 32 KB budget`);
+    const view = JSON.parse(json);
+    assert.deepEqual(view.todos.map(row => row.id), ['open-todo']);
+    assert.deepEqual(view.sessions.map(row => [row.addr, row.rules]), [[active.addr, rules]]);
+    assert.deepEqual(view.exits.map(row => row.addr), [recentExit.addr, 'auditor-failed-rotation']);
+    assert.deepEqual(view.rotations.map(row => row.role), ['auditor']);
+    assert.deepEqual(view.rotationNotices.map(row => row.text), ['auditor-failure']);
+    assert.deepEqual(view.suppressedReplies.map(row => row.id), ['recent-reply']);
+    assert.deepEqual(view.workerMetrics, []);
+  });
+  await t.test('default text keeps current rules and recent diagnostics within 2 KB', () => {
+    assert.ok(textBytes <= 2048, `${textBytes} B exceeds the 2 KB budget`);
+    assert.match(text, /Rules · leader · sent · active-rules/);
+    assert.match(text, /Open todos · open-todo/);
+    assert.match(text, /recent-exit-marker/);
+    assert.match(text, /Auditor rotation.*auditor-failure/);
+    assert.match(text, /recent-reply/);
+    assert.doesNotMatch(text, /closed-worker|old-worker-rules|old-exit-marker|leader-failure|old-reply/);
+  });
+  const history = JSON.parse(allJson);
+  assert.deepEqual([history.todos.length, history.sessions.length, history.exits.length, history.suppressedReplies.length,
+    history.rotations.length, history.rotationNotices.length, history.workerMetrics.length], [1301, 46, 48, 601, 2, 2, 45]);
+  assert.match(allText, /old-worker-rules/);
+  assert.match(allText, /old-exit-marker/);
+});
+
 test('cost totals native usage and counts only calls after the passing result', t => {
   const f = fixture(t);
   function transcript(name, entries) {

@@ -2307,7 +2307,7 @@ export function createSupervisor(project, {
           leaderSignals(row.project).filter(notice => !delivered.has(notice.id)) : [];
         const lines = noticeLines(batch);
         const summary = Buffer.byteLength(lines) > 1200 ?
-          clip(lines, 1200) + '\n完整记录见 loom status --json。' : lines;
+          clip(lines, 1200) + '\n见 loom status --all --json。' : lines;
         const seenSuppressions = new Set(mail.messages.filter(item => item.received && !deliveryFailed(item) &&
           row && parentFor(item.target.addr) === row.addr).flatMap(item => item.replySuppressionNotices ?? []));
         const senderSuppressions = suppressedReplies(mail.messages).filter(notice =>
@@ -3127,7 +3127,8 @@ export function createSupervisor(project, {
             ...(pathWarnings.length && { pathWarnings }),
             ...(userPrompt && { userPrompt }), ...(snapshot?.hookGap && { hookGap: snapshot.hookGap }) };
         }));
-        const closedWorkers = rows.filter(row => row.endedAt != null).flatMap(row => {
+        const all = command === 'ls' || args.all !== false;
+        const closedWorkers = (all ? rows.filter(row => row.endedAt != null) : []).flatMap(row => {
           const status = workerStatus(row);
           const job = sessions.jobs.get(row.addr);
           return status ? [{ addr: row.addr,
@@ -3135,7 +3136,7 @@ export function createSupervisor(project, {
             ...status }] : [];
         });
         if (command === 'status') return { sessions: [...live, ...closedWorkers], aliasUsage: cliAliasUsage(project),
-          todos: todos.list({}, policy.todoSla, todoSampleAt),
+          todos: todos.list({ all }, policy.todoSla, todoSampleAt),
           standingHostGrants: grants.standingStatus(),
           health: idleHealth(),
           releaseTimeoutCount: live.filter(row => row.retention?.releaseTimedOut).length,

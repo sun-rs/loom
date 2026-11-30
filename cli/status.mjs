@@ -13,6 +13,7 @@ import { managedProject, projectIndex, projectSessions } from './project.mjs';
 import { pendingWork, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
 import { isStartupBlocker } from '../tui/agent-status.mjs';
 import { auditorWakeFiltered } from '../daemon/routing.mjs';
+import { clip } from '../evidence/checks.mjs';
 import { seniorToolSummary } from '../daemon/senior-tools.mjs';
 import { readAccounts, redactAccountText } from '../daemon/accounts.mjs';
 import { buildAccountsView } from '../lib/accounts/view.mjs';
@@ -25,7 +26,7 @@ import { rootEvents, sessionContext } from '../lib/session-context.mjs';
 import { historyReader } from './history.mjs';
 import { unresolvedDecisions } from '../daemon/idle-alarm.mjs';
 import { readOfflineHealth } from '../daemon/project-health.mjs';
-import { decisionSummary, scopeSummary } from './status-health.mjs';
+import { decisionSummary, openTodos, scopeSummary } from './status-health.mjs';
 import { readAccountAliases, readPolicy, workerReuseLimits, workerWarmMs } from './policy.mjs';
 import { retainedState, retentionStatus, reuseStatus, workerCardId, workerContext, workerDetails, workerMetrics } from '../daemon/worker-retention.mjs';
 
@@ -73,11 +74,13 @@ export function scheduleQueueLines(queue = []) {
   });
 }
 
-export async function projectStatus(project, { rpc = request, now: clock = Date.now, timeZone } = {}) {
+export async function projectStatus(project, { all = false, rpc = request, now: clock = Date.now, timeZone } = {}) {
   const now = typeof clock === 'function' ? clock() : clock;
+  const recent = at => Number.isFinite(at) && at >= now - 24 * 60 * 60_000;
+  const visible = at => all || recent(at);
   let remote;
   if (managedProject(project)) {
-    try { remote = await rpc(project, 'status'); }
+    try { remote = await rpc(project, 'status', { all }); }
     catch (error) { if (!daemonAbsent(error)) throw error; }
   }
   const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, aliasUsage, todos, standingHostGrants } = remote ?? {};
@@ -85,6 +88,7 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
   const scheduleQueue = remote ? remote.scheduleQueue ?? [] : await offlineScheduleQueue(project);
   const rotations = projectIndex(project).rotations();
   const rows = projectSessions(project);
+  const activeAddresses = new Set(rows.filter(row => row.endedAt == null).map(row => row.addr));
   const states = new Map((live ?? []).map(row => [row.addr, row]));
   const artifacts = readArtifacts(project);
   const jobs = new Map(rows.map(row => [row.addr, artifacts.job(row.addr)]));
@@ -123,7 +127,12 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
   };
   const notifications = readNotifications(project);
   const health = remote?.health ?? readOfflineHealth(project, now, notifications, policy.idleAlarm);
-  const auditFindings = [...Map.groupBy(notifications, event => event.project)].flatMap(([name, events]) =>
+  const closedFindings = new Set(notifications.filter(event => event.type === 'audit-finding-closed' && !visible(event.at))
+    .map(event => JSON.stringify([event.project, event.phase, event.finding])));
+  const auditEvents = notifications.filter(event =>
+    ['audit-finding', 'audit-finding-closed'].includes(event.type) &&
+    !closedFindings.has(JSON.stringify([event.project, event.phase, event.finding])));
+  const auditFindings = [...Map.groupBy(auditEvents, event => event.project)].flatMap(([name, events]) =>
     [...new Set(events.filter(event => event.type === 'audit-finding').map(event => event.phase))]
       .map(phase => ({ project: name, ...summarizeAuditFindings(events, phase) })));
   const relay = artifacts.relay();
@@ -150,7 +159,8 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
     ...(message.waveBatch && !message.resultWorkers ? [...message.text.matchAll(/^\S+ ((?:loom|oar)-[0-9a-f-]+) (?:DONE|FAILED|BLOCKED|UNCONFIRMED)\b/gm)]
       .map(match => match[1]) : []),
   ]));
-  const cards = latest.map(row => {
+  const inFlight = row => activeAddresses.has(row.addr) || selected.has(row.task + '/' + row.addr);
+  const cards = latest.filter(row => all || inFlight(row) || undelivered.has(row.addr)).map(row => {
     const turn = messages.findLast(message => message.target.addr === row.addr && message.completion?.body);
     const key = row.task + '/' + row.addr;
     const status = relay.progress?.[key]?.result?.outcome?.toLowerCase();
@@ -159,7 +169,7 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
       /^\**FAILED\b/i.test(turn.completion.body.trimStart()) ? 'failed' : 'done' : status ?? lifecycle(row);
     return { task: row.task, addr: row.addr, wave: row.wave, state, lifecycle: lifecycle(row), runtimeState: runtimeState(row),
       ...(retentionFor(row) && { retention: retentionFor(row), ...details(row) }),
-      active: row.endedAt == null || selected.has(key) };
+      active: inFlight(row) };
   });
   const blocked = [
     ...cards.filter(card => card.state === 'blocked' || card.runtimeState === 'stuck' || isStartupBlocker(card.runtimeState))
@@ -177,10 +187,12 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
       event.type === 'auditor-budget-exceeded' ? [{ ...event, audience: 'super' }] :
         event.type === 'stuck' && workers.has(event.addr) ? [{ ...event, audience: 'leader' }] :
           ['red-escalation', 'senior-override-budget', 'senior-tool-output-share'].includes(event.type) ? [event] : []),
-  ].sort((a, b) => b.at - a.at);
+  ].filter(notice => visible(notice.at)).sort((a, b) => b.at - a.at);
   const digestReceived = new Set(messages.filter(message => message.received && !deliveryFailed(message))
     .flatMap(message => message.auditorDigestIds ?? []));
-  const filtered = messages.filter(message => message.issue === auditorWakeFiltered).map(message => ({
+  const filtered = messages.filter(message => message.issue === auditorWakeFiltered &&
+    (visible(message.refusedAt ?? message.createdAt) || message.from && activeAddresses.has(message.target.addr) &&
+      !digestReceived.has(message.id))).map(message => ({
     id: message.id, target: message.target.addr, from: message.from?.addr, at: message.refusedAt ?? message.createdAt,
     ...(message.from && { digest: digestReceived.has(message.id) ? 'received' : 'next-wake' }),
   }));
@@ -195,22 +207,23 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
       sha: data.git.head, at: data.endedAt, subject: data.task, ref: data.git.merge.ref,
     }));
   const merges = [...new Map([...history, ...verified].filter(merge => merge.sha).map(merge => [merge.sha, merge])).values()]
-    .sort((a, b) => b.at - a.at).slice(0, 5);
+    .filter(merge => visible(merge.at)).sort((a, b) => b.at - a.at).slice(0, 5);
   const reader = historyReader(project);
   const { byRole, rawTokens, missing, pyramid, memoryExtractor, memoryPilot, auditorCallsPerTurn, auditorCallsPerTurnTarget: target } =
     projectCost(project, rows, { includeAcceptance: false, now, reader });
-  const activeAddresses = new Set(rows.filter(row => row.endedAt === null).map(row => row.addr));
-  const rotationNotices = notifications.filter(event => event.type === 'leader-handover-failed' ||
-    ['leader-rotation-proposed', 'auditor-rotation-proposed'].includes(event.type) && activeAddresses.has(event.addr)).slice(-6).reverse();
+  const rotationNotices = notifications.filter(event =>
+    /^(leader|auditor)-handover-failed$/.test(event.type) && visible(event.at) ||
+    /^(leader|auditor)-rotation-proposed$/.test(event.type) && (all || activeAddresses.has(event.addr))).reverse();
   const startOfDay = new Date(now).setHours(0, 0, 0, 0);
-  const rotationDetails = rotations.map(rotation => ({ ...rotation,
+  const rotationDetails = rotations.filter(rotation => rotation.failedAt != null ? visible(rotation.failedAt) :
+    rotation.verifiedAt == null || visible(rotation.verifiedAt)).map(rotation => ({ ...rotation,
     reason: artifacts.job(rotation.successor)?.rotationReason ??
       notifications.findLast(event => event.addr === rotation.predecessor && event.at <= rotation.startedAt &&
         event.type === `${rotation.role}-rotation-proposed`)?.reason ?? null,
   }));
   const rotationsToday = Object.fromEntries(rotatingRoles.map(role => [role, rotationDetails.filter(rotation =>
     rotation.role === role && rotation.boundAt >= startOfDay && rotation.boundAt <= now)]));
-  const seniorSessions = rows.filter(row => rotatingRoles.includes(row.role)).map(row => {
+  const seniorSessions = rows.filter(row => rotatingRoles.includes(row.role) && (all || activeAddresses.has(row.addr))).map(row => {
     const { items, raw, transcriptBytes } = reader.sessionHistory(row);
     const events = rootEvents(row, artifacts.journal(row.addr));
     return { addr: row.addr, role: row.role, cli: row.cli, model: row.model, endedAt: row.endedAt,
@@ -227,6 +240,7 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
     return prompt && row.endedAt === null ? [{ addr: row.addr, role: row.role, ...prompt }] : [];
   });
   const sessionHealth = rows.flatMap(row => {
+    if (!all && !activeAddresses.has(row.addr)) return [];
     const health = states.get(row.addr)?.liveness ?? (!live && row.endedAt == null && jobs.get(row.addr)?.liveness?.health);
     return health ? [{ addr: row.addr, role: row.role, ...health,
       ...(health.status === 'waiting-poll' && { zeroProgressMs: health.zeroProgressMs ?? Math.max(0, now - health.since) }) }] : [];
@@ -237,8 +251,8 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
       [{ addr: row.addr, role: row.role, ...exit }] : [];
   });
   const byAddress = new Map(rows.map(row => [row.addr, row]));
-  const incidents = new Map(crashed.map(exit => [exit.addr, exit]));
-  for (const rotation of rotations) {
+  const incidents = new Map(crashed.filter(exit => visible(exit.since)).map(exit => [exit.addr, exit]));
+  for (const rotation of rotationDetails) {
     if (rotation.failedAt != null) {
       incidents.set(rotation.successor, { ...incidents.get(rotation.successor), addr: rotation.successor, role: rotation.role,
         status: 'handover-failed', since: rotation.failedAt, reason: rotation.failure });
@@ -253,16 +267,22 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
     aliases: readAccountAliases(project, { includeProfiles: false }),
   });
   const { accounts, diagnostics = [], snapshotUnavailable } = accountsView;
+  const grants = standingHostGrants ?? readStandingHostGrants(project, now);
+  const gateKey = (project, gate) => JSON.stringify([project, gate]);
+  const currentGates = new Set(rows.filter(row => row.role === 'worker' && (inFlight(row) || recent(row.endedAt)))
+    .map(row => gateKey(row.project, jobs.get(row.addr)?.barrier ?? row.wave)));
   releaseTimeoutCount ??= rows.filter(row => row.role === 'worker' && row.endedAt == null &&
     jobs.get(row.addr)?.retention?.releaseTimeoutAt != null &&
     jobs.get(row.addr)?.retention?.releasedAt == null).length;
-  return { ok: true, accounts, scheduleQueue, releaseTimeoutCount, health,
-    standingHostGrants: standingHostGrants ?? readStandingHostGrants(project, now),
-    ...(aliasUsage && Object.keys(aliasUsage).length && { aliasUsage }), ...(todos && { todos }),
+  return { ok: true, accounts, scheduleQueue, releaseTimeoutCount,
+    health: all ? health : { ...health, roles: health.roles.filter(row => row.state !== 'exited'),
+      alerts: health.alerts.filter(alert => visible(alert.at) || !ended.has(alert.addr)) },
+    standingHostGrants: grants.filter(grant => grant.closedAt == null && grant.expiresAt > now || visible(grant.closedAt ?? grant.expiresAt)),
+    ...(aliasUsage && Object.keys(aliasUsage).length && { aliasUsage }), ...(todos && { todos: all ? todos : openTodos(todos) }),
     ...(diagnostics.length && { accountDiagnostics: diagnostics }),
     ...(snapshotUnavailable && { accountSnapshotUnavailable: true }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
-    suppressedReplies: suppressedReplies(messages).sort((a, b) => b.at - a.at),
-    sessions: rows.filter(row => row.endedAt == null || retentionFor(row)).map(row => {
+    suppressedReplies: suppressedReplies(messages).filter(reply => visible(reply.at)).sort((a, b) => b.at - a.at),
+    sessions: rows.filter(row => activeAddresses.has(row.addr) || all && retentionFor(row)).map(row => {
       const job = jobs.get(row.addr);
       const authMode = row.cli === 'claude' ? job?.authMode : undefined;
       const unconfined = states.get(row.addr)?.unconfined ?? storedHostUnconfined(job);
@@ -285,21 +305,61 @@ export async function projectStatus(project, { rpc = request, now: clock = Date.
         ...(awaitingAck.has(row.addr) && { awaitingHandoverAck: true }) };
     }),
     waves, pendingContinuations, cards: cards.filter(card => card.active || ['blocked', 'result-undelivered'].includes(card.state)),
-    blocked, notices, auditFindings, merges, ...(rotationPolicy && { rotationPolicy }), rotations: rotationDetails, rotationsToday, seniorSessions, rotationNotices, seniorTools, memoryExtractor, memoryPilot, routing: { filtered },
-    memory: memory ?? null, workerMetrics: metrics ?? workerMetrics(rows, addr => jobs.get(addr), artifacts.journal, messages),
+    blocked, notices, auditFindings, merges, ...(rotationPolicy && { rotationPolicy: all ? rotationPolicy : rotationPolicy.map(scope => ({ ...scope,
+      ...(scope.handovers && { handovers: scope.handovers.filter(item => item.waiting || recent(item.failed?.at ?? item.completedAt)) }),
+      ...(scope.noteReviews && { noteReviews: scope.noteReviews.filter(item => !item.closed || recent(item.at)) }),
+      ...(scope.passive && { passive: scope.passive.filter(item => recent(item.at)) }),
+      ...(scope.probes && { probes: scope.probes.filter(item => recent(item.at)) }),
+    })) }), rotations: rotationDetails, rotationsToday, seniorSessions, rotationNotices,
+    seniorTools: seniorTools.filter(item => visible(item.at)), memoryExtractor, memoryPilot, routing: { filtered },
+    memory: memory ?? null, workerMetrics: (metrics ?? workerMetrics(rows, addr => jobs.get(addr), artifacts.journal, messages))
+      .filter(item => all || currentGates.has(gateKey(item.project, item.gate))),
     cost: { rawTokens, byRole: Object.fromEntries(Object.entries(byRole).map(([role, value]) => [role, value.rawTokens])),
       usageByRole: byRole, auditorCallsPerTurn, auditorCallsPerTurnTarget: target, pyramid, missingSessions: missing.length },
   };
 }
 
 const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').slice(0, 180);
+const statusTextBudget = 2048;
+const statusTextLineLimit = 20;
+const statusTextOverflow = '… Details in loom status --json or loom status --all';
+
+function compactAccountLines(data, { now, timeZone }) {
+  const { accounts, snapshotUnavailable } = buildAccountsView(data, { now, timeZone });
+  const rows = accounts.map(account => {
+    const { cli, plan, planDisplay, displayName, tokenStatus, windows, nextResetCountdown, nextResetAbsolute } = account;
+    const usage = windows.slice(0, 2).map(window => [window.label,
+      Number.isFinite(window.usedPercent) ? `${window.usedPercent}% / ${window.remainingPercent}% left` : 'unknown'].join(' '));
+    return redactAccountText([cli, plan && planDisplay, displayName, ...usage,
+      nextResetAbsolute && `reset ${nextResetCountdown} (${nextResetAbsolute})`,
+      tokenStatus === 'access-token-expired' && 'token expired'].filter(Boolean).join(' · '));
+  });
+  if (snapshotUnavailable) rows.push('snapshot unavailable');
+  return rows;
+}
+
 export function printStatus(result, options = {}) {
-  const { now, timeZone } = options;
-  const print = typeof options === 'function' ? options : console.log;
-  function section(label, rows, format, limit) {
+  const { all = false, now, timeZone } = options;
+  const write = typeof options === 'function' ? options : console.log;
+  let bytes = 0;
+  let lines = 0;
+  let overflow = false;
+  function print(line) {
+    if (all) return write(line);
+    if (overflow) return;
+    const text = clip(line, 320);
+    bytes += Buffer.byteLength(text) + 1;
+    if (++lines === statusTextLineLimit || bytes + Buffer.byteLength(statusTextOverflow) + 1 > statusTextBudget) {
+      overflow = true;
+      return write(statusTextOverflow);
+    }
+    write(text);
+  }
+  function section(label, rows, format, limit, always = false) {
     rows ??= [];
+    if (!all && !always && !rows.length) return;
     const shown = rows.slice(0, limit).map(row => safe(format(row)));
-    if (rows.length > limit) shown.push('… ' + (rows.length - limit) + ' more in --json');
+    if (rows.length > limit) shown.push('… ' + (rows.length - limit) + ' more in ' + (all ? '--all --json' : '--json'));
     print(label + ' · ' + (shown.join('  |  ') || 'none'));
   }
   const stamp = value => Number.isFinite(value) ? new Date(value).toISOString() : 'unknown time';
@@ -310,7 +370,8 @@ export function printStatus(result, options = {}) {
     [role, rules.state, rules.ruleVersion, rules.rulingsVersion].join(' · '), 8);
   section('Roles', result.sessions, row => [row.role ?? 'unassigned', row.cli, row.state,
     row.awaitingHandoverAck ? 'awaiting handover acknowledgement' :
-      row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? row.addr, row.rotationDue ? 'rotate at card boundary' : ''].join(' '), 6);
+      row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? row.addr, row.rotationDue ? 'rotate at card boundary' : ''].join(' '), 6, true);
+  if (!all) section('Open todos', result.todos, row => [row.owner, row.subject ?? row.text ?? row.id].filter(Boolean).join(' '), 3);
   for (const scope of result.health?.projects ?? []) {
     print(safe([basename(scope.project), scopeSummary(scope)].join(' · ')));
     for (const decision of scope.pendingDecisions) print('  ' + safe(decisionSummary(decision)));
@@ -324,17 +385,16 @@ export function printStatus(result, options = {}) {
   section('Stalled deliveries', result.stalledDeliveries, row =>
     [row.role ?? 'unassigned', stamp(row.since), stallText(row)].join(' · '), Infinity);
   section('Awaiting user', result.awaitingUser, incident, Infinity);
-  print('Accounts · ' + accountSummaryLines({ accounts: result.accounts, diagnostics: result.accountDiagnostics,
-    snapshotUnavailable: result.accountSnapshotUnavailable }, {
-    ...(now !== undefined && { now }),
-    ...(timeZone !== undefined && { timeZone }),
-    color: Boolean(process.stdout.isTTY && !Object.hasOwn(process.env, 'NO_COLOR')),
-  }).join('  |  '));
-  const queueLines = scheduleQueueLines(result.scheduleQueue);
-  if (queueLines.length) {
+  const accountData = { accounts: result.accounts, diagnostics: result.accountDiagnostics, snapshotUnavailable: result.accountSnapshotUnavailable };
+  const fullAccounts = () => print('Accounts · ' + accountSummaryLines(accountData, { now, timeZone,
+    color: Boolean(process.stdout.isTTY && !Object.hasOwn(process.env, 'NO_COLOR')) }).join('  |  '));
+  const queue = () => {
+    const lines = scheduleQueueLines(result.scheduleQueue);
+    if (!lines.length) return;
     print('Schedule queue');
-    for (const line of queueLines) print('  ' + line);
-  }
+    for (const line of lines) print('  ' + line);
+  };
+  if (all) { fullAccounts(); queue(); }
   section('Quota and authentication', result.sessionHealth.filter(row => ['quota-wait', 'auth-expired'].includes(row.status)), incident, Infinity);
   section('Silent hangs', result.sessionHealth.filter(row => row.status === 'silent-hang'), incident, Infinity);
   section('Exited', result.exits, incident, Infinity);
@@ -342,10 +402,16 @@ export function printStatus(result, options = {}) {
   section('Waiting polls', result.sessionHealth.filter(row => row.status === 'waiting-poll'), row =>
     `${incident(row)} · ${Math.floor(row.zeroProgressMs / 1000)}s zero progress`, Infinity);
   section('Release paths', result.sessions.flatMap(row => (row.pathWarnings ?? []).map(warning => ({ ...row, ...warning }))),
-    row => [row.role, row.addr, row.reason, row.path].filter(Boolean).join(' · '), Infinity);
+    row => [row.role, row.addr, row.reason, row.path].filter(Boolean).join(' · '), Infinity, true);
   for (const [role, label] of [['leader', 'Leader'], ['auditor', 'Auditor']]) {
     section(`${label} rotation`, result.rotationNotices.filter(row => row.type.startsWith(`${role}-`)),
       row => [row.addr, row.text].join(' · '), 6);
+  }
+  if (!all) {
+    const accounts = compactAccountLines(accountData, { now, timeZone });
+    accounts.slice(0, 4).forEach((account, index) => print((index ? '  ' : 'Accounts · ') + clip(safe(account), 140)));
+    if (accounts.length > 4) print(`  … ${accounts.length - 4} more in loom admin accounts`);
+    queue();
   }
   section('Senior context', result.sessions.filter(row => row.metrics).map(row => row.metrics), row => {
     const { context, role, turns, runtimeMs, transcriptBytes } = row;

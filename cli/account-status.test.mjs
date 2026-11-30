@@ -220,17 +220,17 @@ test('ACCT-4F: projectStatus (--json), printStatus, loom accounts, and Status TU
 
   // 2. loom status text (printStatus)
   const statusText = captureConsole(() => printStatus({ ...status, project }, { now: fixedNow, timeZone: 'UTC' }));
-  const accountsLine = statusText.split('\n').find(line => line.startsWith('Accounts · ')) ?? '';
-  assert.ok(accountsLine.includes('工作主号'), 'loom status must show configured alias');
-  assert.ok(accountsLine.includes('私人Max'), 'loom status must show CLI alias for claude');
-  assert.equal((accountsLine.match(/codex · pro/g) ?? []).length, 1, 'loom status must not duplicate codex rows');
+  const accountsText = statusText.split('\n').filter(line => /^(Accounts · |  )(codex|claude|agy|opencode)\b/.test(line)).join('\n');
+  assert.ok(accountsText.includes('工作主号'), 'loom status must show configured alias');
+  assert.ok(accountsText.includes('私人Max'), 'loom status must show CLI alias for claude');
+  assert.equal((accountsText.match(/codex · pro/g) ?? []).length, 1, 'loom status must not duplicate codex rows');
   for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
-    assert.ok(accountsLine.includes(cli), `loom status Accounts line must include ${cli}`);
+    assert.ok(accountsText.includes(cli), `loom status Accounts section must include ${cli}`);
   }
-  assert.match(accountsLine, /43%/);
-  assert.match(accountsLine, /57%/);
-  assert.match(accountsLine, /17:30/);
-  assert.match(accountsLine, /2h 30m/);
+  assert.match(accountsText, /43%/);
+  assert.match(accountsText, /57%/);
+  assert.match(accountsText, /17:30/);
+  assert.match(accountsText, /2h 30m/);
 
   // 3. loom accounts --json & text
   const acctJson = await runAccounts({ project, refresh: false }, { now: fixedNow, timeZone: 'UTC' });

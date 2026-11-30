@@ -51,7 +51,7 @@ const help = {
     'loom mem proposals approve <id> [--project DIR] [--json]',
     'loom mem proposals reject <id> [--reason TEXT] [--project DIR] [--json]',
   ],
-  status: ['loom status --project DIR [--json]'],
+  status: ['loom status [--project DIR] [--json] [--all]'],
   pause: ['loom pause --reason TEXT [--project DIR]', 'loom pause --clear [--project DIR]'],
   accounts: [
     'loom accounts [--project DIR] [--json] [--refresh] [--cli CLI[,CLI...]]',
@@ -835,11 +835,9 @@ async function runCommand(routing, argv) {
         }
       } else if (command === 'status') {
         const { projectStatus, printStatus } = await import('./status.mjs');
-        result = await projectStatus(directory);
+        result = await projectStatus(directory, { all: values.all });
         if (!values.json) {
-          const lines = [];
-          printStatus({ ...result, ...projectReceipt(directory) }, text => lines.push(text));
-          render(lines, 'status', values.all);
+          printStatus({ ...result, ...projectReceipt(directory) }, { all: values.all });
           return 0;
         }
       } else if (command === 'cost') {

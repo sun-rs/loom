@@ -7,7 +7,7 @@ const leader = ['super', 'leader'];
 const superOnly = ['super'];
 const auditor = ['auditor'];
 const entries = [
-  ['up', '', superOnly], ['down', '', superOnly], ['status', '[--live | --cost]', everyone],
+  ['up', '', superOnly], ['down', '', superOnly], ['status', '[--json] [--all] | --live | --cost', everyone],
   ['status --live', '[--project DIR | --all] [--once]', everyone],
   ['send', 'TARGET TEXT', everyone], ['todo', '[--owner ROLE] [--overdue]', everyone],
   ['todo show', 'ID', everyone], ['todo add', 'TEXT --owner ROLE --due 2h [--kind KIND]', senior], ['todo done', 'ID --reason TEXT', senior],
