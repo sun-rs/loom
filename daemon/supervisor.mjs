@@ -3150,14 +3150,15 @@ export function createSupervisor(project, {
             ...(pathWarnings.length && { pathWarnings }),
             ...(userPrompt && { userPrompt }), ...(snapshot?.hookGap && { hookGap: snapshot.hookGap }) };
         }));
-        const all = command === 'ls' || args.all !== false;
-        const closedWorkers = (all ? rows.filter(row => row.endedAt != null) : []).flatMap(row => {
+        const all = command === 'ls' || args.all === true;
+        const closedWorkers = all ? rows.flatMap(row => {
+          if (row.endedAt == null) return [];
           const status = workerStatus(row);
           const job = sessions.jobs.get(row.addr);
           return status ? [{ addr: row.addr,
             ...(row.role === 'worker' && { workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) }),
             ...status }] : [];
-        });
+        }) : [];
         if (command === 'status') {
           const snapshot = { sessions: [...live, ...closedWorkers], todos: todos.list({ all }, policy.todoSla, todoSampleAt),
             health: idleHealth(), releaseTimeoutCount: live.filter(row => row.retention?.releaseTimedOut).length };

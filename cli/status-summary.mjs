@@ -3,7 +3,7 @@ import { clip } from '../evidence/checks.mjs';
 import { defaultStallMs, receipt } from '../inbox/engine.mjs';
 import { heldDelivery } from '../inbox/admin.mjs';
 import { deliveryFailed } from '../inbox/message.mjs';
-import { isStartupBlocker } from '../tui/agent-status.mjs';
+import { isDialog, isStartupBlocker } from '../tui/agent-status.mjs';
 import { duration } from './status-accounts.mjs';
 import { displayTodo, openTodos } from './status-health.mjs';
 
@@ -33,10 +33,13 @@ export function statusDeliveries(messages, rows, now, all) {
 }
 
 const issueLabels = {
+  'role-down': 'role down',
   'held-deliveries': 'held deliveries',
   'stalled-deliveries': 'stalled deliveries',
   'overdue-todos': 'overdue todos',
   'stale-rules': 'stale rules',
+  'needs-decision': 'needs decision',
+  'overdue-decisions': 'overdue decisions',
   'awaiting-user': 'awaiting user',
   'auth-expired': 'auth expired',
   'quota-wait': 'quota waits',
@@ -47,18 +50,20 @@ const issueLabels = {
   'project-stalled': 'project stalled',
   'ccp-guard': 'CCP guard',
 };
+const decisionKinds = new Set(['needs-decision', 'overdue-decisions', 'awaiting-user']);
 const issueKind = state => ({
   'auth-expired': 'auth-expired', 'quota-wait': 'quota-wait', 'stuck': 'stuck', 'silent-hang': 'stuck',
   'waiting-poll': 'stuck', 'blocked': 'blocked',
 })[state];
 
-function attentionGroups(result, sessions, todos, now) {
+function attentionGroups(result, sessions, todos, scope, now) {
   const groups = new Map();
   function add(kind, id, since, object) {
     const group = groups.get(kind) ?? new Map();
     if (!group.has(id) || (since ?? Infinity) < (group.get(id).since ?? Infinity)) group.set(id, { id, since, object });
     groups.set(kind, group);
   }
+  for (const { role, addr, since } of result.roleDown ?? []) add('role-down', addr, since, role);
   for (const delivery of result.deliveries ?? []) {
     const { status, id, role, task, reason, ageMs, createdAt } = delivery;
     const subject = task || roleName(role);
@@ -66,15 +71,27 @@ function attentionGroups(result, sessions, todos, now) {
     else if (status === 'stalled' || reason === 'target-awaiting-user' || ageMs >= defaultStallMs)
       add('stalled-deliveries', id, createdAt, subject);
   }
-  for (const todo of todos.filter(row => row.overdue))
-    add('overdue-todos', displayTodo(todo).id, todo.createdAt ?? todo.at, roleName(todo.owner));
+  const overdueDecisions = new Set((result.health?.alerts ?? []).filter(alert => alert.kind === 'decision-overdue' &&
+    (alert.project == null || alert.project === result.project)).map(alert => alert.id));
+  const decisions = new Map((scope?.pendingDecisions ?? []).map(({ id, since }) => [id,
+    { since, owner: 'super', overdue: overdueDecisions.has(id) }]));
+  for (const todo of todos) {
+    const { id } = displayTodo(todo);
+    const since = todo.createdAt ?? todo.at;
+    if (todo.kind === 'decision') {
+      const prior = decisions.get(id);
+      decisions.set(id, { since: since ?? prior?.since, owner: todo.owner ?? 'super', overdue: todo.overdue ?? prior?.overdue });
+    } else if (todo.overdue) add('overdue-todos', id, since, roleName(todo.owner));
+  }
+  for (const [id, { since, owner, overdue }] of decisions)
+    add(overdue ? 'overdue-decisions' : 'needs-decision', id, since, roleName(owner));
   const byAddress = new Map(sessions.map(row => [row.addr, row]));
   for (const row of sessions) {
     const subject = row.task || roleName(row.role);
     const at = row.lastProgressAt ?? row.startedAt;
     const runtime = row.runtimeState ?? row.state;
     if (row.rules?.state === 'stale') add('stale-rules', row.addr, row.rules.since ?? at, subject);
-    if (row.userPrompt || isStartupBlocker(runtime)) add('awaiting-user', row.addr, row.userPrompt?.since ?? at, subject);
+    if (row.userPrompt || isDialog(runtime) || isStartupBlocker(runtime)) add('awaiting-user', row.addr, row.userPrompt?.since ?? at, subject);
     const kind = issueKind(row.liveness?.status ?? runtime);
     if (kind) add(kind, row.addr, row.liveness?.since ?? at, subject);
     if (row.pathWarnings?.length) add('release-paths', row.addr, at, subject);
@@ -94,7 +111,8 @@ function attentionGroups(result, sessions, todos, now) {
     const ordered = [...records.values()].sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity));
     const oldest = ordered[0];
     const count = kind === 'release-timeouts' ? Math.max(ordered.length, result.releaseTimeoutCount ?? 0) : ordered.length;
-    return [{ kind, count, oldestAgeMs: elapsed(oldest.since, now), object: brief(oldest.object, 36),
+    const object = kind === 'role-down' ? ordered.map(row => row.object).join('/') : oldest.object;
+    return [{ kind, count, oldestAgeMs: elapsed(oldest.since, now), object: brief(object, 36),
       ids: ordered.map(row => row.id).filter(Boolean) }];
   });
   if (result.releaseTimeoutCount && !groups.has('release-timeouts')) grouped.push({
@@ -131,7 +149,7 @@ function summarize(result, now) {
   const progress = sessions.reduce((at, row) => Math.max(at, row.lastProgressAt ?? 0), 0);
   return { ok: true, project: result.project, projectId: result.projectId, running: result.running,
     release: brief(result.release, 48) || '—', lastProgressAt: scope?.lastProgressAt ?? (progress || null),
-    attention: attentionGroups(result, sessions, todos, now), runningCards: cards.size, cards: [...cards.values()],
+    attention: attentionGroups(result, sessions, todos, scope, now), runningCards: cards.size, cards: [...cards.values()],
     roles: roleOrder.flatMap(role => roles.has(role) ? [{ role, count: roles.get(role).length }] : []),
     accounts: providerSummaries(result.accounts, now),
     hygiene: { orphanProcesses: result.orphanProcesses === undefined ? 0 : result.orphanProcesses, idleWorkers: idleWorkers.length, openTodos: todos.length },
@@ -155,14 +173,15 @@ export function compactStatus(result, now = Date.now()) {
     return false;
   }
   for (const row of view.accounts) if (!append(output.accounts, row)) break;
-  // Give each class its oldest ID before filling the remainder with more IDs from that class.
+  // A vacancy has at most two IDs. Reserve both, then give other classes their oldest ID.
   for (const [i, group] of view.attention.entries()) {
-    if (group.ids.length) append(output.attention[i].ids, group.ids[0]);
+    const first = group.kind === 'role-down' ? group.ids : group.ids.slice(0, 1);
+    for (const id of first) if (!append(output.attention[i].ids, id)) break;
   }
   for (const row of view.cards.slice(0, 8)) if (!append(output.cards, row)) break;
   for (const [i, group] of view.attention.entries()) {
     const current = output.attention[i];
-    for (const id of group.ids.slice(1)) if (!append(current.ids, id)) break;
+    for (const id of group.ids.slice(current.ids.length)) if (!append(current.ids, id)) break;
     if (current.ids.length === group.ids.length) delete current.omitted;
     else current.omitted = group.ids.length - current.ids.length;
   }
@@ -172,11 +191,15 @@ export function compactStatus(result, now = Date.now()) {
 export function printStatusSummary(result, now, write) {
   const view = summarize(result, now);
   const { orphanProcesses, idleWorkers, openTodos: todoCount } = view.hygiene;
+  // Leave room for the incident and decision lines when many classes are active.
+  const dense = view.attention.length > 8;
+  const project = brief(basename(view.project), dense ? 28 : 52);
+  const release = dense ? brief(view.release, 28) : view.release;
   const lines = [
-    `Loom · ${brief(basename(view.project), 52)} · ${view.running ? 'online' : 'offline'} · release ${view.release} · last progress ${duration(elapsed(view.lastProgressAt, now))}`,
+    `Loom · ${project} · ${view.running ? 'online' : 'offline'} · release ${release} · last progress ${duration(elapsed(view.lastProgressAt, now))}`,
   ];
   if (view.cards.length) {
-    const shown = view.cards.slice(0, 3).map(({ task, ageMs }) => `${brief(task, 24)} (${duration(ageMs)})`);
+    const shown = view.cards.slice(0, dense ? 1 : 3).map(({ task, ageMs }) => `${brief(task, 24)} (${duration(ageMs)})`);
     if (view.runningCards > shown.length) shown.push(`+${view.runningCards - shown.length} more`);
     lines.push('Running cards · ' + shown.join(' · '));
   }
@@ -189,14 +212,14 @@ export function printStatusSummary(result, now, write) {
   lines.push(`Hygiene · ${orphanProcesses ?? '—'} orphan processes · ${idleWorkers} idle workers · ${todoCount} open todos`,
     `Details · loom status --section ${statusSectionUsage} · todo show · card show · log`);
 
-  if (view.attention.length) {
-    const prefix = 'Needs attention · ';
-    const separator = ' · ';
-    const bytes = value => Buffer.byteLength(value);
-    const budget = 1024 - bytes(lines.join('\n') + '\n' + prefix + '\n');
-    const issues = view.attention.map(({ kind, count, oldestAgeMs, object }) => {
-      const age = duration(oldestAgeMs).replace(/h(?=\d)/, 'h ');
-      return { label: `${issueLabels[kind]} ${count} (${age}`, object };
+  const bytes = value => Buffer.byteLength(value);
+  function issueLine(prefix, groups, availableBytes) {
+    const separator = dense ? ', ' : ' · ';
+    const budget = availableBytes - bytes(prefix);
+    const issues = groups.map(({ kind, count, oldestAgeMs, object }) => {
+      const age = duration(oldestAgeMs).replace(/h(?=\d)/, dense ? 'h' : 'h ');
+      const label = `${issueLabels[kind]} ${count} (${age}`;
+      return kind === 'role-down' ? { label: label + ' ' + object } : { label, object };
     });
     const fixedBytes = bytes(issues.map(({ label }) => label + ' )').join(separator));
     const objectBytes = Math.floor((budget - fixedBytes) / issues.length);
@@ -204,7 +227,15 @@ export function printStatusSummary(result, now, write) {
       const subject = brief(object, objectBytes);
       return label + (subject ? ' ' + subject : '') + ')';
     });
-    lines.splice(1, 0, prefix + clip(effects.join(separator), budget));
+    return prefix + clip(effects.join(separator), budget);
+  }
+
+  const decisions = view.attention.filter(row => decisionKinds.has(row.kind));
+  const attention = view.attention.filter(row => !decisionKinds.has(row.kind));
+  if (decisions.length) lines.splice(1, 0, issueLine('Decisions · ', decisions, 220));
+  if (attention.length) {
+    const available = 1024 - bytes(lines.join('\n') + '\n') - 1;
+    lines.splice(1, 0, issueLine('Needs attention · ', attention, available));
   }
   for (const line of lines) write(line);
 }

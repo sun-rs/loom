@@ -80,6 +80,21 @@ export function scheduleQueueLines(queue = []) {
   });
 }
 
+function unfilledRoles(project, rows, states, rotations) {
+  const unbound = new Set(rotations.filter(row => row.failedAt != null || row.boundAt == null).map(row => row.successor));
+  const candidates = Map.groupBy(rows.filter(row => row.project === project && rotatingRoles.includes(row.role) &&
+    !unbound.has(row.addr)), row => row.role);
+  return rotatingRoles.flatMap(role => {
+    const incumbents = candidates.get(role) ?? [];
+    if (incumbents.some(row => {
+      const live = states.get(row.addr);
+      return row.endedAt == null && !closedRoleState(live?.state) && !closedRoleState(live?.runtimeState);
+    })) return [];
+    const last = incumbents.at(-1);
+    return last ? [{ role, addr: last.addr, since: last.endedAt ?? states.get(last.addr)?.lastProgressAt ?? last.startedAt }] : [];
+  });
+}
+
 export async function projectStatus(project, { all = false, view, rpc = request, now: clock = Date.now, timeZone } = {}) {
   const now = typeof clock === 'function' ? clock() : clock;
   const recent = at => withinStatusWindow(at, now);
@@ -87,7 +102,8 @@ export async function projectStatus(project, { all = false, view, rpc = request,
   const compact = view === 'summary';
   let remote;
   if (managedProject(project) && view !== 'accounts' && view !== 'deliveries') {
-    try { remote = await rpc(project, 'status', { all, ...(compact || view === 'todos' ? { summary: true } : {}) }); }
+    const args = { all: all === true, ...((compact || view === 'todos') && { summary: true }) };
+    try { remote = await rpc(project, 'status', args); }
     catch (error) { if (!daemonAbsent(error)) throw error; }
   }
   const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, aliasUsage, standingHostGrants } = remote ?? {};
@@ -108,7 +124,7 @@ export async function projectStatus(project, { all = false, view, rpc = request,
   }
   todos ??= readProjectTodos(project, now, policy.todoSla)?.filter(row => row.project === project) ??
     (all ? notifications.filter(row => row.type === 'needs-decision' && !row.logOnly && !row.auditor) : unresolvedDecisions(notifications))
-      .filter(row => row.project === project).map(row => ({ id: row.id, owner: 'super', text: row.text,
+      .filter(row => row.project === project).map(row => ({ id: row.id, kind: 'decision', owner: 'super', text: row.text,
         createdAt: row.at, resolvedAt: row.resolvedAt }));
   if (!all) todos = openTodos(todos);
   if (view === 'todos') return { ok: true, todos: todos.map(displayTodo) };
@@ -146,7 +162,8 @@ export async function projectStatus(project, { all = false, view, rpc = request,
       return null;
     });
     const orphanProcesses = processes ? processes.filter(row => row.residual).length : null;
-    return { ok: true, running: Boolean(live), release: basename(release), health, accounts, todos, sessions,
+    const roleDown = unfilledRoles(project, rows, states, projectIndex(project).rotations());
+    return { ok: true, running: Boolean(live), release: basename(release), health, accounts, todos, sessions, roleDown,
       orphanProcesses, releaseTimeoutCount, deliveries: statusDeliveries(messages, rows, now, false) };
   }
   const scheduleQueue = remote ? remote.scheduleQueue ?? [] : await offlineScheduleQueue(project);
