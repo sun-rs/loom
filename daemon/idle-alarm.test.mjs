@@ -59,7 +59,7 @@ test('parked projects show a reason and quota expiry releases the project alarm'
   const item = { id: decision.id, kind: 'decision', owner: 'super', subject: decision.id };
   step(0, [item], 'project-paused');
   assert.deepEqual(step(300, [item], 'project-paused')[0].escalations, []);
-  const sessions = [{ addr: 'leader', health: { status: 'quota-wait', retryAt: start + 180 * minute } }];
+  const sessions = [{ addr: 'leader', agent: { state: 'working' }, health: { status: 'quota-wait', retryAt: start + 180 * minute } }];
   assert.equal(status(179, { sessions }).reason, 'quota-reset');
   assert.equal(status(180, { sessions }).severity, 'urgent');
   const mixed = [...work, { kind: 'delivery', addr: 'auditor', at: start }];
@@ -97,7 +97,7 @@ test('taking a decision leaves it pending; SLA levels are recorded once until th
 });
 
 test('only user waits actually reported to Super receive a reminder grace period', () => {
-  const sessions = [{ addr: 'leader', waiting: true }, { addr: 'auditor', waiting: true }];
+  const sessions = ['leader', 'auditor'].map(addr => ({ addr, waiting: true, agent: { state: 'working' } }));
   const notified = { ...decision, pushedAt: start + 10 * minute, pushRoute: 'external' };
   const other = { ...notified, id: 'prompt-2', type: 'target-awaiting-user', addr: 'auditor' };
   assert.equal(status(31, { sessions, events: [notified, other] }).reason, 'waiting-user');

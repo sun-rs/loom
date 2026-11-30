@@ -799,49 +799,112 @@ test('Auditor dispatch admits only user messages and one Leader gate or red esca
   assert.equal(status.routing.filtered[0].digest, 'received');
 });
 
-test('agent-state reports agy startup mismatch and leaves another role writable through the old gate', async t => {
-  let terminal, log;
-  let sends = 0;
+for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy without a log', 'unverified'], ['mismatch', 'mismatch']]) {
+  test(`agent-state observes agy ${scenario} while legacy delivery stays writable`, async t => {
+    let terminal, log;
+    const sent = [];
+    const sessionOptions = {
+      async openPane(job, row) {
+        log = job.agyAuthLog;
+        if (log) writeFileSync(log, 'Authenticated as other@example.test\n');
+        terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, state: 'live', status: { state: 'idle' } };
+        return { terminal };
+      },
+      getPane: async () => terminal,
+      async callHc(command, ...args) {
+        if (command === 'get') return terminal;
+        if (command === 'read') return { text: '', complete: true };
+        if (command === 'send') sent.push(args);
+        return {};
+      },
+    };
+    const f = fixture(t, { sessionOptions });
+    if (scenario !== 'unconfigured') f.policy({ accounts: { agyAuthAccount: 'target@example.test' } });
+    const legacy = scenario.startsWith('legacy');
+    const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+    if (!legacy) sessionOptions.agentState = table;
+    let d = f.daemon();
+    t.after(() => d.shutdown());
+    const { session: leader } = await f.spawn(d, 'leader', 'AGY-ACCOUNT', undefined, { cli: 'agy', mode: 'tui' });
+    if (legacy) {
+      assert.equal(log, undefined);
+      await d.shutdown();
+      sessionOptions.agentState = table;
+      d = f.daemon();
+      await d.tick();
+      const path = join(f.project, '.project/loomd/sessions', leader.addr + '.json');
+      const job = JSON.parse(readFileSync(path, 'utf8'));
+      assert.equal(job.agyAuthLog, undefined);
+      writeFileSync(path, JSON.stringify({ ...job, agyAuth: { ...job.agyAuth, since: Date.now() - 61_000 } }));
+      await d.shutdown();
+      d = f.daemon();
+    }
+    const { id } = await d.handle('send', { target: leader.addr, mode: 'queue', text: 'Legacy gate delivery' });
+    for (let i = 0; i < 3; i++) await d.tick();
+    const status = (await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr);
+    assert.equal(status.agyAuth, expected);
+    if (expected === 'unverified') {
+      assert.notEqual(status.state, 'needs-you');
+      const { notifications } = await d.handle('notifications', { history: true });
+      assert(!notifications.some(event => event.addr === leader.addr && event.reason === 'needs-you'));
+    }
+    assert(sent.some(args => args.some(arg => typeof arg === 'string' && arg.includes(id))));
+    if (scenario === 'mismatch') {
+      writeFileSync(log, 'Authenticated as target@example.test\n');
+      await d.tick();
+      assert.equal((await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr).agyAuth, 'verified');
+    }
+  });
+}
+
+test('agent-state working observation runs alongside legacy user-prompt and watch stuck notices', async t => {
+  const sessionOptions = {};
+  const f = fixture(t, { sessionOptions });
+  const table = sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+  f.policy({ delivery: { stallMs: 0 } });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'PARALLEL');
+  await d.tick();
+  f.sessions.get(leader.addr).question('Choose a route', Date.now());
+  const observation = table.lookup(`oar:${leader.addr}`);
+  table.observeHost(leader.addr, 'codex', { ...observation, state: 'working', kind: 'tool', eventAt: Date.now(), seq: observation.seq + 100 });
+  appendFileSync(join(f.project, '.project/watch/events.jsonl'), JSON.stringify({
+    type: 'stuck', incidentId: 'legacy-watch', at: Date.now(), addr: leader.addr, reason: 'fixture-stalled',
+  }) + '\n');
+  await d.tick();
+  assert.equal((await d.handle('status', {})).sessions.find(row => row.addr === leader.addr).state, 'working');
+  assert((await d.handle('ls', {})).awaitingUser.some(row => row.addr === leader.addr));
+  const { notifications } = await d.handle('notifications', { history: true });
+  assert(notifications.some(event => event.addr === leader.addr && event.type === 'target-awaiting-user'));
+  assert(notifications.some(event => event.id === 'legacy-watch' && event.type === 'stuck'));
+});
+
+test('agent-state observation runs alongside the legacy startup blocker notice', async t => {
+  let terminal, advance = 0;
+  const trust = readFileSync(new URL('../adapters/agy/fixtures/agy-trust-dialog.txt', import.meta.url), 'utf8');
   const sessionOptions = {
-    async openPane(job, row) {
-      log = job.agyAuthLog;
-      writeFileSync(log, 'Authenticated as conquer9799@example.test\n');
+    async openPane(_job, row) {
       terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, state: 'live', status: { state: 'idle' } };
       return { terminal };
     },
-    async getPane() { return terminal; },
+    getPane: async () => terminal,
     async callHc(command) {
       if (command === 'get') return terminal;
-      if (command === 'read') return { text: '', complete: true };
-      if (command === 'send') sends++;
+      if (command === 'read') return { text: trust, complete: true };
       return {};
     },
   };
-  const f = fixture(t, { sessionOptions });
+  const f = fixture(t, { sessionOptions, now: () => Date.now() + advance });
   sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
-  f.policy({ accounts: { agyAuthAccount: 'target@example.test' } });
   const d = f.daemon();
   t.after(d.shutdown);
-  const { session: leader } = await f.spawn(d, 'leader', 'AGY-ACCOUNT', undefined, { cli: 'agy', mode: 'tui' });
-  const { session: auditor } = await f.spawn(d, 'auditor', 'OTHER-ROLE');
-  const observation = sessionOptions.agentState.lookup(`oar:${auditor.addr}`);
-  sessionOptions.agentState.observeHost(auditor.addr, 'codex', {
-    sessionId: auditor.sessionId, streamId: observation.streamId, state: 'blocked', kind: 'question',
-    eventAt: Date.now(), seq: observation.seq + 1,
-  });
+  const { session: leader } = await f.spawn(d, 'leader', 'LEGACY-STARTUP', undefined, { cli: 'agy', mode: 'tui' });
   await d.tick();
+  advance = 61_000;
   await d.tick();
-  const state = (await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr);
-  const board = (await d.handle('board', {})).roles.find(row => row.addr === leader.addr);
-  assert.deepEqual([state.state, state.reason, board.state, board.stateSince], ['needs-you', 'auth', 'needs-you', state.stateSince]);
-  assert.equal(sends, 0);
-  assert.ok(f.prompts.some(prompt => prompt.addr === auditor.addr));
-  const notices = (await d.handle('notifications', { history: true })).notifications;
-  assert.equal(notices.filter(event => event.addr === leader.addr && event.type === 'target-awaiting-user').length, 1);
-  writeFileSync(log, 'Authenticated as target@example.test\n');
-  await d.tick();
-  const recovered = (await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr);
-  assert.equal(recovered.state, 'unreported');
+  const { notifications } = await d.handle('notifications', { history: true });
+  assert(notifications.some(event => event.addr === leader.addr && event.type === 'needs-decision' && event.reason === 'trust-dialog'));
 });
 
 test('agy sign-in warnings notify Super once per account without stopping sessions', async t => {
@@ -878,10 +941,13 @@ test('agy sign-in warnings notify Super once per account without stopping sessio
   assert.equal((await notices()).length, 2);
 });
 
-test('large OpenCode exports recover the consecutive-failure stuck state', async t => {
+test('large OpenCode exports recover the consecutive-failure stuck state alongside agent-state', async t => {
+  const sessionOptions = {};
   let terminal;
   const logs = [];
-  const f = fixture(t, { report: message => logs.push(message), sessionOptions: {
+  const f = fixture(t, { report: message => logs.push(message), sessionOptions });
+  Object.assign(sessionOptions, {
+    agentState: createAgentState({ directory: agentStateDirectory(f.project), hc: false }),
     async openPane(_job, row) {
       terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, status_ms: 1, state: 'live', status: { state: 'idle' } };
       return { terminal };
@@ -892,7 +958,7 @@ test('large OpenCode exports recover the consecutive-failure stuck state', async
       if (command === 'read') return { text: 'idle' };
       throw new Error('Unexpected fixture hc command');
     },
-  } });
+  });
   const binary = join(f.project, 'opencode');
   const broken = join(f.project, 'export-broken');
   mkdirSync(join(f.project, '.project', 'relay', 'events'), { recursive: true });
@@ -1292,7 +1358,9 @@ test('continuation batch reports in acceptance order and does not separately for
 
 test('headless quiet and quota conditions journal one edge across restart and queue a single external notification', async t => {
   let advance = 0;
-  const f = fixture(t, { now: () => Date.now() + advance, watchOptions: { busyMs: 25 } });
+  const sessionOptions = {};
+  const f = fixture(t, { now: () => Date.now() + advance, watchOptions: { busyMs: 25 }, sessionOptions });
+  sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
   const d = f.daemon();
   const { session: leader } = await f.spawn(d, 'leader', 'L');
   await d.tick();
