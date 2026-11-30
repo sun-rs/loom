@@ -491,7 +491,7 @@ for (const [pilot, closedTodos, closedWorkers, backlog, idleWorkers] of [
     const rules = { state: 'stale', ruleVersion: 'stale-rules-version', rulingsVersion: 'stale-rulings-version' };
     const active = [
       { addr: 'leader-live', role: 'leader', state: 'idle', rules },
-      { addr: 'auditor-live', role: 'auditor', state: 'busy' },
+      { addr: 'auditor-live', role: 'auditor', state: 'awaiting-user', userPrompt: { kind: 'awaiting-user', since: startedAt } },
       { addr: 'worker-live', role: 'worker', state: 'busy', task: 'SHIP-THIS' },
       ...Array.from({ length: idleWorkers }, (_, i) => ({ addr: 'idle-worker-' + i, role: 'worker',
         state: 'idle-warm', task: 'KEEP-WARM-' + i })),
@@ -534,12 +534,15 @@ for (const [pilot, closedTodos, closedWorkers, backlog, idleWorkers] of [
     const todos = [...open, ...Array.from({ length: closedTodos }, (_, i) => ({ ...open[0], id: `closed-todo-${i}`,
       resolvedAt: old + 1000, resolution: 'reviewed', text: 'Prior pilot action and supporting evidence. '.repeat(11) }))];
     writeFileSync(join(runtime, 'todos.json'), JSON.stringify(todos));
+    const legacyDecision = { id: id(5, 1), since: startedAt, addr: active[0].addr };
     const snapshot = { ok: true, sessions: [...active, ...closed], todos, exits: closed.map(({ addr }) =>
       ({ addr, role: 'worker', since: now - 1000, reason: 'historical-exit-marker' })),
-    health: { roles: [], alerts: [], projects: [{ project, lastProgressAt: now - 180_000, pendingDecisions: [], pendingCount: 0,
-      alertCount: 0 }] } };
+    health: { roles: [], alerts: [], projects: [{ project, lastProgressAt: now - 180_000,
+      pendingDecisions: [legacyDecision, { ...legacyDecision, id: open[1].id }], pendingCount: 2, alertCount: 0 }] } };
+    const statusRequests = [];
     const server = createServer(socket => socket.once('data', body => {
       const { command, args } = JSON.parse(body);
+      if (command === 'status') statusRequests.push(args);
       socket.end(JSON.stringify(command === 'todo' ? { ok: true, todos: args.all ? todos : open } : snapshot));
     })).listen(socketPath(project));
     t.after(() => new Promise(resolve => server.close(resolve)));
@@ -547,13 +550,18 @@ for (const [pilot, closedTodos, closedWorkers, backlog, idleWorkers] of [
     const run = (...args) => promisify(execFile)(process.execPath, [executable, 'status', ...args],
       { cwd: project, env: f.env, maxBuffer: 5 * 1024 * 1024 }).then(({ stdout }) => stdout);
     const [human, json, history, historyText] = await Promise.all([run(), run('--json'), run('--all', '--json'), run('--all')]);
+    assert.deepEqual(statusRequests.toSorted((a, b) => Number(a.all) - Number(b.all)), [
+      { all: false, summary: true }, { all: false, summary: true }, { all: true }, { all: true },
+    ]);
     const bytes = value => Buffer.byteLength(value);
     const lines = value => value.trimEnd().split('\n').length;
     t.diagnostic(`${pilot}: text ${bytes(human)} B / ${lines(human)} lines, JSON ${bytes(json)} B / ${lines(json)} lines, all JSON ${bytes(history)} B`);
 
     await t.test('human output groups current issues and keeps the required lines', () => {
       assert.ok(bytes(human) <= 1024, `${bytes(human)} B exceeds the 1 KB budget`);
-      assert.ok(lines(human) <= 7, human);
+      assert.ok(lines(human) <= 8, human);
+      assert.equal(human.match(/^Decisions · /gm)?.length, 1);
+      assert.match(human, /^Decisions · .*needs decision 4.*overdue decisions 1.*awaiting user 1/m);
       assert.match(human, new RegExp(`^Loom · ${pilot} · online · release fixture-release · last progress`, 'm'));
       assert.match(human, /^Needs attention · .*deliver.*\b1h 3[0-3]m\b.*leader/m);
       assert.match(human, /stale rules.*leader/);
@@ -577,11 +585,15 @@ for (const [pilot, closedTodos, closedWorkers, backlog, idleWorkers] of [
       const deliveryIssues = view.attention.filter(row => ['held-deliveries', 'stalled-deliveries'].includes(row.kind));
       assert.equal(deliveryIssues.reduce((sum, row) => sum + row.count, 0), backlog);
       assert.deepEqual(new Set(deliveryIssues.flatMap(row => row.ids)), new Set(deliveries.map(row => row.id)));
-      assert.ok(view.attention.find(row => row.kind === 'overdue-todos').ids.includes(open[0].id));
+      assert.deepEqual(view.attention.find(row => row.kind === 'overdue-decisions').ids, [open[0].id]);
+      assert.deepEqual(new Set(view.attention.find(row => row.kind === 'needs-decision').ids),
+        new Set([...open.slice(1).map(row => row.id), legacyDecision.id]));
+      assert.deepEqual(view.attention.find(row => row.kind === 'awaiting-user').ids, [active[1].addr]);
+      assert.ok(!view.attention.some(row => row.kind === 'role-down'));
       assert.ok(view.attention.find(row => row.kind === 'stale-rules').ids.includes(active[0].addr));
       assert.deepEqual(view.cards.map(row => row.task), ['SHIP-THIS']);
       assert.equal(view.accounts.filter(row => row.cli === 'codex').length, 1);
-      assert.doesNotMatch(json, new RegExp(`${fresh.id}|${open[1].id}|Review item|KEEP-WARM|stale-rules-version`));
+      assert.doesNotMatch(json, new RegExp(`${fresh.id}|Review item|KEEP-WARM|stale-rules-version`));
     });
 
     await t.test('both defaults exclude history, settled items and Herdr identifiers', () => {
@@ -615,6 +627,20 @@ for (const [pilot, closedTodos, closedWorkers, backlog, idleWorkers] of [
       const scoped = JSON.parse(await run('--section', 'todos', '--all', '--json'));
       assert.equal(scoped.todos.length, todos.length);
     });
+    if (pilot === 'pilot-cell') await t.test('role-down persists until a successor takes office', async () => {
+      const auditor = active[1];
+      const replacement = 'auditor-pending-successor';
+      index.update(auditor.addr, { endedAt: now - 2000 });
+      index.register({ ...base, addr: replacement, role: auditor.role, startedAt: now - 1000 });
+      index.beginRotation({ project, role: auditor.role, predecessor: auditor.addr, successor: replacement, startedAt: now - 1000 });
+      const [text, structured] = await Promise.all([run(), run('--json')]);
+      assert.match(text, /^Needs attention · .*role down 1.*auditor/m);
+      assert.doesNotMatch(text, /historical-handover-failure|closed-worker-/);
+      const alert = JSON.parse(structured).attention.find(row => row.kind === 'role-down');
+      assert.deepEqual([alert.count, alert.object, alert.ids], [1, 'auditor', [auditor.addr]]);
+      index.bindRotation(replacement, now);
+      assert.doesNotMatch(await run('--json'), /role-down|auditor-live/);
+    });
     if (pilot === 'pilot-2') await t.test('backlog growth keeps exact counts and bounds the ID sample', async () => {
       const burst = Array.from({ length: 500 }, (_, i) => ({ ...deliveries.at(-1), id: id(4, i) }));
       writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [...deliveries, ...burst] }));
@@ -633,7 +659,7 @@ test('R69 quiet status has four or five lines including its offline todo hygiene
   const runtime = join(f.cwd, '.project', 'loomd');
   mkdirSync(runtime, { recursive: true });
   const now = Date.now();
-  writeFileSync(join(runtime, 'todos.json'), JSON.stringify([{ id: 'offline-todo', kind: 'decision', owner: 'leader',
+  writeFileSync(join(runtime, 'todos.json'), JSON.stringify([{ id: 'offline-todo', kind: 'manual', owner: 'leader',
     project: f.cwd, subject: 'Offline check', createdAt: now, stageEnteredAt: now, pausedFor: [], escalations: [] }]));
   const { status, stdout } = f.cli('status');
   assert.equal(status, 0);
@@ -642,6 +668,10 @@ test('R69 quiet status has four or five lines including its offline todo hygiene
   assert.match(stdout, /Hygiene · 0 orphan processes · 0 idle workers · 1 open todos/);
   assert.doesNotMatch(stdout, /offline-todo|Needs attention|Running cards/);
   assert.match(f.cli('status', '--section', 'todos').stdout, /offline-todo/);
+  writeFileSync(join(runtime, 'notifications.json'), JSON.stringify([{ id: 'offline-decision', project: f.cwd,
+    type: 'needs-decision', text: 'Decide offline', at: now }]));
+  assert.match(f.cli('status').stdout, /^Decisions · needs decision 1.*super/m);
+  assert.deepEqual(f.run(0, 'status', '--json').attention.find(row => row.kind === 'needs-decision').ids, ['offline-decision']);
 });
 
 test('cost totals native usage and counts only calls after the passing result', t => {

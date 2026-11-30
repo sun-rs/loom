@@ -4378,6 +4378,22 @@ test('todo add requires --due and denies an authenticated Worker', async t => {
   assert.ok(!(await todoRows(d)).some(row => ['Missing deadline', 'Worker entry'].includes(row.subject)));
 });
 
+test('R70 status summary requires explicit all to view a closed Worker', async t => {
+  const f = fixture(t);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'SUMMARY');
+  const { session: worker } = await f.spawn(d, 'worker', 'SUMMARY-W', leader.addr);
+  await d.handle('stop', { target: worker.addr }, leader.addr);
+  for (const options of [{}, { all: false }, { all: 'true' }]) {
+    const snapshot = await d.handle('status', { summary: true, ...options });
+    assert.deepEqual(snapshot.sessions.map(row => row.addr), [leader.addr]);
+  }
+  const expanded = await d.handle('status', { all: true });
+  assert.equal(expanded.sessions.find(row => row.addr === worker.addr)?.state, 'closed');
+  assert.ok(expanded.workerMetrics.some(row => row.closed === 1));
+});
+
 test('status --live --once renders overdue todo subjects in order', async t => {
   let now = Date.now();
   const f = fixture(t, { now: () => now });
