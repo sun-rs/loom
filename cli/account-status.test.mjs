@@ -197,7 +197,7 @@ test('ACCT-4F: projectStatus (--json), printStatus, loom accounts, and Status TU
   }
   store.observe(batch);
 
-  // 1. loom status --json (projectStatus)
+  // 1. Shared status snapshot used by the compact and full views
   const status = await projectStatus(project, { now: fixedNow, timeZone: 'UTC' });
   assert.deepEqual(status.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
   const statusCodex = status.accounts.find(a => a.cli === 'codex');
@@ -220,17 +220,18 @@ test('ACCT-4F: projectStatus (--json), printStatus, loom accounts, and Status TU
 
   // 2. loom status text (printStatus)
   const statusText = captureConsole(() => printStatus({ ...status, project }, { now: fixedNow, timeZone: 'UTC' }));
-  const accountsText = statusText.split('\n').filter(line => /^(Accounts · |  )(codex|claude|agy|opencode)\b/.test(line)).join('\n');
+  const accountsText = statusText.split('\n').find(line => line.startsWith('Accounts · '));
   assert.ok(accountsText.includes('工作主号'), 'loom status must show configured alias');
   assert.ok(accountsText.includes('私人Max'), 'loom status must show CLI alias for claude');
-  assert.equal((accountsText.match(/codex · pro/g) ?? []).length, 1, 'loom status must not duplicate codex rows');
+  assert.equal((accountsText.match(/codex pro/g) ?? []).length, 1, 'loom status must not duplicate codex rows');
   for (const cli of ['codex', 'claude', 'agy', 'opencode']) {
     assert.ok(accountsText.includes(cli), `loom status Accounts section must include ${cli}`);
   }
   assert.match(accountsText, /43%/);
-  assert.match(accountsText, /57%/);
-  assert.match(accountsText, /17:30/);
-  assert.match(accountsText, /2h 30m/);
+  const fullAccountsText = captureConsole(() => printStatus({ ...status, project }, { all: true, now: fixedNow, timeZone: 'UTC' }));
+  assert.match(fullAccountsText, /57%/);
+  assert.match(fullAccountsText, /17:30/);
+  assert.match(fullAccountsText, /2h 30m/);
 
   // 3. loom accounts --json & text
   const acctJson = await runAccounts({ project, refresh: false }, { now: fixedNow, timeZone: 'UTC' });

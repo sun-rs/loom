@@ -670,7 +670,10 @@ exit 99
 
     const statusJson = run(['status', '--json']);
     assert.equal(statusJson.status, 0, statusJson.stderr);
-    const statusParsed = JSON.parse(statusJson.stdout);
+    assert.equal(JSON.parse(statusJson.stdout).counts.accounts, 4);
+    const fullStatus = run(['status', '--all', '--json']);
+    assert.equal(fullStatus.status, 0, fullStatus.stderr);
+    const statusParsed = JSON.parse(fullStatus.stdout);
     assert.equal(statusParsed.accounts.find(a => a.cli === 'codex').windows[0].usedPercent, 42);
     assert.equal(statusParsed.accounts.find(a => a.cli === 'agy').windows[0].usedPercent, 15);
   } finally {

@@ -308,7 +308,7 @@ test('senior overrides cap output, keep reasons, and permit emergency retries pa
   for (let i = 0; i < 4; i++) await cli('senior-tool', ...target, '--', `/usr/bin/seq ${i + 1} 2`);
   const history = (await d.handle('notifications', { history: true })).notifications;
   assert.equal(history.filter(event => event.type === 'senior-override-budget').length, 1);
-  const status = JSON.parse((await cli('status', '--json')).stdout);
+  const status = JSON.parse((await cli('status', '--all', '--json')).stdout);
   assert.deepEqual(status.seniorTools.map(item => [item.type, item.count]), [['senior-tool-denied', 1], ['senior-override', 5]]);
   assert.equal(status.seniorTools[1].reasons.at(-1).reason, 'worker-unavailable');
   assert.equal(status.seniorTools[1].reasons.at(-1).file, 'sample.txt');
@@ -2307,7 +2307,7 @@ test('GRANT-SELF-1 status shows the deadline, remaining quota and most recent co
   await f.use(leader, 'OLDER-PROBE', 'eval');
   f.advance(1_000);
   const { grant } = await f.use(leader, 'RECENT-PROBE', 'proof');
-  const json = JSON.parse((await cli('status', '--json')).stdout);
+  const json = JSON.parse((await cli('status', '--all', '--json')).stdout);
   const entry = json.standingHostGrants.find(item => item.id === standing.id);
   assert.equal(entry.remaining, 1);
   assert.equal(entry.expiresAt, standing.expiresAt);

@@ -834,12 +834,13 @@ async function runCommand(routing, argv) {
           }
         }
       } else if (command === 'status') {
-        const { projectStatus, printStatus } = await import('./status.mjs');
+        const { compactStatus, projectStatus, printStatus } = await import('./status.mjs');
         result = await projectStatus(directory, { all: values.all });
         if (!values.json) {
           printStatus({ ...result, ...projectReceipt(directory) }, { all: values.all });
           return 0;
         }
+        if (!values.all) result = compactStatus(result);
       } else if (command === 'cost') {
         const { projectCost } = await import('./cost.mjs');
         const { sessionMemory } = await import('./status.mjs');

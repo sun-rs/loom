@@ -32,6 +32,9 @@ import { retainedState, retentionStatus, reuseStatus, workerCardId, workerContex
 
 export { offlineScheduleQueue };
 
+const statusWindowMs = 24 * 60 * 60_000;
+const withinStatusWindow = (at, now) => Number.isFinite(at) && at >= now - statusWindowMs;
+
 export async function sessionMemory(project) {
   if (managedProject(project)) {
     try { return (await request(project, 'session-memory')).memory; }
@@ -76,7 +79,7 @@ export function scheduleQueueLines(queue = []) {
 
 export async function projectStatus(project, { all = false, rpc = request, now: clock = Date.now, timeZone } = {}) {
   const now = typeof clock === 'function' ? clock() : clock;
-  const recent = at => Number.isFinite(at) && at >= now - 24 * 60 * 60_000;
+  const recent = at => withinStatusWindow(at, now);
   const visible = at => all || recent(at);
   let remote;
   if (managedProject(project)) {
@@ -320,19 +323,62 @@ export async function projectStatus(project, { all = false, rpc = request, now: 
 }
 
 const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').slice(0, 180);
-const statusTextBudget = 2048;
+const brief = (value, bytes = 64) => value == null ? undefined : clip(safe(value), bytes);
+const statusTextBudget = 1024;
 const statusTextLineLimit = 20;
-const statusTextOverflow = '… Details in loom status --json or loom status --all';
+const statusTextDetails = 'Details in loom status --all';
+
+function currentStalls(result, now) {
+  const active = new Set(result.sessions.map(row => row.addr));
+  return (result.stalledDeliveries ?? []).filter(row => withinStatusWindow(row.since, now) || active.has(row.target));
+}
+
+export function compactStatus(result, now = Date.now()) {
+  const { ok, running, aliasUsage, health, cost } = result;
+  const recent = at => withinStatusWindow(at, now);
+  const incident = ({ addr, role, status, kind, since, reason, summary, retryAt }) =>
+    ({ addr, role, status, kind, since, reason: brief(reason ?? summary), retryAt });
+  const todos = (result.todos ?? []).map(({ id, owner, subject, text, stage, overdue }) =>
+    ({ id, owner, text: brief(text ?? subject), stage, ...(overdue && { overdue }) }));
+  const sessions = result.sessions.map(({ addr, role, cli, task, state, rules, authMode, workerTier,
+    unconfined, awaitingHandoverAck, awaitingVerifiedReport, rotationDue, pathWarnings }) =>
+    ({ addr, role, cli, task, state, rules, authMode, workerTier, unconfined, awaitingHandoverAck, awaitingVerifiedReport, rotationDue,
+      ...(pathWarnings?.length && { pathWarnings: pathWarnings.map(({ reason }) => ({ reason: brief(reason) })) }) }));
+  const stalledDeliveries = currentStalls(result, now)
+    .map(({ id, target, since, reason, ageMs }) => ({ id, target, since, reason: brief(reason), ageMs }));
+  const alerts = health.alerts.filter(row => recent(row.at))
+    .map(({ id, kind, addr, at, text }) => ({ id, kind, addr, at, text: brief(text) }));
+  const projects = health.projects.map(({ project, lastProgressAt, stalledMs, pendingCount, pendingDecisions = [], alertCount, reason }) =>
+    ({ project, lastProgressAt, stalledMs, pendingCount, alertCount, reason,
+      ...(pendingDecisions.length && { pendingDecisions: pendingDecisions.map(({ id, text }) => ({ id, text: brief(text) })) }) }));
+  return { ok, running, todos, sessions, aliasUsage, health: { projects, ...(alerts.length && { alerts }) },
+    ...(result.cards.length && { cards: result.cards.map(({ addr, task, wave, state }) => ({ addr, task, wave, state })) }),
+    ...(stalledDeliveries.length && { stalledDeliveries }),
+    ...(result.sessionHealth.length && { sessionHealth: result.sessionHealth.map(incident) }),
+    ...(result.awaitingUser.length && { awaitingUser: result.awaitingUser.map(incident) }),
+    exits: result.exits.map(incident),
+    rotations: result.rotations.map(({ role, successor, startedAt, failedAt, verifiedAt, failure, reason }) =>
+      ({ role, successor, startedAt, failedAt, verifiedAt, reason: brief(failure ?? reason) })),
+    rotationNotices: result.rotationNotices.map(({ type, addr, at, text }) => ({ type, addr, at, text: brief(text) })),
+    suppressedReplies: result.suppressedReplies,
+    notices: result.notices.map(({ type, addr, task, at, reason, text }) =>
+      ({ type, addr, task, at, text: brief(text ?? reason) })),
+    counts: { accounts: result.accounts.length, waves: result.waves.length, continuations: result.pendingContinuations.length,
+      blocked: result.blocked.length, filteredDeliveries: result.routing.filtered.length, releaseTimeouts: result.releaseTimeoutCount,
+      standingHostGrants: result.standingHostGrants.length },
+    cost: { rawTokens: cost.rawTokens, auditorCallsPerTurn: cost.auditorCallsPerTurn,
+      auditorCallsPerTurnTarget: cost.auditorCallsPerTurnTarget },
+  };
+}
 
 function compactAccountLines(data, { now, timeZone }) {
   const { accounts, snapshotUnavailable } = buildAccountsView(data, { now, timeZone });
   const rows = accounts.map(account => {
-    const { cli, plan, planDisplay, displayName, tokenStatus, windows, nextResetCountdown, nextResetAbsolute } = account;
-    const usage = windows.slice(0, 2).map(window => [window.label,
-      Number.isFinite(window.usedPercent) ? `${window.usedPercent}% / ${window.remainingPercent}% left` : 'unknown'].join(' '));
-    return redactAccountText([cli, plan && planDisplay, displayName, ...usage,
-      nextResetAbsolute && `reset ${nextResetCountdown} (${nextResetAbsolute})`,
-      tokenStatus === 'access-token-expired' && 'token expired'].filter(Boolean).join(' · '));
+    const { cli, plan, planDisplay, displayName, tokenStatus, windows } = account;
+    const window = windows[0];
+    return redactAccountText([cli, plan && planDisplay, brief(displayName, 28),
+      Number.isFinite(window?.usedPercent) && `${window.label} ${window.usedPercent}% used`,
+      tokenStatus === 'access-token-expired' && 'token expired'].filter(Boolean).join(' '));
   });
   if (snapshotUnavailable) rows.push('snapshot unavailable');
   return rows;
@@ -341,37 +387,78 @@ function compactAccountLines(data, { now, timeZone }) {
 export function printStatus(result, options = {}) {
   const { all = false, now, timeZone } = options;
   const write = typeof options === 'function' ? options : console.log;
-  let bytes = 0;
-  let lines = 0;
-  let overflow = false;
+  let bytes = Buffer.byteLength(statusTextDetails) + 1;
+  let lines = 1;
   function print(line) {
     if (all) return write(line);
-    if (overflow) return;
     const text = clip(line, 320);
-    bytes += Buffer.byteLength(text) + 1;
-    if (++lines === statusTextLineLimit || bytes + Buffer.byteLength(statusTextOverflow) + 1 > statusTextBudget) {
-      overflow = true;
-      return write(statusTextOverflow);
-    }
+    const size = Buffer.byteLength(text) + 1;
+    if (lines >= statusTextLineLimit || bytes + size > statusTextBudget) return;
+    bytes += size;
+    lines++;
     write(text);
   }
   function section(label, rows, format, limit, always = false) {
     rows ??= [];
     if (!all && !always && !rows.length) return;
     const shown = rows.slice(0, limit).map(row => safe(format(row)));
-    if (rows.length > limit) shown.push('… ' + (rows.length - limit) + ' more in ' + (all ? '--all --json' : '--json'));
+    if (rows.length > limit) shown.push('… ' + (rows.length - limit) + ' more in ' + (all ? '--all --json' : '--all'));
     print(label + ' · ' + (shown.join('  |  ') || 'none'));
   }
   const stamp = value => Number.isFinite(value) ? new Date(value).toISOString() : 'unknown time';
   const incident = row => [row.role ?? 'unassigned', row.addr, row.status ?? row.kind, stamp(row.since),
     row.reason ?? row.summary, ...(row.retryAt != null ? [`retry ${stamp(row.retryAt)}`] : [])].join(' · ');
-  print('Loom · ' + safe(result.project) + (result.running ? ' · online' : ' · offline'));
+  const releasePaths = result.sessions.flatMap(row => (row.pathWarnings ?? []).map(warning => ({ ...row, ...warning })));
+  const accountData = { accounts: result.accounts, diagnostics: result.accountDiagnostics, snapshotUnavailable: result.accountSnapshotUnavailable };
+  const queue = () => {
+    const lines = scheduleQueueLines(result.scheduleQueue);
+    if (!lines.length) return;
+    print('Schedule queue');
+    for (const line of lines) print('  ' + line);
+  };
+  print('Loom · ' + safe(all ? result.project : basename(result.project)) + (result.running ? ' · online' : ' · offline'));
   if (result.sessions.some(row => row.rules)) section('Rules', result.sessions.filter(row => row.rules), ({ role, rules }) =>
-    [role, rules.state, rules.ruleVersion, rules.rulingsVersion].join(' · '), 8);
+    [role, rules.state, rules.ruleVersion, all && rules.rulingsVersion].filter(Boolean).join(' · '), 8);
   section('Roles', result.sessions, row => [row.role ?? 'unassigned', row.cli, row.state,
     row.awaitingHandoverAck ? 'awaiting handover acknowledgement' :
-      row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? row.addr, row.rotationDue ? 'rotate at card boundary' : ''].join(' '), 6, true);
-  if (!all) section('Open todos', result.todos, row => [row.owner, row.subject ?? row.text ?? row.id].filter(Boolean).join(' '), 3);
+      row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? (all || !row.role || row.role === 'worker' ? row.addr : undefined),
+    row.rotationDue && (all ? 'rotate at card boundary' : 'rotation due')].filter(Boolean).join(' '), 6, true);
+  if (!all) {
+    const todos = result.todos ?? [];
+    if (todos.length) print(`Open todos · ${todos.length} · ` + todos.slice(0, 10).map(row => brief(row.id, 24)).join(' '));
+    const summary = row => [row.addr, row.status ?? row.kind, brief(row.reason ?? row.summary)].filter(Boolean).join(' ');
+    const rotations = new Set(result.rotationNotices.map(row => row.addr));
+    section('Exited', result.exits.filter(row => row.status !== 'handover-failed' || !rotations.has(row.addr)), summary, 6);
+    for (const [role, label] of [['leader', 'Leader'], ['auditor', 'Auditor']]) {
+      section(`${label} rotation`, result.rotationNotices.filter(row => row.type.startsWith(`${role}-`)),
+        row => [row.addr, brief(row.text)].join(' '), 6);
+    }
+    section('Suppressed replies', result.suppressedReplies, row => `${row.id} (${row.reason})`, 6);
+    section('Stalled deliveries', currentStalls(result, typeof now === 'function' ? now() : now ?? Date.now()),
+      row => `${row.id} → ${row.target} (${row.reason})`, 4);
+    section('Awaiting user', result.awaitingUser, summary, 4);
+    section('Quota and authentication', result.sessionHealth.filter(row => ['quota-wait', 'auth-expired'].includes(row.status)), summary, 4);
+    section('Session health', result.sessionHealth.filter(row => !['quota-wait', 'auth-expired'].includes(row.status)), summary, 4);
+    section('Release paths', releasePaths, row => [row.role, row.addr, brief(row.reason)].filter(Boolean).join(' '), 4, true);
+    section('Elevated workers', result.sessions.filter(row => row.workerTier && row.workerTier !== 'sandbox'), row =>
+      [row.unconfined ? `${row.workerTier}/unconfined` : row.workerTier, row.task, row.state].filter(Boolean).join(' · '), 4);
+    section('Standing host grants', result.standingHostGrants, row =>
+      [row.id, `${row.remaining} remaining`, `expires ${stamp(row.expiresAt)}`, row.recentUses[0]?.target].filter(Boolean).join(' · '), 3);
+    if (result.releaseTimeoutCount) {
+      print(`Release timeouts · ${result.releaseTimeoutCount} 超时未释放`);
+      section('Workers', result.sessions.filter(row => row.retention?.releaseTimedOut), row =>
+        [row.task ?? row.addr, row.state, '超时未释放'].join(' · '), 4);
+    }
+    section('Blocked', result.blocked, row => brief(row.reason ?? row.task ?? row.addr), 2);
+    section('Accounts', compactAccountLines(accountData, { now, timeZone }), row => row, 4);
+    queue();
+    const work = [[result.waves, 'waves'], [result.cards, 'cards'], [result.pendingContinuations, 'continuations']]
+      .flatMap(([rows, name]) => rows?.length ? [`${rows.length} ${name}`] : []);
+    if (work.length) print('Work · ' + work.join(' · '));
+    section('Progress', result.health?.projects?.filter(scope => scope.pendingCount || scope.alertCount || scope.lastProgressAt != null),
+      scope => scopeSummary(scope, true), 2);
+    return write(statusTextDetails);
+  }
   for (const scope of result.health?.projects ?? []) {
     print(safe([basename(scope.project), scopeSummary(scope)].join(' · ')));
     for (const decision of scope.pendingDecisions) print('  ' + safe(decisionSummary(decision)));
@@ -385,33 +472,20 @@ export function printStatus(result, options = {}) {
   section('Stalled deliveries', result.stalledDeliveries, row =>
     [row.role ?? 'unassigned', stamp(row.since), stallText(row)].join(' · '), Infinity);
   section('Awaiting user', result.awaitingUser, incident, Infinity);
-  const accountData = { accounts: result.accounts, diagnostics: result.accountDiagnostics, snapshotUnavailable: result.accountSnapshotUnavailable };
-  const fullAccounts = () => print('Accounts · ' + accountSummaryLines(accountData, { now, timeZone,
+  print('Accounts · ' + accountSummaryLines(accountData, { now, timeZone,
     color: Boolean(process.stdout.isTTY && !Object.hasOwn(process.env, 'NO_COLOR')) }).join('  |  '));
-  const queue = () => {
-    const lines = scheduleQueueLines(result.scheduleQueue);
-    if (!lines.length) return;
-    print('Schedule queue');
-    for (const line of lines) print('  ' + line);
-  };
-  if (all) { fullAccounts(); queue(); }
+  queue();
   section('Quota and authentication', result.sessionHealth.filter(row => ['quota-wait', 'auth-expired'].includes(row.status)), incident, Infinity);
   section('Silent hangs', result.sessionHealth.filter(row => row.status === 'silent-hang'), incident, Infinity);
   section('Exited', result.exits, incident, Infinity);
   section('Suppressed replies', result.suppressedReplies, suppressedReplyText, 6);
   section('Waiting polls', result.sessionHealth.filter(row => row.status === 'waiting-poll'), row =>
     `${incident(row)} · ${Math.floor(row.zeroProgressMs / 1000)}s zero progress`, Infinity);
-  section('Release paths', result.sessions.flatMap(row => (row.pathWarnings ?? []).map(warning => ({ ...row, ...warning }))),
+  section('Release paths', releasePaths,
     row => [row.role, row.addr, row.reason, row.path].filter(Boolean).join(' · '), Infinity, true);
   for (const [role, label] of [['leader', 'Leader'], ['auditor', 'Auditor']]) {
     section(`${label} rotation`, result.rotationNotices.filter(row => row.type.startsWith(`${role}-`)),
       row => [row.addr, row.text].join(' · '), 6);
-  }
-  if (!all) {
-    const accounts = compactAccountLines(accountData, { now, timeZone });
-    accounts.slice(0, 4).forEach((account, index) => print((index ? '  ' : 'Accounts · ') + clip(safe(account), 140)));
-    if (accounts.length > 4) print(`  … ${accounts.length - 4} more in loom admin accounts`);
-    queue();
   }
   section('Senior context', result.sessions.filter(row => row.metrics).map(row => row.metrics), row => {
     const { context, role, turns, runtimeMs, transcriptBytes } = row;

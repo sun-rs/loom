@@ -50,7 +50,7 @@ test('status and cost show transcript metrics and separately measure the bound r
     usage(-10, 'two', 7, 1), event(-5, { type: 'task_complete', turn_id: 'later', last_agent_message: 'Done' })];
   const transcript = records.map(record => JSON.stringify(record)).join('\n') + '\n';
   writeFileSync(transcriptPath, transcript);
-  const status = f.run(0, 'status', '--json');
+  const status = f.run(0, 'status', '--all', '--json');
   const metrics = status.seniorSessions.find(session => session.addr === successor);
   assert.deepEqual([metrics.turns, metrics.transcriptBytes, metrics.runtimeMs >= 50], [2, Buffer.byteLength(transcript), true]);
   assert.deepEqual([metrics.context.contextWindow, metrics.context.compactions, metrics.context.afterCompaction[0].percent], [1000, 1, 0.7]);
@@ -482,11 +482,18 @@ test('status stays within both byte budgets with heavy history and --all retains
   const now = Date.now();
   const old = now - 25 * 60 * 60_000;
   const rules = { state: 'sent', ruleVersion: 'active-rules', rulingsVersion: 'active-rulings' };
-  const active = { addr: 'active-leader', state: 'idle', rules };
-  const recentExit = { addr: 'recent-exit', role: 'worker', since: now, reason: 'recent-exit-marker' };
+  const active = [
+    { addr: 'active-leader', role: 'leader', state: 'idle', rules },
+    { addr: 'active-auditor', role: 'auditor', state: 'busy', rules },
+    { addr: 'active-worker', role: 'worker', state: 'starting', task: 'in-flight' },
+  ];
+  const recentExits = [1, 2].map(i =>
+    ({ addr: `recent-exit-${i}`, role: 'worker', since: now, reason: `recent-exit-marker-${i}` }));
   const index = projectIndex(f.cwd);
-  index.register({ addr: active.addr, project: f.cwd, role: 'leader', cwd: f.cwd, cli: 'codex', backend: 'headless' });
-  const closed = Array.from({ length: 45 }, (_, i) => {
+  for (const { addr, role, task } of active) {
+    index.register({ addr, role, task, project: f.cwd, cwd: f.cwd, cli: 'codex', backend: 'headless' });
+  }
+  const closed = Array.from({ length: 200 }, (_, i) => {
     const addr = `closed-worker-${i}`;
     const row = { addr, task: addr, wave: `past-wave-${i}`, project: f.cwd, role: 'worker', cwd: f.cwd,
       cli: 'codex', backend: 'headless', endedAt: old };
@@ -496,49 +503,67 @@ test('status stays within both byte budgets with heavy history and --all retains
   });
   for (const [role, at] of [['leader', old], ['auditor', now]]) {
     const successor = `${role}-failed-rotation`;
-    index.beginRotation({ project: f.cwd, role, predecessor: active.addr, successor, startedAt: at - 1000 });
+    index.beginRotation({ project: f.cwd, role, predecessor: `active-${role}`, successor, startedAt: at - 1000 });
     index.failRotation(successor, at, `${role}-failure`);
   }
   writeFileSync(join(runtime, 'notifications.json'), JSON.stringify([['leader', old], ['auditor', now]].map(([role, at]) =>
     ({ type: `${role}-handover-failed`, addr: `${role}-failed-rotation`, text: `${role}-failure`, at, project: f.cwd }))));
-  const suppressed = (id, at) => ({ id, target: { addr: active.addr }, expectReply: true,
+  const suppressed = (id, at) => ({ id, target: { addr: active[0].addr }, expectReply: true,
     completion: { at, relay: { status: 'suppressed', reason: 'no-final-reply' } } });
-  writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [suppressed('recent-reply', now),
+  const recentReplies = ['recent-reply-1', 'recent-reply-2'];
+  writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [...recentReplies.map(id => suppressed(id, now)),
     ...Array.from({ length: 600 }, (_, i) => suppressed('old-reply-' + i, old))] }));
-  const snapshot = { ok: true, sessions: [active, ...closed], exits: [recentExit, ...closed.map(({ addr }) =>
+  const open = Array.from({ length: 10 }, (_, i) => ({ id: `open-${i}`, owner: 'leader',
+    text: `Review item ${i} ` + '调查'.repeat(100), evidence: '/fixture/detail-' + i, createdAt: old }));
+  const todos = [...open, ...Array.from({ length: 1300 }, (_, i) => ({ id: `closed-todo-${i}`, resolvedAt: old }))];
+  const snapshot = { ok: true, sessions: [...active, ...closed], exits: [...recentExits, ...closed.map(({ addr }) =>
     ({ addr, role: 'worker', since: old, reason: 'old-exit-marker' }))],
-  todos: [{ id: 'open-todo' }, ...Array.from({ length: 1300 }, (_, i) => ({ id: `closed-todo-${i}`, resolvedAt: old }))] };
-  const server = createServer(socket => socket.once('data', () => socket.end(JSON.stringify(snapshot)))).listen(socketPath(f.cwd));
+    todos };
+  const server = createServer(socket => socket.once('data', body => {
+    const { command, args } = JSON.parse(body);
+    const result = command === 'todo' ? { ok: true, todos: args.all ? todos : open } : snapshot;
+    socket.end(JSON.stringify(result));
+  })).listen(socketPath(f.cwd));
   t.after(() => new Promise(resolve => server.close(resolve)));
   await once(server, 'listening');
-  const run = (...args) => promisify(execFile)(process.execPath, [executable, 'status', ...args], { cwd: f.cwd, env: f.env })
+  const run = (...args) => promisify(execFile)(process.execPath, [executable, ...args], { cwd: f.cwd, env: f.env })
     .then(({ stdout }) => stdout);
-  const [json, text, allJson, allText] = await Promise.all([run('--json'), run(), run('--all', '--json'), run('--all')]);
+  const [json, text, allJson, allText, todoHistory] = await Promise.all([
+    run('status', '--json'), run('status'), run('status', '--all', '--json'), run('status', '--all'), run('todo', '--all', '--json'),
+  ]);
   const [jsonBytes, textBytes] = [json, text].map(value => Buffer.byteLength(value));
   t.diagnostic(`default JSON ${jsonBytes} B, text ${textBytes} B`);
   await t.test('default JSON has active roles, open todos and recent anomalies', () => {
-    assert.ok(jsonBytes <= 32768, `${jsonBytes} B exceeds the 32 KB budget`);
+    assert.ok(jsonBytes <= 4096, `${jsonBytes} B exceeds the 4 KB budget`);
     const view = JSON.parse(json);
-    assert.deepEqual(view.todos.map(row => row.id), ['open-todo']);
-    assert.deepEqual(view.sessions.map(row => [row.addr, row.rules]), [[active.addr, rules]]);
-    assert.deepEqual(view.exits.map(row => row.addr), [recentExit.addr, 'auditor-failed-rotation']);
+    assert.deepEqual(view.todos.map(row => row.id), open.map(row => row.id));
+    assert.match(view.todos[0].text, /^Review item 0 /);
+    assert.ok(Buffer.byteLength(view.todos[0].text) <= 64);
+    assert.equal(view.todos[0].evidence, undefined);
+    assert.deepEqual(new Map(view.sessions.map(row => [row.addr, row.rules])), new Map(active.map(row => [row.addr, row.rules])));
+    assert.equal(view.sessions.find(row => row.addr === 'active-worker').state, 'starting');
+    assert.deepEqual(view.exits.map(row => row.addr), [...recentExits.map(row => row.addr), 'auditor-failed-rotation']);
     assert.deepEqual(view.rotations.map(row => row.role), ['auditor']);
     assert.deepEqual(view.rotationNotices.map(row => row.text), ['auditor-failure']);
-    assert.deepEqual(view.suppressedReplies.map(row => row.id), ['recent-reply']);
-    assert.deepEqual(view.workerMetrics, []);
+    assert.deepEqual(view.suppressedReplies.map(row => row.id), recentReplies);
+    assert.doesNotMatch(json, /closed-worker|old-worker-rules|old-exit-marker|leader-failure|old-reply|closed-todo/);
   });
-  await t.test('default text keeps current rules and recent diagnostics within 2 KB', () => {
-    assert.ok(textBytes <= 2048, `${textBytes} B exceeds the 2 KB budget`);
-    assert.match(text, /Rules · leader · sent · active-rules/);
-    assert.match(text, /Open todos · open-todo/);
-    assert.match(text, /recent-exit-marker/);
+  await t.test('default text keeps current rules and recent diagnostics within 1 KB', () => {
+    assert.ok(textBytes <= 1024, `${textBytes} B exceeds the 1 KB budget`);
+    for (const role of ['leader', 'auditor']) assert.match(text, new RegExp(`^Rules · .*${role} · sent · active-rules`, 'm'));
+    for (const { role, state } of active) assert.match(text, new RegExp(`^Roles · .*${role} codex ${state}`, 'm'));
+    assert.match(text, /Open todos · 10\b/);
+    for (const { id } of open) assert.ok(text.includes(id));
+    for (const { reason } of recentExits) assert.ok(text.includes(reason));
     assert.match(text, /Auditor rotation.*auditor-failure/);
-    assert.match(text, /recent-reply/);
+    for (const id of recentReplies) assert.ok(text.includes(id));
     assert.doesNotMatch(text, /closed-worker|old-worker-rules|old-exit-marker|leader-failure|old-reply/);
   });
   const history = JSON.parse(allJson);
-  assert.deepEqual([history.todos.length, history.sessions.length, history.exits.length, history.suppressedReplies.length,
-    history.rotations.length, history.rotationNotices.length, history.workerMetrics.length], [1301, 46, 48, 601, 2, 2, 45]);
+  assert.deepEqual([history.sessions.length, history.exits.length, history.suppressedReplies.length,
+    history.rotations.length, history.rotationNotices.length, history.workerMetrics.length], [203, 204, 602, 2, 2, 200]);
+  assert.deepEqual(history.todos, todos);
+  assert.deepEqual(JSON.parse(todoHistory).todos, todos);
   assert.match(allText, /old-worker-rules/);
   assert.match(allText, /old-exit-marker/);
 });
@@ -654,7 +679,7 @@ test('cost and status check the pyramid using calls inside the rolling window', 
   add('auditor', [[3000, 5], [2000, 5]]);
   const args = ['--project', f.cwd];
   const cost = f.run(0, 'cost', ...args);
-  const status = f.run(0, 'status', ...args, '--json').cost;
+  const status = f.run(0, 'status', ...args, '--all', '--json').cost;
   assert.deepEqual(status.usageByRole, cost.byRole);
   assert.equal(status.byRole.worker, 1030);
   const { byRole, inversions, windowMs, state } = cost.pyramid;
@@ -708,7 +733,7 @@ test('cost and status report auditor calls per turn with target <= 5', t => {
   const statusJson = f.run(0, 'status', ...args, '--json');
   assert.equal(statusJson.cost.auditorCallsPerTurn, 7);
   assert.equal(statusJson.cost.auditorCallsPerTurnTarget, 5);
-  assert.equal(statusJson.cost.pyramid.auditorCallsPerTurn, 7);
+  assert.equal(f.run(0, 'status', ...args, '--all', '--json').cost.pyramid.auditorCallsPerTurn, 7);
 
   const statusText = f.cli('status', '--all', ...args).stdout;
   assert.match(statusText, /Auditor calls\/turn · 7\.0 \(target ≤ 5\) · over target/);
