@@ -1,0 +1,16 @@
+{
+  "name": "agent-state",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.mjs",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@botiverse/oar": "0.130.1"
+  }
+}

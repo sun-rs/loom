@@ -1,0 +1,4 @@
+{"type":"turn.prompt","agentId":"main","time":1796050508439,"input":[{"type":"text","text":"[W3 test]"}],"turnId":0}
+{"type":"context.append_loop_event","agentId":"main","time":1796050509285,"event":{"type":"content.part","uuid":"b73d8a39-465c-4d14-97b1-6fb23223a4b8","turnId":"0","step":1,"part":{"type":"text","text":"W3_NORMAL"}}}
+{"type":"context.append_loop_event","agentId":"main","time":1796050509286,"event":{"type":"step.end","uuid":"b07bcea0-a0f6-4de2-9602-e39dc5d17956","turnId":"0","step":1,"usage":{"inputOther":191,"output":5,"inputCacheRead":14464,"inputCacheCreation":0}}}
+{"type":"turn.ended","agentId":"main","time":1796050509286,"turnId":0,"reason":"completed"}
