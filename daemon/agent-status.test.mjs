@@ -64,7 +64,7 @@ test('verified HC identity is required and known provider gaps survive projectio
   const projected = agentStatus(row, () => observation, { job, hcOnline: false });
   assert.deepEqual(projected, { state: 'idle', stateSince: 44, offline: true,
     limitation: 'idle cannot distinguish success from failure' });
-  for (const [cli, limitation] of [['agy', /done reports late/], ['kimi', /subscription route unavailable/], ['dsh', /unsupported/]]) {
+  for (const [cli, limitation] of [['agy', /working may persist while an agy timer is pending/], ['kimi', /subscription route unavailable/], ['dsh', /unsupported/]]) {
     assert.match(agentStatus({ ...row, cli }, () => undefined, { job }).limitation, limitation);
   }
   assert.deepEqual(agentPrompt({ state: 'needs-you', reason: 'auth', stateSince: 45 }), {
