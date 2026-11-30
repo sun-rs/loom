@@ -386,24 +386,25 @@ export function trackOar(project, row, session, onError, incarnation, onExit, ac
     error: () => error, suspend: () => { suspending = true; } };
 }
 
-export function oarSnapshot(runtime, events, ended) {
+export function oarSnapshot(runtime, events, ended, agent) {
   const status = runtime?.session.status().value;
   const contextUsage = runtime?.session.contextUsage?.()?.value;
-  const userPrompt = !ended && !status?.released && runtime?.userPrompt?.();
-  const state = ended || status?.released ? 'finished' : userPrompt?.kind ?? (!status ? 'unknown' :
-    status.kind === 'running' ? 'busy' : 'idle');
+  const userPrompt = agent === undefined && !ended && !status?.released && runtime?.userPrompt?.();
+  const state = ended || status?.released ? 'finished' :
+    agent === undefined ? userPrompt?.kind ?? (!status ? 'unknown' : status.kind === 'running' ? 'busy' : 'idle') :
+      writableAgent(agent) ? 'idle' : agent?.closed ? 'unknown' : agent?.state === 'working' ? 'busy' : agent?.state ?? 'unknown';
   const current = runtime?.active();
-  const active = status?.kind === 'running' ? {
+  const active = status?.kind === 'running' && (agent === undefined || state === 'busy') ? {
     hcTurn: current?.turn ?? events.findLast(event => event.type === 'turn-start')?.turn ?? 0,
     streamId: runtime.streamId, sinceSeq: current?.sinceSeq ?? status.sinceSeq, turnId: current?.turnId,
     since: current?.since ?? status.lastEventAt,
   } : undefined;
   return { state, terminal: { turn: current?.turn ?? events.findLast(event => event.type === 'turn-end')?.turn ?? 0 },
-    active, events, ...(userPrompt && { userPrompt }), strictEnd: true,
+    active, events, ...(userPrompt && { userPrompt }), ...(agent !== undefined && { agent }),
     runtimeStatus: status && (contextUsage ? { ...status, contextUsage } : status), streamId: runtime?.streamId };
 }
 
-export function oarEnd(frame, observation) {
+export function oarEndedTurn(frame, observation) {
   const stop = observation.events.find(event => event.type === 'turn-end' &&
     event.streamId === frame.streamId && event.sinceSeq === frame.sinceSeq &&
     (!frame.turnId || event.turnId === frame.turnId));

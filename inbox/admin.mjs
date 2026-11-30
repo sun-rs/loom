@@ -1,4 +1,5 @@
 import { CommandError } from '../cli/sessions.mjs';
+import { writableAgent } from '../agent-state/state.mjs';
 import { messageIdPattern } from './message.mjs';
 import { readInbox } from './store.mjs';
 
@@ -6,13 +7,14 @@ const minute = 60_000;
 export const heldDelivery = message => message?.phase === 'upgrade-held';
 export const manuallySettled = message => message?.phase === 'cancelled' || message?.received?.manual === true;
 export const releasedDelivery = message => message.deliveryActions?.at(-1)?.action === 'release';
-const barrierReasons = new Set(['waiting-turn-end', 'waiting-writable']);
 
 function initialHoldReason(message, startedAt) {
   if (message.createdAt >= startedAt) return;
   if (message.stalledAt != null) return 'stalled';
-  if (barrierReasons.has(message.pendingReason)) return message.pendingReason;
-  if (message.barrier || message.waitingForWritable) return 'barrier';
+  if (message.waitingForWritable || message.pendingReason?.startsWith('waiting-') ||
+      ['agent-state-working', 'agent-state-unreported', 'draft-held', 'target-awaiting-user'].includes(message.pendingReason)) {
+    return 'waiting-writable';
+  }
   if (message.createdAt < startedAt - 60 * minute) return 'age';
 }
 
@@ -166,8 +168,9 @@ export function checkUpgradeQueue(project, at) {
 
 export function queueObservation(upgrade, message, observation, at) {
   if (!upgrade || at < upgrade.finishedAt || at > upgrade.finishedAt + 30 * minute || message.phase !== 'queued') return;
-  const state = observation?.state ?? 'unknown';
+  const agent = observation?.agent;
+  const state = writableAgent(agent) ? 'idle' : agent?.state ?? 'unknown';
   if (message.queueObservation?.upgradeId !== upgrade.id || message.queueObservation.state !== state) {
-    return { upgradeId: upgrade.id, state, since: at };
+    return { upgradeId: upgrade.id, state, since: agent?.since ?? at };
   }
 }

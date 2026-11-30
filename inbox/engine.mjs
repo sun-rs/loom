@@ -273,17 +273,9 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       message.phase = 'refused';
     } else {
       message.mode = 'queue';
-      message.barrier ??= message.active;
       message.phase = 'queued';
     }
     save();
-  }
-
-  function barrierPassed(barrier, observation, group) {
-    return transport.turnEnd?.(barrier, observation, { forQueue: true }) ||
-      transport.turnReplaced?.(barrier, observation) ||
-      group.some(message => message.allowIdleWithoutEnd && message.received && message.attemptAt > barrier.since) ||
-      group.some(message => message.stoppedAt && transport.sameTurn(barrier, message.active));
   }
 
   function failRequest(message, issue, at = Date.now()) {
@@ -294,7 +286,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     save();
   }
 
-  function ready(message, observation, group) {
+  function ready(message, observation, urgent) {
     if (Object.hasOwn(observation, 'agent')) {
       if (message.mode === 'interrupt' && message.phase === 'queued') {
         return !observation.agent?.closed && observation.agent?.state === 'working' &&
@@ -308,7 +300,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       }
       return writableAgent(observation.agent);
     }
-    const idle = observation.state === 'idle' || message.urgent && observation.urgentReady;
+    const idle = observation.state === 'idle' || urgent && observation.urgentReady;
     if (message.phase === 'stopped') return idle;
     if (message.mode !== 'queue') {
       if (idle ||
@@ -318,13 +310,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       }
       return message.mode !== 'queue' && observation.state === 'busy';
     }
-    if (observation.state === 'busy' &&
-        (!message.barrier || (!transport.sameTurn(message.barrier, observation.active) && barrierPassed(message.barrier, observation, group)))) {
-      message.barrier = observation.active;
-      save();
-    }
-    return idle && (message.urgent || message.allowIdleWithoutEnd || releasedDelivery(message) || !message.barrier ||
-      barrierPassed(message.barrier, observation, group));
+    return idle;
   }
 
   async function stop(message, observation) {
@@ -339,6 +325,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         save();
         return;
       }
+      if (attempt?.confirmed === true) return markStopped(message);
     } catch (error) {
       if (providerFailures.has(error.kind)) return failRequest(message, error.kind);
       if (error.kind === 'status_mismatch') return targetTurnEnded(message);
@@ -360,15 +347,16 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       targetTurnEnded(message);
       return;
     }
-    if (observation.state !== 'idle' && !observation.urgentReady) return;
-    const ended = transport.turnEnd(message.active, observation);
+    if (Object.hasOwn(observation, 'agent') ? !writableAgent(observation.agent) : observation.state !== 'idle' && !observation.urgentReady) return;
+    const ended = transport.interruptOutcome?.(message, observation);
     if (ended && !ended.canceled) {
       targetTurnEnded(message);
       return;
     }
-    if (!ended && observation.terminal.turn <= message.active.hcTurn) return;
-    if (!ended && observation.strictEnd) return;
-    if (!message.stopKeySent && !ended?.canceled) return;
+    if (ended?.canceled) markStopped(message);
+  }
+
+  function markStopped(message) {
     message.phase = 'stopped';
     message.stoppedAt = Date.now();
     delete message.issue;
@@ -415,9 +403,6 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     if (waves.length) {
       message.combinedWaves = waves.map(wave => wave.id);
       for (const wave of waves) wave.combinedInto = message.id;
-      if (!message.allowIdleWithoutEnd && waves.some(wave => wave.allowIdleWithoutEnd)) {
-        message.allowIdleWithoutEnd = message.combinedForcesIdle = true;
-      }
     }
     message.phase = 'sending';
     message.attemptAt = Date.now();
@@ -447,7 +432,6 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       }
       if (error.kind === 'steer-unavailable') {
         message.mode = 'queue';
-        message.barrier = message.active;
         message.phase = pendingPhase;
         delete message.attemptAt;
         save();
@@ -487,10 +471,6 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         delete wave.combinedInto;
         wave.phase = 'queued';
         for (const key of ['received', 'completion', 'issue', 'refusedAt']) delete wave[key];
-        if (primary.combinedForcesIdle) {
-          delete primary.combinedForcesIdle;
-          delete primary.allowIdleWithoutEnd;
-        }
         changed = true;
         continue;
       }
@@ -516,29 +496,6 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     } catch (error) {
       report(error.message);
     }
-  }
-
-  function turnPending(message, observation, group) {
-    if (!observation) return false;
-    const barrier = message.barrier ?? observation.active;
-    if (barrier) return !barrierPassed(barrier, observation, group);
-    return ['busy', 'compacting'].includes(observation.state) ||
-      ['busy', 'background-in-progress'].includes(observation.writeEvidence?.native) && !observation.writeEvidence.turnEndSource;
-  }
-
-  function recordWait(message, observation, reason) {
-    if (!observation || !['queued', 'stopped'].includes(message.phase)) return false;
-    const evidence = observation.writeEvidence;
-    const missing = observation.tui && [
-      ...(reason === 'waiting-turn-end' ? ['native-stop'] : []),
-      ...(observation.hcVeto || reason === 'waiting-turn-end' && !observation.hcEndEvidence ? ['hc-status'] : []),
-      ...(!(observation.holderWritable ?? observation.state === 'idle') ? ['holder'] : []),
-    ];
-    const waiting = evidence && (observation.state !== 'idle' || reason === 'waiting-turn-end') ?
-      { ...evidence, ...(missing?.length && { missing }) } : undefined;
-    if (JSON.stringify(waiting) === JSON.stringify(message.waitingForWritable)) return false;
-    message.waitingForWritable = waiting;
-    return true;
   }
 
   async function recoverAttempt(message, observation) {
@@ -584,22 +541,20 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       if (stopping) delete message.stopAttemptAt;
       else {
         delete message.attemptAt;
-        if (result.kind === 'steer-unavailable') {
-          message.mode = 'queue';
-          message.barrier = message.active;
-        }
+        if (result.kind === 'steer-unavailable') message.mode = 'queue';
       }
     }
     delete message.issue;
     save();
   }
 
-  function pendingReason(message, observation, group, pendingCompletion) {
+  function pendingReason(message, observation) {
     if (observation && Object.hasOwn(observation, 'agent')) {
       if (!observation.agent || observation.agent.state == null) return 'agent-state-unreported';
       if (message.phase === 'sending') return 'awaiting-native-confirmation';
       if (message.waitingForWritable?.reason === 'draft_wait' && writableAgent(observation.agent)) return 'draft-held';
       if (observation.agent.state === 'working') return 'agent-state-working';
+      if (observation.agent.state === 'blocked') return 'target-awaiting-user';
     }
     if (observation?.userPrompt || promptKind(observation?.state)) return 'target-awaiting-user';
     const proof = observation?.writeEvidence;
@@ -610,20 +565,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       return message.typedAt != null || proof?.submittedDeliveryId === message.id ? 'no-native-turn' : 'uncertain';
     }
     if (message.phase === 'stopping') return 'uncertain-stop';
-    if (turnPending(message, observation, group) || message.mode === 'queue' && !releasedDelivery(message) && pendingCompletion) {
-      return 'waiting-turn-end';
-    }
     return 'waiting-writable';
-  }
-
-  function priorTurnPending(group, observation) {
-    if (!observation) return false;
-    const forced = group.findLastIndex(message => message.allowIdleWithoutEnd && message.received);
-    return group.some((message, index) => index >= forced && missingCompletion(message) &&
-      !transport.deliveryTurnReplaced?.(message, observation) && !observation.agyDoneFor?.(message.received) &&
-      !group.some(item => item.stoppedAt && item.stoppedAt >= message.attemptAt &&
-        (message.received.streamId ? item.active.streamId === message.received.streamId &&
-          item.active.turnId === message.received.turnId : item.active.hcTurn === message.writeTurn)));
   }
 
   function sweep(group, observation, at, stallMs) {
@@ -633,16 +575,13 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const busy = !awaitingUser &&
       (observation?.active || ['busy', 'compacting'].includes(observation?.state) ||
       ['busy', 'compacting', 'background-in-progress'].includes(observation?.writeEvidence?.native));
-    const pendingCompletion = priorTurnPending(group, observation);
     for (const message of group.filter(awaitingDelivery)) {
       const carrier = byId.get(message.combinedInto) ?? message;
-      const reason = !observation && message.pendingReason || pendingReason(carrier, observation, group, pendingCompletion);
+      const reason = !observation && message.pendingReason || pendingReason(carrier, observation);
       if (message.pendingReason !== reason) { message.pendingReason = reason; changed = true; }
-      if (recordWait(message, observation, reason)) changed = true;
       const sampled = queueObservation(store.state.queueUpgrade, message, observation, at);
       if (sampled) { message.queueObservation = sampled; changed = true; }
-      // A Stop hook may land just before dispatch. Preserve the SLA earned
-      // while this input was blocked behind the native turn, even on restart.
+      // Persist the longer SLA earned while the target was working.
       if (busy && !message.waitedForBusy) { message.waitedForBusy = true; changed = true; }
       const limit = !awaitingUser && message.waitedForBusy ? 3 * stallMs : stallMs;
       if (carrier.mode === 'steer' && carrier.phase === 'sending' && Object.hasOwn(observation ?? {}, 'agent')) {
@@ -735,7 +674,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const unsettled = group.filter(awaiting);
     const urgentOnly = unsettled.length > 0;
     const cutoff = streams[0]?.streamAt + coalesceMs;
-    const overdue = streams.some(message => message.streamWaited || message.allowIdleWithoutEnd);
+    const overdue = streams.some(message => message.streamWaited);
     const cohort = overdue ? streams : at >= cutoff ? streams.filter(message => message.streamAt <= cutoff) : [];
     const stream = cohort[0];
     const pending = queued.filter(message => (!urgentOnly || isUrgent(message)) &&
@@ -744,22 +683,14 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const rescue = pending.find(releasedDelivery);
     const isWave = message => message.mode === 'queue' && !releasedDelivery(message) && (message.waveBatch || message.continuationBatch);
     const waves = priority ? queued.filter(isWave) : [];
-    const forcedPriority = waves.some(wave => wave.allowIdleWithoutEnd) ? priority : undefined;
     const streamPeers = overdue ? [...cohort.slice(1), ...queued.filter(message => message.streamAt == null && isWave(message))] :
       cohort.slice(1);
-    const forcedStream = [stream, ...streamPeers].some(message => message?.allowIdleWithoutEnd) ? stream : undefined;
-    let next = group.find(message => message.phase === 'stopped' && (!urgentOnly || isUrgent(message)) && eligible(message)) ??
+    const next = group.find(message => message.phase === 'stopped' && (!urgentOnly || isUrgent(message)) && eligible(message)) ??
       pending.find(message => message.superPriority && message.mode !== 'queue') ??
       pending.find(message => message.mode !== 'queue') ?? pending.find(message => message.startup) ?? priority ??
       rescue ?? (overdue ? stream : undefined) ?? pending[0];
-    if (next?.mode === 'queue' && !urgentOnly && !releasedDelivery(next) && priorTurnPending(group, observation)) {
-      next = pending.find(message => message.startup && message.allowIdleWithoutEnd) ?? rescue ?? forcedPriority ?? forcedStream ??
-        pending.find(message => message.allowIdleWithoutEnd && message.superPriority) ??
-        pending.find(message => message.allowIdleWithoutEnd);
-    }
     if (!next) return;
-    // A sealed turn or a fresh interrupt guard still applies. Escalate the
-    // unresolved write without replaying it or merging wave results into it.
+    // Escalate unresolved writes without replaying them or merging wave results into them.
     const urgent = urgentOnly && isUrgent(next);
     if (next.mode === 'interrupt' && next.phase === 'queued' && unsettled.some(message =>
       message.phase === 'stopping' && !message.issue?.startsWith('uncertain') &&
@@ -767,20 +698,17 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const combined = next.payloadFrozen || next.combinedWaves ? (next.combinedWaves ?? [])
       .map(id => all.find(message => message.id === id)).filter(Boolean) :
       next === priority && !urgent && !releasedDelivery(next) ? waves : next === stream && !urgent ? streamPeers : [];
-    const frame = urgent ? { ...next, urgent } : (next === forcedPriority || next === forcedStream) && !next.allowIdleWithoutEnd &&
-      combined.some(message => message.allowIdleWithoutEnd) ?
-      { ...next, allowIdleWithoutEnd: true } : next;
     const noteWait = snapshot => {
-      const reason = pendingReason(next, snapshot, group, priorTurnPending(group, snapshot));
-      if (recordWait(next, snapshot, reason) || next.pendingReason !== reason) {
+      const reason = pendingReason(next, snapshot);
+      if (next.pendingReason !== reason) {
         next.pendingReason = reason;
         save();
       }
     };
-    if (!ready(frame, observation, group)) return noteWait(observation);
+    if (!ready(next, observation, urgent)) return noteWait(observation);
     const fresh = await inspect(target);
     if (!fresh) return;
-    if (!ready(frame, fresh, group)) return noteWait(fresh);
+    if (!ready(next, fresh, urgent)) return noteWait(fresh);
     if (urgent) {
       for (const message of unsettled) escalate(message, at);
     }
@@ -802,7 +730,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         'roleSkillVersion', 'roleSkillRecipient', 'roleRules', 'recoveryCheck', 'skillDenialOf', 'skillRedNotices', 'skillCompactionAt',
         'resumeCheckpoint', 'gateRejection', 'todoReminders', 'todoReminderAt']) delete message[key];
     }
-    for (const key of ['active', 'barrier', 'issue', 'refusedAt', 'waitingForWritable']) delete message[key];
+    for (const key of ['active', 'issue', 'refusedAt', 'waitingForWritable']) delete message[key];
   }
 
   async function step(routeTarget, { quotaTarget, beforeDispatch, canDispatch, canDispatchMessage, messageIssue,

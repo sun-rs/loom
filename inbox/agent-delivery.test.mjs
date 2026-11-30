@@ -48,7 +48,8 @@ for (const [provider, [file, records]] of Object.entries(providers)) {
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const path = join(root, file);
     mkdirSync(dirname(path), { recursive: true });
-    const target = { addr: 't1', cwd: root, createdAt: 1, pid: 101, provider, sessionId: 'native-session' };
+    const target = { addr: 't1', cwd: root, createdAt: 1, pid: 101, provider, sessionId: 'native-session',
+      tui: { transport: 'holder-v3' } };
     const labels = Object.defineProperty({}, 'herdr.seen', { enumerable: true, get() { assert.fail('delivery read herdr.seen'); } });
     const terminal = { address: target.addr, cwd: root, pid: 101, created_ms: 1, state: 'live', labels, turn: 40 };
     let row = { address: 't1', cli: provider, state: 'done', turn: 40, seq: 100, since: 1 };
@@ -68,7 +69,8 @@ for (const [provider, [file, records]] of Object.entries(providers)) {
       writes.push(text);
       return { started: true, turn: 40 };
     };
-    const transport = tui(root, call, undefined, undefined, { lookup: () => row, readReply });
+    const transport = tui(root, call, undefined,
+      () => assert.fail('Queue delivery must not read the holder for state'), { lookup: () => row, readReply });
     const reopen = () => inbox(root, transport, () => {});
     const id = randomUUID();
     const message = () => lookup(root, id);

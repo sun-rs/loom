@@ -1,5 +1,6 @@
 import { deliveryFailed, isBlockedReply, replyConclusion } from '../inbox/message.mjs';
 import { reportedContext } from '../cli/state.mjs';
+import { writableAgent } from '../agent-state/state.mjs';
 
 const delivered = message => Boolean(message?.received && !deliveryFailed(message));
 export const workerStallMs = 10 * 60_000;
@@ -169,6 +170,7 @@ function fixAfterReject(packets, attempts) {
 }
 
 export function workerIdleSince(view, at, previous, fallbackAt) {
+  if (Number.isFinite(view.agent?.since)) return Math.min(at, view.agent.since);
   const boundary = view.events?.findLast(event => event.streamId === view.streamId &&
     ['turn-end', 'compaction_ended', 'turn-start'].includes(event.type));
   if (boundary?.type === 'turn-end' || boundary?.type === 'compaction_ended') return Math.min(at, boundary.at);
@@ -216,6 +218,7 @@ export function approvedWaves(messages, rows, verified = () => true) {
 
 export function idleForRelease(view) {
   if (view?.state !== 'idle' || view.active || view.userPrompt) return false;
+  if (Object.hasOwn(view, 'agent')) return writableAgent(view.agent) && view.agent.streamId === view.streamId;
   const compaction = view.events?.findLast(event => event.streamId === view.streamId && event.type?.startsWith('compaction_'));
   return compaction?.type !== 'compaction_started';
 }

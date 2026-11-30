@@ -117,6 +117,23 @@ export function createLiveness({ now = Date.now, hangMs = 45_000 } = {}) {
     remove(addr) { entries.delete(addr); },
     async observe(row, snapshot, durable) {
       const at = now();
+      if (Object.hasOwn(snapshot ?? {}, 'agent')) {
+        const agent = snapshot.agent;
+        const since = agent?.since ?? at;
+        const lastProgressAt = Math.max(row.startedAt, durable?.lastProgressAt ?? 0, agent?.observedAt ?? 0);
+        if (agent?.state === 'blocked' && agent.kind === 'auth') {
+          return { lastProgressAt, health: { status: 'auth-expired', since, reason: reasonFor['auth-expired'] } };
+        }
+        if (agent?.state === 'error' && agent.kind === 'quota') {
+          const record = snapshot.events?.findLast(event => event.streamId === agent.streamId && atOf(event) >= since &&
+            event.type === 'turn-end' && ['rate_limited', 'quota', 'billing'].includes(event.outcome?.failure));
+          const retryAt = record?.outcome?.retryAt;
+          return { lastProgressAt, health: { status: 'quota-wait', since, reason: reasonFor['quota-wait'],
+            retryAt: Number.isFinite(retryAt) ? retryAt : typeof retryAt === 'string' && Number.isFinite(Date.parse(retryAt)) ?
+              Date.parse(retryAt) : null } };
+        }
+        return { lastProgressAt };
+      }
       let entry = entries.get(row.addr);
       if (!entry) {
         entry = { hookAt: row.startedAt, counterAt: 0, realAt: 0, progressAt: durable?.lastProgressAt ?? row.startedAt,

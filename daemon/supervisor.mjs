@@ -30,7 +30,7 @@ import { defaultStallMs, defaultWorkingQueueMs, inbox, pendingWork, receipt, sta
 import { checkUpgradeQueue, deliveryDecision, heldDelivery } from '../inbox/admin.mjs';
 import { conclusoryReply, deliveryFailed, isBlockedReply, messageIdPattern, receiptFields, replyConclusion } from '../inbox/message.mjs';
 import { relay } from '../relay/project.mjs';
-import { withClaudeTranscriptStops } from '../relay/sources.mjs';
+import { claudeCompactionEvents, withClaudeTranscriptStops } from '../relay/sources.mjs';
 import { createWatcher } from '../watch/index.mjs';
 import { createLiveness, returnedToShell } from '../watch/liveness.mjs';
 import { ownedSessions, validDispatchReason, validInput } from './sessions.mjs';
@@ -521,7 +521,7 @@ export function createSupervisor(project, {
   const parentFor = addr => sessions.routeParent(addr)?.addr ?? addr;
   const roleRules = createRoleRules(project, { deliveries, scope: v2.activeScope, report,
     events: row => row.cli === 'claude' && row.backend === 'tui' ?
-      withClaudeTranscriptStops(row, sessions.events(row.addr), row.sessionId) : sessions.events(row.addr) });
+      claudeCompactionEvents(row, sessions.events(row.addr)) : sessions.events(row.addr) });
   const ruleStatus = row => {
     const job = sessions.jobs.get(row.addr);
     return job && row.role !== 'reviewer' ? roleRules.status(row, job) : undefined;
@@ -610,6 +610,7 @@ export function createSupervisor(project, {
 
   const watcher = createWatcher({
     listSessions: () => sessions.rows().filter(row => (row.backend === 'headless' || row.pane) && !isReleased(sessions.jobs.get(row.addr))),
+    ...(sessions.agentState && { inspectAgent: agentView }),
     readHooks(row) {
       const events = sessions.events(row.addr);
       return row.cli === 'claude' && row.backend === 'tui' ? withClaudeTranscriptStops(row, events, row.sessionId) : events;
@@ -917,7 +918,7 @@ export function createSupervisor(project, {
         ...(batch.failed && { workerResultsFailed: true }),
         ...(batch.resultWorkers?.length && { resultWorkers: batch.resultWorkers }),
         ...(batch.streamAt != null && { streamAt: batch.streamAt }),
-        ...(late && { lateWorker: late.addr }), ...(batch.forcedSeal && { allowIdleWithoutEnd: true }) });
+        ...(late && { lateWorker: late.addr }) });
     },
   });
 
@@ -1165,12 +1166,15 @@ export function createSupervisor(project, {
     for (const id of startupBlockers.keys()) if (!active.has(id)) startupBlockers.delete(id);
     await Promise.all(pending.map(async message => {
       const snapshot = await sessions.transport.inspect(message.target).catch(() => undefined);
-      const blocker = snapshot?.state;
-      if (!isStartupBlocker(blocker) || blocker === 'draft-held' || snapshot.userPrompt ||
-          snapshot.writeEvidence?.heldDeliveryId === message.id) { startupBlockers.delete(message.id); return; }
+      const agent = snapshot?.agent;
+      const blocker = Object.hasOwn(snapshot ?? {}, 'agent') ?
+        agent?.state === 'blocked' && !agent.closed ? agent.kind ?? 'unknown' : undefined :
+        isStartupBlocker(snapshot?.state) && snapshot.state !== 'draft-held' && !snapshot.userPrompt &&
+          snapshot.writeEvidence?.heldDeliveryId !== message.id ? snapshot.state : undefined;
+      if (!blocker) { startupBlockers.delete(message.id); return; }
       const at = now();
       const previous = startupBlockers.get(message.id);
-      const since = previous?.blocker === blocker ? previous.since : at;
+      const since = agent?.since ?? (previous?.blocker === blocker ? previous.since : at);
       startupBlockers.set(message.id, { blocker, since });
       if (at - since <= 60_000) return;
       const row = sessions.rowFor(message.target.addr);
@@ -1235,8 +1239,7 @@ export function createSupervisor(project, {
           continuationMembers: selected.map(message => message.id), continuationEvents: events,
           ...(selected.some(message => !message.completion?.unconfirmed &&
             (!message.completion?.body || replyConclusion(message.completion.body).tag === 'FAILED')) && { workerResultsFailed: true }),
-          ...(first.streamContinuation && { streamAt: selected.length ? Math.min(...selected.map(settledAt)) : deadline }),
-          ...(kind === 'timeout' && { allowIdleWithoutEnd: true }) });
+          ...(first.streamContinuation && { streamAt: selected.length ? Math.min(...selected.map(settledAt)) : deadline }) });
         notifications.add(...(record.continuationEvents ?? []));
       }
       if (final) {
@@ -2415,7 +2418,7 @@ export function createSupervisor(project, {
         const shownRotationNotices = rotationNotices.filter(notice => visibleIds.has(notice.id))
           .flatMap(notice => [notice.id, ...notice.aliases ?? []]);
         const sessionEvents = row && row.cli === 'claude' && row.backend === 'tui' ?
-          withClaudeTranscriptStops(row, sessions.events(row.addr), row.sessionId) :
+          claudeCompactionEvents(row, sessions.events(row.addr)) :
           row ? sessions.events(row.addr) : [];
         const { text: memoryText, ...memoryReceipt } = job ?
           await injection.decorate(job, sessionMemoryBinding(row, job), message, mail.messages, sessionEvents) : {};
@@ -3467,7 +3470,7 @@ export function createSupervisor(project, {
         ...(args.reason !== undefined && { requestedDispatchReason: args.reason }),
         ...(args.nextCard && { nextCard: true }),
         ...(workerResume && { workerResume: rejected ? 'REJECT' : 'BLOCKED' }),
-        mode, active, barrier: mode === 'queue' ? active : undefined });
+        mode, active });
       if (successor.role === 'worker') {
         const card = args.nextCard ? message.id : currentCard(successor, targetJob);
         v2.recordDispatch(actor, successor, message, args.text, card === targetJob.firstId ? successor.task : card);

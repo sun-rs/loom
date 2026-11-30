@@ -35,12 +35,12 @@ function computeCodexTrustedHash(eventLabel, command, timeout) {
   return `sha256:${createHash('sha256').update(serialized).digest('hex')}`;
 }
 
-export function codexHookArgs(commandWords, labels = hookLabels) {
-  const command = commandWords.map(quotePosixShell).join(' ');
+export function codexHookArgs(commandWords, labels = hookLabels, toolGuardWords = commandWords) {
   const timeout = 3;
   const args = [];
   const states = [];
   for (const [event, label] of Object.entries(labels)) {
+    const command = (event === 'PreToolUse' ? toolGuardWords : commandWords).map(quotePosixShell).join(' ');
     args.push('-c', `hooks.${event}=[{hooks=[{type="command",command=${tomlString(command)},timeout=${timeout}}]}]`);
     // Codex gives command-line hooks this synthetic path for its trust check.
     const key = `/<session-flags>/config.toml:${label}:0:0`;
@@ -73,7 +73,8 @@ export function launch({ model, effort, cwd, prompt, hookSink, hookRunner = capt
 
   if (hookSink !== undefined) {
     if (typeof hookSink !== 'string' || !hookSink.trim()) throw new TypeError('hookSink must be a JSONL file path');
-    argv.push(...codexHookArgs([process.execPath, hookRunner, resolve(directory, hookSink)]));
+    const runner = [process.execPath, hookRunner];
+    argv.push(...codexHookArgs([...runner, resolve(directory, hookSink)], hookLabels, runner));
   }
   if (prompt !== undefined && prompt !== '') argv.push('--', prompt);
   return { argv, env: {} };

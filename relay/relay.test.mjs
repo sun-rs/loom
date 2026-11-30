@@ -34,7 +34,6 @@ function fixture(t) {
     const terminal = terminals.get(target);
     if (command === 'get') return terminal;
     if (command === 'wait') return { ended: true, reason: 'status', turn: terminal.turn, status: terminal.status.state };
-    if (command === 'read') return { text: 'screen tail\n' };
     assert.fail(command);
   };
   const run = (targets = ['leader'], window = 900_000) => relay(project, targets, window, call, () => {});
@@ -180,7 +179,7 @@ test('extracts the root Claude assistant message and reports explicit failure', 
   assert.equal(f.inbox.length, 2);
 });
 
-test('uses hc wait, then the cwd-scoped transcript or marked screen fallback', async t => {
+test('keeps an ended worker pending until its bound reply is available', async t => {
   const f = fixture(t);
   f.rows('A | t1 | codex | dispatched | | wave=W1\nB | t2 | codex | dispatched | | wave=W1\n');
   const cwd = f.worker('t1', 'idle');
@@ -193,12 +192,14 @@ test('uses hc wait, then the cwd-scoped transcript or marked screen fallback', a
   f.worker('t1', 'idle', 1);
   f.worker('t2', 'done', 1);
   await step(13_000);
-  assert.equal(f.inbox.length, 1);
-  assert.match(f.inbox[0][1], /A t1 DONE\nDONE A\n\nB t2 FAILED \[fallback: hc read\]\nscreen tail$/);
+  assert.equal(f.inbox.length, 0);
+  assert.match(f.read('workers.md'), /B \| t2 \| codex \| dispatched/);
   assert.deepEqual(f.calls.filter(([command]) => command === 'wait').map(([, target]) => target), ['t1', 't2']);
   f.event('t1', codex('late-a-1', 'DONE A'), 13_500);
+  f.event('t2', codex('late-b-1', 'DONE B'), 13_500);
   await step(17_000);
   assert.equal(f.inbox.length, 1);
+  assert.match(f.inbox[0][1], /A t1 DONE\nDONE A\n\nB t2 DONE\nDONE B$/);
 });
 
 test('resumes a legacy in-flight wave from an existing state file', async t => {

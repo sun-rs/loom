@@ -86,36 +86,13 @@ function activeTurn(terminal, current) {
 export function sameTurn(frame, current) {
   if (frame?.pty) return Boolean(current?.pty && frame.sessionId === current.sessionId &&
     frame.since === current.since && frame.turnId === current.turnId);
-  if (!current || current.hcTurn !== frame.hcTurn) return false;
+  if (!frame || !current || current.hcTurn !== frame.hcTurn) return false;
   if (frame.turnId && current.turnId) return current.turnId === frame.turnId && current.sessionId === frame.sessionId;
   return current.since === frame.since;
 }
 
 function book(observation) {
   return observation.book ??= observation.tui?.bookPath ? readRequestBook(observation.tui.bookPath) : new Map();
-}
-
-export function turnEnd(frame, observation, { forQueue = false } = {}) {
-  if (frame.pty && observation.tui?.bookPath) {
-    const abort = [...book(observation).values()].find(entry =>
-      entry.receipt?.kind === 'confirmed' &&
-      entry.active?.sessionId === frame.sessionId && entry.active.since === frame.since &&
-      entry.active.turnId === frame.turnId);
-    if (abort) return { at: abort.receipt.at, canceled: true };
-  }
-  const stop = observation.events.findLast(row => end(observation.provider, row) && row.receivedAt >= frame.since &&
-    (!frame.sessionId || session(row) === frame.sessionId) && (!frame.turnId ||
-      String(row.turn_id ?? row.prompt_id ?? row.executionNum ?? '') === frame.turnId ||
-      row.backgroundPromptId === frame.turnId ||
-      frame.pty && observation.provider === 'claude' && !row.turn_id && !row.prompt_id));
-  if (stop) return { at: stop.receivedAt, canceled: canceled(stop) };
-  if (forQueue && observation.agyDoneFor?.(frame)) return { at: observation.hcStatus.at, source: 'hc-done' };
-  // A fresh hc idle or done can release the queue once the holder can prove it
-  // is safe to write. It cannot acknowledge a delivery or an interrupt.
-  const status = observation.hcStatus;
-  if (forQueue && frame.pty && observation.state === 'idle' && frame.sessionId &&
-      frame.sessionId === observation.holderSessionId && hcWritable(status?.state) &&
-      status.at >= frame.since && observation.terminal.turn >= frame.hcTurn) return { at: status.at };
 }
 
 function nativeInputState(provider, events) {
@@ -369,7 +346,7 @@ export function tui(project, call = hc, fixtureSend, control = controlTui, agent
     const lastStop = provider === 'claude' && events.findLast(event => !event.paused &&
       ['Stop', 'StopFailure', 'Interrupt'].includes(event.hook_event_name));
     const hookGap = lastStop?.hookGap && { at: lastStop.receivedAt, source: 'transcript' };
-    const snapshot = { terminal, events, provider, tui: binding, strictEnd: true, ...(hookGap && { hookGap }), ...(osc && { hcStatus: osc }) };
+    const snapshot = { terminal, events, provider, tui: binding, ...(hookGap && { hookGap }), ...(osc && { hcStatus: osc }) };
     if (terminal.state === 'finished') return { ...snapshot, state: 'finished' };
     const native = nativeInputState(provider, events);
     if (['loom-pty', 'holder-v3'].includes(binding?.transport)) {
@@ -466,11 +443,13 @@ export function tui(project, call = hc, fixtureSend, control = controlTui, agent
       throw new Error(`pane identity changed: ${binding.addr}`);
     }
     if (!agent) return observe(terminal, binding.provider, binding.sessionId, binding.tui ?? (fixtureSend ? undefined : {}));
-    const legacy = adapters.has(binding.provider) && binding.tui ?
-      await observe(terminal, binding.provider, binding.sessionId, binding.tui) : {};
     const row = agent.lookup(binding, terminal) ?? null;
-    return { events: [], ...legacy, terminal, provider: binding.provider, sessionId: binding.sessionId, transcriptPath: binding.transcriptPath,
-      agent: row, state: legacy.state ?? (row?.state === 'working' ? 'busy' : 'unknown') };
+    const state = terminal.state === 'finished' ? 'finished' : row?.closed ? 'unknown' :
+      writableAgent(row) ? 'idle' : row?.state === 'working' ? 'busy' : row?.state ?? 'unknown';
+    const active = state === 'busy' && isTurn(row.turn) && Number.isFinite(row.workingSince ?? row.since) ?
+      { hcTurn: row.turn, since: row.workingSince ?? row.since, sessionId: binding.sessionId } : undefined;
+    return { events: [], terminal, provider: binding.provider, sessionId: binding.sessionId, transcriptPath: binding.transcriptPath,
+      tui: binding.tui, agent: row, state, active };
 
   }
 
@@ -524,7 +503,11 @@ export function tui(project, call = hc, fixtureSend, control = controlTui, agent
   }
 
   return {
-    resolve, inspect, send, sameTurn, turnEnd, plan: inputPlan,
+    resolve, inspect, send, sameTurn, plan: inputPlan,
+    interruptOutcome(message, snapshot) {
+      const receipt = book(snapshot).get(`abort:${message.id}`)?.receipt;
+      if (receipt?.kind === 'confirmed') return { canceled: true };
+    },
     nativeDelivery: agent ? (message, snapshot) => boundReply(message, snapshot, agent.readReply) : nativeDelivery,
     retryMissingTurn: (message, snapshot) => send(message, snapshot, true),
     async interrupt(message, snapshot) {
@@ -534,15 +517,23 @@ export function tui(project, call = hc, fixtureSend, control = controlTui, agent
       if (!sameTurn(message.active, snapshot.active)) {
         throw Object.assign(new Error('TUI turn changed before interruption'), { kind: 'blocked' });
       }
-      const { since, turnId, sessionId } = message.active;
+      const frame = agent ? await control(snapshot.tui, 'state', undefined, snapshot.terminal.address) : undefined;
+      if (frame && (frame.native?.sessionId !== snapshot.sessionId || frame.phase !== 'busy' ||
+          frame.native.activeSince == null || !sameTurn(message.active, (await inspect(message.target)).active))) {
+        throw Object.assign(new Error('TUI turn changed before interruption'), { kind: 'status_mismatch' });
+      }
+      const { since, turnId, sessionId } = frame ? {
+        since: frame.native.activeSince, turnId: frame.native.activeTurn, sessionId: frame.native.sessionId,
+      } : message.active;
       const result = await control(snapshot.tui, 'interrupt', {
-        id: message.id, generation: snapshot.generation, turnAt: since, sessionId, turnId,
+        id: message.id, generation: frame?.host.generation ?? snapshot.generation, turnAt: since, sessionId, turnId,
       }, snapshot.terminal.address);
       if (result.kind !== 'confirmed') {
         throw Object.assign(new Error(`TUI interrupt ${result.code ?? result.kind}`), {
           kind: result.kind === 'refused' ? 'blocked' : 'unconfirmed',
         });
       }
+      return { confirmed: true };
     },
   };
 }

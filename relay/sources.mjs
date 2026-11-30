@@ -150,6 +150,23 @@ export function completedClaudeTurns(path, id, { includeEndTurn = false } = {}) 
   return includeEndTurn ? withEndTurnEdges(turns, Infinity) : turns;
 }
 
+export function claudeCompactionEvents(row, events) {
+  const { cwd, sessionId } = row;
+  if (!isSafeClaudeSessionId(sessionId)) return events;
+  const directory = existingPath(cwd);
+  if (!directory) return events;
+  const path = transcriptPath('claude', directory, row, { session_id: sessionId, transcript_path: row.transcriptPath });
+  if (!path || basename(path) !== `${sessionId}.jsonl`) return events;
+  const { compactions } = readClaudeTranscriptSnapshot(path, sessionId);
+  const added = compactions.filter(at => at >= row.startedAt && !events.some(event =>
+    event.session_id === sessionId && event.hook_event_name === 'PostCompact' && Math.abs(event.receivedAt - at) <= 5_000));
+  if (!added.length) return events;
+  return [...events, ...added.map(receivedAt => ({
+    cwd, session_id: sessionId, receivedAt, hook_event_name: 'PostCompact',
+    transcript_path: path, source: 'claude transcript compact_boundary',
+  }))].sort((a, b) => (a.receivedAt ?? a.at) - (b.receivedAt ?? b.at));
+}
+
 const eventRank = row => row.hook_event_name === 'UserPromptSubmit' ? 0 :
   ['Stop', 'StopFailure', 'Interrupt'].includes(row.hook_event_name) ? 1 : 2;
 
@@ -411,16 +428,12 @@ export async function observe(project, worker, progress, hc, now = Date.now(), w
   if (!wait.ended || !['status', 'exit'].includes(wait.reason) || wait.turn !== terminal.turn) return replies;
   const parsed = transcriptReply(provider, jsonl(transcriptPath(provider, cwd, terminal, events.at(-1))));
   const text = parsed?.at <= progress.lastReceipt ? undefined : parsed;
+  if (!text) return replies;
   const failed = wait.status === 'error' || wait.status === 'blocked' || exit && terminal.exit_code !== 0;
-  let body = text?.body;
-  if (!body) {
-    const screen = (await hc('read', addr, '--lines', '30')).text ?? '';
-    body = screen.trimEnd().split('\n').slice(-30).join('\n') || 'No reply available';
-  }
   progress.frame = progress.fallback = frame;
   progress.lastReceipt = terminal.status_ms ?? terminal.finished_ms ?? now;
-  replies.push({ key: `hc:${frame}`, body, source: text ? 'hc wait + transcript' : 'fallback: hc read',
-    failed: failed || !text, at: terminal.finished_ms ?? terminal.status_ms ?? now,
+  replies.push({ key: `hc:${frame}`, body: text.body, source: 'hc wait + transcript',
+    failed, at: terminal.finished_ms ?? terminal.status_ms ?? now,
     ...(withEvidence && { evidenceInput: { cwd, argv: terminal.argv,
       transcriptPath: () => transcriptPath(provider, cwd, terminal, events.at(-1)) } }),
   });

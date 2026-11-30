@@ -109,7 +109,7 @@ function snapshot(entry, screen, state = screen) {
 export function createWatcher({
   listSessions, readHooks = async () => [], eventFile, trustedCwds = [], superAddr, hc = hcRequest,
   enqueue = loomQueue(), idleMs = 30_000, busyMs = 45_000, now = Date.now, inspectRuntime, report = () => {},
-  managedLiveness = false,
+  managedLiveness = false, inspectAgent,
 }) {
   if (!eventFile || typeof listSessions !== 'function') throw new TypeError('eventFile and listSessions are required');
   if (![idleMs, busyMs].every(value => Number.isFinite(value) && value > 0)) throw new RangeError('Invalid timeout');
@@ -247,6 +247,11 @@ export function createWatcher({
   }
 
   async function observe(entry, session) {
+    if (inspectAgent) {
+      const { state, offline } = await inspectAgent(session) ?? {};
+      if (offline || !state || state === 'unreported') return snapshot(entry, 'unknown');
+      return { addr: entry.addr, state };
+    }
     if (session.backend === 'headless') {
       const { state, reason, lastEventAt } = await inspectRuntime(session);
       const at = now();

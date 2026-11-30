@@ -3,8 +3,6 @@ import { inDirectory, runtimeDirectory } from '../cli/project.mjs';
 import { holderClient, holderError } from '../holder/protocol.mjs';
 import { controlHello } from '../tui/pty-control.mjs';
 import { holderTerminal } from '../tui/holder-terminal.mjs';
-import { nativeState } from '../tui/native.mjs';
-import { providers } from '../tui/providers.mjs';
 import { replayPipe, verifyPipeWatermark } from './codex-pipe-rpc.mjs';
 import { hostDirectory, hostHello, hostRequest, hostSocket, hostUUID, readJSON } from './host-control.mjs';
 import { verifyHolderBuild } from './native-holder.mjs';
@@ -71,15 +69,14 @@ export async function probeAttachments(project, sessions) {
         observed = { pane, pid: terminal.pid, incarnation: binding?.incarnation, protocol: null };
         if (terminal.state === 'finished') return { ...expected, ...observed, status: 'ended', endedAt: terminal.finished_ms };
         if (binding?.transport === 'holder-v3') {
-          if (binding.evidence?.cwd !== row.cwd) throw holderError('HOLDER_IDENTITY');
+          const nativeId = binding.evidence?.sessionId;
+          if (binding.evidence?.cwd !== row.cwd || nativeId && sessionId && nativeId !== sessionId) throw holderError('HOLDER_IDENTITY');
           const view = await holderTerminal(binding, undefined, row.cli, terminal.pid, binding.childPid);
           try {
             verifyHolderBuild(binding, view.initial, () => {});
-            const native = await nativeState(providers[row.cli], { ...binding.evidence,
-              sessionId: sessionId ?? binding.evidence.sessionId }).read();
-            if (native.identityChanged || view.initial.ended) throw holderError('HOLDER_IDENTITY');
+            if (view.initial.ended) throw holderError('HOLDER_IDENTITY');
             Object.assign(observed, { protocol: 3, childPid: view.initial.childPid, paneCreatedAt: terminal.created_ms,
-              sessionId: native.sessionId ?? null });
+              sessionId: nativeId ?? sessionId ?? null });
           } finally { view.dispose(); }
         } else if (binding?.transport === 'loom-pty') {
           ({ protocol: observed.protocol } = await controlHello(binding.socket, binding.incarnation));

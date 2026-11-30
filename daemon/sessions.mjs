@@ -18,10 +18,10 @@ import { generateBrief } from '../handover/brief.mjs';
 import { extractOutstanding, firstActions } from '../handover/outstanding.mjs';
 import { replyForDelivery } from '../inbox/reply-file.mjs';
 import { eventPath, jsonRows, readText, syncDirectory, writeState } from './io.mjs';
-import { bindOarTranscript, checkedTranscript, oarControl, oarDelivery, oarEnd, oarSnapshot, trackOar } from './oar.mjs';
+import { bindOarTranscript, checkedTranscript, oarControl, oarDelivery, oarEndedTurn, oarSnapshot, trackOar } from './oar.mjs';
 import { managedHookPath, openCodeExport, openTui, ownedPane, refreshOpenCode } from './tui.mjs';
 import { tuiHolders } from './tui-holder.mjs';
-import { recoverCodexEnd, recoverNativeDelivery } from './recovery.mjs';
+import { recoverNativeDelivery } from './recovery.mjs';
 import { claudeAuthMode, spawnProfile, enforceDeny, readPolicy } from '../cli/policy.mjs';
 import { headAt, linkTuiInputHead, observeTuiHeads, saveTuiInputHead } from './turn-heads.mjs';
 import { controlTui, wrapperFailedStart } from '../runtimes/tui/transport.mjs';
@@ -36,7 +36,7 @@ import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { markSuperCleanExit, resolveAccountDir } from './global-registry.mjs';
 import { freshHandoffCommand, nativeResumeCapability } from './resume-capabilities.mjs';
 import { accountEnvironment, workerEnvironment } from './worker-environment.mjs';
-import { withClaudeTranscriptStops } from '../relay/sources.mjs';
+import { claudeCompactionEvents, withClaudeTranscriptStops } from '../relay/sources.mjs';
 import { rotationReasonText } from './rotation-policy.mjs';
 import { visibleRoles } from './herdr-layout.mjs';
 import { idleForRelease, isReleased, isThresholdRetirement, workerIdleSince } from './worker-retention.mjs';
@@ -318,14 +318,15 @@ export function ownedSessions(project, index, report, {
           }
           if (row) observeHost(row, runtime);
         }
-        const snapshot = oarSnapshot(runtime, events(target.addr), row?.endedAt != null || runtime?.endedAt != null);
-        const retention = jobs.get(target.addr)?.retention;
         const job = jobs.get(target.addr);
+        const retention = job?.retention;
         const hotswap = job?.hotswap;
         if (row && job) observeAgyAuth(row, job);
         const observed = agentState && row && runtime && boundAgentRow(row, agentState.lookup, job);
-        return { ...snapshot, ...(agentState && { agent: !observed || hotswap || runtime?.stuck ||
-          job?.stopping || isReleased(job) || observed.streamId !== runtime.streamId ? null : observed }),
+        const agent = agentState ? !observed || hotswap || runtime?.stuck ||
+          job?.stopping || isReleased(job) || observed.streamId !== runtime.streamId ? null : observed : undefined;
+        const snapshot = oarSnapshot(runtime, events(target.addr), row?.endedAt != null || runtime?.endedAt != null, agent);
+        return { ...snapshot,
           ...(row?.endedAt === null && hotswap &&
           { state: hotswap.resuming ? 'resuming' : 'hotswapping' }), ...(row?.endedAt === null && retention?.releasedAt != null &&
           { state: retention.resuming ? 'resuming' : 'released' }), ...(row?.endedAt === null && runtime?.stuck &&
@@ -354,16 +355,9 @@ export function ownedSessions(project, index, report, {
       return frame?.streamId ? current?.streamId === frame.streamId && current?.sinceSeq === frame.sinceSeq :
         Boolean(frame && local.sameTurn(frame, current));
     },
-    turnEnd(frame, observation, options) {
-      return frame?.streamId ? oarEnd(frame, observation) ?? recoverCodexEnd(observation.row, frame) :
-        local.turnEnd(frame, observation, options);
-    },
-    turnReplaced(frame, observation) {
-      return Boolean(frame.streamId && observation.streamId && observation.streamId !== frame.streamId);
-    },
-    deliveryTurnReplaced(message, observation) {
-      const streamId = message.received.streamId ?? message.nativeAttempt?.streamId;
-      return Boolean(streamId && observation.streamId && observation.streamId !== streamId);
+    interruptOutcome(message, observation) {
+      return message.active?.streamId ? oarEndedTurn(message.active, observation) :
+        local.interruptOutcome(message, observation);
     },
     nativeDelivery(message, observation) {
       if (message.target.backend !== 'headless') {
@@ -1083,6 +1077,21 @@ export function ownedSessions(project, index, report, {
   async function refreshTui(job, row) {
     const terminal = await getPane(job, row);
     if (terminal) activity.set(row.addr, terminal.status_ms);
+    if (terminal?.state === 'live' && agentState && !job.stopping && !job.resumingExplicit &&
+        job.autoTrustWorkspace && job.tui?.socket) {
+      const observed = boundAgentRow(row, agentState.lookup, job);
+      if (observed?.state === 'blocked' && observed.kind === 'unknown') {
+        const authorize = async () => {
+          if (job.tui.transport === 'holder-v3') {
+            const { session } = await holders.attach(job, row, terminal);
+            return session.dialog({ trust: true });
+          }
+          return controlTui(job.tui, 'dialog', { trust: true });
+        };
+        try { await authorize(); }
+        catch (error) { report(`${row.addr} workspace trust: ${error.message}`); }
+      }
+    }
     if (row.cli === 'opencode' && terminal) {
       try {
         const transcriptPath = await refreshOpenCode(job, row, project);
@@ -1121,7 +1130,7 @@ export function ownedSessions(project, index, report, {
         if (canonical && row.transcriptPath !== canonical) row = index.update(row.addr, { transcriptPath: canonical });
       }
     }
-    if (row.sessionId) {
+    if (row.sessionId && !agentState) {
       try {
         const bound = hooks.filter(event => !event.agent_id && (event.session_id ?? event.conversationId) === row.sessionId);
         observeTuiHeads(project, row, row.cli === 'claude' ? withClaudeTranscriptStops(row, bound, row.sessionId) : bound);
@@ -1163,7 +1172,7 @@ export function ownedSessions(project, index, report, {
     if (!row.transcriptPath || temporaryRole(row.role)) return;
     const handled = new Set(job.compactions);
     const source = row.cli === 'claude' && row.backend === 'tui' ?
-      withClaudeTranscriptStops(row, events(row.addr), row.sessionId) : events(row.addr);
+      claudeCompactionEvents(row, events(row.addr)) : events(row.addr);
     for (const event of source.filter(event =>
       ['compaction_started', 'compaction_ended'].includes(event.type) ||
       ['PreCompact', 'PostCompact'].includes(event.hook_event_name))) {
@@ -1720,7 +1729,12 @@ export function ownedSessions(project, index, report, {
     const row = addr && rowFor(addr);
     if (!row || row.endedAt !== null || !gate) return true;
     const snapshot = await transport.inspect(targetBinding(row)).catch(() => undefined);
-    return Boolean(snapshot && (snapshot.state === 'finished' || transport.turnEnd(gate, snapshot)));
+    if (!snapshot) return false;
+    if (snapshot.state === 'finished') return true;
+    if (gate.streamId) return Boolean(oarEndedTurn(gate, snapshot));
+    const edge = snapshot.agent?.turnFrame;
+    return Boolean(edge && (edge.turn > gate.hcTurn || edge.turn === gate.hcTurn &&
+      edge.at > gate.since && writableAgent(snapshot.agent)));
   }
 
   function lastActivity(row, event) {

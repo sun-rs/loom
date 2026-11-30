@@ -364,10 +364,10 @@ export function bindTuiSession(terminal, provider, {
     return frame.result;
   }
 
-  async function until(predicate, timeoutMs) {
+  async function until(predicate, timeoutMs, options) {
     const deadline = performance.now() + timeoutMs;
     do {
-      const state = await read();
+      const state = await read(options);
       if (predicate(state) || state.exit) return state;
       const remaining = deadline - performance.now();
       if (remaining <= 0) return state;
@@ -536,7 +536,8 @@ export function bindTuiSession(terminal, provider, {
     dialog: ({ trust = false, dismissPicker = false, onboarding = false, timeoutMs = 3_000 } = {}) => serialize(async () => {
       if (closed) return refusal('closed');
       if (!terminal.key) return refusal('plain-hc-fallback');
-      const before = await read();
+      const passive = { passive: true };
+      const before = await read(passive);
       if (before.host.humanActive) return refusal('human-active');
       if (!(trust && before.screen.kind === 'trust-dialog') &&
           !(dismissPicker && before.screen.kind === 'picker') && !(onboarding && before.screen.kind === 'onboarding')) return refusal('dialog-not-authorized');
@@ -545,7 +546,7 @@ export function bindTuiSession(terminal, provider, {
         const keys = provider.screen.dialogKeys(current.screen.kind, current.screen.text, evidence.cwd);
         if (!keys.length || (before.screen.kind === 'picker' && keys[0] !== 'esc')) return refusal('unknown-dialog');
         await sleep(100);
-        const stable = await read();
+        const stable = await read(passive);
         if (stable.host.humanActive || stable.screen.text !== current.screen.text || stable.screen.kind !== current.screen.kind) return refusal('dialog-changed');
         try {
           await terminal.key(keys[0], stable.host.generation);
@@ -553,7 +554,7 @@ export function bindTuiSession(terminal, provider, {
           if (error.code === 'STALE_FRAME') return refusal('dialog-changed');
           throw error;
         }
-        current = await until(state => state.screen.kind !== stable.screen.kind || state.screen.text !== stable.screen.text, timeoutMs);
+        current = await until(state => state.screen.kind !== stable.screen.kind || state.screen.text !== stable.screen.text, timeoutMs, passive);
         if (current.exit) return { kind: 'unconfirmed', state: current };
         if (current.screen.kind !== before.screen.kind) return { kind: 'advanced', state: current };
         if (keys[0] === 'enter' || keys[0] === 'esc' || current.screen.text === stable.screen.text) break;

@@ -32,7 +32,6 @@ import { recordSeniorToolDenial } from '../lib/senior-tool-guard.mjs';
 import { seniorToolEvents, seniorToolLog } from './senior-tools.mjs';
 import { authorizeSocketCommand, socketCapabilities } from './socket-auth.mjs';
 import { projectNotifications } from './notifications.mjs';
-import { listenControl } from '../tui/pty-control.mjs';
 import { withClaudeTranscriptStops } from '../relay/sources.mjs';
 
 function fixture(t, options) {
@@ -981,32 +980,34 @@ test('agent-state working observation runs alongside legacy user-prompt and watc
   assert(notifications.some(event => event.id === 'legacy-watch' && event.type === 'stuck'));
 });
 
-test('agent-state observation runs alongside the legacy startup blocker notice', async t => {
-  let terminal, advance = 0;
-  const incarnation = randomUUID();
+test('agent-state startup blocker notice uses the reported reason and start time', async t => {
+  let terminal, addr, advance = 0;
+  const at = Date.now();
   const sessionOptions = {
     async openPane(_job, row, _project, _temporary, recordBinding) {
-      recordBinding({ transport: 'loom-pty', socket, incarnation });
+      addr = row.addr;
+      recordBinding({ transport: 'loom-pty', socket: join(row.cwd, 'unused.sock'), incarnation: randomUUID() });
       terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, state: 'live', status: { state: 'idle' } };
       return { terminal };
     },
     getPane: async () => terminal,
-    async callHc(command) { if (command === 'get') return terminal; },
+    async callHc(command) {
+      assert.equal(command, 'get');
+      return terminal;
+    },
   };
-  const f = fixture(t, { sessionOptions, now: () => Date.now() + advance });
-  const socket = join(f.project, 'pty.sock');
-  t.after(await listenControl(socket, { readState: () => ({
-    blocker: 'trust-dialog', screen: { kind: 'unknown', text: '' }, host: {}, native: {},
-  }) }, incarnation));
-  sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+  const f = fixture(t, { sessionOptions, now: () => at + advance });
+  const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+  sessionOptions.agentState = { ...table, hcOnline: () => true, lookup: address => address === 't1' ?
+    { address, loomAddr: addr, cli: 'agy', pid: 101, created: 1, state: 'blocked', kind: 'unknown', since: at } : table.lookup(address) };
   const d = f.daemon();
   t.after(d.shutdown);
-  const { session: leader } = await f.spawn(d, 'leader', 'LEGACY-STARTUP', undefined, { cli: 'agy', mode: 'tui' });
+  const { session: leader } = await f.spawn(d, 'leader', 'STARTUP-BLOCKED', undefined, { cli: 'agy', mode: 'tui' });
   await d.tick();
   advance = 61_000;
   await d.tick();
   const { notifications } = await d.handle('notifications', { history: true });
-  assert(notifications.some(event => event.addr === leader.addr && event.type === 'needs-decision' && event.reason === 'trust-dialog'));
+  assert(notifications.some(event => event.addr === leader.addr && event.type === 'needs-decision' && event.reason === 'unknown'));
 });
 
 test('agy sign-in warnings notify Super once per account without stopping sessions', async t => {

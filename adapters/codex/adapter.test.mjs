@@ -53,8 +53,11 @@ test('launch configures an isolated native TUI invocation and quotes the hook si
   assert.deepEqual(argv.slice(-2), ['--', '-- How much is 2 + 2?']);
   assert.deepEqual(env, {});
   const state = argv.find(arg => arg.startsWith('hooks.state='));
-  assert.equal([...state.matchAll(/trusted_hash="sha256:[a-f0-9]{64}"/g)].length, 5);
+  assert.equal([...state.matchAll(/trusted_hash="sha256:[a-f0-9]{64}"/g)].length, 4);
   assert.match(state, /<session-flags>\/config.toml:stop:0:0/);
+  assert.ok(argv.some(arg => arg.startsWith('hooks.PreToolUse=')));
+  assert.ok(!argv.some(arg => arg.startsWith('hooks.PreToolUse=') && arg.includes('events dir')));
+  assert.ok(!argv.some(arg => arg.startsWith('hooks.PostToolUse=')));
   assert.equal(existsSync(join(cwd, '.codex')), false);
   assert.equal(existsSync(join(cwd, hookSink)), false);
 

@@ -46,6 +46,18 @@ function setup(t, { cli = 'codex', text = idle, ...options } = {}) {
   return f;
 }
 
+test('managed watch reads the table without starting a second reminder or sampling the pane', async t => {
+  const f = setup(t);
+  let state = 'working';
+  const watcher = f.create({ inspectAgent: () => ({ state, stateSince: epoch }) });
+  f.advance(4_000);
+  assert.deepEqual(await watcher.poll(), [{ addr: 't1', state: 'working' }]);
+  state = 'done';
+  assert.deepEqual(await watcher.poll(), [{ addr: 't1', state: 'done' }]);
+  assert.deepEqual(f.events(), []);
+  assert.deepEqual(f.calls, []);
+});
+
 test('uses hc get and a visible screen only for live indexed TUI sessions', async t => {
   const f = setup(t);
   f.rows.push({ ...f.session, addr: 't2', backend: 'headless' }, { ...f.session, addr: 't3', endedAt: epoch },

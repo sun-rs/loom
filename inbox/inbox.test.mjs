@@ -13,9 +13,6 @@ import { conclusoryReply, deliveryId, payloadDigest, wireText } from './message.
 import { lookup, publish } from './store.mjs';
 import { inputPlan, nativeDelivery, tui } from './tui.mjs';
 import { oarDelivery } from '../daemon/oar.mjs';
-import { bindTuiSession } from '../tui/index.mjs';
-import { providers } from '../tui/providers.mjs';
-import { hcStatus } from '../adapters/hc-status.mjs';
 
 const exec = promisify(execFile);
 const tuiSamples = file => readFileSync(new URL('../tasks/TUI-REL-0/fixtures/' + file + '.txt', import.meta.url), 'utf8');
@@ -782,158 +779,6 @@ test('replays all four native TUI drafts through inbox with zero attempts', asyn
   assert.ok(results.every(row => row.sends === 0 && row.inbox === 'unknown'));
 });
 
-test('records missing or conflicting readiness and sends only after both signals are idle', async t => {
-  const f = fixture(t);
-  const target = f.terminal('t1', 'codex', 'idle', false);
-  const id = await f.submit(target);
-  await f.reopen().step();
-  assert.equal(f.lookup(id).phase, 'queued');
-  assert.deepEqual(f.lookup(id).waitingForWritable, { screen: 'idle', native: 'unknown', hc: 'idle', complete: true });
-  f.event(target, 'UserPromptSubmit', 'previous');
-  await f.reopen().step();
-  assert.equal(f.lookup(id).waitingForWritable.native, 'busy');
-  f.event(target, 'Stop', 'unrelated');
-  await f.reopen().step();
-  assert.equal(f.lookup(id).waitingForWritable.native, 'busy');
-  f.event(target, 'Stop', 'previous');
-  target.frame = tuiSamples('codex-draft');
-  await f.reopen().step();
-  assert.equal(f.lookup(id).waitingForWritable.screen, 'unknown');
-  assert.equal(f.lookup(id).waitingForWritable.native, 'idle');
-  assert.deepEqual([f.keys, f.sends], [[], []]);
-  delete target.frame;
-  target.complete = false;
-  await f.reopen().step();
-  assert.equal(f.lookup(id).waitingForWritable.complete, false);
-  assert.equal(f.sends.length, 0);
-  target.complete = true;
-  await f.reopen().step();
-  assert.deepEqual(f.sends.map(([, text]) => deliveryId(text)), [id]);
-  assert.equal(f.lookup(id).waitingForWritable, undefined);
-});
-
-test('a fresh hc done releases a queued turn when the holder independently confirms idle', async t => {
-  const f = fixture(t);
-  const pane = f.terminal('leader');
-  const since = Date.now();
-  const id = randomUUID();
-  const submitted = [];
-  let ready = false;
-  const transport = tui(f.root, f.call, undefined, async (binding, action, params) => {
-    if (action === 'submit') {
-      submitted.push(params.id);
-      f.event(pane, 'UserPromptSubmit', 'submitted', { deliveryId: params.id });
-      return { kind: 'confirmed' };
-    }
-    assert.equal(action, 'state');
-    const phase = ready ? 'idle' : 'busy';
-    return { phase, ready, screen: { kind: phase, empty: ready }, host: { generation: '1' },
-      native: { phase, sessionId: 'leader', activeSince: since, activeTurn: 'original' } };
-  });
-  publish(f.root, { id, phase: 'queued', createdAt: since, mode: 'queue', text: 'queued while the pane was busy',
-    target: { addr: pane.address, cwd: pane.cwd, provider: 'codex', createdAt: pane.created_ms, tui: { transport: 'holder-v3' } } });
-  const step = () => inbox(f.root, transport, () => {}).step();
-  await step();
-  assert.equal(f.lookup(id).barrier.turnId, 'original');
-  pane.status = { app: 'codex', state: 'done' };
-  pane.status_ms = since + 1;
-  await step();
-  assert.equal(f.lookup(id).phase, 'queued');
-  ready = true;
-  pane.status_ms = since - 1;
-  await step();
-  assert.equal(f.lookup(id).phase, 'queued');
-  pane.status_ms = since + 1;
-  for (const state of ['busy', 'running']) {
-    pane.status.state = state;
-    await step();
-    assert.equal(f.lookup(id).phase, 'queued');
-  }
-  pane.status.state = 'done';
-  await step();
-  assert.deepEqual(submitted, [id]);
-  assert.equal(f.lookup(id).waitingForWritable, undefined);
-  await step();
-  assert.equal(f.lookup(id).phase, 'received');
-  assert.deepEqual(submitted, [id]);
-});
-
-for (const provider of ['agy', 'claude']) {
-  test(`T215 ${provider} replays provider evidence through the holder and inbox`, async t => {
-    const f = fixture(t);
-    const at = Date.now() - 1000;
-    const pane = f.terminal('leader', provider, 'working', false);
-    pane.status.app = provider === 'agy' ? 'antigravity' : 'claude-code';
-    pane.status_ms = at;
-    const hookSink = join(f.root, '.project/relay/events/leader.jsonl');
-    const transcript = join(pane.cwd, 'leader.jsonl');
-    const fields = provider === 'agy' ? { executionNum: 1 } : { transcript_path: transcript, prompt: 'original work' };
-    f.event(pane, provider === 'agy' ? 'PreInvocation' : 'UserPromptSubmit', 'original', { ...fields, receivedAt: at });
-    let screen = screens[provider].busy;
-    const sent = [];
-    const holder = bindTuiSession({ read: () => ({ text: screen, draft: '', writable: true }),
-      async writeIf(input, _, verify) {
-        assert.ok(await verify({ text: screen }));
-        sent.push(deliveryId(input));
-        f.event(pane, provider === 'agy' ? 'PreInvocation' : 'UserPromptSubmit', 'submitted', {
-          executionNum: 2, prompt: input,
-        });
-        return { accepted: true };
-      },
-    }, providers[provider], {
-      cwd: pane.cwd, evidenceRoot: f.root, hookSink, sessionId: 'leader', requireNative: true,
-      readHcStatus: () => hcStatus(pane, provider),
-    });
-    const transport = tui(f.root, f.call, undefined, (_, command, params) => {
-      if (command === 'state') return holder.readState({ passive: true });
-      assert.equal(command, 'submit');
-      return holder.submit(params);
-    });
-    const { binding } = await transport.resolve('leader');
-    binding.tui = { transport: 'holder-v3' };
-    const mail = inbox(f.root, transport, () => {});
-    const id = randomUUID();
-    mail.enqueue({ id, target: binding, phase: 'queued', mode: 'queue', requestedMode: 'queue', createdAt: at, text: 'next' });
-    const observe = () => mail.step();
-    await observe();
-    const queued = () => receipt(f.lookup(id));
-    assert.equal(f.lookup(id).barrier.turnId, provider === 'agy' ? '1' : 'original');
-    assert.equal(queued().reason, 'waiting-turn-end');
-    assert.ok(queued().waitingForWritable.missing.includes('native-stop'));
-
-    if (provider === 'agy') {
-      f.event(pane, 'Stop', 'original', { ...fields, fullyIdle: false, receivedAt: at + 10 });
-      screen = screens.agy.idle;
-      for (const [state, status_ms] of [['working', at], ['unrecognized', at + 11], ['done', at + 5]]) {
-        Object.assign(pane, { status: { app: 'antigravity', state }, status_ms });
-        await observe();
-        assert.equal(queued().reason, 'waiting-turn-end');
-        assert.ok(queued().waitingForWritable.missing.includes('hc-status'));
-        assert.deepEqual(sent, []);
-      }
-      screen = '⚠ request failed (code 429): resource exhausted\n' + screens.agy.idle;
-      pane.status_ms = at + 11;
-    } else {
-      const row = (type, offset, message) => ({ sessionId: 'leader', cwd: pane.cwd, type, uuid: type,
-        timestamp: new Date(at + offset).toISOString(), message });
-      writeFileSync(transcript, [row('user', 1, { content: 'original work' }),
-        row('assistant', 10, { content: 'complete', stop_reason: 'end_turn' })].map(JSON.stringify).join('\n') + '\n');
-      pane.status.state = 'done';
-      pane.status_ms = at + 11;
-      screen = 'You’ve hit your limit · resets 4pm (America/New_York)\n' + screens.claude.idle;
-    }
-    await observe();
-    assert.equal(queued().reason, 'waiting-writable');
-    assert.equal(queued().waitingForWritable.screen, 'rate-limit');
-    assert.ok(queued().waitingForWritable.missing.includes('holder'));
-    assert.deepEqual(sent, []);
-    screen = screens[provider].idle;
-    await observe();
-    await observe();
-    assert.deepEqual(sent, [id]);
-  });
-}
-
 test('delivery SLA rechecks native evidence before one guarded same-ID retry and survives reopen', async t => {
   const { root } = fixture(t);
   const target = { addr: 'leader', provider: 'claude', backend: 'tui' };
@@ -1001,10 +846,10 @@ test('a busy target gets a longer fixed SLA and still stalls without hook change
   const pending = receipt(lookup(root, id), time);
   assert.equal(pending.deliveryStatus, 'stalled');
   assert.equal(pending.ageMs, 360_000);
-  assert.equal(pending.reason, 'waiting-turn-end');
+  assert.equal(pending.reason, 'waiting-writable');
 });
 
-test('T215 R2 protects stalled and barred queue heads and preserves order through Super release', async t => {
+test('T215 R2 protects stalled and waiting queue heads and preserves order through Super release', async t => {
   const { root } = fixture(t);
   const at = Date.now();
   const sent = [];
@@ -1018,9 +863,9 @@ test('T215 R2 protects stalled and barred queue heads and preserves order throug
   const front = enqueue('before the held head', 'leader');
   const stalled = enqueue('stalled head', 'leader', { stalledAt: at - 1 });
   const follower = enqueue('higher priority follower', 'leader', { superPriority: true });
-  const turn = enqueue('waiting for a turn to end', 'auditor', { pendingReason: 'waiting-turn-end' });
+  const turn = enqueue('waiting for the reported state', 'auditor', { pendingReason: 'agent-state-working' });
   const writable = enqueue('waiting for writable', 'worker', { pendingReason: 'waiting-writable' });
-  const marked = enqueue('persisted barrier', 'worker-2', { barrier: { since: at - 2000 } });
+  const marked = enqueue('persisted draft refusal', 'worker-2', { waitingForWritable: { reason: 'draft_wait' } });
   const other = enqueue('independent', 'worker-3');
   mail.protectUpgradeQueue({ id: randomUUID(), startedAt: at, finishedAt: at + 1 });
   await mail.step();

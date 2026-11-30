@@ -9,6 +9,23 @@ import { promptFrames } from '../adapters/prompt-fixtures.mjs';
 import { screenPrompt } from '../adapters/prompt-state.mjs';
 import { corroboratePrompt, hcStatus } from '../adapters/hc-status.mjs';
 
+test('managed liveness uses the table state and only uses a bound quota event for the retry time', async () => {
+  const watcher = createLiveness({ now: () => 500 });
+  const row = { addr: 'worker', startedAt: 100 };
+  const observe = (state, kind) => watcher.observe(row, {
+    agent: { state, kind, since: 200, observedAt: 400, streamId: 'live' },
+    livenessScreen: { kind: 'auth-fail', text: 'fixture screen warning' },
+    events: [
+      { streamId: 'live', type: 'turn-end', at: 200, outcome: { failure: 'quota', retryAt: 600 } },
+      { streamId: 'stale', type: 'turn-end', at: 250, outcome: { failure: 'quota', retryAt: 700 } },
+    ],
+  });
+  assert.deepEqual(await observe('working'), { lastProgressAt: 400 });
+  const { health } = await observe('error', 'quota');
+  assert.deepEqual([health.status, health.since, health.retryAt], ['quota-wait', 200, 600]);
+  assert.equal((await observe('blocked', 'auth')).health.status, 'auth-expired');
+});
+
 test('agy sign-in advisory leaves the composer available and preserves real auth failures', async () => {
   const frame = await readFile(new URL('../adapters/agy/fixtures/agy-sign-in-warning.txt', import.meta.url), 'utf8');
   const row = { addr: 'fixture-agy', cli: 'agy', startedAt: 100 };

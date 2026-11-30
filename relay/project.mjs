@@ -72,9 +72,8 @@ export function format(replies) {
     const lines = terminalText(reply.body).trimEnd().split('\n');
     const excerpt = lines.slice(0, 16).join('\n');
     const more = lines.length > 16 || excerpt.length > limit ? `\n… 完整内容 ${reply.path}` : '';
-    const label = reply.source === 'fallback: hc read' ? ' [fallback: hc read]' : '';
     const evidence = reply.evidence ? `\n${terminalText(reply.evidence)}` : '';
-    return `${reply.id} ${reply.addr} ${reply.outcome}${label}\n${excerpt.slice(0, limit)}${more}${evidence}`;
+    return `${reply.id} ${reply.addr} ${reply.outcome}\n${excerpt.slice(0, limit)}${more}${evidence}`;
   }).join('\n\n');
 }
 
@@ -122,7 +121,7 @@ export function relay(project, targets, window, call, report = console.log, inbo
   const save = () => atomic(file, JSON.stringify(state) + '\n');
   const recipients = batch => batch.recipients ?? (batch.failed === false ? targets.slice(0, 1) : targets);
   function addManaged(waveKey, wave, replies, label, waveKind, pending = [], metadata) {
-    const fields = { waveKey, waveKind, resultWorkers: replies.map(reply => reply.addr), ...metadata, ...(wave.forcedSeal && { forcedSeal: true }) };
+    const fields = { waveKey, waveKind, resultWorkers: replies.map(reply => reply.addr), ...metadata };
     const blocked = !wave.blockedNotified && replies.some(reply => reply.outcome === 'BLOCKED');
     if (wave.parent || pending.length || blocked) enqueue(state, replies, label, pending, wave.parent ? [wave.parent] : [], {
       ...fields,
@@ -165,7 +164,6 @@ export function relay(project, targets, window, call, report = console.log, inbo
         wave.sealDeadline ??= Math.min(...group.map(row => row.managed.startedAt)) + sealWindow;
         const nativeSeal = group.every(row => row.managed.sealed);
         if (nativeSeal || now >= wave.sealDeadline) {
-          if (!nativeSeal) wave.forcedSeal = true;
           wave.sealedAt = Math.min(now, wave.sealDeadline);
           wave.deadline = wave.sealedAt + window;
         }
@@ -245,7 +243,7 @@ export function relay(project, targets, window, call, report = console.log, inbo
             } else if (worker && now >= worker.startedAt + window && !wave.timedOut.includes(member)) {
               const activity = Number.isFinite(worker.activityAt) ? new Date(worker.activityAt).toISOString() : '未知';
               addManaged(key, wave, [], wave.id, 'timeout', [member + ' STUCK（最近活动 ' + activity + '）'],
-                { streamAt: worker.startedAt + window, forcedSeal: true });
+                { streamAt: worker.startedAt + window });
               wave.timedOut.push(member);
             }
           }

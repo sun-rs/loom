@@ -7,18 +7,6 @@ import { jsonRows, readText } from './io.mjs';
 
 const adapters = { agy, claude, codex };
 
-export function recoverCodexEnd(row, frame) {
-  if (row?.cli !== 'codex' || !frame.turnId || !row.sessionId) return;
-  const path = checkedTranscript(row.transcriptPath, row);
-  if (!path) return;
-  for (const { type, timestamp, payload } of jsonRows(readText(path))) {
-    if (type !== 'event_msg' || payload?.turn_id !== frame.turnId ||
-        !['turn_aborted', 'task_complete'].includes(payload.type)) continue;
-    const at = Date.parse(timestamp);
-    if (Number.isFinite(at)) return { at, canceled: payload.type === 'turn_aborted' };
-  }
-}
-
 function userTurnId(provider, text, id) {
   let turn;
   for (const row of jsonRows(text)) {
