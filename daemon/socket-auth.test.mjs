@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -15,6 +15,7 @@ import { connectUnix } from '../lib/unix-socket.mjs';
 import { authorizeSocketCommand, clientCapability, crossProjectUpgradeProof, mayUseLegacyCaller, socketCapabilities } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
 import { createSupervisor } from './supervisor.mjs';
+import { lookup, publish } from '../inbox/store.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/loom', import.meta.url));
@@ -51,6 +52,43 @@ async function until(read) {
   } while (Date.now() < deadline);
   assert.fail('Timed out waiting for fixture');
 }
+
+test('T215 committed daemon protects the queue before authenticated Super rescue', async t => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'ld-'));
+  const project = join(root, 'p');
+  const runtime = join(project, '.project/loomd');
+  mkdirSync(runtime, { recursive: true });
+  const id = randomUUID();
+  const upgradeId = randomUUID();
+  const at = Date.now();
+  const current = { root: dirname(dirname(daemon)) };
+  writeFileSync(join(runtime, 'release.json'), JSON.stringify({ current, upgradeId }));
+  writeFileSync(join(runtime, 'upgrade.json'), JSON.stringify({ id: upgradeId, phase: 'committed', target: current,
+    startedAt: at, finishedAt: at }));
+  publish(project, { id, target: { addr: 'old-leader', provider: 'agy' }, mode: 'queue', requestedMode: 'queue',
+    createdAt: at - 61 * 60_000, phase: 'queued', text: 'archived delivery' });
+  const env = { HOME: root, TMPDIR: root, PATH: process.env.PATH, XDG_STATE_HOME: join(root, 'state'),
+    LOOM_DESKTOP_NOTIFY: '0', LOOM_HERDR_LAYOUT: '0' };
+  const child = spawn(process.execPath, [daemon, '--project', project], { cwd: project, env, stdio: 'ignore' });
+  const exited = once(child, 'exit');
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await exited;
+    rmSync(root, { recursive: true, force: true });
+  });
+  await until(() => wire(project, 'daemon-status', {}).catch(() => undefined));
+  const external = clientCapability(project, { ...env, LOOM_EXTERNAL_SUPER: '1' });
+  for (const action of ['mark-delivered', 'cancel', 'release', 'check']) {
+    const args = { action, id, reason: 'fixture rescue' };
+    for (const role of ['leader', 'auditor', 'worker']) {
+      assert.throws(() => authorizeSocketCommand('delivery-admin', args, { role }), { code: 'forbidden' });
+    }
+    assert.equal((await wire(project, 'delivery-admin', args, { caller: 'super' })).error?.code, 'forbidden');
+  }
+  assert.equal(lookup(project, id).phase, 'upgrade-held');
+  const resolved = await wire(project, 'delivery-admin', { action: 'cancel', id, reason: 'fixture rescue' }, { capability: external });
+  assert.equal(resolved.delivery?.status, 'cancelled');
+});
 
 // This fixture launches a daemon, three native-session probes and many CLI/socket
 // requests. Full-suite CPU and process contention can stretch it well beyond the

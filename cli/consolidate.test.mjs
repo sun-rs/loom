@@ -619,6 +619,22 @@ test('admin upgrade check reports a still-used removed alias and never applies t
   assert.ok(!result.calls.some(call => call.command === 'upgrade-apply'));
 });
 
+test('T215 delivery admin forwards Super dispositions and the read-only queue check', async t => {
+  const f = fixture(t);
+  f.asRole('super');
+  const id = '33c36233-0000-4000-8000-000000000000';
+  f.responses.set('delivery-admin', args => ({ delivery: { id: args.id, status: 'queued' }, check: { status: 'ok' } }));
+  for (const action of ['mark-delivered', 'cancel', 'release', 'check']) {
+    const args = action === 'check' ? [action] : [action, id, ...(action === 'release' ? [] : ['--reason', reason])];
+    const result = await f.run(['admin', 'delivery', ...args, '--json']);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.deepEqual(result.calls.map(call => [call.command, call.args]), [['delivery-admin', {
+      action, ...(action !== 'check' && { id }), ...(['mark-delivered', 'cancel'].includes(action) && { reason }),
+    }]]);
+  }
+  assert.equal((await f.run(['admin', 'delivery', 'cancel', id])).code, 2);
+});
+
 test('invariant persistence managed alias usage is visible to status without extra delivery', async t => {
   const f = fixture(t);
   let external = 0;

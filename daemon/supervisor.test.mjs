@@ -3478,6 +3478,85 @@ test('a queued delivery to a hookless resumed Claude Auditor raises delivery and
   assert.deepEqual(desktop, []);
 });
 
+test('T215 invariant [persistence] upgrade quarantine and Super dispositions retain the original inbox records', async t => {
+  const minute = 60_000;
+  let at = Date.now();
+  const f = fixture(t, { now: () => at });
+  let d = f.daemon();
+  const { session } = await f.spawn(d, 'leader', 'AUDIT');
+  await d.tick();
+  f.sessions.get(session.addr).finish('Ready');
+  await d.tick();
+  f.prompts.length = 0;
+  const target = { addr: session.addr, cwd: f.project, provider: 'codex', backend: 'headless' };
+  const historical = '33c36233 ed34cdfb 8c95910b 52203116 76b26d73 672b8c9d e4b6b9d9 45dd7607'
+    .split(' ').map(prefix => `${prefix}-0000-4000-8000-000000000000`);
+  const fresh = randomUUID();
+  for (const id of [...historical, fresh]) publish(f.project, {
+    id, target, mode: 'queue', requestedMode: 'queue', phase: 'queued', text: `HOLD ${id}`,
+    createdAt: at - (id === fresh ? 60 : 61) * minute,
+  });
+  const upgrade = { id: randomUUID(), startedAt: at, finishedAt: at };
+  d.prepareUpgradeQueue(upgrade);
+  await d.tick();
+  const list = async () => (await d.handle('todo', { action: 'list', owner: 'super', all: true })).todos
+    .filter(row => row.kind === 'decision' && historical.includes(row.subject));
+  assert.deepEqual((await list()).map(row => row.subject).sort(), [...historical].sort());
+  assert.ok((await list()).every(row => row.text.includes('61m') && /mark-delivered.*cancel.*release/.test(row.text)));
+  assert.deepEqual(f.prompts.map(({ input }) => deliveryId(input)), [fresh]);
+  f.sessions.get(session.addr).finish('Done');
+  const [mark, cancel, release] = historical;
+  for (const [action, id, reason, status] of [['mark-delivered', mark, 'confirmed out of band', 'delivered'],
+    ['cancel', cancel, 'work withdrawn', 'cancelled'], ['release', release, undefined, 'queued']]) {
+    const args = { action, id, reason };
+    const result = await d.handle('delivery-admin', args);
+    assert.deepEqual([result.delivery.id, result.delivery.status], [id, status]);
+    assert.deepEqual(await d.handle('delivery-admin', { ...args, reason: 'retry does not overwrite history' }), result);
+  }
+  await d.tick();
+  await d.tick();
+  assert.deepEqual(f.prompts.map(({ input }) => deliveryId(input)), [fresh, release]);
+  await d.shutdown();
+  d = f.daemon();
+  t.after(d.shutdown);
+  at += 2 * minute;
+  d.prepareUpgradeQueue(upgrade);
+  const state = () => f.read('inbox/state.json').messages;
+  assert.equal(state().find(item => item.id === mark).text, `HOLD ${mark}`);
+  assert.equal(state().find(item => item.id === mark).deliveryActions.at(-1).reason, 'confirmed out of band');
+  assert.equal(state().filter(item => item.upgradeHold && !item.deliveryActions?.length).length, 5);
+  assert.equal((await list()).filter(row => row.resolvedAt != null).length, 3);
+});
+
+test('T215 invariant [egress] R59 checks the 30-minute window and reads idle queue evidence without writes', async t => {
+  const minute = 60_000;
+  const start = Date.now();
+  let at = start;
+  const f = fixture(t, { now: () => at });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const ids = [randomUUID(), randomUUID(), randomUUID()];
+  d.prepareUpgradeQueue({ id: randomUUID(), startedAt: start, finishedAt: start });
+  const mail = inbox(f.project, { inspect: async ({ addr }) => ({ state: addr === 'busy' ? 'busy' : 'idle' }) });
+  for (const [i, id] of ids.entries()) mail.enqueue({ id, target: { addr: ['leader', 'auditor', 'busy'][i] },
+    phase: 'queued', mode: 'queue', createdAt: start });
+  const sample = () => mail.step(undefined, { now: () => at, canDispatch: () => false });
+  await sample();
+  const file = join(f.project, '.project/inbox/state.json');
+  const check = async () => (await d.handle('delivery-admin', { action: 'check' })).check;
+  at += 5 * minute;
+  assert.deepEqual((await check()).findings, []);
+  at++;
+  const raw = readFileSync(file, 'utf8');
+  const result = await check();
+  assert.equal(result.status, 'blocked');
+  assert.deepEqual(result.findings.map(row => row.id), ids.slice(0, 2));
+  at = start + 30 * minute + 1;
+  assert.equal((await check()).status, 'outside-window');
+  assert.equal(readFileSync(file, 'utf8'), raw);
+  assert.deepEqual(f.prompts, []);
+});
+
 test('overdue pilot-shaped holds escalate once, are shown on worker cards, and follow the sender on its next wake', async t => {
   const pilotId = '57883071-cae2-a796-329c-d9354090c345';
   const handoverId = '5b58581e-f9a6-4b2d-bfe8-508056c06c1f';

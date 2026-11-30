@@ -13,6 +13,9 @@ import { conclusoryReply, deliveryId, payloadDigest, wireText } from './message.
 import { lookup, publish } from './store.mjs';
 import { inputPlan, nativeDelivery, tui } from './tui.mjs';
 import { oarDelivery } from '../daemon/oar.mjs';
+import { bindTuiSession } from '../tui/index.mjs';
+import { providers } from '../tui/providers.mjs';
+import { hcStatus } from '../adapters/hc-status.mjs';
 
 const exec = promisify(execFile);
 const tuiSamples = file => readFileSync(new URL('../tasks/TUI-REL-0/fixtures/' + file + '.txt', import.meta.url), 'utf8');
@@ -855,6 +858,82 @@ test('a fresh hc done releases a queued turn when the holder independently confi
   assert.deepEqual(submitted, [id]);
 });
 
+for (const provider of ['agy', 'claude']) {
+  test(`T215 ${provider} replays provider evidence through the holder and inbox`, async t => {
+    const f = fixture(t);
+    const at = Date.now() - 1000;
+    const pane = f.terminal('leader', provider, 'working', false);
+    pane.status.app = provider === 'agy' ? 'antigravity' : 'claude-code';
+    pane.status_ms = at;
+    const hookSink = join(f.root, '.project/relay/events/leader.jsonl');
+    const transcript = join(pane.cwd, 'leader.jsonl');
+    const fields = provider === 'agy' ? { executionNum: 1 } : { transcript_path: transcript, prompt: 'original work' };
+    f.event(pane, provider === 'agy' ? 'PreInvocation' : 'UserPromptSubmit', 'original', { ...fields, receivedAt: at });
+    let screen = screens[provider].busy;
+    const sent = [];
+    const holder = bindTuiSession({ read: () => ({ text: screen, draft: '', writable: true }),
+      async writeIf(input, _, verify) {
+        assert.ok(await verify({ text: screen }));
+        sent.push(deliveryId(input));
+        f.event(pane, provider === 'agy' ? 'PreInvocation' : 'UserPromptSubmit', 'submitted', {
+          executionNum: 2, prompt: input,
+        });
+        return { accepted: true };
+      },
+    }, providers[provider], {
+      cwd: pane.cwd, evidenceRoot: f.root, hookSink, sessionId: 'leader', requireNative: true,
+      readHcStatus: () => hcStatus(pane, provider),
+    });
+    const transport = tui(f.root, f.call, undefined, (_, command, params) => {
+      if (command === 'state') return holder.readState({ passive: true });
+      assert.equal(command, 'submit');
+      return holder.submit(params);
+    });
+    const { binding } = await transport.resolve('leader');
+    binding.tui = { transport: 'holder-v3' };
+    const mail = inbox(f.root, transport, () => {});
+    const id = randomUUID();
+    mail.enqueue({ id, target: binding, phase: 'queued', mode: 'queue', requestedMode: 'queue', createdAt: at, text: 'next' });
+    const observe = () => mail.step();
+    await observe();
+    const queued = () => receipt(f.lookup(id));
+    assert.equal(f.lookup(id).barrier.turnId, provider === 'agy' ? '1' : 'original');
+    assert.equal(queued().reason, 'waiting-turn-end');
+    assert.ok(queued().waitingForWritable.missing.includes('native-stop'));
+
+    if (provider === 'agy') {
+      f.event(pane, 'Stop', 'original', { ...fields, fullyIdle: false, receivedAt: at + 10 });
+      screen = screens.agy.idle;
+      for (const [state, status_ms] of [['working', at], ['unrecognized', at + 11], ['done', at + 5]]) {
+        Object.assign(pane, { status: { app: 'antigravity', state }, status_ms });
+        await observe();
+        assert.equal(queued().reason, 'waiting-turn-end');
+        assert.ok(queued().waitingForWritable.missing.includes('hc-status'));
+        assert.deepEqual(sent, []);
+      }
+      screen = '⚠ request failed (code 429): resource exhausted\n' + screens.agy.idle;
+      pane.status_ms = at + 11;
+    } else {
+      const row = (type, offset, message) => ({ sessionId: 'leader', cwd: pane.cwd, type, uuid: type,
+        timestamp: new Date(at + offset).toISOString(), message });
+      writeFileSync(transcript, [row('user', 1, { content: 'original work' }),
+        row('assistant', 10, { content: 'complete', stop_reason: 'end_turn' })].map(JSON.stringify).join('\n') + '\n');
+      pane.status.state = 'done';
+      pane.status_ms = at + 11;
+      screen = 'You’ve hit your limit · resets 4pm (America/New_York)\n' + screens.claude.idle;
+    }
+    await observe();
+    assert.equal(queued().reason, 'waiting-writable');
+    assert.equal(queued().waitingForWritable.screen, 'rate-limit');
+    assert.ok(queued().waitingForWritable.missing.includes('holder'));
+    assert.deepEqual(sent, []);
+    screen = screens[provider].idle;
+    await observe();
+    await observe();
+    assert.deepEqual(sent, [id]);
+  });
+}
+
 test('delivery SLA rechecks native evidence before one guarded same-ID retry and survives reopen', async t => {
   const { root } = fixture(t);
   const target = { addr: 'leader', provider: 'claude', backend: 'tui' };
@@ -922,7 +1001,7 @@ test('a busy target gets a longer fixed SLA and still stalls without hook change
   const pending = receipt(lookup(root, id), time);
   assert.equal(pending.deliveryStatus, 'stalled');
   assert.equal(pending.ageMs, 360_000);
-  assert.equal(pending.reason, 'waiting-writable');
+  assert.equal(pending.reason, 'waiting-turn-end');
 });
 
 for (const [age, afterStop] of [[122_426, 611], [159_381, 169]]) {
