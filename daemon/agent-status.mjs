@@ -24,10 +24,13 @@ export function agentStatus(row, lookup, { job, offline = false, hcOnline = true
   })[row.cli];
   const retained = job?.retention;
   const released = job?.closed || retained?.releasedAt != null && !retained.resuming;
-  const state = row.endedAt != null ? 'exited' : released ? 'released' : job?.agyAuth?.state === 'needs-you' ? 'needs-you' :
-    row.cli === 'dsh' || job?.agyAuth?.state === 'pending' ? 'unreported' : observed?.state ?? 'unreported';
-  const reason = state === 'needs-you' ? 'auth' : observed?.kind ?? undefined;
-  const stateSince = (state === 'needs-you' ? job.agyAuth.at : observed?.since) ?? undefined;
+  const state = row.endedAt != null ? 'exited' : released ? 'released' :
+    row.cli === 'dsh' ? 'unreported' : observed?.state ?? 'unreported';
+  const reason = observed?.kind ?? undefined;
+  const stateSince = observed?.since ?? undefined;
+  const evidence = job?.agyAuth?.evidence;
+  const agyAuth = evidence === 'verified' || evidence === 'mismatch' ? evidence : 'unverified';
   return { state, ...(stateSince != null && { stateSince }), ...(reason && { reason }),
-    ...(limitation && { limitation }), ...((offline || row.backend === 'tui' && !hcOnline) && { offline: true }) };
+    ...(row.cli === 'agy' && { agyAuth }), ...(limitation && { limitation }),
+    ...((offline || row.backend === 'tui' && !hcOnline) && { offline: true }) };
 }

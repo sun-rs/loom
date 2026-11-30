@@ -15,13 +15,12 @@ export function expectedAgyAccount(project, job) {
 }
 
 export function agyAuthEvidence(path, expected) {
-  if (!expected) return 'unconfigured';
-  if (!path) return 'unreported';
+  if (!expected || !path) return 'unverified';
   let fd;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    if (!stat.isFile() || process.getuid?.() !== stat.uid) return 'unreported';
+    if (!stat.isFile() || process.getuid?.() !== stat.uid) return 'unverified';
     const { size } = stat;
     const buffer = Buffer.alloc(Math.min(size, 128 * 1024));
     const count = readSync(fd, buffer, 0, buffer.length, size - buffer.length);
@@ -29,11 +28,11 @@ export function agyAuthEvidence(path, expected) {
     const from = size > buffer.length ? text.indexOf('\n') + 1 || text.length : 0;
     const matches = [...text.slice(from).matchAll(verifiedLogin)];
     const actual = matches.at(-1)?.[1]?.toLowerCase();
-    if (!actual) return 'unreported';
+    if (!actual) return 'unverified';
     const required = expected.toLowerCase();
     return (required.includes('@') ? actual === required : localPart(actual) === required) ? 'verified' : 'mismatch';
   } catch {
-    return 'unreported';
+    return 'unverified';
   } finally {
     if (fd !== undefined) closeSync(fd);
   }

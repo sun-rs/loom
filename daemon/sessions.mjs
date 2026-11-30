@@ -129,31 +129,17 @@ export function ownedSessions(project, index, report, {
     if (storedWorkerTier(job) === 'host' && job.error) job.stopping = true;
     jobs.set(job.row.addr, job);
   }
-  function checkAgyAuth(row, job) {
-    if (!agentState || row?.cli !== 'agy' || !job || row.endedAt != null) return true;
-    const at = Date.now();
-    const runtime = running.get(row.addr);
-    const expected = expectedAgyAccount(project, job);
-    const evidence = row.backend === 'headless' ? runtime?.agyAuth?.(expected) ?? 'unreported' :
-      agyAuthEvidence(job.agyAuthLog, expected);
-    const previous = job.agyAuth;
-    const since = previous?.since ?? at;
-    const state = evidence === 'verified' ? 'verified' : evidence === 'mismatch' || evidence === 'unconfigured' ||
-      at - since >= 60_000 ? 'needs-you' : 'pending';
-    if (previous?.state !== state || previous?.evidence !== evidence) {
-      job.agyAuth = { state, evidence, since, at };
-      save(job);
-    }
-    return state === 'verified';
-  }
-
-  function canSendAgy(addr) {
-    const job = jobs.get(addr);
-    return !agentState || job?.row.cli !== 'agy' || checkAgyAuth(rowFor(addr), job);
-  }
-  function requireAgyAuth(addr) {
-    if (canSendAgy(addr)) return;
-    throw Object.assign(new Error('agy account requires verification'), { kind: 'status_mismatch' });
+  function observeAgyAuth(row, job) {
+    if (!agentState || row.cli !== 'agy' || row.endedAt != null) return;
+    recordObservation(row.addr, () => {
+      const expected = expectedAgyAccount(project, job);
+      const evidence = !expected ? 'unverified' : row.backend === 'headless' ?
+        running.get(row.addr)?.agyAuth?.(expected) ?? 'unverified' : agyAuthEvidence(job.agyAuthLog, expected);
+      if (job.agyAuth?.evidence !== evidence) {
+        job.agyAuth = { evidence, at: Date.now() };
+        save(job);
+      }
+    });
   }
 
   const relayPositions = new WeakMap();
@@ -388,7 +374,6 @@ export function ownedSessions(project, index, report, {
     },
     plan: (provider, mode) => local.plan(provider, mode),
     async send(message, observation) {
-      requireAgyAuth(message.target.addr);
       if (message.memoryAccess) await validateMemory(message);
       if (message.target.backend !== 'headless') {
         try { saveTuiInputHead(project, rowFor(message.target.addr), message); }
@@ -401,7 +386,6 @@ export function ownedSessions(project, index, report, {
       return { streamId: runtime.streamId, requestId: result.requestId, seq: result.seq, deadlineAt: result.deadlineAt };
     },
     async retryMissingTurn(message, observation) {
-      requireAgyAuth(message.target.addr);
       if (message.memoryAccess) await validateMemory(message);
       return local.retryMissingTurn(message, observation);
     },
@@ -1014,7 +998,7 @@ export function ownedSessions(project, index, report, {
         save(job);
       }
     }
-    checkAgyAuth(row, job);
+    observeAgyAuth(row, job);
     enforceDeny(runtimeSelection(row).effective, job.deny ?? []);
     confirmHostLaunch(job);
     if (!job.resumingExplicit && job.prompt && job.firstId && !mail.messages.some(message => message.id === job.firstId)) {
@@ -1214,7 +1198,7 @@ export function ownedSessions(project, index, report, {
           }
         }
         if (row.endedAt !== null && (job.pendingHostGrant || !job.endRecorded || job.hostGrant && !job.hostEvidencePath)) await finish(job, row);
-        checkAgyAuth(row, job);
+        observeAgyAuth(row, job);
         await retainCompaction(job, row);
       } catch (error) {
         if (job.pendingHostGrant && !job.stopping && error.code !== 'liveness-unknown') await failSpawn(job, error);
@@ -1726,7 +1710,7 @@ export function ownedSessions(project, index, report, {
     return layout.adopt(entries);
   }
 
-  return { rows, rowFor, events, agentState, checkAgyAuth: canSendAgy,
+  return { rows, rowFor, events, agentState,
     observationOnline: row => row.backend === 'headless' ? running.has(row.addr) : agentState.hcOnline(), targetBinding, transport, requestedMode, canInterrupt, resolve, requireLive, prepareJob, persistJob,
     activate, failSpawn, failHandover, runtimeSelection, refresh, stop, closeWorker, release, resume, resumeSession, setRetention,
     sessionCodexHome, suspendForHotswap, resumeFromHotswap,

@@ -351,9 +351,9 @@ export async function projectStatus(project, { all = false, view, rpc = request,
       const job = jobs.get(row.addr);
       const authMode = row.cli === 'claude' ? job?.authMode : undefined;
       const unconfined = states.get(row.addr)?.unconfined ?? storedHostUnconfined(job);
-      const { stateSince, reason, limitation, offline } = states.get(row.addr) ?? {};
+      const { stateSince, reason, limitation, offline, agyAuth } = states.get(row.addr) ?? {};
       return { role: row.role, addr: row.addr, cli: row.cli, task: row.task, state: lifecycle(row),
-        stateSince, reason, limitation, offline,
+        stateSince, reason, limitation, offline, ...(agyAuth && { agyAuth }),
         ...(states.get(row.addr)?.rules && { rules: states.get(row.addr).rules }),
         ...(seniorByAddress.has(row.addr) && { metrics: seniorByAddress.get(row.addr),
           rotationsToday: rotationsToday[row.role].length }),
@@ -411,7 +411,7 @@ export function printStatus(result, options = {}) {
   print('Loom · ' + safe(result.project) + (result.running ? ' · online' : ' · offline'));
   if (result.sessions.some(row => row.rules)) section('Rules', result.sessions.filter(row => row.rules), ({ role, rules }) =>
     [role, rules.state, rules.ruleVersion, rules.rulingsVersion].filter(Boolean).join(' · '), 8);
-  section('Roles', result.sessions, row => [row.role ?? 'unassigned', row.cli, row.state, row.offline && 'offline', row.reason, row.limitation,
+  section('Roles', result.sessions, row => [row.role ?? 'unassigned', row.cli, row.state, row.offline && 'offline', row.reason, row.limitation, row.agyAuth && 'account ' + row.agyAuth,
     row.awaitingHandoverAck ? 'awaiting handover acknowledgement' :
       row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? row.addr,
     row.rotationDue && 'rotate at card boundary'].filter(Boolean).join(' '), 6);
@@ -525,7 +525,7 @@ export function printStatusSection(section, result, write = console.log) {
     deliveries: row => [row.id, row.status, row.role, row.target, row.reason, row.waitingForWritable?.missing,
       Number.isFinite(row.ageMs) && `${Math.floor(row.ageMs / 60_000)}m`],
     todos: row => [row.id, row.owner, row.resolvedAt != null ? 'resolved' : row.overdue && 'overdue', row.text ?? row.subject],
-    roles: row => [row.addr, row.role, row.cli, row.state, row.stateSince != null && new Date(row.stateSince).toISOString(), row.reason, row.offline && 'offline', row.limitation, row.task, row.authMode, row.rules?.state, row.rules?.ruleVersion,
+    roles: row => [row.addr, row.role, row.cli, row.state, row.stateSince != null && new Date(row.stateSince).toISOString(), row.reason, row.offline && 'offline', row.limitation, row.agyAuth && 'account ' + row.agyAuth, row.task, row.authMode, row.rules?.state, row.rules?.ruleVersion,
       row.rules?.rulingsVersion, ...(row.pathWarnings ?? []).map(warning => warning.reason)],
   }[section];
   for (const row of rows) write('  ' + format(row).filter(Boolean).map(safe).join(' · '));

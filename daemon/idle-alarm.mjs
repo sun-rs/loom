@@ -77,8 +77,7 @@ export function idleAlarmStatus({ project, at, activityAt, work, completed, paus
   const lastProgressAt = Number.isFinite(activityAt) ? Math.min(at, activityAt) : null;
   const stalledSince = outstanding.length ? latest(lastProgressAt, times.length ? Math.min(...times) : at) : null;
   const stalledMs = stalledSince == null ? 0 : Math.max(0, at - stalledSince);
-  const quota = new Map(sessions.filter(({ agent, health }) =>
-    (agent ? agent.reason === 'quota' : health?.status === 'quota-wait') && health?.retryAt > at)
+  const quota = new Map(sessions.filter(({ health }) => health?.status === 'quota-wait' && health.retryAt > at)
     .map(({ addr, health }) => [addr, health.retryAt]));
   const retryAt = outstanding.length && quota.size && outstanding.every(item => quota.has(item.addr)) ?
     Math.min(...quota.values()) : null;
@@ -93,8 +92,7 @@ export function idleAlarmStatus({ project, at, activityAt, work, completed, paus
   }
   const waiting = sessions.length && sessions.every(session => {
     const notifiedAt = lastSuperNotice.get(session.addr);
-    const waiting = session.agent ? !session.agent.offline && ['blocked', 'needs-you'].includes(session.agent.state) : session.waiting;
-    return waiting && notifiedAt >= (session.agent?.stateSince ?? session.waitingSince ?? -Infinity) && notifiedAt + timing.reminderMs > at;
+    return session.waiting && notifiedAt >= (session.waitingSince ?? -Infinity) && notifiedAt + timing.reminderMs > at;
   });
   const reason = pause ? 'paused' : !outstanding.length ? (completed ? 'completed' : 'no-open-work') :
     retryAt != null ? 'quota-reset' : waiting ? 'waiting-user' : null;

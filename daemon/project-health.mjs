@@ -53,7 +53,7 @@ export function projectHealth(scopes, { roles: observed = [], events = [], deliv
   const pending = new Set(scopes.flatMap(scope => scope.pendingDecisions.map(item => item.addr)));
   const roles = observed.filter(row => row.role !== 'worker' || row.inFlight || row.lastResultTag === 'BLOCKED').map(row => ({
     project: row.project, role: row.role, addr: row.addr, cli: row.cli ?? null, model: row.model ?? null, task: row.task ?? null,
-    ...(row.agent && { runtimeState: row.agent.state }),
+    ...(row.agent && { runtimeState: row.agent.state, ...(row.agent.agyAuth && { agyAuth: row.agent.agyAuth }) }),
     state: roleState(row, pending.has(row.addr)), lastActivityAt: row.lastActivityAt ?? row.startedAt ?? null,
     ...(row.agent ? { since: row.agent.stateSince, offline: row.agent.offline, limitation: row.agent.limitation } :
       row.health?.since != null && { since: row.health.since }),

@@ -75,7 +75,7 @@ test('verified HC identity is required and known provider gaps survive projectio
 test('agy account verification observes fresh bound evidence, mismatch and unavailable proof', t => {
   const project = fixture(t);
   const file = join(project, 'startup.log');
-  assert.equal(agyAuthEvidence(file, 'target@example.test'), 'unreported');
+  assert.equal(agyAuthEvidence(file, 'target@example.test'), 'unverified');
   writeFileSync(file, 'Authenticated successfully as target@example.test\n');
   assert.equal(agyAuthEvidence(file, 'target@example.test'), 'verified');
   writeFileSync(file, 'Authenticated successfully as target@example.test\nLogged in as conquer9799@example.test\n');

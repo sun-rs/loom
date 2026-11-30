@@ -31,6 +31,7 @@ import { recordSeniorToolDenial } from '../lib/senior-tool-guard.mjs';
 import { seniorToolEvents, seniorToolLog } from './senior-tools.mjs';
 import { authorizeSocketCommand, socketCapabilities } from './socket-auth.mjs';
 import { projectNotifications } from './notifications.mjs';
+import { listenControl } from '../tui/pty-control.mjs';
 import { withClaudeTranscriptStops } from '../relay/sources.mjs';
 
 function fixture(t, options) {
@@ -813,8 +814,8 @@ for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy wit
       getPane: async () => terminal,
       async callHc(command, ...args) {
         if (command === 'get') return terminal;
-        if (command === 'read') return { text: '', complete: true };
-        if (command === 'send') sent.push(args);
+        if (command === 'read') return { how: 'screen', complete: true, text: '──────────\n>\n──────────\n? for shortcuts' };
+        if (command === 'send') sent.push(args[1]);
         return {};
       },
     };
@@ -839,6 +840,11 @@ for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy wit
       await d.shutdown();
       d = f.daemon();
     }
+    const events = join(f.project, '.project/relay/events');
+    mkdirSync(events, { recursive: true });
+    writeFileSync(join(events, leader.addr + '.jsonl'), JSON.stringify({
+      cwd: f.project, receivedAt: Date.now(), conversationId: randomUUID(), hook_event_name: 'SessionStart',
+    }) + '\n');
     const { id } = await d.handle('send', { target: leader.addr, mode: 'queue', text: 'Legacy gate delivery' });
     for (let i = 0; i < 3; i++) await d.tick();
     const status = (await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr);
@@ -848,7 +854,7 @@ for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy wit
       const { notifications } = await d.handle('notifications', { history: true });
       assert(!notifications.some(event => event.addr === leader.addr && event.reason === 'needs-you'));
     }
-    assert(sent.some(args => args.some(arg => typeof arg === 'string' && arg.includes(id))));
+    assert(sent.some(input => deliveryId(input) === id), 'the requested delivery reaches the TUI transport');
     if (scenario === 'mismatch') {
       writeFileSync(log, 'Authenticated as target@example.test\n');
       await d.tick();
@@ -882,20 +888,21 @@ test('agent-state working observation runs alongside legacy user-prompt and watc
 
 test('agent-state observation runs alongside the legacy startup blocker notice', async t => {
   let terminal, advance = 0;
-  const trust = readFileSync(new URL('../adapters/agy/fixtures/agy-trust-dialog.txt', import.meta.url), 'utf8');
+  const incarnation = randomUUID();
   const sessionOptions = {
-    async openPane(_job, row) {
+    async openPane(_job, row, _project, _temporary, recordBinding) {
+      recordBinding({ transport: 'loom-pty', socket, incarnation });
       terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, state: 'live', status: { state: 'idle' } };
       return { terminal };
     },
     getPane: async () => terminal,
-    async callHc(command) {
-      if (command === 'get') return terminal;
-      if (command === 'read') return { text: trust, complete: true };
-      return {};
-    },
+    async callHc(command) { if (command === 'get') return terminal; },
   };
   const f = fixture(t, { sessionOptions, now: () => Date.now() + advance });
+  const socket = join(f.project, 'pty.sock');
+  t.after(await listenControl(socket, { readState: () => ({
+    blocker: 'trust-dialog', screen: { kind: 'unknown', text: '' }, host: {}, native: {},
+  }) }, incarnation));
   sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
   const d = f.daemon();
   t.after(d.shutdown);

@@ -75,7 +75,10 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
       if (typeof candidate === 'string') transcript = candidate;
     }).catch(error => console.error(error.message)).finally(() => { locating = undefined; });
   }
-  const checkAgyAuth = () => runtime.agyAuth(expectedAgyAccount(project, { account, accountDir: row.accountDir }));
+  function observeAgyAuth() {
+    try { return runtime.agyAuth(expectedAgyAccount(project, { account, accountDir: row.accountDir })); }
+    catch { return 'unverified'; }
+  }
   function state() {
     if (runtime.rows.length > 1) locateTranscript();
     const observation = runtime.agentObservation();
@@ -83,7 +86,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
       state: 'error', kind: 'request-timeout', since: stalled.at, eventAt: Math.max(observation.eventAt, stalled.at), hostFailure: true } : observation;
     const snapshot = oarSnapshot(runtime, runtime.rows, endedAt != null);
     const exit = runtime.rows.findLast(event => ['exited', 'released'].includes(event.type) && event.streamId === runtime.streamId);
-    return { ...binding, ...(row.verifyAgyAuth && { agyAuth: checkAgyAuth() }), agentObservation, sessionId: session.id, streamId: runtime.streamId, status: snapshot.runtimeStatus,
+    return { ...binding, ...(row.verifyAgyAuth && { agyAuth: observeAgyAuth() }), agentObservation, sessionId: session.id, streamId: runtime.streamId, status: snapshot.runtimeStatus,
       active: snapshot.active, ...(snapshot.userPrompt && { userPrompt: snapshot.userPrompt }), error: runtime.error()?.message,
       endedAt: endedAt ?? exit?.at, transcriptPath: transcript,
       ...(stalled && { stuck: { reason: 'request-timeout', at: stalled.at } }),
@@ -174,9 +177,6 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
       // delivery can be scheduled again after the daemon rechecks state.
     }
     if (row.hostGrant && Date.now() >= row.hostGrant.expiresAt) throw refused('Host grant expired', 'status_mismatch');
-    if (action !== 'abort' && row.verifyAgyAuth && checkAgyAuth() !== 'verified') {
-      throw refused('agy account requires verification', 'status_mismatch');
-    }
     if (closing || stalled) throw refused('Session host is not ready for another request', 'status_mismatch');
     const entry = { key, id, action, digest, streamId: runtime.streamId, generation: sender.generation,
       sinceSeq: active?.sinceSeq, turnId: active?.turnId, at: Date.now() };

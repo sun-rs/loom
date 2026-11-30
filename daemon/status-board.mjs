@@ -88,7 +88,7 @@ export function workerBoard(rows, messages, jobs, observations, sessionFields) {
     const result = job?.retention?.resultUnconfirmedAt != null ? 'UNCONFIRMED' : replyConclusion(completion?.body).tag;
     const releaseTimedOut = job?.retention?.releaseTimeoutAt != null && endedAt == null;
     return { ...session, state, task: row.task, wave: row.wave, endedAt, releasedAt, releaseAt,
-      awaitingUser: session.stateSince != null ? ['blocked', 'needs-you'].includes(session.state) && !session.offline : observations.get(row.addr)?.awaitingUser,
+      awaitingUser: observations.get(row.addr)?.awaitingUser,
       ...(releaseTimedOut && { releaseTimedOut: true, releaseTimeoutAt: job.retention.releaseTimeoutAt }),
       lastResult: ['DONE', 'BLOCKED', 'FAILED', 'UNCONFIRMED'].includes(result) ? result : undefined };
   });

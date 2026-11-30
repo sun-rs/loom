@@ -120,7 +120,7 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
       const tab = !slot?.addr || slot.addr === role.addr ? slot : undefined;
       const item = itemFor('role:' + role.addr, title + ' · ' + show(role.addr), [
         ['Role', role.role], ['CLI / model', [role.cli, role.model].filter(Boolean).join(' · ')],
-        ['State', role.state], ['State since', role.stateSince], ['Block reason', role.reason], ['Reporting', role.limitation], ['Herdr space ID', layout?.space?.id], ['Herdr tab ID', tab?.id],
+        ['State', role.state], ['State since', role.stateSince], ['Block reason', role.reason], ['Reporting', role.limitation], ['Account verification', role.agyAuth], ['Herdr space ID', layout?.space?.id], ['Herdr tab ID', tab?.id],
         ['Compactions', role.compactions], ['Rotation', role.rotationDue ? 'Rotate at card boundary' : undefined],
         ['Terminal ID', tab?.terminal], ['Session UUID', role.sessionId], ['Working directory', role.cwd],
         ['Transcript path', role.transcriptPath], ['Context input tokens', role.contextTokens],
@@ -246,7 +246,7 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
       const tierLabel = worker.workerTier === 'host' && worker.unconfined ? 'host/unconfined' : worker.workerTier;
       const item = itemFor('worker:' + worker.addr, 'Worker · ' + show(worker.task), [
         ['Address', worker.addr], ['CLI / model', [worker.cli, worker.model].filter(Boolean).join(' · ')],
-        ['Wave', worker.wave], ['State', worker.state], ['State since', worker.stateSince], ['Block reason', worker.reason], ['Reporting', worker.limitation], ['Tier', tierLabel], ['Result', worker.lastResult], ['Session UUID', worker.sessionId],
+        ['Wave', worker.wave], ['State', worker.state], ['State since', worker.stateSince], ['Block reason', worker.reason], ['Reporting', worker.limitation], ['Account verification', worker.agyAuth], ['Tier', tierLabel], ['Result', worker.lastResult], ['Session UUID', worker.sessionId],
         ['Working directory', worker.cwd], ['Transcript path', worker.transcriptPath],
         ['Warm countdown', countdown], ['Context', context], ['Last result', worker.lastResultTag],
         ['Compactions', worker.compactions], ['Reuse', reuse === 'same card' ? 'Same card only' : reuse],
