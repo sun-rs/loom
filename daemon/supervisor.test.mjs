@@ -3492,7 +3492,7 @@ test('T215 invariant [persistence] upgrade quarantine and Super dispositions ret
   const historical = '33c36233 ed34cdfb 8c95910b 52203116 76b26d73 672b8c9d e4b6b9d9 45dd7607'
     .split(' ').map(prefix => `${prefix}-0000-4000-8000-000000000000`);
   const fresh = randomUUID();
-  for (const id of [...historical, fresh]) publish(f.project, {
+  for (const id of [fresh, ...historical]) publish(f.project, {
     id, target, mode: 'queue', requestedMode: 'queue', phase: 'queued', text: `HOLD ${id}`,
     createdAt: at - (id === fresh ? 60 : 61) * minute,
   });

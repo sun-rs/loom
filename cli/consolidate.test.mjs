@@ -11,6 +11,7 @@ import { createSupervisor } from '../daemon/supervisor.mjs';
 import { board } from '../tasks/TUI-STATUS-2/fixtures/board.mjs';
 import { main } from './loom.mjs';
 import { projectIndex, socketPath } from './project.mjs';
+import { publish } from '../inbox/store.mjs';
 
 const sha = 'a'.repeat(40);
 const evidence = 'proof.md:2';
@@ -623,7 +624,7 @@ test('T215 delivery admin forwards Super dispositions and the read-only queue ch
   const f = fixture(t);
   f.asRole('super');
   const id = '33c36233-0000-4000-8000-000000000000';
-  f.responses.set('delivery-admin', args => ({ delivery: { id: args.id, status: 'queued' }, check: { status: 'ok' } }));
+  f.responses.set('delivery-admin', args => ({ delivery: { id: args.id, status: 'queued' }, check: { status: 'ok', protectedCount: 0 } }));
   for (const action of ['mark-delivered', 'cancel', 'release', 'check']) {
     const args = action === 'check' ? [action] : [action, id, ...(action === 'release' ? [] : ['--reason', reason])];
     const result = await f.run(['admin', 'delivery', ...args, '--json']);
@@ -633,6 +634,56 @@ test('T215 delivery admin forwards Super dispositions and the read-only queue ch
     }]]);
   }
   assert.equal((await f.run(['admin', 'delivery', 'cancel', id])).code, 2);
+});
+
+test('T215 R2 R59 post-upgrade gate shares the read-only delivery check and fails until all holds are resolved', async t => {
+  const f = fixture(t);
+  f.asRole('super');
+  const daemon = createSupervisor(f.project, { report: () => {} });
+  t.after(daemon.shutdown);
+  const at = Date.now();
+  const ids = [1, 2, 3].map(i => `33c36233-0000-4000-8000-00000000000${i}`);
+  for (const [index, id] of ids.entries()) publish(f.project, { id, target: { addr: 'leader' }, phase: 'queued', mode: 'queue',
+    createdAt: at - (index ? 1000 : 61 * 60_000), stalledAt: at - 1, text: 'queued fixture' });
+  daemon.prepareUpgradeQueue({ id: 'fixture-upgrade', startedAt: at, finishedAt: at });
+  f.responses.set('delivery-admin', args => daemon.handle('delivery-admin', args, undefined, { external: true }));
+  const check = async (command, expectedCode) => {
+    const result = await f.run([...command, '--json']);
+    assert.equal(result.code, expectedCode, result.stdout);
+    assert.deepEqual(result.calls.map(({ command, args }) => [command, args]), [['delivery-admin', { action: 'check' }]]);
+    return JSON.parse(result.stdout);
+  };
+  const file = join(f.project, '.project/inbox/state.json');
+  const raw = readFileSync(file, 'utf8');
+  const delivery = ['admin', 'delivery', 'check'];
+  const post = ['admin', 'upgrade', '--post-check'];
+  const blocked = await check(delivery, 4);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.check.protectedCount, 3);
+  assert.equal(blocked.check.reason, 'pending-super-disposition');
+  assert.deepEqual((await check(post, 4)).check, blocked.check);
+  assert.equal(readFileSync(file, 'utf8'), raw);
+  const invalid = await f.run([...post, '--check']);
+  assert.equal(invalid.code, 2);
+  assert.deepEqual(invalid.calls, []);
+  for (const [i, action] of ['mark-delivered', 'cancel', 'release'].entries()) {
+    const result = await f.run(['admin', 'delivery', action, ids[i], '--reason', reason]);
+    assert.equal(result.code, 0, result.stdout);
+  }
+  for (const command of [delivery, post]) {
+    const cleared = await check(command, 0);
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.check.protectedCount, 0);
+  }
+});
+
+test('T215 R2 upgrade post-check invokes only the read-only inbox RPC', async t => {
+  const f = fixture(t);
+  f.asRole('super');
+  f.responses.set('delivery-admin', () => ({ check: { ok: true, status: 'ok', protectedCount: 0 } }));
+  const result = await f.run(['admin', 'upgrade', '--post-check', '--json']);
+  assert.equal(result.code, 0, result.stdout);
+  assert.deepEqual(result.calls.map(({ command, args }) => [command, args]), [['delivery-admin', { action: 'check' }]]);
 });
 
 test('invariant persistence managed alias usage is visible to status without extra delivery', async t => {

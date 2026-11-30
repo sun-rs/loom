@@ -1004,6 +1004,42 @@ test('a busy target gets a longer fixed SLA and still stalls without hook change
   assert.equal(pending.reason, 'waiting-turn-end');
 });
 
+test('T215 R2 protects stalled and barred queue heads and preserves order through Super release', async t => {
+  const { root } = fixture(t);
+  const at = Date.now();
+  const sent = [];
+  const transport = { inspect: () => ({ state: 'idle', terminal: { turn: 1 } }),
+    send: ({ id }) => { sent.push(id); },
+    nativeDelivery: ({ id }) => sent.includes(id) ? { at, completion: { at, noReply: true } } : undefined };
+  const open = () => inbox(root, transport);
+  let mail = open();
+  const enqueue = (name, addr, fields = {}) => mail.enqueue({ id: randomUUID(), text: name, target: { addr },
+    createdAt: at - 1000, phase: 'queued', mode: 'queue', ...fields }).id;
+  const front = enqueue('before the held head', 'leader');
+  const stalled = enqueue('stalled head', 'leader', { stalledAt: at - 1 });
+  const follower = enqueue('higher priority follower', 'leader', { superPriority: true });
+  const turn = enqueue('waiting for a turn to end', 'auditor', { pendingReason: 'waiting-turn-end' });
+  const writable = enqueue('waiting for writable', 'worker', { pendingReason: 'waiting-writable' });
+  const marked = enqueue('persisted barrier', 'worker-2', { barrier: { since: at - 2000 } });
+  const other = enqueue('independent', 'worker-3');
+  mail.protectUpgradeQueue({ id: randomUUID(), startedAt: at, finishedAt: at + 1 });
+  await mail.step();
+  assert.deepEqual(sent.sort(), [front, other].sort());
+  assert.deepEqual([stalled, follower, turn, writable, marked].map(id => lookup(root, id).phase), Array(5).fill('upgrade-held'));
+
+  mail = open();
+  const late = enqueue('arrived after the upgrade', 'leader', { createdAt: at + 2, superPriority: true });
+  const release = id => mail.disposeDelivery({ action: 'release', id }, at + 2, 'super');
+  release(follower);
+  await mail.step();
+  assert.equal(lookup(root, late).phase, 'upgrade-held');
+  assert.equal(sent.length, 2);
+  release(late);
+  release(stalled);
+  for (let i = 0; i < 4; i++) await mail.step();
+  assert.deepEqual(sent.slice(2), [stalled, follower, late]);
+});
+
 for (const [age, afterStop] of [[122_426, 611], [159_381, 169]]) {
   test(`agy delivery at ${age} ms keeps the busy SLA after Stop and restart`, async t => {
     const { root } = fixture(t);
