@@ -21,7 +21,7 @@ export function codexConfiguration(project, row, managed, isolated) {
     throw new Error('Unsupported CODEX_HOME for loom');
   }
   return [...codexMemoryArgs(), '-c',
-    `features.default_mode_request_user_input=${row.role !== 'worker' && allowNativeQuestions(project, row.role)}`, ...codexFastArgs(row.fast),
+    `features.default_mode_request_user_input=${allowNativeQuestions(project, row.role)}`, ...codexFastArgs(row.fast),
     ...(host ? ['-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"', '-c',
       `sqlite_home=${JSON.stringify(isolated.CODEX_SQLITE_HOME)}`, '-c', `log_dir=${JSON.stringify(isolated.TMPDIR)}`,
       '-c', 'mcp_servers={}', '-c', 'web_search="disabled"', '-c', 'features.plugins=false', '-c', 'features.apps=false',

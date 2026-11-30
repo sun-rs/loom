@@ -112,8 +112,8 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
   }
   const probe = login ? { ...env, ...isolated, CLAUDE_CONFIG_DIR: null, GEMINI_HOME: null, ANTIGRAVITY_APP_DATA_DIR: null } : env;
   try {
-    if (row.cli === 'agy' && (host || guard.LOOM_SENIOR_TOOL_LOG || row.role === 'worker')) {
-      agyWorkspace = stageAgyHooks({ cwd: row.cwd, hookSink: row.role === 'worker' ? join(isolated.TMPDIR, 'agy-hooks.jsonl') : eventPath(project, row.addr),
+    if (row.cli === 'agy' && (host || guard.LOOM_SENIOR_TOOL_LOG)) {
+      agyWorkspace = stageAgyHooks({ cwd: row.cwd, hookSink: host ? join(isolated.TMPDIR, 'agy-hooks.jsonl') : eventPath(project, row.addr),
         allowNativeQuestions: questions });
       launchArgs.push('--add-dir', agyWorkspace);
     }
@@ -446,16 +446,14 @@ export async function oarControl(runtime, action, message, observation) {
       snapshot.active.streamId !== message.active.streamId)) {
     throw Object.assign(new Error('Target turn has ended'), { kind: action === 'steer' ? 'steer-unavailable' : 'status_mismatch' });
   }
-  const agent = Object.hasOwn(observation, 'agent') ?
-    runtime.agentObservation?.() ?? (session.rawEvents ? null : observation.agent) : undefined;
-  if (!guarded && (Object.hasOwn(observation, 'agent') ? !writableAgent(agent) :
-    snapshot.state !== 'idle' || observation.state !== 'idle')) {
-    throw Object.assign(new Error('Session busy'), { kind: 'status_mismatch' });
-  }
   if (action === 'steer' && !session.steer) {
     throw Object.assign(new Error('Steer unavailable'), { kind: 'steer-unavailable' });
   }
   if (!guarded) {
+    const writable = Object.hasOwn(observation, 'agent') ?
+      writableAgent(runtime.agentObservation?.() ?? (session.rawEvents ? null : observation.agent)) :
+      snapshot.state === 'idle' && observation.state === 'idle';
+    if (!writable) throw Object.assign(new Error('Session busy'), { kind: 'status_mismatch' });
     runtime.clearInactive();
     runtime.sampleInputHead();
   }

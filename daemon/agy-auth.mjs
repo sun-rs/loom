@@ -11,7 +11,7 @@ export function expectedAgyAccount(project, job) {
   const profiles = (accounts?.profiles ?? []).filter(profile => profile.cli === 'agy');
   const profile = profiles.find(profile => job.account?.accountRef ?
     profile.accountRef === job.account.accountRef : profile.configDir === job.accountDir);
-  return profile?.authAccount ?? accounts?.agyAuthAccount;
+  return profile || job.account ? profile?.authAccount : accounts?.agyAuthAccount;
 }
 
 export function agyAuthEvidence(path, expected) {

@@ -91,6 +91,12 @@ function fixture(t, options) {
         return { kind: 'accepted', requestId: randomUUID(), seq: seq - 1 };
       },
     };
+    if (options?.steer !== undefined) session.steer = async (input, { inputId }) => {
+      assert.equal(deliveryId(input), inputId);
+      options.steer.push(inputId);
+      emit('user_message', { inputId: options.confirmSteer ? inputId : randomUUID() });
+      return { kind: 'accepted', requestId: randomUUID(), seq: seq - 1 };
+    };
     function emit(kind, data = {}, receivedAt = Date.now()) {
       observer?.({ kind, ...data, agentPath: [], sessionId: id, seq: seq++, receivedAt, spanId: active?.spanId });
     }
@@ -801,8 +807,53 @@ test('Auditor dispatch admits only user messages and one Leader gate or red esca
   assert.equal(status.routing.filtered[0].digest, 'received');
 });
 
+for (const confirmSteer of [true, false]) {
+  test(`agent-state OAR steer ${confirmSteer ? 'confirms the bound input while working' : 'stalls without its input and never resends'}`, async t => {
+    let confirmationAt;
+    const steer = [];
+    const sessionOptions = {};
+    const f = fixture(t, { sessionOptions, steer, confirmSteer, now: () => confirmationAt ?? Date.now() });
+    f.policy({ delivery: { stallMs: 10_000 } });
+    sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+    const d = f.daemon();
+    t.after(d.shutdown);
+    const { session: leader } = await f.spawn(d, 'leader', 'L');
+    await d.tick();
+    const { session: worker } = await f.spawn(d, 'worker', 'STEER', leader.addr, { prompt: 'HOLD active work' });
+    await d.tick();
+    await d.tick();
+    const row = () => sessionOptions.agentState.lookup(`oar:${worker.addr}`);
+    assert.equal(row().state, 'working');
+    const turn = row().turn;
+    const { id, mode } = await d.handle('send', { target: worker.addr, mode: 'steer', text: 'Adjust active work' }, leader.addr);
+    assert.equal(mode, 'steer');
+    await d.tick();
+    assert.deepEqual(steer, [id]);
+    const delivery = () => f.read('inbox/state.json').messages.find(message => message.id === id);
+    confirmationAt = delivery().attemptAt + 5_000;
+    await d.tick();
+    assert.equal(delivery().received?.inputId, confirmSteer ? id : undefined);
+    assert.equal(delivery().stalledAt, undefined);
+    confirmationAt += 5_000;
+    await d.tick();
+    assert.deepEqual([row().state, row().turn], ['working', turn]);
+    assert.equal(delivery().phase, confirmSteer ? 'received' : 'sending');
+    assert.equal(Boolean(delivery().stalledAt), !confirmSteer);
+    assert.equal(delivery().received?.inputId, confirmSteer ? id : undefined);
+    assert.deepEqual(steer, [id]);
+    assert.equal(f.prompts.some(prompt => deliveryId(prompt.input) === id), false);
+    if (confirmSteer) {
+      const next = await d.handle('send', { target: worker.addr, mode: 'steer', text: 'Follow up' }, leader.addr);
+      f.sessions.get(worker.addr).finish('DONE STEER');
+      await d.tick();
+      assert.equal(f.read('inbox/state.json').messages.find(message => message.id === next.id).mode, 'queue');
+      assert.deepEqual(steer, [id]);
+    }
+  });
+}
+
 for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy without a log', 'unverified'], ['mismatch', 'mismatch']]) {
-  test(`agent-state gates agy ${scenario} using explicit account and bound startup evidence`, async t => {
+  test(`agy account observation allows TUI delivery: ${scenario}`, async t => {
     let terminal, log, addr;
     const sent = [];
     const sessionOptions = {
@@ -839,25 +890,19 @@ for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy wit
     }
     await d.tick();
     const status = async () => (await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr);
-    assert.equal((await status()).agyAuth, expected);
-    const alerts = async () => (await d.handle('notifications', { history: true })).notifications
-      .filter(event => event.addr === leader.addr && event.reason === 'needs-you');
+    const observed = await status();
+    assert.equal(observed.agyAuth, expected);
+    assert.deepEqual(sent.map(deliveryId), [id]);
+    assert.equal(observed.state, 'idle');
+    assert.equal(observed.reason, undefined);
+    const { notifications } = await d.handle('notifications', { history: true });
+    assert.equal(notifications.some(event => event.addr === leader.addr && event.reason === 'needs-you'), false);
     if (expected === 'mismatch') {
-      assert.equal((await status()).state, 'needs-you');
-      assert.equal((await status()).reason, 'auth');
-      assert.deepEqual(sent, []);
-      const { session: auditor } = await f.spawn(d, 'auditor', 'OTHER-ROLE');
-      await d.tick();
-      assert(f.prompts.some(prompt => prompt.addr === auditor.addr));
-      assert.equal((await alerts()).length, 1);
       writeFileSync(log, 'Authenticated as target@example.test\n');
       await d.tick();
       assert.equal((await status()).agyAuth, 'verified');
-    } else {
-      assert.notEqual((await status()).state, 'needs-you');
-      assert.deepEqual(await alerts(), []);
+      assert.deepEqual(sent.map(deliveryId), [id]);
     }
-    assert.deepEqual(sent.map(deliveryId), [id]);
   });
 }
 
@@ -890,7 +935,8 @@ test('invariant [idempotency] stalled working deliveries aggregate once and an u
   assert.equal((await status()).sessions.find(row => row.addr === addr).state, 'needs-you');
   observation = { address: 't1', loomAddr: addr, cli: 'codex', pid: 101, created: 1,
     state: 'working', since: Date.now() - 95 * 60_000, turn: 0, seq: 1 };
-  await d.handle('send', { target: leader.addr, mode: 'queue', text: 'FIFO' });
+  const queued = await d.handle('send', { target: leader.addr, mode: 'steer', text: 'FIFO' });
+  assert.deepEqual([queued.requestedMode, queued.mode], ['steer', 'queue']);
   await d.tick();
   await d.tick();
   assert.deepEqual(sent, []);

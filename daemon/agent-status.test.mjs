@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,7 +9,7 @@ import { compactStatus, printStatusSummary } from '../cli/status-summary.mjs';
 import { projectIndex } from '../cli/project.mjs';
 import { projectStatus } from '../cli/status.mjs';
 import { agentStateDirectory, agentStatus } from './agent-status.mjs';
-import { agyAuthEvidence } from './agy-auth.mjs';
+import { agyAuthEvidence, expectedAgyAccount } from './agy-auth.mjs';
 import { agentPrompt } from './notifications.mjs';
 
 function fixture(t) {
@@ -24,14 +24,16 @@ test('default status volume and time are independent of 800 archived terminal ro
   const now = Date.now();
   const agent = createAgentState({ directory, hc: false });
   projectIndex(project).register({ addr: 'live-role', role: 'leader', cli: 'codex', project, cwd: project, backend: 'headless', startedAt: now });
-  agent.observeHost('live-role', 'codex', { state: 'done', eventAt: now });
+  const since = now - 16 * 60_000;
+  agent.observeHost('live-role', 'codex', { state: 'working', eventAt: since });
+  const queue = { id: 'live-role:working-queue', project, target: 't1', since, count: 2 };
   const sample = async () => {
     const start = performance.now();
     const state = await projectStatus(project, { view: 'summary', now });
-    const result = { ...state, project, projectId: 'fixture' };
+    const result = { ...state, project, projectId: 'fixture', health: { ...state.health, workingQueues: [queue] } };
     const lines = [];
     printStatusSummary(result, now, line => lines.push(line));
-    return { time: performance.now() - start, text: lines.join('\n') + '\n', json: JSON.stringify(compactStatus(result, now)) };
+    return { time: performance.now() - start, text: lines.join('\n') + '\n', json: JSON.stringify(compactStatus(result, now)) + '\n' };
   };
   const samples = () => Promise.all(Array.from({ length: 8 }, sample));
   await sample();
@@ -49,8 +51,13 @@ test('default status volume and time are independent of 800 archived terminal ro
   const after = await samples();
   const time = batch => batch.map(result => result.time).sort((a, b) => a - b)[3];
   assert.ok(time(after) <= time(before) * 2 + 10, `history changed median from ${time(before)} to ${time(after)} ms`);
-  assert.ok(Buffer.byteLength(after[0].text) <= 1024 && Buffer.byteLength(after[0].json) <= 4096);
-  assert.ok(after[0].text.trimEnd().split('\n').length >= 4 && after[0].text.trimEnd().split('\n').length <= 5);
+  const { text, json } = after[0];
+  t.diagnostic(`R69 with working-queue: human ${Buffer.byteLength(text)} B, JSON ${Buffer.byteLength(json)} B`);
+  assert.ok(Buffer.byteLength(text) <= 1024 && Buffer.byteLength(json) <= 4096);
+  assert.equal(text.match(/2 条投递排队：t1 working 已 16m/g)?.length, 1);
+  assert.equal(JSON.parse(json).attention.find(item => item.kind === 'working-queue').count, 2);
+  const lineCount = text.trimEnd().split('\n').length;
+  assert.ok(lineCount >= 5 && lineCount <= 6, text);
   assert.equal(after[0].text, before[0].text);
   assert.equal(after[0].json, before[0].json);
 });
@@ -64,7 +71,8 @@ test('verified HC identity is required and known provider gaps survive projectio
   const projected = agentStatus(row, () => observation, { job, hcOnline: false });
   assert.deepEqual(projected, { state: 'idle', stateSince: 44, offline: true,
     limitation: 'idle cannot distinguish success from failure' });
-  for (const [cli, limitation] of [['agy', /working may persist while an agy timer is pending/], ['kimi', /subscription route unavailable/], ['dsh', /unsupported/]]) {
+  for (const [cli, limitation] of [['agy', /timer is pending, hc stays working with no turn increment or boundary.*data\.records.*merge into the same turn/],
+    ['kimi', /subscription route unavailable/], ['dsh', /unsupported/]]) {
     assert.match(agentStatus({ ...row, cli }, () => undefined, { job }).limitation, limitation);
   }
   assert.deepEqual(agentPrompt({ state: 'needs-you', reason: 'auth', stateSince: 45 }), {
@@ -74,6 +82,14 @@ test('verified HC identity is required and known provider gaps survive projectio
 
 test('agy account verification observes fresh bound evidence, mismatch and unavailable proof', t => {
   const project = fixture(t);
+  const configDir = join(project, 'agy-profile');
+  const accountRef = 'profile-1';
+  mkdirSync(join(project, '.project'));
+  writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({ accounts: { agyAuthAccount: 'target@example.test',
+    profiles: [{ cli: 'agy', accountRef, configDir, models: ['fixture'] }] } }));
+  assert.equal(expectedAgyAccount(project, {}), 'target@example.test');
+  assert.equal(expectedAgyAccount(project, { account: { accountRef } }), undefined);
+  assert.equal(expectedAgyAccount(project, { accountDir: configDir }), undefined);
   const file = join(project, 'startup.log');
   assert.equal(agyAuthEvidence(file, 'target@example.test'), 'unverified');
   writeFileSync(file, 'Authenticated successfully as target@example.test\n');

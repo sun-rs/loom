@@ -2,8 +2,6 @@
 
 新建无头会话统一走 OAR 0.130.1。Codex、agy、Claude 和 OpenCode 由独立的 `session-host` 启动。Worker 线由 OAR 托管，新增特殊 worker（包括 Claude TUI worker）也须实现同一合约。
 
-无头 Worker 的各 tier 固定无交互审批。Codex 使用 `approvalPolicy=never` 并关闭 `request_user_input`，Claude 禁用 `AskUserQuestion`，agy 拒绝 `ask_question`，OpenCode 拒绝 `question`。OAR ACP 可自动处置权限请求，写入边界由沙箱、工作树和工具守卫独立执行。
-
 ## 接入
 
 - 按 OAR 的 `dist/contracts/runtime.d.ts` 实现 `Runtime`，提供 `installation` 和 `session`，并在 Loom 的 runtime registry 和 CLI 映射中注册。启动接收 `cwd`、模型、effort、会话环境和可选的原生 `resume` ID。OAR 的 `dist/agents/types.d.ts` 中 `SpawnOptions` 是上层派工合约，由调用方选择 runtime 和任务，底层 runtime 仍通过 `Session` 实现。

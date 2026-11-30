@@ -295,14 +295,15 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   function ready(message, observation, group) {
-    if (observation.authMismatch) return false;
     if (Object.hasOwn(observation, 'agent')) {
       if (message.mode === 'interrupt' && message.phase === 'queued') {
         return !observation.agent?.closed && observation.agent?.state === 'working' &&
           transport.sameTurn(message.active, observation.active);
       }
       if (message.mode === 'steer') {
-        if (observation.agent && !observation.agent.closed && observation.agent.state !== 'working') targetTurnEnded(message);
+        if (!observation.agent || observation.agent.closed || observation.agent.state == null) return false;
+        if (observation.agent.state === 'working' && transport.sameTurn(message.active, observation.active)) return true;
+        targetTurnEnded(message);
         return false;
       }
       return writableAgent(observation.agent);
@@ -594,7 +595,6 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   function pendingReason(message, observation, group, pendingCompletion) {
-    if (observation?.authMismatch) return 'agent-state-auth';
     if (observation && Object.hasOwn(observation, 'agent')) {
       if (!observation.agent || observation.agent.state == null) return 'agent-state-unreported';
       if (message.phase === 'sending') return 'awaiting-native-confirmation';
@@ -645,7 +645,11 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       // while this input was blocked behind the native turn, even on restart.
       if (busy && !message.waitedForBusy) { message.waitedForBusy = true; changed = true; }
       const limit = !awaitingUser && message.waitedForBusy ? 3 * stallMs : stallMs;
-      if (['agent-state-working', 'agent-state-auth'].includes(reason) ||
+      if (carrier.mode === 'steer' && carrier.phase === 'sending' && Object.hasOwn(observation ?? {}, 'agent')) {
+        if (message.stalledAt == null && at - carrier.attemptAt >= stallMs) { message.stalledAt = at; changed = true; }
+        continue;
+      }
+      if (reason === 'agent-state-working' ||
           reason === 'awaiting-native-confirmation' && observation?.agent?.state === 'working') {
         if (message.stalledAt != null) { delete message.stalledAt; changed = true; }
         continue;
@@ -706,7 +710,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   async function processTarget(all, observation, { canDispatch, canDispatchMessage, known, at, coalesceMs, decorate } = {}) {
     const group = all.filter(message => !message.combinedInto);
     const target = group[0]?.target;
-    if (!target || !observation || observation.state === 'finished' || observation.authMismatch ||
+    if (!target || !observation || observation.state === 'finished' ||
         (!Object.hasOwn(observation, 'agent') && (observation.userPrompt || promptKind(observation.state)))) return;
     const byId = new Map(all.map(message => [message.id, message]));
     const eligible = message => !heldDelivery(message) && (!canDispatchMessage || canDispatchMessage(message)) &&

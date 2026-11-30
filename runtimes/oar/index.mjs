@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { stageAgyHooks } from '../../adapters/agy/launch.mjs';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -69,16 +68,10 @@ export async function spawnHeadless({ cli, model, effort, cwd, prompt, project, 
   };
   const launchArgs = cli === 'codex' ? [
     '-c', 'features.memories=false', '-c', 'sandbox_mode="workspace-write"',
-    '-c', 'approval_policy="never"', '-c', 'features.default_mode_request_user_input=false',
     '-c', `projects.${JSON.stringify(cwd)}.trust_level="trusted"`,
   ] : ['--sandbox', '--log-file', join(indexDir, `${address}.log`)];
   let session;
-  let agyWorkspace;
   try {
-    if (cli === 'agy') {
-      agyWorkspace = stageAgyHooks({ cwd, hookSink: join(eventDir, address + '.hooks.jsonl'), allowNativeQuestions: false });
-      launchArgs.push('--add-dir', agyWorkspace);
-    }
     const installation = await runtime.installation({ env });
     if (installation.kind !== 'available') throw new Error(`${cli} unavailable: ${installation.reason ?? installation.kind}`);
     session = await runtime.session(installation, { cwd, model, effort, env, launchArgs });
@@ -87,7 +80,6 @@ export async function spawnHeadless({ cli, model, effort, cwd, prompt, project, 
     save();
   } catch (error) {
     if (session) await session.dispose();
-    if (agyWorkspace) rmSync(agyWorkspace, { recursive: true, force: true });
     index.endedAt = Date.now();
     save();
     throw error;
@@ -141,7 +133,6 @@ export async function spawnHeadless({ cli, model, effort, cwd, prompt, project, 
     }, { cursor: { sessionId: session.id, afterSeq } });
   } catch (error) {
     await session.dispose();
-    if (agyWorkspace) rmSync(agyWorkspace, { recursive: true, force: true });
     exited(Date.now());
     throw error;
   }
@@ -161,7 +152,6 @@ export async function spawnHeadless({ cli, model, effort, cwd, prompt, project, 
   }
   async function close() {
     await session.dispose();
-    if (agyWorkspace) rmSync(agyWorkspace, { recursive: true, force: true });
     try {
       // The first native turn can finish before the file becomes visible.
       for (let attempt = 0; attempt < 10 && !index.transcriptPath; attempt++) {

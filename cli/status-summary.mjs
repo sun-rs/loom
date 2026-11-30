@@ -69,7 +69,7 @@ function attentionGroups(result, sessions, todos, scope, now) {
     const { status, id, role, task, reason, ageMs, createdAt } = delivery;
     const subject = task || roleName(role);
     if (status === 'upgrade-held') add('held-deliveries', id, createdAt, subject);
-    else if (!['agent-state-working', 'agent-state-auth'].includes(reason) &&
+    else if (reason !== 'agent-state-working' &&
         (status === 'stalled' || reason === 'target-awaiting-user' ||
          reason !== 'awaiting-native-confirmation' && ageMs >= defaultStallMs)) {
       add('stalled-deliveries', id, createdAt, subject);

@@ -298,7 +298,6 @@ export function ownedSessions(project, index, report, {
       if (!row || !job || !agentState.hcOnline() || isReleased(job) || job.stopping ||
           row.endedAt != null || row.cli !== target.provider) return;
       observeAgyAuth(row, job);
-      if (job.agyAuth?.evidence === 'mismatch') return;
       return boundAgentRow(row, agentState.lookup, job);
     },
     readReply: agentState.readReply,
@@ -326,8 +325,8 @@ export function ownedSessions(project, index, report, {
         if (row && job) observeAgyAuth(row, job);
         const observed = agentState && row && runtime && boundAgentRow(row, agentState.lookup, job);
         return { ...snapshot, ...(agentState && { agent: !observed || hotswap || runtime?.stuck ||
-          job?.stopping || isReleased(job) || observed.streamId !== runtime.streamId ? null : observed,
-          authMismatch: job?.agyAuth?.evidence === 'mismatch' }), ...(row?.endedAt === null && hotswap &&
+          job?.stopping || isReleased(job) || observed.streamId !== runtime.streamId ? null : observed }),
+          ...(row?.endedAt === null && hotswap &&
           { state: hotswap.resuming ? 'resuming' : 'hotswapping' }), ...(row?.endedAt === null && retention?.releasedAt != null &&
           { state: retention.resuming ? 'resuming' : 'released' }), ...(row?.endedAt === null && runtime?.stuck &&
           { state: 'stuck', reason: runtime.stuck.reason }), ...(row?.endedAt === null && jobs.get(row.addr)?.pipeRecovery?.exhausted &&
@@ -349,7 +348,6 @@ export function ownedSessions(project, index, report, {
         if (!agentState) throw error;
         return { state: 'unknown', agent: null, events: [], row };
       }
-      if (agentState) snapshot.authMismatch = job?.agyAuth?.evidence === 'mismatch';
       if (job?.exportFailure?.count >= opencodeExportFailureLimit && snapshot.state !== 'finished') {
         return { ...snapshot, state: 'stuck', reason: 'opencode-export-failed', urgentReady: false, active: undefined };
       }
@@ -417,10 +415,10 @@ export function ownedSessions(project, index, report, {
         return local.send(message, observation);
       }
       const runtime = running.get(message.target.addr);
-      if (agentState && (!writableAgent(observation.agent) || observation.authMismatch)) {
+      const action = message.mode === 'steer' ? 'steer' : 'prompt';
+      if (agentState && action === 'prompt' && !writableAgent(observation.agent)) {
         throw Object.assign(new Error('Agent state changed before delivery'), { kind: 'status_mismatch' });
       }
-      const action = message.mode === 'steer' ? 'steer' : 'prompt';
       const result = runtime.hosted ? await runtime.control(action, message) : await oarControl(runtime, action, message, observation);
       return { streamId: runtime.streamId, requestId: result.requestId, seq: result.seq, deadlineAt: result.deadlineAt };
     },
