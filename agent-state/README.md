@@ -90,4 +90,4 @@ Kimi 的 ACP 提供正文与上下文占用。要取得 token 用量，可给 OA
 
 Loomd 为每个项目持久化一份 `.project/loomd/agent-state/state.current.json`。已退出的终端和已回收的宿主行进入 `archive/YYYY-MM-DD.jsonl`。离线状态界面读取当前表，保留状态时间并标记离线。
 
-agy 启动使用本次进程的认证日志核对账号。默认登录用 `accounts.agyAuthAccount` 指定账号名，按账号调度时用对应 agy 配置的 `accounts.profiles[].authAccount`。核对不符或缺少有效证据时，当前地址等待人工处理。核对期间其余角色可继续收件。
+agy 启动使用本次进程的认证日志核对账号。默认登录用 `accounts.agyAuthAccount` 指定账号名，按账号调度时用对应 agy 配置的 `accounts.profiles[].authAccount`。`status` 通过 `agyAuth` 报告核对结果，分别为 `verified`（相符）、`mismatch`（不符）和 `unverified`（缺少有效证据）。核对结果仅供观察，投递继续沿用现有规则。
