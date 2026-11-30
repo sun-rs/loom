@@ -64,7 +64,7 @@ test('status collects the queue from its normal RPC', async t => {
   assert.deepEqual(status.scheduleQueue, scheduleQueue);
 });
 
-test('status text renders local reset time and masks incident detail', t => {
+test('expanded status text renders local reset time and masks incident detail', t => {
   const lines = [];
   t.mock.method(console, 'log', (...args) => lines.push(args.join(' ')));
   localTime(t);
@@ -73,7 +73,7 @@ test('status text renders local reset time and masks incident detail', t => {
     sessionHealth: [], exits: [], suppressedReplies: [], sessions: [], rotationNotices: [], seniorTools: [],
     waves: [], pendingContinuations: [], cards: [], blocked: [], notices: [], routing: { filtered: [] }, merges: [],
     cost: { rawTokens: 0, usageByRole: {}, pyramid: { state: 'ok', inversions: [] } },
-  });
+  }, { all: true });
   verifyQueueText(lines.join('\n'));
 });
 

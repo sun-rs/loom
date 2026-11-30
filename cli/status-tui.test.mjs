@@ -366,6 +366,6 @@ test('Status TUI displays release timeout count on Board, Workers and detail vie
     });
   } finally { console.log = orig; }
   const printed = lines.join('\n');
-  assert.match(printed, /Release timeouts · 1 超时未释放/);
-  assert.match(printed, /STUCK-IDLE · idle-warm.*超时未释放/);
+  assert.match(printed, /^Needs attention · .*release timeouts 1.*STUCK-IDLE/m);
+  assert.match(printed, /^Hygiene · .*1 idle workers/m);
 });

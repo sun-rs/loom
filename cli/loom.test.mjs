@@ -158,8 +158,8 @@ test('status JSON shows the auth mode from Claude launch evidence even offline',
     projectIndex(f.cwd).register({ addr, project: f.cwd, cwd: f.cwd, cli: 'claude', backend: 'tui' });
     writeFileSync(join(jobs, addr + '.json'), JSON.stringify({ authMode }));
   }
-  const result = f.run(0, 'status', '--project', f.cwd, '--json');
-  assert.deepEqual(result.sessions.map(row => row.authMode).sort(), ['api-key', 'subscription']);
+  const result = f.run(0, 'status', '--section', 'roles', '--project', f.cwd, '--json');
+  assert.deepEqual(result.roles.map(row => row.authMode).sort(), ['api-key', 'subscription']);
 });
 
 test('T6 history groups interleaved test results with their own exits and closes nested exec output', t => {
@@ -445,8 +445,8 @@ test('prints the project board while offline and sends an explicit switch profil
     cli: 'codex', cwd: f.cwd });
   const board = f.run(0, 'status', '--project', f.cwd, '--json');
   assert.equal(board.running, false);
-  assert.equal(board.sessions[0].state, 'offline');
-  assert.deepEqual(board.notices, []);
+  assert.deepEqual(board.roles, [{ role: 'leader', count: 1 }]);
+  assert.deepEqual(board.attention, []);
   assert.match(f.cli('status', '--all', '--project', f.cwd).stdout, /Roles.*leader codex offline.*\n.*Waves and cards/s);
   const server = createServer(socket => {
     socket.once('data', body => {
@@ -473,99 +473,175 @@ test('prints the project board while offline and sends an explicit switch profil
   }
 });
 
-test('status stays within both byte budgets with heavy history and --all retains history', async t => {
+for (const [pilot, closedTodos, closedWorkers, backlog, idleWorkers] of [
+  ['pilot-2', 1340, 231, 25, 3],
+  ['pilot-cell', 1310, 208, 13, 2],
+]) {
+  test('R69 status on ' + pilot, async t => {
+    const f = fixture(t);
+    const project = join(f.cwd, pilot);
+    const runtime = join(project, '.project', 'loomd');
+    const inbox = join(project, '.project', 'inbox');
+    mkdirSync(join(runtime, 'sessions'), { recursive: true });
+    mkdirSync(inbox);
+    const now = Date.now();
+    const old = now - 25 * 60 * 60_000;
+    const startedAt = now - 16 * 60_000;
+    const id = (type, i) => `00000000-0000-4000-8000-${type}${String(i).padStart(11, '0')}`;
+    const rules = { state: 'stale', ruleVersion: 'stale-rules-version', rulingsVersion: 'stale-rulings-version' };
+    const active = [
+      { addr: 'leader-live', role: 'leader', state: 'idle', rules },
+      { addr: 'auditor-live', role: 'auditor', state: 'busy' },
+      { addr: 'worker-live', role: 'worker', state: 'busy', task: 'SHIP-THIS' },
+      ...Array.from({ length: idleWorkers }, (_, i) => ({ addr: 'idle-worker-' + i, role: 'worker',
+        state: 'idle-warm', task: 'KEEP-WARM-' + i })),
+    ];
+    const index = projectIndex(project);
+    const base = { project, cwd: project, cli: 'codex', backend: 'headless' };
+    for (const { addr, role, task } of active) index.register({ ...base, addr, role, task, startedAt });
+    const closed = Array.from({ length: closedWorkers }, (_, i) => {
+      const addr = `closed-worker-${i}`;
+      const row = { ...base, addr, task: addr, wave: 'past-wave', role: 'worker', endedAt: old, startedAt: old - 1000 };
+      index.register(row);
+      writeFileSync(join(runtime, 'sessions', addr + '.json'), JSON.stringify({ row, closed: { at: old, reason: 'closed' } }));
+      return { addr, role: 'worker', state: i % 2 ? 'closed' : 'exited' };
+    });
+    const successor = 'failed-handover-addr';
+    index.beginRotation({ project, role: 'leader', predecessor: active[0].addr, successor, startedAt: now - 2000 });
+    index.failRotation(successor, now - 1000, 'historical-handover-failure');
+    writeFileSync(join(runtime, 'notifications.json'), JSON.stringify([{
+      type: 'leader-handover-failed', addr: successor, text: 'historical-handover-failure', at: now - 1000, project,
+    }]));
+    writeFileSync(join(runtime, 'layout.json'), JSON.stringify({ space: { name: project, id: 'herdr-space-' + id(8, 1) },
+      tabs: { leader: { name: 'Leader', id: 'herdr-tab-' + id(8, 2) } } }));
+    writeFileSync(join(runtime, 'release.json'), JSON.stringify({ current: { id: 'fixture-release' } }));
+    writeFileSync(join(runtime, 'accounts.json'), JSON.stringify({ version: 1, pending_warnings: [], snapshots:
+      [42, 95, 61].map((used_percent, i) => ({ cli: 'codex', source: 'codex-wham-direct',
+        observed_at: new Date(now).toISOString(), masked_account: `fixture-${i}@example.test`, limit_id: 'codex', bucket: 'primary',
+        resets_at: new Date(now + 30 * 60_000).toISOString(), window_minutes: 300, used_percent, active: i === 0 })) }));
+    const deliveries = Array.from({ length: backlog }, (_, i) => ({
+      id: id(1, i), phase: i === 0 ? 'upgrade-held' : 'queued', mode: 'queue', target: { addr: active[0].addr },
+      createdAt: now - (93 - i) * 60_000, stalledAt: i > 1 ? now - 140_000 : undefined, pendingReason: 'waiting-writable',
+      ...(i === 0 && { upgradeHold: { id: 'prior-release', reason: 'age', at: now, ageMs: 93 * 60_000 } }),
+    }));
+    const fresh = { id: id(1, backlog), phase: 'queued', mode: 'queue', target: { addr: active[0].addr }, createdAt: now };
+    const suppressed = Array.from({ length: 600 }, (_, i) => ({ id: id(2, i), phase: 'received',
+      target: { addr: active[0].addr }, expectReply: true, received: { at: now - i },
+      completion: { at: now - i, relay: { status: 'suppressed', reason: 'no-final-reply' } } }));
+    writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [...deliveries, fresh, ...suppressed] }));
+    const open = Array.from({ length: 4 }, (_, i) => ({ id: id(3, i), project, kind: 'decision', owner: 'super',
+      subject: `Review item ${i}`, createdAt: old, stageEnteredAt: old, pausedFor: [], escalations: [], overdue: i === 0 }));
+    const todos = [...open, ...Array.from({ length: closedTodos }, (_, i) => ({ ...open[0], id: `closed-todo-${i}`,
+      resolvedAt: old + 1000, resolution: 'reviewed', text: 'Prior pilot action and supporting evidence. '.repeat(11) }))];
+    writeFileSync(join(runtime, 'todos.json'), JSON.stringify(todos));
+    const snapshot = { ok: true, sessions: [...active, ...closed], todos, exits: closed.map(({ addr }) =>
+      ({ addr, role: 'worker', since: now - 1000, reason: 'historical-exit-marker' })),
+    health: { roles: [], alerts: [], projects: [{ project, lastProgressAt: now - 180_000, pendingDecisions: [], pendingCount: 0,
+      alertCount: 0 }] } };
+    const server = createServer(socket => socket.once('data', body => {
+      const { command, args } = JSON.parse(body);
+      socket.end(JSON.stringify(command === 'todo' ? { ok: true, todos: args.all ? todos : open } : snapshot));
+    })).listen(socketPath(project));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    await once(server, 'listening');
+    const run = (...args) => promisify(execFile)(process.execPath, [executable, 'status', ...args],
+      { cwd: project, env: f.env, maxBuffer: 5 * 1024 * 1024 }).then(({ stdout }) => stdout);
+    const [human, json, history, historyText] = await Promise.all([run(), run('--json'), run('--all', '--json'), run('--all')]);
+    const bytes = value => Buffer.byteLength(value);
+    const lines = value => value.trimEnd().split('\n').length;
+    t.diagnostic(`${pilot}: text ${bytes(human)} B / ${lines(human)} lines, JSON ${bytes(json)} B / ${lines(json)} lines, all JSON ${bytes(history)} B`);
+
+    await t.test('human output groups current issues and keeps the required lines', () => {
+      assert.ok(bytes(human) <= 1024, `${bytes(human)} B exceeds the 1 KB budget`);
+      assert.ok(lines(human) <= 7, human);
+      assert.match(human, new RegExp(`^Loom · ${pilot} · online · release fixture-release · last progress`, 'm'));
+      assert.match(human, /^Needs attention · .*deliver.*\b1h 3[0-3]m\b.*leader/m);
+      assert.match(human, /stale rules.*leader/);
+      assert.equal(human.match(/^Needs attention · /gm)?.length, 1);
+      assert.match(human, /^Running cards · SHIP-THIS \(16m\)/m);
+      assert.match(human, /^Roles · .*leader.*auditor.*worker/m);
+      assert.match(human, /^Accounts · codex .*% left.*reset/m);
+      assert.equal(human.match(/\bcodex\b/g)?.length, 1, human);
+      assert.doesNotMatch(human, /无快照|snapshot unavailable|unknown/);
+      assert.match(human, new RegExp(`^Hygiene · 0 orphan processes · ${idleWorkers} idle workers · 4 open todos`, 'm'));
+      assert.match(human, /status --section deliveries\|todos\|roles\|accounts.*todo show.*card show.*log/);
+      assert.doesNotMatch(human, /00000000-0000|KEEP-WARM|stale-rules-version|2026-\d\d-\d\dT/);
+    });
+
+    await t.test('default JSON has counts and actionable IDs', () => {
+      assert.ok(bytes(json) <= 4096, `${bytes(json)} B exceeds the 4 KB budget`);
+      assert.equal(lines(json), 1);
+      const view = JSON.parse(json);
+      assert.equal(view.release, 'fixture-release');
+      assert.deepEqual(view.hygiene, { orphanProcesses: 0, idleWorkers, openTodos: 4 });
+      const deliveryIssues = view.attention.filter(row => ['held-deliveries', 'stalled-deliveries'].includes(row.kind));
+      assert.equal(deliveryIssues.reduce((sum, row) => sum + row.count, 0), backlog);
+      assert.deepEqual(new Set(deliveryIssues.flatMap(row => row.ids)), new Set(deliveries.map(row => row.id)));
+      assert.ok(view.attention.find(row => row.kind === 'overdue-todos').ids.includes(open[0].id));
+      assert.ok(view.attention.find(row => row.kind === 'stale-rules').ids.includes(active[0].addr));
+      assert.deepEqual(view.cards.map(row => row.task), ['SHIP-THIS']);
+      assert.equal(view.accounts.filter(row => row.cli === 'codex').length, 1);
+      assert.doesNotMatch(json, new RegExp(`${fresh.id}|${open[1].id}|Review item|KEEP-WARM|stale-rules-version`));
+    });
+
+    await t.test('both defaults exclude history, settled items and Herdr identifiers', () => {
+      for (const output of [human, json]) assert.doesNotMatch(output,
+        /closed-worker-|\bclosed\b|\bexited\b|closed-todo-|historical-handover-failure|failed-handover-addr|historical-exit-marker|suppressedReplies|suppressed replies|no-final-reply|"exits"|herdr-(?:space|tab)-/i);
+      assert.ok(bytes(history) > 1_200_000, 'the expanded state has production-scale history');
+      const detail = JSON.parse(history);
+      assert.equal(detail.todos.length, open.length + closedTodos);
+      assert.equal(detail.sessions.length, active.length + closedWorkers);
+      assert.equal(detail.suppressedReplies.length, suppressed.length);
+      assert.match(historyText, /historical-handover-failure/);
+      assert.match(historyText, /herdr-tab-/);
+    });
+
+    for (const [section, examples] of [
+      ['deliveries', [deliveries[0].id, deliveries.at(-1).id, fresh.id]],
+      ['todos', open.map(row => row.id)],
+      ['roles', [active[0].addr, rules.ruleVersion]],
+      ['accounts', ['codex', 'f***@example.test']],
+    ]) {
+      await t.test('section ' + section + ' in both formats', async () => {
+        const [sectionText, sectionJson] = await Promise.all([run('--section', section), run('--section', section, '--json')]);
+        assert.ok(Array.isArray(JSON.parse(sectionJson)[section]));
+        for (const example of examples) for (const output of [sectionText, sectionJson]) assert.ok(output.includes(example), example);
+        assert.doesNotMatch(sectionJson, /herdr-(?:space|tab)-|closed-todo-|historical-handover-failure/);
+      });
+    }
+    await t.test('invalid sections are rejected and all can include section history', async () => {
+      await assert.rejects(run('--section', 'history', '--json'), error => error.code === 2 &&
+        /invalid.*section.*deliveries.*todos.*roles.*accounts/i.test(error.stdout + error.stderr));
+      const scoped = JSON.parse(await run('--section', 'todos', '--all', '--json'));
+      assert.equal(scoped.todos.length, todos.length);
+    });
+    if (pilot === 'pilot-2') await t.test('backlog growth keeps exact counts and bounds the ID sample', async () => {
+      const burst = Array.from({ length: 500 }, (_, i) => ({ ...deliveries.at(-1), id: id(4, i) }));
+      writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [...deliveries, ...burst] }));
+      const [text, structured] = await Promise.all([run(), run('--json')]);
+      assert.ok(bytes(text) <= 1024 && bytes(structured) <= 4096);
+      const { count, ids, omitted } = JSON.parse(structured).attention.find(row => row.kind === 'stalled-deliveries');
+      assert.equal(count, 524);
+      assert.equal(count - ids.length, omitted);
+      assert.ok(ids.length > 0 && omitted > 0);
+    });
+  });
+}
+
+test('R69 quiet status has four or five lines including its offline todo hygiene', t => {
   const f = fixture(t);
   const runtime = join(f.cwd, '.project', 'loomd');
-  const inbox = join(f.cwd, '.project', 'inbox');
-  mkdirSync(join(runtime, 'sessions'), { recursive: true });
-  mkdirSync(inbox);
+  mkdirSync(runtime, { recursive: true });
   const now = Date.now();
-  const old = now - 25 * 60 * 60_000;
-  const rules = { state: 'sent', ruleVersion: 'active-rules', rulingsVersion: 'active-rulings' };
-  const active = [
-    { addr: 'active-leader', role: 'leader', state: 'idle', rules },
-    { addr: 'active-auditor', role: 'auditor', state: 'busy', rules },
-    { addr: 'active-worker', role: 'worker', state: 'starting', task: 'in-flight' },
-  ];
-  const recentExits = [1, 2].map(i =>
-    ({ addr: `recent-exit-${i}`, role: 'worker', since: now, reason: `recent-exit-marker-${i}` }));
-  const index = projectIndex(f.cwd);
-  for (const { addr, role, task } of active) {
-    index.register({ addr, role, task, project: f.cwd, cwd: f.cwd, cli: 'codex', backend: 'headless' });
-  }
-  const closed = Array.from({ length: 200 }, (_, i) => {
-    const addr = `closed-worker-${i}`;
-    const row = { addr, task: addr, wave: `past-wave-${i}`, project: f.cwd, role: 'worker', cwd: f.cwd,
-      cli: 'codex', backend: 'headless', endedAt: old };
-    index.register(row);
-    writeFileSync(join(runtime, 'sessions', addr + '.json'), JSON.stringify({ row, closed: { at: old, reason: 'closed' } }));
-    return { addr, state: 'closed', rules: { ...rules, ruleVersion: 'old-worker-rules' } };
-  });
-  for (const [role, at] of [['leader', old], ['auditor', now]]) {
-    const successor = `${role}-failed-rotation`;
-    index.beginRotation({ project: f.cwd, role, predecessor: `active-${role}`, successor, startedAt: at - 1000 });
-    index.failRotation(successor, at, `${role}-failure`);
-  }
-  writeFileSync(join(runtime, 'notifications.json'), JSON.stringify([['leader', old], ['auditor', now]].map(([role, at]) =>
-    ({ type: `${role}-handover-failed`, addr: `${role}-failed-rotation`, text: `${role}-failure`, at, project: f.cwd }))));
-  const suppressed = (id, at) => ({ id, target: { addr: active[0].addr }, expectReply: true,
-    completion: { at, relay: { status: 'suppressed', reason: 'no-final-reply' } } });
-  const recentReplies = ['recent-reply-1', 'recent-reply-2'];
-  writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [...recentReplies.map(id => suppressed(id, now)),
-    ...Array.from({ length: 600 }, (_, i) => suppressed('old-reply-' + i, old))] }));
-  const open = Array.from({ length: 10 }, (_, i) => ({ id: `open-${i}`, owner: 'leader',
-    text: `Review item ${i} ` + '调查'.repeat(100), evidence: '/fixture/detail-' + i, createdAt: old }));
-  const todos = [...open, ...Array.from({ length: 1300 }, (_, i) => ({ id: `closed-todo-${i}`, resolvedAt: old }))];
-  const snapshot = { ok: true, sessions: [...active, ...closed], exits: [...recentExits, ...closed.map(({ addr }) =>
-    ({ addr, role: 'worker', since: old, reason: 'old-exit-marker' }))],
-    todos };
-  const server = createServer(socket => socket.once('data', body => {
-    const { command, args } = JSON.parse(body);
-    const result = command === 'todo' ? { ok: true, todos: args.all ? todos : open } : snapshot;
-    socket.end(JSON.stringify(result));
-  })).listen(socketPath(f.cwd));
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  await once(server, 'listening');
-  const run = (...args) => promisify(execFile)(process.execPath, [executable, ...args], { cwd: f.cwd, env: f.env })
-    .then(({ stdout }) => stdout);
-  const [json, text, allJson, allText, todoHistory] = await Promise.all([
-    run('status', '--json'), run('status'), run('status', '--all', '--json'), run('status', '--all'), run('todo', '--all', '--json'),
-  ]);
-  const [jsonBytes, textBytes] = [json, text].map(value => Buffer.byteLength(value));
-  t.diagnostic(`default JSON ${jsonBytes} B, text ${textBytes} B`);
-  await t.test('default JSON has active roles, open todos and recent anomalies', () => {
-    assert.ok(jsonBytes <= 4096, `${jsonBytes} B exceeds the 4 KB budget`);
-    const view = JSON.parse(json);
-    assert.deepEqual(view.todos.map(row => row.id), open.map(row => row.id));
-    assert.match(view.todos[0].text, /^Review item 0 /);
-    assert.ok(Buffer.byteLength(view.todos[0].text) <= 64);
-    assert.equal(view.todos[0].evidence, undefined);
-    assert.deepEqual(new Map(view.sessions.map(row => [row.addr, row.rules])), new Map(active.map(row => [row.addr, row.rules])));
-    assert.equal(view.sessions.find(row => row.addr === 'active-worker').state, 'starting');
-    assert.deepEqual(view.exits.map(row => row.addr), [...recentExits.map(row => row.addr), 'auditor-failed-rotation']);
-    assert.deepEqual(view.rotations.map(row => row.role), ['auditor']);
-    assert.deepEqual(view.rotationNotices.map(row => row.text), ['auditor-failure']);
-    assert.deepEqual(view.suppressedReplies.map(row => row.id), recentReplies);
-    assert.doesNotMatch(json, /closed-worker|old-worker-rules|old-exit-marker|leader-failure|old-reply|closed-todo/);
-  });
-  await t.test('default text keeps current rules and recent diagnostics within 1 KB', () => {
-    assert.ok(textBytes <= 1024, `${textBytes} B exceeds the 1 KB budget`);
-    for (const role of ['leader', 'auditor']) assert.match(text, new RegExp(`^Rules · .*${role} · sent · active-rules`, 'm'));
-    for (const { role, state } of active) assert.match(text, new RegExp(`^Roles · .*${role} codex ${state}`, 'm'));
-    assert.match(text, /Open todos · 10\b/);
-    for (const { id } of open) assert.ok(text.includes(id));
-    for (const { reason } of recentExits) assert.ok(text.includes(reason));
-    assert.match(text, /Auditor rotation.*auditor-failure/);
-    for (const id of recentReplies) assert.ok(text.includes(id));
-    assert.doesNotMatch(text, /closed-worker|old-worker-rules|old-exit-marker|leader-failure|old-reply/);
-  });
-  const history = JSON.parse(allJson);
-  assert.deepEqual([history.sessions.length, history.exits.length, history.suppressedReplies.length,
-    history.rotations.length, history.rotationNotices.length, history.workerMetrics.length], [203, 204, 602, 2, 2, 200]);
-  assert.deepEqual(history.todos, todos);
-  assert.deepEqual(JSON.parse(todoHistory).todos, todos);
-  assert.match(allText, /old-worker-rules/);
-  assert.match(allText, /old-exit-marker/);
+  writeFileSync(join(runtime, 'todos.json'), JSON.stringify([{ id: 'offline-todo', kind: 'decision', owner: 'leader',
+    project: f.cwd, subject: 'Offline check', createdAt: now, stageEnteredAt: now, pausedFor: [], escalations: [] }]));
+  const { status, stdout } = f.cli('status');
+  assert.equal(status, 0);
+  assert.ok([4, 5].includes(stdout.trimEnd().split('\n').length), stdout);
+  assert.match(stdout, /Loom · .* · offline · release .* · last progress/);
+  assert.match(stdout, /Hygiene · 0 orphan processes · 0 idle workers · 1 open todos/);
+  assert.doesNotMatch(stdout, /offline-todo|Needs attention|Running cards/);
+  assert.match(f.cli('status', '--section', 'todos').stdout, /offline-todo/);
 });
 
 test('cost totals native usage and counts only calls after the passing result', t => {
@@ -730,9 +806,7 @@ test('cost and status report auditor calls per turn with target <= 5', t => {
   assert.equal(cost.pyramid.auditorCallsPerTurn, 7);
   assert.equal(cost.pyramid.auditorCallsPerTurnTarget, 5);
 
-  const statusJson = f.run(0, 'status', ...args, '--json');
-  assert.equal(statusJson.cost.auditorCallsPerTurn, 7);
-  assert.equal(statusJson.cost.auditorCallsPerTurnTarget, 5);
+  assert.equal(f.run(0, 'status', ...args, '--json').cost, undefined);
   assert.equal(f.run(0, 'status', ...args, '--all', '--json').cost.pyramid.auditorCallsPerTurn, 7);
 
   const statusText = f.cli('status', '--all', ...args).stdout;

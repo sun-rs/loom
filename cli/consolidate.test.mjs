@@ -443,16 +443,15 @@ test('todo read supports JSON, owner filtering, and the 20-line human limit with
   }
 });
 
-test('status lists roles in JSON and keeps human output within 20 lines', async t => {
+test('status summarizes incumbent roles in JSON and quiet human output', async t => {
   const f = fixture(t);
   const structured = await f.run(['status', '--json']);
   assert.equal(structured.code, 0, structured.stdout);
-  assert.deepEqual(JSON.parse(structured.stdout).sessions.map(row => row.role).sort(),
+  assert.deepEqual(JSON.parse(structured.stdout).roles.map(row => row.role).sort(),
     ['auditor', 'leader', 'super', 'worker']);
   const short = await f.run(['status']);
   assert.equal(short.code, 0, short.stdout);
-  assert.ok(lines(short.stdout).length <= 20, short.stdout);
-  assert.match(lines(short.stdout).at(-1), /loom status --all/);
+  assert.match(lines(short.stdout).at(-1), /status --section deliveries\|todos\|roles\|accounts/);
   const full = await f.run(['status', '--all']);
   assert.equal(full.code, 0, full.stdout);
   assert.ok(lines(full.stdout).length > lines(short.stdout).length, full.stdout);
@@ -700,7 +699,7 @@ test('invariant persistence managed alias usage is visible to status without ext
     assert.equal(result.stderr, '');
     assert.ok(!result.calls.some(call => /send|prompt|delivery/.test(call.command)));
   }
-  const status = await f.run(['status', '--json']);
+  const status = await f.run(['status', '--all', '--json']);
   assert.equal(status.code, 0, status.stdout);
   const { aliasUsage } = JSON.parse(status.stdout);
   assert.ok(aliasUsage, 'Status should report alias usage recorded by loomd');
@@ -720,10 +719,9 @@ test('invariant persistence todo reads share the notice state used by the TUI an
   const baseline = await daemon.handle('board', {});
   const displayed = baseline.notifications.last.find(row => row.id === 'notice-25');
   assert.equal(displayed?.text, 'Review item 25');
-  const status = await f.run(['status', '--json']);
+  const status = await f.run(['status', '--section', 'todos', '--json']);
   assert.equal(status.code, 0, status.stdout);
-  assert.ok(JSON.parse(status.stdout).health.projects.some(scope =>
-    scope.pendingDecisions.some(row => row.id === displayed.id && row.text === displayed.text)));
+  assert.ok(JSON.parse(status.stdout).todos.some(row => row.id === displayed.id && row.text === displayed.text));
 
   const before = f.readNotices();
   const todo = await f.run(['todo', '--json']);

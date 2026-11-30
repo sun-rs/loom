@@ -2017,7 +2017,7 @@ test('unconfined host grants require Super and surface unconfined in receipts, n
   const lines = [];
   const origLog = console.log;
   console.log = (...args) => lines.push(args.join(' '));
-  try { printStatus({ ...status, project: f.project }); } finally { console.log = origLog; }
+  try { printStatus({ ...status, project: f.project }, { all: true }); } finally { console.log = origLog; }
   assert.match(lines.join('\n'), /Elevated workers · .*host\/unconfined · CELL-1/);
   await assert.rejects(f.spawn(d, 'worker', 'CELL-1', leader.addr, { cli: 'agy', tier: 'host' }), { code: 'host-grant-exhausted' });
   await d.tick();
@@ -2299,7 +2299,7 @@ test('invariant [egress] GRANT-SELF-1 self-signed receipts preserve credential, 
   assert.equal(deny('/usr/bin/true'), undefined);
 });
 
-test('GRANT-SELF-1 status shows the deadline, remaining quota and most recent consumption in CLI output', async t => {
+test('GRANT-SELF-1 expanded status shows the deadline, remaining quota and most recent consumption in CLI output', async t => {
   const f = standingFixture(t);
   const standing = await f.issue();
   const leader = await f.role('leader');
@@ -2313,7 +2313,7 @@ test('GRANT-SELF-1 status shows the deadline, remaining quota and most recent co
   assert.equal(entry.expiresAt, standing.expiresAt);
   const latest = entry.recentUses.toSorted((a, b) => b.at - a.at)[0];
   assert.deepEqual([latest.target, latest.receiptId, latest.at], ['RECENT-PROBE', grant.id, f.now()]);
-  const { stdout } = await cli('status');
+  const { stdout } = await cli('status', '--all');
   assert.match(stdout, /RECENT-PROBE/);
   assert.ok(stdout.includes(new Date(standing.expiresAt).toISOString().slice(0, 16)), 'text status must show the UTC deadline');
   assert.match(stdout, /(?:remaining\D*1\b|\b1\s+(?:use\s+)?remaining|剩余\s*1)/i);
@@ -2429,7 +2429,7 @@ test('loom status clears the legacy release path when the acknowledged Leader su
   writeFileSync(join(f.project, '.project/loomd/upgrade.json'), JSON.stringify({ phase: 'committed', finishedAt: Date.now() + 1000 }));
   d = f.daemon();
   const cli = await cliFor(t, f, () => d, '');
-  const status = () => cli('status').then(result => result.stdout);
+  const status = () => cli('status', '--all').then(result => result.stdout);
   assert.match(await status(), /Release paths · leader .*legacy CLI path/);
   await d.tick();
   const { session: next } = await f.spawn(d, 'leader', 'NEW', undefined, { 'handover-from': old.addr, prompt: nextWork });
@@ -5184,9 +5184,9 @@ test('ROLE-RULES-1 exposes the same rule receipts in rule status, status and the
   const cli = await cliFor(t, f, () => d, auditor.addr);
   const query = JSON.parse(await todoCommand(cli('rule', 'status', '--role', 'leader', '--json')));
   const all = JSON.parse(await todoCommand(cli('rule', 'status', '--json')));
-  const snapshot = JSON.parse(await todoCommand(cli('status', '--json')));
+  const snapshot = JSON.parse(await todoCommand(cli('status', '--section', 'roles', '--json')));
   const dashboard = await todoCommand(cli('status', '--live', '--once'));
-  const printed = await todoCommand(cli('status'));
+  const printed = await todoCommand(cli('status', '--section', 'roles'));
   const live = await rulesSnapshot(d, leader.addr);
   assert.equal(fresh?.state, 'stale', 'startup has no native receipt yet');
   assert.equal(live?.state, 'sent');
@@ -5194,7 +5194,7 @@ test('ROLE-RULES-1 exposes the same rule receipts in rule status, status and the
   assert.equal(live.deliveryId, startup);
   assert.deepEqual(query.sessions.map(row => row.addr), [leader.addr]);
   assert.deepEqual(query.sessions[0].rules, live);
-  assert.deepEqual(snapshot.sessions.find(row => row.addr === leader.addr)?.rules, live);
+  assert.deepEqual(snapshot.roles.find(row => row.addr === leader.addr)?.rules, live);
   assert.notEqual(all.sessions.find(row => row.addr === auditor.addr)?.rules.ruleVersion, live.ruleVersion,
     'different role cores have different versions');
   for (const rendered of [printed, dashboard]) {
