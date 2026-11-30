@@ -957,7 +957,7 @@ test('invariant [idempotency] stalled working deliveries aggregate once and an u
   assert.deepEqual(sent, [first]);
 });
 
-test('agent-state working observation runs alongside legacy user-prompt and watch stuck notices', async t => {
+test('agent-state reports working and blocked alongside existing watch stuck notices', async t => {
   const sessionOptions = {};
   const f = fixture(t, { sessionOptions });
   const table = sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
@@ -966,17 +966,23 @@ test('agent-state working observation runs alongside legacy user-prompt and watc
   t.after(d.shutdown);
   const { session: leader } = await f.spawn(d, 'leader', 'PARALLEL');
   await d.tick();
-  f.sessions.get(leader.addr).question('Choose a route', Date.now());
+  const summary = async () => (await d.handle('status', {})).sessions.find(row => row.addr === leader.addr);
   const observation = table.lookup(`oar:${leader.addr}`);
-  table.observeHost(leader.addr, 'codex', { ...observation, state: 'working', kind: 'tool', eventAt: Date.now(), seq: observation.seq + 100 });
+  assert.equal((await summary()).state, 'working');
+  const since = Date.now();
+  f.sessions.get(leader.addr).question('Choose a route', since);
+  table.observeHost(leader.addr, 'codex', { ...observation, state: 'blocked', kind: 'question',
+    since, eventAt: since, seq: observation.seq + 100 });
   appendFileSync(join(f.project, '.project/watch/events.jsonl'), JSON.stringify({
     type: 'stuck', incidentId: 'legacy-watch', at: Date.now(), addr: leader.addr, reason: 'fixture-stalled',
   }) + '\n');
   await d.tick();
-  assert.equal((await d.handle('status', {})).sessions.find(row => row.addr === leader.addr).state, 'working');
-  assert((await d.handle('ls', {})).awaitingUser.some(row => row.addr === leader.addr));
+  const blocked = await summary();
+  assert.equal(blocked.state, 'blocked');
+  assert.deepEqual(blocked.userPrompt, { kind: 'awaiting-choice', since, summary: 'question' });
+  assert.deepEqual((await d.handle('ls', {})).awaitingUser, []);
   const { notifications } = await d.handle('notifications', { history: true });
-  assert(notifications.some(event => event.addr === leader.addr && event.type === 'target-awaiting-user'));
+  assert(!notifications.some(event => event.addr === leader.addr && event.type === 'target-awaiting-user'));
   assert(notifications.some(event => event.id === 'legacy-watch' && event.type === 'stuck'));
 });
 
@@ -1459,7 +1465,7 @@ test('continuation batch reports in acceptance order and does not separately for
   assert.equal(messages.some(message => [first.id, second.id].includes(message.replyTo)), false);
 });
 
-test('headless quiet and quota conditions journal one edge across restart and queue a single external notification', async t => {
+test('headless agent-state keeps quiet work active and notifies once for quota across restart', async t => {
   let advance = 0;
   const sessionOptions = {};
   const f = fixture(t, { now: () => Date.now() + advance, watchOptions: { busyMs: 25 }, sessionOptions });
@@ -1471,16 +1477,16 @@ test('headless quiet and quota conditions journal one edge across restart and qu
   await d.tick();
   await d.tick();
   const headless = await d.handle('state', { target: leader.addr });
-  assert.equal(headless.state, 'stuck');
-  assert.equal(headless.reason, 'busy-without-output');
+  assert.equal(headless.state, 'working');
+  assert.equal(headless.reason, undefined);
   f.sessions.get(leader.addr).finish('', { kind: 'failed', failure: 'rate_limited' });
   await d.tick();
   await d.tick();
   await d.shutdown();
   const resumed = f.daemon();
+  t.after(resumed.shutdown);
   await resumed.tick();
-  assert.deepEqual((await resumed.handle('notifications', { take: true })).notifications.map(row => row.reason),
-    ['busy-without-output', 'quota-wait']);
+  assert.deepEqual((await resumed.handle('notifications', { take: true })).notifications.map(row => row.reason), ['quota-wait']);
   assert.deepEqual((await resumed.handle('notifications', { take: true })).notifications, []);
 });
 
@@ -3755,7 +3761,9 @@ test('T215 invariant [egress] R59 checks the 30-minute window and reads idle que
   t.after(d.shutdown);
   const ids = [randomUUID(), randomUUID(), randomUUID()];
   d.prepareUpgradeQueue({ id: randomUUID(), startedAt: start, finishedAt: start });
-  const mail = inbox(f.project, { inspect: async ({ addr }) => ({ state: addr === 'busy' ? 'busy' : 'idle' }) });
+  const mail = inbox(f.project, { inspect: async ({ addr }) => ({
+    agent: { state: addr === 'busy' ? 'working' : 'idle', since: start },
+  }) });
   for (const [i, id] of ids.entries()) mail.enqueue({ id, target: { addr: ['leader', 'auditor', 'busy'][i] },
     phase: 'queued', mode: 'queue', createdAt: start });
   const sample = () => mail.step(undefined, { now: () => at, canDispatch: () => false });
