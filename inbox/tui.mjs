@@ -9,7 +9,8 @@ import codex from '../adapters/codex/index.mjs';
 import { parseCodexTranscriptLine } from '../adapters/codex/transcript.mjs';
 import opencode from '../adapters/opencode/index.mjs';
 import { boundTranscript, finalFromStop, terminalEvents, withClaudeTranscriptStops } from '../relay/sources.mjs';
-import { agyDeliveryParts, checksDeliveryIntegrity, claudeDigestVersion, claudeNativeDigest, deliveryId, payloadDigest } from './message.mjs';
+import { canWrite, isTurn, writableAgent } from '../agent-state/state.mjs';
+import { wireText, agyDeliveryParts, checksDeliveryIntegrity, claudeDigestVersion, claudeNativeDigest, deliveryId, payloadDigest } from './message.mjs';
 import { controlTui } from '../runtimes/tui/transport.mjs';
 import { screenPrompt } from '../adapters/prompt-state.mjs';
 import { corroboratePrompt, hcBusy, hcDoneAfter, hcStatus, hcWritable } from '../adapters/hc-status.mjs';
@@ -18,7 +19,7 @@ import { readRequestBook } from '../tui/request-book.mjs';
 const exec = promisify(execFile);
 const adapters = new Map([agy, claude, codex, opencode].map(adapter => [adapter.id, adapter]));
 export const addressPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
-export const refusals = new Set(['blocked', 'status_mismatch', 'finished', 'not_found', 'human-active', 'frame-changed']);
+export const refusals = new Set(['blocked', 'status_mismatch', 'finished', 'not_found', 'human-active', 'frame-changed', 'draft_wait']);
 
 export const hc = (command, ...args) => hcAt(process.env.LOOM_HC_BIN ?? 'hc', command, ...args);
 
@@ -335,7 +336,30 @@ export function nativeDelivery(message, observation) {
   return { ...result, completion: { ...completion, ...reply } };
 }
 
-export function tui(project, call = hc, fixtureSend, control = controlTui) {
+function boundReply(message, snapshot, readReply) {
+  const row = snapshot.agent;
+  if (!row || row.closed || message.attemptAt == null || !snapshot.sessionId) return;
+  const sentAt = message.attemptAt;
+  const doneAt = Math.max(Date.now(), row.observedAt ?? 0);
+  const reply = readReply(row.address, {
+    path: snapshot.transcriptPath, sentAt, doneAt, sessionId: snapshot.sessionId, includeInput: true,
+    prompt: wireText(message.id, (message.agentInput ?? message.wireBody ?? message.text).toWellFormed()),
+  });
+  if (!Number.isFinite(reply?.inputAt) || reply.inputAt < sentAt || reply.inputAt > doneAt) return;
+  const frame = row.turnFrame;
+  const advanced = writableAgent(row) && frame && isTurn(message.writeTurn) &&
+    frame.turn > message.writeTurn && frame.seq > (message.writeSeq ?? -1) &&
+    frame.at >= sentAt && frame.at <= doneAt;
+  if (!reply.text && !advanced) return;
+  const turnId = String(reply.nativeTurn ?? message.id);
+  return { at: reply.inputAt, sessionId: snapshot.sessionId, turnId, inputId: message.id, payloadVerified: true,
+    ...(reply.text && { completion: { at: reply.endedAt, sessionId: snapshot.sessionId, turnId, inputId: message.id,
+      source: 'native transcript', body: reply.text, outcome: { kind: 'completed' } } }),
+    ...(reply.abortedAt != null && { completion: { at: reply.abortedAt, sessionId: snapshot.sessionId, turnId, inputId: message.id,
+      source: 'native transcript', noReply: true, outcome: { kind: 'aborted' } } }) };
+}
+
+export function tui(project, call = hc, fixtureSend, control = controlTui, agent) {
   async function observe(terminal, provider, sessionId, binding) {
     const osc = hcStatus(terminal, provider);
     let events = terminalEvents(project, terminal.address, terminal, sessionId ?? binding?.evidence?.sessionId)
@@ -441,11 +465,38 @@ export function tui(project, call = hc, fixtureSend, control = controlTui) {
       (binding.pid && terminal.pid !== binding.pid) || realpathSync(terminal.cwd) !== binding.cwd) {
       throw new Error(`pane identity changed: ${binding.addr}`);
     }
-    return observe(terminal, binding.provider, binding.sessionId, binding.tui ?? (fixtureSend ? undefined : {}));
+    if (!agent) return observe(terminal, binding.provider, binding.sessionId, binding.tui ?? (fixtureSend ? undefined : {}));
+    const legacy = adapters.has(binding.provider) && binding.tui ?
+      await observe(terminal, binding.provider, binding.sessionId, binding.tui) : {};
+    const row = agent.lookup(binding, terminal) ?? null;
+    return { events: [], ...legacy, terminal, provider: binding.provider, sessionId: binding.sessionId, transcriptPath: binding.transcriptPath,
+      agent: row, state: legacy.state ?? (row?.state === 'working' ? 'busy' : 'unknown') };
+
   }
 
   async function send(message, snapshot, retry = false) {
     if (message.mode === 'steer') throw Object.assign(new Error('TUI steer requires queueing'), { kind: 'steer-unavailable' });
+    if (agent) {
+      const terminal = await call('get', message.target.addr);
+      if (terminal.address !== snapshot.terminal.address || terminal.created_ms !== snapshot.terminal.created_ms ||
+          terminal.pid !== snapshot.terminal.pid || terminal.state !== 'live' || realpathSync(terminal.cwd) !== message.target.cwd) {
+        throw Object.assign(new Error('Target binding changed before delivery'), { kind: 'status_mismatch' });
+      }
+      const row = agent.lookup(message.target, terminal);
+      if (retry || !writableAgent(row) || row.turn !== snapshot.agent?.turn || row.seq !== snapshot.agent?.seq || terminal.reported === false ||
+          isTurn(terminal.turn) && isTurn(row.turn) && terminal.turn > row.turn ||
+          terminal.status?.state != null && !canWrite(terminal.status.state)) {
+        throw Object.assign(new Error('Agent state changed before delivery'), { kind: 'status_mismatch' });
+      }
+      // HC's native draft guard is part of the send transaction. Its receipt's turn can be stale.
+      const result = await call('send', message.target.addr, wireText(message.id, message.text.toWellFormed()),
+        ...(row.state === 'idle' ? ['--if', 'idle'] : []));
+      if (result?.address === row.address && result.started === false &&
+          ['draft_wait', 'status_mismatch', 'blocked'].includes(result.reason)) {
+        throw Object.assign(new Error(result.reason), { kind: result.reason });
+      }
+      return;
+    }
     if (fixtureSend && !snapshot.tui) return fixtureSend(message, snapshot);
     if (!snapshot.tui || snapshot.state !== 'idle' && !(message.urgent && snapshot.urgentReady) &&
         !(retry && snapshot.writeEvidence?.retryableDeliveryId === message.id)) {
@@ -473,7 +524,8 @@ export function tui(project, call = hc, fixtureSend, control = controlTui) {
   }
 
   return {
-    resolve, inspect, send, sameTurn, turnEnd, nativeDelivery, plan: inputPlan,
+    resolve, inspect, send, sameTurn, turnEnd, plan: inputPlan,
+    nativeDelivery: agent ? (message, snapshot) => boundReply(message, snapshot, agent.readReply) : nativeDelivery,
     retryMissingTurn: (message, snapshot) => send(message, snapshot, true),
     async interrupt(message, snapshot) {
       if (!snapshot?.tui?.socket) {

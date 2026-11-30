@@ -137,7 +137,8 @@ function opencodeRows(path, sessionId) {
     const value = JSON.parse(buffer.toString('utf8'));
     if (typeof sessionId !== 'string' || value.info?.id !== sessionId || !Array.isArray(value.messages)) return [];
     return value.messages.flatMap(row => {
-      const at = row.time?.created;
+      const time = row.time?.created;
+      const at = typeof time === 'number' ? time : Date.parse(time);
       if (!Number.isSafeInteger(at)) return [];
       if (row.type === 'user') return [mark('start', at, { id: row.id, text: row.text })];
       if (row.type === 'idle') return [mark(row.outcome === 'succeeded' ? 'end' : 'abort', at)];
@@ -148,7 +149,7 @@ function opencodeRows(path, sessionId) {
         output_tokens: u.output, cache_read_tokens: u.cache?.read, cache_write_tokens: u.cache?.write,
         reasoning_output_tokens: u.reasoning,
       }) })] : [];
-      if (row.finish === 'stop') result.push(mark('reply', at, { text: text(row.content, 'text') }));
+      if (row.finish === 'stop') result.push(mark('reply', at, { text: text(row.content?.filter(part => !part.synthetic), 'text') }));
       return result;
     });
   } finally { closeSync(fd); }
@@ -191,7 +192,7 @@ export function transcriptRows(path, offset = 0) {
   }
 }
 
-export function readReply(provider, path, { sentAt, doneAt, prompt, nativeTurn, sessionId }) {
+export function readReply(provider, path, { sentAt, doneAt, prompt, nativeTurn, sessionId, includeInput = false }) {
   if (!Number.isFinite(sentAt) || !Number.isFinite(doneAt) || sentAt > doneAt) return null;
   const candidates = [];
   let active;
@@ -200,7 +201,7 @@ export function readReply(provider, path, { sentAt, doneAt, prompt, nativeTurn, 
   for (const entry of entries) {
     if (entry.at < sentAt || entry.at > doneAt) continue;
     if (entry.type === 'start') {
-      active = { id: entry.id, prompt: entry.text, usage: new Map(), modern: new Map() };
+      active = { id: entry.id, inputAt: entry.at, prompt: entry.text, usage: new Map(), modern: new Map() };
       candidates.push(active);
     } else if (active && (entry.id == null || active.id === entry.id)) {
       if (entry.type === 'prompt') active.prompt ??= entry.text;
@@ -209,9 +210,14 @@ export function readReply(provider, path, { sentAt, doneAt, prompt, nativeTurn, 
         active.text = active.step === entry.key ? active.text + entry.text : entry.text;
         active.step = entry.key;
       }
-      if (entry.type === 'abort' || entry.type === 'invalidate') active.complete = false;
-      if (entry.type === 'end') {
+      if (entry.type === 'invalidate') active.complete = false;
+      if (entry.type === 'abort') {
+        active.complete = false;
+        active.abortedAt = entry.at;
+      }
+      if (entry.type === 'end' && active.abortedAt == null) {
         active.complete = true;
+        active.endedAt = entry.at;
         active.text = entry.text || active.text;
       }
       if (entry.type === 'usage') {
@@ -225,11 +231,12 @@ export function readReply(provider, path, { sentAt, doneAt, prompt, nativeTurn, 
     row.prompt?.replace(/^<hc from="[^"\n]*">([\s\S]*)<\/hc>$/, '$1') === prompt);
   if (matches.length !== 1) return null;
   const [row] = matches;
-  if (!row.complete || !row.text) return null;
+  const input = { inputAt: row.inputAt, nativeTurn: row.id, ...(row.abortedAt != null && { abortedAt: row.abortedAt }) };
+  if (!row.complete || !row.text) return includeInput ? input : null;
   const totals = {};
   const calls = row.modern.size ? row.modern : row.usage;
   for (const call of calls.values()) for (const [key, count] of Object.entries(call)) totals[key] = (totals[key] ?? 0) + count;
-  return { text: row.text, usage: totals };
+  return { text: row.text, usage: totals, ...(includeInput && { ...input, endedAt: row.endedAt }) };
 }
 
 export function transcriptCursor(path) {

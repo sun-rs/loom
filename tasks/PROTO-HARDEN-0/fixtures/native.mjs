@@ -76,6 +76,7 @@ function codex({ method, id, params }) {
       // Model the two Darwin operations without opening a live Seatbelt or PTY.
       const outcome = wrapped || sandbox.at(-1) !== 'sandbox_mode="danger-full-access"' || profile ? 'EPERM' : 'ok';
       log('codex-host-launches.jsonl', { sandbox, profile, wrapped, sandboxExec: outcome, pty: outcome,
+        approvalPolicy: params.approvalPolicy, questionsDisabled: config.includes('features.default_mode_request_user_input=false'),
         guard: process.env.LOOM_HOST_GUARD === '1', hooks: config.includes('features.hooks=true') });
     }
     open(params.threadId);

@@ -1,5 +1,6 @@
 import * as observe from '@botiverse/oar/observe';
 import { agyAuthEvidence } from './agy-auth.mjs';
+import { writableAgent } from '../agent-state/state.mjs';
 import { createOarObserver } from '../agent-state/oar.mjs';
 import { accountTime, parseClaudeRateLimitEvent } from '../adapters/accounts/passive.mjs';
 import { approval, choice, codexPrompt, promptDetails } from '../adapters/prompt-state.mjs';
@@ -111,8 +112,8 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
   }
   const probe = login ? { ...env, ...isolated, CLAUDE_CONFIG_DIR: null, GEMINI_HOME: null, ANTIGRAVITY_APP_DATA_DIR: null } : env;
   try {
-    if (row.cli === 'agy' && (host || guard.LOOM_SENIOR_TOOL_LOG)) {
-      agyWorkspace = stageAgyHooks({ cwd: row.cwd, hookSink: host ? join(isolated.TMPDIR, 'agy-hooks.jsonl') : eventPath(project, row.addr),
+    if (row.cli === 'agy' && (host || guard.LOOM_SENIOR_TOOL_LOG || row.role === 'worker')) {
+      agyWorkspace = stageAgyHooks({ cwd: row.cwd, hookSink: row.role === 'worker' ? join(isolated.TMPDIR, 'agy-hooks.jsonl') : eventPath(project, row.addr),
         allowNativeQuestions: questions });
       launchArgs.push('--add-dir', agyWorkspace);
     }
@@ -409,13 +410,16 @@ export function oarEnd(frame, observation) {
   return stop && { at: stop.at, canceled: stop.outcome.kind === 'aborted' };
 }
 
-export function oarDelivery(message, observation) {
+export function oarDelivery(message, observation, { boundOnly = false } = {}) {
   const stopping = message.phase === 'stopping';
   const action = stopping ? 'abort' : message.mode === 'steer' ? 'steer' : 'prompt';
-  const events = observation.events.filter(event => event.at >= (stopping ? message.stopAttemptAt : message.attemptAt));
+  const attemptStream = message.received?.streamId ?? message.nativeAttempt?.streamId ?? observation.streamId;
+  const sessionIdExpected = message.received?.sessionId ?? observation.row?.sessionId;
+  const events = observation.events.filter(event => event.at >= (stopping ? message.stopAttemptAt : message.attemptAt) &&
+    (!boundOnly || (!attemptStream || event.streamId === attemptStream) && (!sessionIdExpected || event.sessionId === sessionIdExpected)));
   const start = events.find(event => event.type === 'input-received' && event.inputId === message.id);
   const end = events.find(event => event.type === 'turn-end' && (event.inputIds?.includes(message.id) ||
-    (start && start.turnId === event.turnId && start.streamId === event.streamId)));
+    (start && start.turnId === event.turnId && start.streamId === event.streamId && start.sessionId === event.sessionId)));
   if (!start && !end) {
     const failure = events.find(event => event.type === 'input-failed' && event.inputId === message.id && event.action === action &&
       (!message.hostAttempt || event.incarnation === (stopping ? message.hostStopAttempt : message.hostAttempt)));
@@ -424,8 +428,8 @@ export function oarDelivery(message, observation) {
     return;
   }
   const { at, sessionId, turnId, streamId } = start ?? end;
-  return { at, sessionId, turnId, streamId, ...(end && { completion: {
-    at: end.at, sessionId, turnId, nativeTurnId: end.nativeTurnId, nativeTurnIndex: end.turn,
+  return { at, sessionId, turnId, streamId, ...(boundOnly && { inputId: message.id }), ...(end && { completion: {
+    at: end.at, sessionId, turnId, ...(boundOnly && { inputId: message.id }), nativeTurnId: end.nativeTurnId, nativeTurnIndex: end.turn,
     source: end.source ?? 'OAR turn-end', outcome: end.outcome,
     ...(end.unconfirmed || message.target?.provider && acpProviders.has(message.target.provider) && end.outcome.kind === 'completed' ?
       { noReply: true, unconfirmed: true, unconfirmedBody: end.unconfirmedBody ?? end.finalReply } :
@@ -442,7 +446,10 @@ export async function oarControl(runtime, action, message, observation) {
       snapshot.active.streamId !== message.active.streamId)) {
     throw Object.assign(new Error('Target turn has ended'), { kind: action === 'steer' ? 'steer-unavailable' : 'status_mismatch' });
   }
-  if (!guarded && (snapshot.state !== 'idle' || observation.state !== 'idle')) {
+  const agent = Object.hasOwn(observation, 'agent') ?
+    runtime.agentObservation?.() ?? (session.rawEvents ? null : observation.agent) : undefined;
+  if (!guarded && (Object.hasOwn(observation, 'agent') ? !writableAgent(agent) :
+    snapshot.state !== 'idle' || observation.state !== 'idle')) {
     throw Object.assign(new Error('Session busy'), { kind: 'status_mismatch' });
   }
   if (action === 'steer' && !session.steer) {

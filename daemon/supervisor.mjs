@@ -26,7 +26,7 @@ import { accountService } from './account-service.mjs';
 import { projectIndex, runtimeDirectory } from '../cli/project.mjs';
 import { projectText, readArtifacts, safeName } from '../cli/artifacts.mjs';
 import { reportedContext } from '../cli/state.mjs';
-import { defaultStallMs, inbox, pendingWork, receipt, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
+import { defaultStallMs, defaultWorkingQueueMs, inbox, pendingWork, receipt, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
 import { checkUpgradeQueue, deliveryDecision, heldDelivery } from '../inbox/admin.mjs';
 import { conclusoryReply, deliveryFailed, isBlockedReply, messageIdPattern, receiptFields, replyConclusion } from '../inbox/message.mjs';
 import { relay } from '../relay/project.mjs';
@@ -931,10 +931,47 @@ export function createSupervisor(project, {
     }
   }
 
-  function agentView(row) {
-    if (sessions.agentState) return agentStatus(row, sessions.agentState.lookup, {
+  function deliveryAttention() {
+    const pending = new Map();
+    for (const message of mail.messages) {
+      if (message.idleAlarm || message.received || deliveryFailed(message) || heldDelivery(message)) continue;
+      if (!['queued', 'stopped'].includes(message.phase) &&
+          !(message.phase === 'sending' && message.pendingReason === 'agent-state-unreported')) continue;
+      const addr = message.target.addr;
+      const group = pending.get(addr) ?? { count: 0, unreportedAt: Infinity };
+      group.count++;
+      if (message.pendingReason === 'agent-state-unreported' && message.stalledAt != null) {
+        group.unreportedAt = Math.min(group.unreportedAt, message.stalledAt);
+      }
+      pending.set(addr, group);
+    }
+    return pending;
+  }
+
+  function agentView(row, pending) {
+    if (!sessions.agentState) return;
+    const agent = agentStatus(row, sessions.agentState.lookup, {
       offline: !sessions.observationOnline(row), job: sessions.jobs.get(row.addr),
     });
+    const unreportedAt = pending?.get(row.addr)?.unreportedAt;
+    return Number.isFinite(unreportedAt) && !['needs-you', 'released', 'exited'].includes(agent.state) ?
+      { ...agent, state: 'needs-you', reason: 'unreported', stateSince: unreportedAt } : agent;
+  }
+
+  function workingQueues(pending) {
+    const result = [];
+    const at = now();
+    for (const [addr, { count }] of pending) {
+      const row = sessions.rowFor(addr);
+      if (!row || row.endedAt != null) continue;
+      const observed = agentView(row, pending);
+      if (observed?.offline || observed?.state !== 'working' || observed.stateSince == null ||
+          at - observed.stateSince < (policy.delivery?.workingQueueMs ?? defaultWorkingQueueMs)) continue;
+      const target = row.pane ?? row.role;
+      result.push({ id: `${addr}:working-queue:${observed.stateSince}`, project: row.project, addr, role: row.role,
+        target, since: observed.stateSince, count, text: `${count} 条投递排队：${target} working 已 ${Math.floor((at - observed.stateSince) / 60_000)}m` });
+    }
+    return result;
   }
 
   async function inspectSession(row) {
@@ -1040,11 +1077,22 @@ export function createSupervisor(project, {
   }
 
   function publishNotifications() {
+    const pending = deliveryAttention();
+    for (const queue of workingQueues(pending)) {
+      notifications.add({ ...queue, at: now(), type: 'delivery-stalled', reason: 'agent-state-working',
+        ...(queue.role === 'super' && { externalOnly: true }) });
+    }
     for (const row of sessions.rows().filter(row => row.endedAt === null)) {
       const job = sessions.jobs.get(row.addr);
       const mark = (event, reason) => notifications.add({ id: `${row.addr}:${reason}:${event.at}`,
         type: 'stuck', project: row.project, addr: row.addr, at: event.at, reason,
         ...(row.role === 'worker' && { logOnly: true }) });
+      const agent = agentView(row, pending);
+      if (agent?.state === 'needs-you') {
+        notifications.add({ id: `${row.addr}:agent-needs-you:${agent.reason}:${agent.stateSince}`, type: 'target-awaiting-user',
+          project: row.project, addr: row.addr, role: row.role, at: now(), reason: 'needs-you',
+          summary: agent.reason, text: `Loom ${row.role} ${row.pane ?? row.addr} needs-you · ${agent.reason}`, externalOnly: true });
+      }
       if (job?.exportFailure?.count >= opencodeExportFailureLimit) mark(job.exportFailure, 'opencode-export-failed');
       if (job?.pipeRecovery?.exhausted) mark(job.pipeRecovery, 'codex-resume-exhausted');
     }
@@ -1801,10 +1849,12 @@ export function createSupervisor(project, {
 
   function idleHealth() {
     const events = notifications.list(undefined, false, true);
-    return projectHealth(idleAlarm.status(events, now(), policy.idleAlarm), {
-      roles: healthRoles.map(row => ({ ...row, agent: agentView(row) })), events, deliveries: stalledDeliveries(mail.messages.filter(message => !message.idleAlarm), now())
+    const pending = deliveryAttention();
+    return { ...projectHealth(idleAlarm.status(events, now(), policy.idleAlarm), {
+      roles: healthRoles.map(row => ({ ...row, agent: agentView(row, pending) })), events,
+      deliveries: stalledDeliveries(mail.messages.filter(message => !message.idleAlarm), now())
         .map(item => ({ ...item, project: sessions.rowFor(item.target)?.project ?? project })),
-    });
+    }), workingQueues: workingQueues(pending) };
   }
 
   function recordDecision(event, at, by, reason) {
@@ -2866,10 +2916,11 @@ export function createSupervisor(project, {
         if (!names.size) names.add(project);
         const rolesByAddr = new Map(rows.map(row => [row.addr, row.role]));
         const roleFor = addr => rolesByAddr.get(addr);
+        const pending = deliveryAttention();
         const sessionFields = row => {
           const { addr, cli, model, sessionId, cwd, transcriptPath, startedAt } = row;
           return { addr, cli, model, sessionId, cwd, transcriptPath, startedAt,
-            ...(agentView(row) ?? { state: observations.get(addr)?.state ?? 'starting' }) };
+            ...(agentView(row, pending) ?? { state: observations.get(addr)?.state ?? 'starting' }) };
         };
         const roles = rows.filter(row => row.endedAt === null && ['super', 'leader', 'auditor'].includes(row.role)).map(row => ({
           ...sessionFields(row), role: row.role, backend: row.backend, rules: ruleStatus(row),
@@ -3143,8 +3194,9 @@ export function createSupervisor(project, {
       }
       if (command === 'status' || command === 'ls') {
         const rows = command === 'status' && args.summary === true && !args.all ? index.query({ endedAt: null }) : sessions.rows();
+        const pending = deliveryAttention();
         const live = await Promise.all(rows.filter(row => row.endedAt === null).map(async row => {
-          const agent = command === 'status' ? agentView(row) : undefined;
+          const agent = command === 'status' ? agentView(row, pending) : undefined;
           const { snapshot, userPrompt } = agent ? { userPrompt: agentPrompt(agent) } : await inspectSession(row);
           const incident = health.get(row.addr);
           const observed = progress.get(row.addr);
@@ -3273,9 +3325,12 @@ export function createSupervisor(project, {
         const { snapshot, userPrompt } = row.endedAt === null ? await inspectSession(row) : {};
         const observed = progress.get(row.addr);
         const liveness = row.endedAt !== null ? job?.exit : isReleased(job) ? undefined : observed?.health;
-        const runtimeState = userPrompt?.kind ?? liveness?.status ?? reportedState(snapshot, incident);
+        const agent = agentView(row, deliveryAttention());
+        const runtimeState = agent?.state === 'needs-you' ? agent.state :
+          userPrompt?.kind ?? liveness?.status ?? reportedState(snapshot, incident);
         const worker = workerStatus(row, snapshot);
         return { addr: row.addr, state: row.endedAt !== null ? 'exited' : runtimeState,
+          ...(agent?.state === 'needs-you' && { reason: agent.reason }),
           ...(row.role === 'worker' && { workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) }),
           ...(worker && { ...worker, runtimeState }),
           ...((senior(row) || row.role === 'super') && { compactions: observations.get(row.addr)?.compactions ?? 0,

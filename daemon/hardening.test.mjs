@@ -334,11 +334,13 @@ test('Codex host launches without Seatbelt and keeps the host tool guard', { tim
   for (const tier of ['integration', 'sandbox']) await f.spawn('worker', tier, { tier });
   const [host, ...restricted] = f.lines('codex-host-launches.jsonl');
   assert.deepEqual(host, { sandbox: ['sandbox_mode="danger-full-access"'], wrapped: false,
-    sandboxExec: 'ok', pty: 'ok', guard: true, hooks: true });
+    sandboxExec: 'ok', pty: 'ok', approvalPolicy: 'never', questionsDisabled: true, guard: true, hooks: true });
   assert.equal(restricted.length, 2);
   for (const launch of restricted) {
     assert.deepEqual(launch.sandbox, []);
     assert.match(launch.profile, /^default_permissions="loom-worker-/);
+    assert.equal(launch.approvalPolicy, 'never');
+    assert.equal(launch.questionsDisabled, true);
   }
   const [entry] = f.read('.project/loomd/host-grants.json').grants;
   assert.equal(entry.id, grant.id);
@@ -376,9 +378,14 @@ test('headless agy tiers launch with the recorded 1.5.18 ACP flags',
     const { session } = await f.spawn('worker', tier, { cli: 'agy', tier });
     assert.ok(session.sessionId);
   }
-  const [host, integration, sandbox] = f.lines('agy-acp-argv.jsonl');
-  assert.ok(host.includes('--add-dir'));
-  assert.ok(integration.includes('--log-file') && sandbox.includes('--log-file'));
+  const launches = f.lines('agy-acp-argv.jsonl');
+  assert.equal(launches.length, 3);
+  for (const argv of launches) {
+    assert.ok(argv.includes('--log-file'));
+    const stage = argv.indexOf('--add-dir');
+    assert.ok(stage >= 0);
+    assert.match(readFileSync(join(argv[stage + 1], '.agents', 'hooks.json'), 'utf8'), /deny-questions/);
+  }
 });
 
 test('invariant [idempotency] agy preflight leaves the host grant available for a successful retry',

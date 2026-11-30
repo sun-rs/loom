@@ -44,7 +44,8 @@ export async function notifyExternal(project, events, execute = exec) {
 
 export function agentPrompt(observed) {
   if (!observed || observed.offline && observed.state !== 'needs-you' || !['blocked', 'needs-you'].includes(observed.state) || observed.stateSince == null) return;
-  const kind = ({ permission: 'awaiting-approval', question: 'awaiting-choice', auth: 'needs-you' })[observed.reason] ?? 'awaiting-user';
+  const kind = observed.state === 'needs-you' ? 'needs-you' :
+    ({ permission: 'awaiting-approval', question: 'awaiting-choice', auth: 'needs-you' })[observed.reason] ?? 'awaiting-user';
   return { kind, since: observed.stateSince, summary: observed.reason ?? 'blocked' };
 }
 

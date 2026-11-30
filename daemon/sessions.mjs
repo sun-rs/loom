@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:pa
 import { CommandError as ErrorCode, resolveTarget } from '../cli/sessions.mjs';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { roles, rotatingRoles } from '../index/index.mjs';
+import { writableAgent } from '../agent-state/state.mjs';
 import { hc, hcAt, tui, addressPattern } from '../inbox/tui.mjs';
 import { deliveryId, messageIdPattern, payloadDigest, wireText } from '../inbox/message.mjs';
 import claude from '../adapters/claude/index.mjs';
@@ -44,6 +45,7 @@ import { workerCheckpoint, workerCheckpointMismatch, workerCheckpointText, write
 import { requestedWorkerTier, storedWorkerTier } from '../lib/worker-tiers.mjs';
 import { recordHostEvidence } from '../evidence/host.mjs';
 import { agyAuthEvidence, expectedAgyAccount } from './agy-auth.mjs';
+import { boundAgentRow } from './agent-status.mjs';
 import { accountCollector } from './account-collection.mjs';
 import { roleCore, roleSkillVersion, skillModules } from '../lib/role-skill.mjs';
 
@@ -110,6 +112,7 @@ export function ownedSessions(project, index, report, {
   const activity = new Map();
   const retryAt = new Map();
   const unknownLiveness = new Set();
+  const unavailableObservations = new WeakSet();
   const openCodeProofs = new Map();
   const rows = addr => index.query(addr ? { addr } : {});
   const rowFor = addr => addr ? rows(addr)[0] : undefined;
@@ -268,7 +271,7 @@ export function ownedSessions(project, index, report, {
     const terminal = await terminalCall(job, 'get', row.pane);
     if (terminal.address !== row.pane || terminal.created_ms !== job.paneBinding?.createdAt ||
         terminal.pid !== job.paneBinding?.pid || realpathSync(terminal.cwd) !== row.cwd) throw new Error('hc pane identity changed');
-    if (command === 'get') return { ...terminal, address: addr, labels: { ...terminal.labels, 'loom-cli': row.cli } };
+    if (command === 'get') return { ...terminal, address: addr, labels: { 'loom-cli': row.cli } };
     return terminalCall(job, command, row.pane, ...args);
   }
 
@@ -288,6 +291,17 @@ export function ownedSessions(project, index, report, {
     if (method === 'confirmations') return session.confirmations(params.id);
     if (['submit', 'interrupt', 'dialog'].includes(method)) return session[method](params);
     throw new Error('Unknown holder controller method');
+  }, agentState && {
+    lookup(target) {
+      const row = rowFor(target.addr);
+      const job = jobs.get(target.addr);
+      if (!row || !job || !agentState.hcOnline() || isReleased(job) || job.stopping ||
+          row.endedAt != null || row.cli !== target.provider) return;
+      observeAgyAuth(row, job);
+      if (job.agyAuth?.evidence === 'mismatch') return;
+      return boundAgentRow(row, agentState.lookup, job);
+    },
+    readReply: agentState.readReply,
   });
   const transport = {
     async inspect(target) {
@@ -295,13 +309,25 @@ export function ownedSessions(project, index, report, {
       if (target.backend === 'headless') {
         const runtime = running.get(target.addr);
         if (row?.endedAt == null) {
-          await runtime?.pull?.();
+          try {
+            await runtime?.pull?.();
+            if (runtime) unavailableObservations.delete(runtime);
+          } catch (error) {
+            if (!agentState) throw error;
+            if (runtime) unavailableObservations.add(runtime);
+            return { state: 'unknown', agent: null, events: [], row };
+          }
           if (row) observeHost(row, runtime);
         }
         const snapshot = oarSnapshot(runtime, events(target.addr), row?.endedAt != null || runtime?.endedAt != null);
         const retention = jobs.get(target.addr)?.retention;
-        const hotswap = jobs.get(target.addr)?.hotswap;
-        return { ...snapshot, ...(row?.endedAt === null && hotswap &&
+        const job = jobs.get(target.addr);
+        const hotswap = job?.hotswap;
+        if (row && job) observeAgyAuth(row, job);
+        const observed = agentState && row && runtime && boundAgentRow(row, agentState.lookup, job);
+        return { ...snapshot, ...(agentState && { agent: !observed || hotswap || runtime?.stuck ||
+          job?.stopping || isReleased(job) || observed.streamId !== runtime.streamId ? null : observed,
+          authMismatch: job?.agyAuth?.evidence === 'mismatch' }), ...(row?.endedAt === null && hotswap &&
           { state: hotswap.resuming ? 'resuming' : 'hotswapping' }), ...(row?.endedAt === null && retention?.releasedAt != null &&
           { state: retention.resuming ? 'resuming' : 'released' }), ...(row?.endedAt === null && runtime?.stuck &&
           { state: 'stuck', reason: runtime.stuck.reason }), ...(row?.endedAt === null && jobs.get(row.addr)?.pipeRecovery?.exhausted &&
@@ -314,7 +340,16 @@ export function ownedSessions(project, index, report, {
         events: events(target.addr).filter(event => !event.agent_id &&
           (!row.sessionId || (event.session_id ?? event.conversationId) === row.sessionId)) };
       const job = jobs.get(target.addr);
-      const snapshot = await local.inspect({ ...target, tui: job?.tui, sessionId: row?.sessionId });
+      const transcriptPath = agentState && (row?.cli === 'opencode' && row.transcriptPath === eventPath(project, row.addr) ?
+        row.transcriptPath + '.native.json' : checkedTranscript(row?.transcriptPath, row));
+      let snapshot;
+      try {
+        snapshot = await local.inspect({ ...target, tui: job?.tui, sessionId: row?.sessionId, transcriptPath });
+      } catch (error) {
+        if (!agentState) throw error;
+        return { state: 'unknown', agent: null, events: [], row };
+      }
+      if (agentState) snapshot.authMismatch = job?.agyAuth?.evidence === 'mismatch';
       if (job?.exportFailure?.count >= opencodeExportFailureLimit && snapshot.state !== 'finished') {
         return { ...snapshot, state: 'stuck', reason: 'opencode-export-failed', urgentReady: false, active: undefined };
       }
@@ -343,7 +378,7 @@ export function ownedSessions(project, index, report, {
         catch (error) { report(error.message); }
         return native;
       }
-      const recorded = oarDelivery(message, observation);
+      const recorded = oarDelivery(message, observation, { boundOnly: Boolean(agentState) });
       const runtime = running.get(message.target.addr);
       const completion = recorded?.completion;
       const row = rowFor(message.target.addr);
@@ -369,6 +404,7 @@ export function ownedSessions(project, index, report, {
       }
       if (recorded?.completion || recorded?.dropped || recorded?.failed || runtime?.streamId &&
           runtime.streamId === message.nativeAttempt?.streamId && !message.issue) return recorded;
+      if (agentState) return recorded;
       const native = recoverNativeDelivery(row, message);
       return native?.completion ? native : recorded ?? native;
     },
@@ -381,6 +417,9 @@ export function ownedSessions(project, index, report, {
         return local.send(message, observation);
       }
       const runtime = running.get(message.target.addr);
+      if (agentState && (!writableAgent(observation.agent) || observation.authMismatch)) {
+        throw Object.assign(new Error('Agent state changed before delivery'), { kind: 'status_mismatch' });
+      }
       const action = message.mode === 'steer' ? 'steer' : 'prompt';
       const result = runtime.hosted ? await runtime.control(action, message) : await oarControl(runtime, action, message, observation);
       return { streamId: runtime.streamId, requestId: result.requestId, seq: result.seq, deadlineAt: result.deadlineAt };
@@ -1711,7 +1750,8 @@ export function ownedSessions(project, index, report, {
   }
 
   return { rows, rowFor, events, agentState,
-    observationOnline: row => row.backend === 'headless' ? running.has(row.addr) : agentState.hcOnline(), targetBinding, transport, requestedMode, canInterrupt, resolve, requireLive, prepareJob, persistJob,
+    observationOnline: row => row.backend === 'headless' ?
+      running.has(row.addr) && !unavailableObservations.has(running.get(row.addr)) : agentState.hcOnline(), targetBinding, transport, requestedMode, canInterrupt, resolve, requireLive, prepareJob, persistJob,
     activate, failSpawn, failHandover, runtimeSelection, refresh, stop, closeWorker, release, resume, resumeSession, setRetention,
     sessionCodexHome, suspendForHotswap, resumeFromHotswap,
     verifyWorkerStart, workerHandoff, sessionMemory, sessionProcesses,

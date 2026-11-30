@@ -178,10 +178,13 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
     }
     if (row.hostGrant && Date.now() >= row.hostGrant.expiresAt) throw refused('Host grant expired', 'status_mismatch');
     if (closing || stalled) throw refused('Session host is not ready for another request', 'status_mismatch');
+    if (action !== 'abort' && row.verifyAgyAuth && observeAgyAuth() === 'mismatch') {
+      throw refused('Antigravity startup account mismatch', 'blocked');
+    }
     const entry = { key, id, action, digest, streamId: runtime.streamId, generation: sender.generation,
       sinceSeq: active?.sinceSeq, turnId: active?.turnId, at: Date.now() };
     save({ ...entry, status: 'pending' });
-    const operation = oarControl(runtime, action, { id, text, active }, { state: 'idle' }).then(({ kind, requestId, seq }) => {
+    const operation = oarControl(runtime, action, { id, text, active }, { agent: runtime.agentObservation() }).then(({ kind, requestId, seq }) => {
       const result = { kind, requestId, seq };
       save({ ...entry, status: 'accepted', result });
       return result;

@@ -36,6 +36,7 @@ const issueLabels = {
   'role-down': 'role down',
   'held-deliveries': 'held deliveries',
   'stalled-deliveries': 'stalled deliveries',
+  'working-queue': '投递排队',
   'overdue-todos': 'overdue todos',
   'stale-rules': 'stale rules',
   'needs-decision': 'needs decision',
@@ -68,8 +69,17 @@ function attentionGroups(result, sessions, todos, scope, now) {
     const { status, id, role, task, reason, ageMs, createdAt } = delivery;
     const subject = task || roleName(role);
     if (status === 'upgrade-held') add('held-deliveries', id, createdAt, subject);
-    else if (status === 'stalled' || reason === 'target-awaiting-user' || ageMs >= defaultStallMs)
+    else if (!['agent-state-working', 'agent-state-auth'].includes(reason) &&
+        (status === 'stalled' || reason === 'target-awaiting-user' ||
+         reason !== 'awaiting-native-confirmation' && ageMs >= defaultStallMs)) {
       add('stalled-deliveries', id, createdAt, subject);
+    }
+  }
+  for (const queue of result.health?.workingQueues ?? []) {
+    if (queue.project !== result.project && queue.project !== result.projectId) continue;
+    const group = groups.get('working-queue') ?? new Map();
+    group.set(queue.id, { id: queue.id, since: queue.since, object: queue.target, count: queue.count });
+    groups.set('working-queue', group);
   }
   const overdueDecisions = new Set((result.health?.alerts ?? []).filter(alert => alert.kind === 'decision-overdue' &&
     (alert.project == null || alert.project === result.project)).map(alert => alert.id));
@@ -114,7 +124,8 @@ function attentionGroups(result, sessions, todos, scope, now) {
     if (!records?.size) return [];
     const ordered = [...records.values()].sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity));
     const oldest = ordered[0];
-    const count = kind === 'release-timeouts' ? Math.max(ordered.length, result.releaseTimeoutCount ?? 0) : ordered.length;
+    const count = kind === 'release-timeouts' ? Math.max(ordered.length, result.releaseTimeoutCount ?? 0) :
+      ordered.reduce((sum, row) => sum + (row.count ?? 1), 0);
     const object = kind === 'role-down' ? ordered.map(row => row.object).join('/') : oldest.object;
     return [{ kind, count, oldestAgeMs: elapsed(oldest.since, now), object: brief(object, 36),
       ids: ordered.map(row => row.id).filter(Boolean) }];
@@ -229,14 +240,19 @@ export function printStatusSummary(result, now, write) {
   function issueLine(prefix, groups, availableBytes) {
     const separator = dense ? ', ' : ' · ';
     const budget = availableBytes - bytes(prefix);
-    const issues = groups.map(({ kind, count, oldestAgeMs, object }) => {
+    const issues = groups.map(({ kind, count, oldestAgeMs, object, ids }) => {
+      if (kind === 'working-queue') {
+        const subject = ids.length > 1 ? `最久 ${object}` : object;
+        return { label: `${count} 条投递排队：${subject} working 已 ${Math.floor(oldestAgeMs / 60_000)}m`, bare: true };
+      }
       const age = duration(oldestAgeMs).replace(/h(?=\d)/, dense ? 'h' : 'h ');
       const label = `${issueLabels[kind]} ${count} (${age}`;
       return kind === 'role-down' ? { label: label + ' ' + object } : { label, object };
     });
     const fixedBytes = bytes(issues.map(({ label }) => label + ' )').join(separator));
     const objectBytes = Math.floor((budget - fixedBytes) / issues.length);
-    const effects = issues.map(({ label, object }) => {
+    const effects = issues.map(({ label, object, bare }) => {
+      if (bare) return label;
       const subject = brief(object, objectBytes);
       return label + (subject ? ' ' + subject : '') + ')';
     });

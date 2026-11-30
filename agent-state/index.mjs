@@ -16,6 +16,7 @@ function nativeReply(cli, path, options) {
     if (!nativeTranscript(cli, path)) return null;
     const reply = readNativeReply(cli, path, options);
     if (!reply) return null;
+    if (reply.text == null) return reply;
     const u = reply.usage;
     const fields = {
       input: u.input_tokens,
@@ -29,7 +30,7 @@ function nativeReply(cli, path, options) {
       fields.input += (fields.cacheRead ?? 0) + (fields.cacheWrite ?? 0);
     }
     const usage = Object.fromEntries(Object.entries(fields).filter(([, value]) => Number.isSafeInteger(value)));
-    return { text: reply.text, usage: Object.keys(usage).length ? usage : null };
+    return { ...reply, usage: Object.keys(usage).length ? usage : null };
   } catch (error) {
     if (['ENOENT', 'ELOOP'].includes(error.code) || error instanceof SyntaxError) return null;
     throw error;
@@ -75,6 +76,7 @@ export function createAgentState({ directory, hc = {}, oar = [], relays = [] }) 
     const active = new AbortController();
     stopHc = active;
     void watchHc(table, { ...options, signal: active.signal, change(event) {
+      if (active !== stopHc || active.signal.aborted) return;
       if (event.type === 'connected') hcOnline = true;
       if (event.type === 'disconnected' || event.type === 'stream-error') hcOnline = false;
       const row = table.terminals.get(event.address);

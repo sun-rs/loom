@@ -13,3 +13,5 @@ description: 在 Loom 中启动、指挥、复核或接手项目。按 Super、A
 - [Worker](roles/worker.md) 在卡面授权范围内执行。
 
 收到 Loom 事件时执行随附步骤。名称为 `references/` 的文件从此技能目录解析，按角色所列触发条件读取。
+
+禁用 CLI 定时器和睡眠循环自巡检。稍后跟进用 `loom todo add <事项> --owner <自己> --due <时长>`。

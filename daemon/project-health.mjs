@@ -14,7 +14,8 @@ const accessGuard = /^(?:ccp(?:[-_ ].*)?|guard-ccp)$/i;
 function roleState(row, pending) {
   if (row.endedAt != null || ['exited', 'ended', 'finished'].includes(row.state)) return 'exited';
   if (row.agent) {
-    if (row.agent.state === 'needs-you' || row.agent.reason === 'auth') return 'auth-expired';
+    if (row.agent.reason === 'auth') return 'auth-expired';
+    if (row.agent.state === 'needs-you') return 'waiting-user';
     if (row.agent.reason === 'quota') return 'quota-wait';
     if (row.agent.reason === 'request-timeout') return 'stuck';
     if (row.agent.state === 'blocked') return 'waiting-user';

@@ -124,11 +124,11 @@ export async function openCodeExport(project, row, sessionId, env, command = 'op
   }
   const events = data && projectMessages(data, sessionId, row.cwd);
   if (!events) throw Object.assign(new Error('OpenCode session export returned an invalid session'), { kind: 'invalid-session' });
-  return { events, empty: data.messages.length === 0 };
+  return { events, native: data, empty: data.messages.length === 0 };
 }
 
 export async function refreshOpenCode(job, row, project) {
-  const { events, empty } = await openCodeExport(project, row, job.plannedNativeId,
+  const { events, native, empty } = await openCodeExport(project, row, job.plannedNativeId,
     job.isolatedWorkerHome || job.account ? { ...process.env, ...workerEnvironment(row), ...accountEnvironment(row.cli, job.account) } : undefined);
   const path = eventPath(project, row.addr);
   if (empty && job.paneBinding) {
@@ -137,5 +137,8 @@ export async function refreshOpenCode(job, row, project) {
   }
   const text = events.map(event => JSON.stringify(event) + '\n').join('');
   if (text !== readText(path, null)) writeState(path, text);
+  const nativePath = path + '.native.json';
+  const raw = JSON.stringify(native) + '\n';
+  if (raw !== readText(nativePath, null)) writeState(nativePath, raw);
   return path;
 }

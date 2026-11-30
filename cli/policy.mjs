@@ -219,8 +219,8 @@ export function readPolicy(project, { optional = false, warn = console.error } =
     }
     if (policy.delivery !== undefined && (!policy.delivery || typeof policy.delivery !== 'object' ||
         Array.isArray(policy.delivery) || Object.entries(policy.delivery).some(([key, value]) =>
-          !Number.isSafeInteger(value) || (['coalesceMs', 'stallMs'].includes(key) ? value < 0 : key !== 'replyBytes' || value < 160)))) {
-      throw new Error('Expected nonnegative integer delivery.coalesceMs or delivery.stallMs, or delivery.replyBytes (≥ 160)');
+          !Number.isSafeInteger(value) || (['coalesceMs', 'stallMs', 'workingQueueMs'].includes(key) ? value < 0 : key !== 'replyBytes' || value < 160)))) {
+      throw new Error('Expected nonnegative integer delivery.coalesceMs, delivery.stallMs or delivery.workingQueueMs, or delivery.replyBytes (≥ 160)');
     }
     if (policy.workers !== undefined && (!policy.workers || typeof policy.workers !== 'object' ||
         Array.isArray(policy.workers) || Object.entries(policy.workers).some(([key, value]) => !validWorkerPolicy(key, value)))) {

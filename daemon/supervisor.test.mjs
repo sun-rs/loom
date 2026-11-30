@@ -21,6 +21,7 @@ import { roleCore, skillRoot } from '../lib/role-skill.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
 import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { writeMemory } from '../memory/project.mjs';
+import { printStatusSummary } from '../cli/status-summary.mjs';
 import { createAgentState } from '../agent-state/index.mjs';
 import { agentStateDirectory } from './agent-status.mjs';
 import { createSupervisor } from './supervisor.mjs';
@@ -801,11 +802,12 @@ test('Auditor dispatch admits only user messages and one Leader gate or red esca
 });
 
 for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy without a log', 'unverified'], ['mismatch', 'mismatch']]) {
-  test(`agent-state observes agy ${scenario} while legacy delivery stays writable`, async t => {
-    let terminal, log;
+  test(`agent-state gates agy ${scenario} using explicit account and bound startup evidence`, async t => {
+    let terminal, log, addr;
     const sent = [];
     const sessionOptions = {
       async openPane(job, row) {
+        addr = row.addr;
         log = job.agyAuthLog;
         if (log) writeFileSync(log, 'Authenticated as other@example.test\n');
         terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, state: 'live', status: { state: 'idle' } };
@@ -816,52 +818,99 @@ for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy wit
         if (command === 'get') return terminal;
         if (command === 'read') return { how: 'screen', complete: true, text: '──────────\n>\n──────────\n? for shortcuts' };
         if (command === 'send') sent.push(args[1]);
-        return {};
+        return { started: true, turn: 0 };
       },
     };
     const f = fixture(t, { sessionOptions });
     if (scenario !== 'unconfigured') f.policy({ accounts: { agyAuthAccount: 'target@example.test' } });
     const legacy = scenario.startsWith('legacy');
     const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
-    if (!legacy) sessionOptions.agentState = table;
+    const agent = { ...table, hcOnline: () => true, lookup: address => address === 't1' ?
+      { address, loomAddr: addr, cli: 'agy', pid: 101, created: 1, state: 'idle', turn: 0, seq: 1 } : table.lookup(address) };
+    if (!legacy) sessionOptions.agentState = agent;
     let d = f.daemon();
     t.after(() => d.shutdown());
-    const { session: leader } = await f.spawn(d, 'leader', 'AGY-ACCOUNT', undefined, { cli: 'agy', mode: 'tui' });
+    const { session: leader, deliveryId: id } = await f.spawn(d, 'leader', 'AGY-ACCOUNT', undefined, { cli: 'agy', mode: 'tui' });
     if (legacy) {
       assert.equal(log, undefined);
       await d.shutdown();
-      sessionOptions.agentState = table;
+      sessionOptions.agentState = agent;
       d = f.daemon();
+    }
+    await d.tick();
+    const status = async () => (await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr);
+    assert.equal((await status()).agyAuth, expected);
+    const alerts = async () => (await d.handle('notifications', { history: true })).notifications
+      .filter(event => event.addr === leader.addr && event.reason === 'needs-you');
+    if (expected === 'mismatch') {
+      assert.equal((await status()).state, 'needs-you');
+      assert.equal((await status()).reason, 'auth');
+      assert.deepEqual(sent, []);
+      const { session: auditor } = await f.spawn(d, 'auditor', 'OTHER-ROLE');
       await d.tick();
-      const path = join(f.project, '.project/loomd/sessions', leader.addr + '.json');
-      const job = JSON.parse(readFileSync(path, 'utf8'));
-      assert.equal(job.agyAuthLog, undefined);
-      writeFileSync(path, JSON.stringify({ ...job, agyAuth: { ...job.agyAuth, since: Date.now() - 61_000 } }));
-      await d.shutdown();
-      d = f.daemon();
-    }
-    const events = join(f.project, '.project/relay/events');
-    mkdirSync(events, { recursive: true });
-    writeFileSync(join(events, leader.addr + '.jsonl'), JSON.stringify({
-      cwd: f.project, receivedAt: Date.now(), conversationId: randomUUID(), hook_event_name: 'SessionStart',
-    }) + '\n');
-    const { id } = await d.handle('send', { target: leader.addr, mode: 'queue', text: 'Legacy gate delivery' });
-    for (let i = 0; i < 3; i++) await d.tick();
-    const status = (await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr);
-    assert.equal(status.agyAuth, expected);
-    if (expected === 'unverified') {
-      assert.notEqual(status.state, 'needs-you');
-      const { notifications } = await d.handle('notifications', { history: true });
-      assert(!notifications.some(event => event.addr === leader.addr && event.reason === 'needs-you'));
-    }
-    assert(sent.some(input => deliveryId(input) === id), 'the requested delivery reaches the TUI transport');
-    if (scenario === 'mismatch') {
+      assert(f.prompts.some(prompt => prompt.addr === auditor.addr));
+      assert.equal((await alerts()).length, 1);
       writeFileSync(log, 'Authenticated as target@example.test\n');
       await d.tick();
-      assert.equal((await d.handle('status', { summary: true })).sessions.find(row => row.addr === leader.addr).agyAuth, 'verified');
+      assert.equal((await status()).agyAuth, 'verified');
+    } else {
+      assert.notEqual((await status()).state, 'needs-you');
+      assert.deepEqual(await alerts(), []);
     }
+    assert.deepEqual(sent.map(deliveryId), [id]);
   });
 }
+
+test('invariant [idempotency] stalled working deliveries aggregate once and an unreported binding reaches needs-you', async t => {
+  let terminal, addr, observation;
+  const sent = [];
+  const sessionOptions = {
+    async openPane(_job, row) {
+      addr = row.addr;
+      terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, state: 'live' };
+      return { terminal };
+    },
+    getPane: async () => terminal,
+    async callHc(command, _pane, text) {
+      if (command === 'get') return terminal;
+      assert.equal(command, 'send');
+      sent.push(deliveryId(text));
+      return { started: true, turn: 0 };
+    },
+  };
+  const f = fixture(t, { sessionOptions });
+  f.policy({ delivery: { stallMs: 0, workingQueueMs: 0 } });
+  const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+  sessionOptions.agentState = { ...table, hcOnline: () => true, lookup: () => observation };
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader, deliveryId: first } = await f.spawn(d, 'leader', 'QUEUED', undefined, { mode: 'tui' });
+  await d.tick();
+  const status = () => d.handle('status', { summary: true });
+  assert.equal((await status()).sessions.find(row => row.addr === addr).state, 'needs-you');
+  observation = { address: 't1', loomAddr: addr, cli: 'codex', pid: 101, created: 1,
+    state: 'working', since: Date.now() - 95 * 60_000, turn: 0, seq: 1 };
+  await d.handle('send', { target: leader.addr, mode: 'queue', text: 'FIFO' });
+  await d.tick();
+  await d.tick();
+  assert.deepEqual(sent, []);
+  const state = await status();
+  const queues = state.health.workingQueues;
+  assert.equal(queues.length, 1);
+  assert.equal(queues[0].text, '2 条投递排队：t1 working 已 95m');
+  const lines = [];
+  printStatusSummary({ ...state, project: f.project }, Date.now(), line => lines.push(line));
+  assert.equal(lines.filter(line => line.includes(queues[0].text)).length, 1);
+  assert.ok(Buffer.byteLength(lines.join('\n')) <= 1024);
+  const { notifications } = await d.handle('notifications', { history: true });
+  assert.equal(notifications.filter(event => event.reason === 'agent-state-working').length, 1);
+  observation = { ...observation, state: 'idle', seq: 2 };
+  await d.tick();
+  observation = { ...observation, state: 'working', seq: 3 };
+  await d.tick();
+  await d.tick();
+  assert.deepEqual(sent, [first]);
+});
 
 test('agent-state working observation runs alongside legacy user-prompt and watch stuck notices', async t => {
   const sessionOptions = {};

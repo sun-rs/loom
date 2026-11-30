@@ -2,6 +2,7 @@ import { promptKind } from '../adapters/prompt-state.mjs';
 import { randomUUID } from 'node:crypto';
 import { openStore } from './store.mjs';
 import { refusals } from './tui.mjs';
+import { writableAgent } from '../agent-state/state.mjs';
 import { checksDeliveryIntegrity, combinedDeliveryText, deliveryFailed, gateVerdict, payloadDigest, receiptFields, replyConclusion, wireText } from './message.mjs';
 import { replyForDelivery } from './reply-file.mjs';
 import { defaultReplyBytes } from '../cli/policy.mjs';
@@ -10,6 +11,7 @@ import { disposeDelivery, heldDelivery, manuallySettled, protectQueuedFollowers,
   releasedDelivery, upgradeQueueBlockers } from './admin.mjs';
 
 export const defaultStallMs = 120_000;
+export const defaultWorkingQueueMs = 600_000;
 const awaitingDelivery = message => !message.received && !deliveryFailed(message) && !heldDelivery(message);
 export const stalledDelivery = message => awaitingDelivery(message) && message.stalledAt != null;
 
@@ -240,7 +242,8 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       } else {
         delete message.issue;
       }
-      message.received = { at: native.at, sessionId: native.sessionId, turnId: native.turnId, streamId: native.streamId };
+      message.received = { at: native.at, sessionId: native.sessionId, turnId: native.turnId, streamId: native.streamId,
+        ...(native.inputId && { inputId: native.inputId }) };
       message.phase = 'received';
       delete message.pendingReason;
       delete message.waitingForWritable;
@@ -292,6 +295,18 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   function ready(message, observation, group) {
+    if (observation.authMismatch) return false;
+    if (Object.hasOwn(observation, 'agent')) {
+      if (message.mode === 'interrupt' && message.phase === 'queued') {
+        return !observation.agent?.closed && observation.agent?.state === 'working' &&
+          transport.sameTurn(message.active, observation.active);
+      }
+      if (message.mode === 'steer') {
+        if (observation.agent && !observation.agent.closed && observation.agent.state !== 'working') targetTurnEnded(message);
+        return false;
+      }
+      return writableAgent(observation.agent);
+    }
     const idle = observation.state === 'idle' || message.urgent && observation.urgentReady;
     if (message.phase === 'stopped') return idle;
     if (message.mode !== 'queue') {
@@ -405,7 +420,12 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     }
     message.phase = 'sending';
     message.attemptAt = Date.now();
-    message.writeTurn = observation.terminal.turn;
+    message.writeTurn = Object.hasOwn(observation, 'agent') ? observation.agent?.turn : observation.terminal.turn;
+    if (Object.hasOwn(observation, 'agent')) {
+      message.writeSeq = observation.agent?.seq;
+      if (text !== (message.wireBody ?? message.text)) message.agentInput = text;
+    }
+
     if (observation.hostIncarnation) message.hostAttempt = observation.hostIncarnation;
     const input = { ...message, urgent, text };
     if (checksDeliveryIntegrity(message.target)) message.payloadDigest = payloadDigest(input.text);
@@ -440,7 +460,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         delete message.attemptAt;
         delete message.nativeAttempt;
         delete message.typedAt;
-        if (['human-active', 'frame-changed'].includes(error.kind)) {
+        if (['human-active', 'frame-changed', 'draft_wait'].includes(error.kind)) {
           message.waitingForWritable = { ...observation.writeEvidence, reason: error.kind };
         }
       } else {
@@ -574,6 +594,13 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   function pendingReason(message, observation, group, pendingCompletion) {
+    if (observation?.authMismatch) return 'agent-state-auth';
+    if (observation && Object.hasOwn(observation, 'agent')) {
+      if (!observation.agent || observation.agent.state == null) return 'agent-state-unreported';
+      if (message.phase === 'sending') return 'awaiting-native-confirmation';
+      if (message.waitingForWritable?.reason === 'draft_wait' && writableAgent(observation.agent)) return 'draft-held';
+      if (observation.agent.state === 'working') return 'agent-state-working';
+    }
     if (observation?.userPrompt || promptKind(observation?.state)) return 'target-awaiting-user';
     const proof = observation?.writeEvidence;
     if (proof?.heldDeliveryId === message.id || proof?.pendingDeliveryId === message.id && observation.state === 'draft-held') {
@@ -618,7 +645,12 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       // while this input was blocked behind the native turn, even on restart.
       if (busy && !message.waitedForBusy) { message.waitedForBusy = true; changed = true; }
       const limit = !awaitingUser && message.waitedForBusy ? 3 * stallMs : stallMs;
-      if (message.stalledAt == null && deliveryAge(message, at) >= limit) {
+      if (['agent-state-working', 'agent-state-auth'].includes(reason) ||
+          reason === 'awaiting-native-confirmation' && observation?.agent?.state === 'working') {
+        if (message.stalledAt != null) { delete message.stalledAt; changed = true; }
+        continue;
+      }
+      if (message.stalledAt == null && deliveryAge(message, at) >= (reason === 'agent-state-unreported' ? stallMs : limit)) {
         message.stalledAt = at;
         changed = true;
       }
@@ -627,7 +659,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   async function retryMissingTurn(message, observation) {
-    if (!transport.retryMissingTurn || message.retryAt != null || message.mode !== 'queue' || message.received ||
+    if (Object.hasOwn(observation ?? {}, 'agent') || !transport.retryMissingTurn || message.retryAt != null || message.mode !== 'queue' || message.received ||
         message.phase !== 'sending' ||
         observation?.writeEvidence?.retryableDeliveryId !== message.id) return;
     const fresh = await inspect(message.target);
@@ -674,7 +706,8 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   async function processTarget(all, observation, { canDispatch, canDispatchMessage, known, at, coalesceMs, decorate } = {}) {
     const group = all.filter(message => !message.combinedInto);
     const target = group[0]?.target;
-    if (!target || !observation || observation.state === 'finished' || observation.userPrompt || promptKind(observation.state)) return;
+    if (!target || !observation || observation.state === 'finished' || observation.authMismatch ||
+        (!Object.hasOwn(observation, 'agent') && (observation.userPrompt || promptKind(observation.state)))) return;
     const byId = new Map(all.map(message => [message.id, message]));
     const eligible = message => !heldDelivery(message) && (!canDispatchMessage || canDispatchMessage(message)) &&
       !message.combinedWaves?.some(id => heldDelivery(byId.get(id)) || manuallySettled(byId.get(id)));

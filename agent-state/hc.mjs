@@ -51,6 +51,7 @@ function updateTerminal(table, row, at, seq, change) {
 export function view(row, turn) {
   return { address: row.address, source: row.source, cli: row.event?.provider ?? row.provider,
     state: row.event?.state ?? 'unknown', kind: row.event?.kind ?? null, turn: row.event?.turn ?? row.turn ?? turn ?? null,
+    ...(row.turnFrame && { turnFrame: row.turnFrame }),
     since: row.event?.since ?? null, seq: row.event?.seq ?? row.seq ?? null,
     ...(row.event?.sessionId && { sessionId: row.event.sessionId }),
     ...(row.event?.streamId && { streamId: row.event.streamId }),
@@ -104,6 +105,7 @@ export async function watchHc(table, { label, accept = () => true, signal, chang
         }
         if (topology.has(type) || (!prior && ['status', 'turn'].includes(type))) {
           const row = await readHcTerminal(address, { binary, signal }).catch(() => null);
+          if (signal?.aborted) break;
           if (row?.state === 'live' && matches(row, label) && accept(row) && (!prior || prior.created !== row.created_ms ||
               (row.status?.app && prior.provider !== providerFor(row.status.app)))) {
             // terminal.get can be ahead of this queued event. Resubscribe to obtain an atomic cursor.

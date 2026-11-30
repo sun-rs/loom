@@ -9,6 +9,7 @@ const blocks = new Set(['permission', 'question', 'auth']);
 export const terminalAddress = /^t[0-9a-z]+$/;
 export const isTurn = turn => Number.isSafeInteger(turn) && turn >= 0;
 export const canWrite = state => state === 'done' || state === 'idle';
+export const writableAgent = row => Boolean(row && !row.closed && canWrite(row.state));
 
 export const hcEnvelope = frame => frame?.method === 'event' && frame.jsonrpc === '2.0' ? frame.params : null;
 function providerFor(app) {
@@ -165,7 +166,9 @@ export class Current {
       prior.since ?? prior.at : event.since ?? event.at;
     const started = state === 'working' && prior?.state === 'working' && turn === prior.turn ?
       old.workingSince : nextEvent.since;
-    const next = { ...old, created: event.created ?? old.created, event: nextEvent, workingSince: started };
+    const turnFrame = event.source === 'hc' && event.signal === 'turn' && isTurn(event.seq) && turn > (lastTurn ?? -1) ?
+      { turn, seq: event.seq, at: event.at } : old.turnFrame;
+    const next = { ...old, created: event.created ?? old.created, event: nextEvent, workingSince: started, turnFrame };
     this.setRow(this.terminals, event.address, next);
     return next;
   }

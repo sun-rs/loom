@@ -49,7 +49,7 @@ for (const [provider, [file, records]] of Object.entries(providers)) {
     const path = join(root, file);
     mkdirSync(dirname(path), { recursive: true });
     const target = { addr: 't1', cwd: root, createdAt: 1, pid: 101, provider, sessionId: 'native-session' };
-    const labels = Object.defineProperty({}, 'herdr.seen', { get() { assert.fail('delivery read herdr.seen'); } });
+    const labels = Object.defineProperty({}, 'herdr.seen', { enumerable: true, get() { assert.fail('delivery read herdr.seen'); } });
     const terminal = { address: target.addr, cwd: root, pid: 101, created_ms: 1, state: 'live', labels, turn: 40 };
     let row = { address: 't1', cli: provider, state: 'done', turn: 40, seq: 100, since: 1 };
     const table = createAgentState({ directory: join(root, 'agent-state'), hc: false });
@@ -64,7 +64,7 @@ for (const [provider, [file, records]] of Object.entries(providers)) {
       assert.equal(addr, 't1');
       if (action === 'get') return terminal;
       assert.equal(action, 'send');
-      if (draft) throw Object.assign(new Error('draft_wait'), { kind: 'draft_wait' });
+      if (draft) return { address: addr, started: false, reason: 'draft_wait' };
       writes.push(text);
       return { started: true, turn: 40 };
     };

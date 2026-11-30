@@ -263,6 +263,7 @@ export function workerCodexArgs(project, row, env) {
   const entries = Object.entries(filesystem).map(([key, value]) => `${quote(key)}=${quote(value)}`).join(',');
   const network = 'enabled=true,allow_local_binding=false,enable_socks5=false,allow_upstream_proxy=false,' +
     `proxy_url="http://127.0.0.1:0",unix_sockets={${quote(env.TMPDIR)}="allow"}`;
-  return ['-c', `default_permissions=${quote(name)}`, '-c',
+  return [...(row.backend === 'headless' ? ['-c', 'approval_policy="never"'] : []),
+    '-c', `default_permissions=${quote(name)}`, '-c',
     `permissions.${name}={filesystem={${entries}},network={${network}}}`, '-c', 'features.network_proxy=true'];
 }
