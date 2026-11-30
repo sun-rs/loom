@@ -1043,14 +1043,17 @@ test('agy sign-in warnings notify Super once per account without stopping sessio
   assert.equal((await notices()).length, 2);
 });
 
-test('large OpenCode exports recover the consecutive-failure stuck state alongside agent-state', async t => {
+test('OpenCode export failure leaves the reported agent state intact until the reply evidence recovers', async t => {
   const sessionOptions = {};
-  let terminal;
+  let terminal, addr;
   const logs = [];
   const f = fixture(t, { report: message => logs.push(message), sessionOptions });
+  const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
   Object.assign(sessionOptions, {
-    agentState: createAgentState({ directory: agentStateDirectory(f.project), hc: false }),
+    agentState: { ...table, hcOnline: () => true, lookup: address => address === 't1' ?
+      { address, loomAddr: addr, cli: 'opencode', pid: 101, created: 1, state: 'idle', turn: 0, seq: 1 } : table.lookup(address) },
     async openPane(_job, row) {
+      addr = row.addr;
       terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, status_ms: 1, state: 'live', status: { state: 'idle' } };
       return { terminal };
     },
@@ -1083,17 +1086,14 @@ console.log(JSON.stringify({ info: { id: process.argv[4] }, messages: [], paddin
   for (let n = 1; n <= 3; n++) {
     await d.tick();
     assert.equal(job().exportFailure.count, n);
-    if (n < 3) assert.notEqual((await state()).state, 'stuck');
+    assert.equal((await state()).state, 'idle');
   }
-  const stuck = await state();
-  assert.equal(stuck.state, 'stuck');
-  assert.equal(stuck.reason, 'opencode-export-failed');
-  assert(stuck.notifications.some(event => event.type === 'stuck' && event.reason === 'opencode-export-failed'));
+  assert.equal((await state()).notifications.some(event => event.reason === 'opencode-export-failed'), false);
   assert.equal(logs.filter(value => value.includes('OpenCode export failed 3 times')).length, 1);
   rmSync(broken);
   await d.tick();
   assert.equal(job().exportFailure, undefined, JSON.stringify(logs));
-  assert.notEqual((await state()).state, 'stuck');
+  assert.equal((await state()).state, 'idle');
   assert.match(readFileSync(join(f.project, '.project/relay/events', session.addr + '.jsonl'), 'utf8'), /SessionStart/);
 });
 

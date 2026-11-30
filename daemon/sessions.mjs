@@ -348,9 +348,6 @@ export function ownedSessions(project, index, report, {
         if (!agentState) throw error;
         return { state: 'unknown', agent: null, events: [], row };
       }
-      if (job?.exportFailure?.count >= opencodeExportFailureLimit && snapshot.state !== 'finished') {
-        return { ...snapshot, state: 'stuck', reason: 'opencode-export-failed', urgentReady: false, active: undefined };
-      }
       return snapshot;
     },
     sameTurn(frame, current) {

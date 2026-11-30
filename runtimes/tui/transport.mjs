@@ -62,7 +62,7 @@ export async function openNativeTui({
   prepareJournal(hookSink);
   const accountStatusline = options.accountStatusline;
   const versionedClaude = cli === 'claude' && /\/claude\/versions\/(\d+\.\d+\.\d+)$/.exec(executable)?.[1];
-  const { argv, env: launchEnv, sessionId, promptSink } = await provider.start({
+  const { argv, env: launchEnv, sessionId } = await provider.start({
     ...options, cwd, hookSink, boundTranscript, captureCompaction: Boolean(memory),
     ...(accountStatusline && { accountStatusline: { ...accountStatusline,
       cliVersion: accountStatusline.cliVersion ?? (versionedClaude || undefined) } }),
@@ -116,7 +116,7 @@ export async function openNativeTui({
     startPath: join(sessionDir, 'startup'), exitPath: join(sessionDir, 'exit.json'), transport: 'loom-pty',
   };
   const evidence = {
-    cwd, evidenceRoot: stateDir, hookSink, sessionId, ...(promptSink && { promptSink }), boundTranscript, requireNative: true,
+    cwd, evidenceRoot: stateDir, hookSink, sessionId, boundTranscript, requireNative: true,
     ...(cli === 'claude' && env.CLAUDE_CONFIG_DIR && { configDir: env.CLAUDE_CONFIG_DIR }),
     autoTrustWorkspace: options.autoTrustWorkspace === true,
     bookPath: binding.bookPath, startPath: binding.startPath, exitPath: binding.exitPath, incarnation: binding.incarnation,

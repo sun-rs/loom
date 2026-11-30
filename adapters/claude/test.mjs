@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync, mkdtempSync } from '../../fixtures/test-process.mjs';
+import { mkdtempSync } from '../../fixtures/test-process.mjs';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,31 +54,6 @@ test('Claude idle compaction policy parses cleanly without injecting disallowed 
   assert.equal(claudeIdleCompaction(project, 'leader'), false);
   writeFileSync(path, JSON.stringify({ roles: { auditor: { claude: { idleCompaction: 'false' } } } }));
   assert.throws(() => claudeIdleCompaction(project, 'auditor'), { code: 'invalid-policy' });
-});
-
-test('legacy hook helper writes native fields to its literal sink without a decision', async (t) => {
-  const { hookSettings } = await import('./hooks.mjs');
-  const cwd = scratch(t);
-  const sink = 'event logs/worker\'s.jsonl';
-  const { command, args } = hookSettings(join(cwd, sink)).hooks.Stop[0].hooks[0];
-  const run = (input) => spawnSync(command, args, { cwd, input, encoding: 'utf8' });
-  const stop = {
-    hook_event_name: 'Stop', session_id: 'session', transcript_path: '/fixture/session.jsonl',
-    last_assistant_message: ' final\n\nparagraph ', stop_hook_active: false,
-    prompt_id: 'prompt-1', prompt: 'native prompt', tool_input: { private: 'not captured' },
-  };
-  for (const input of ['invalid JSON', JSON.stringify(stop), JSON.stringify({ ...stop, agent_id: 'child' })]) {
-    const child = run(input);
-    assert.equal(child.status, 0);
-    assert.equal(child.stdout, '');
-    assert.equal(child.stderr, '');
-  }
-  const [record] = rows(readFileSync(join(cwd, sink), 'utf8'));
-  assert.equal(record.prompt, undefined);
-  assert.equal(record.tool_input, undefined);
-  assert.equal(record.prompt_id, 'prompt-1');
-  assert.equal(claude.hooks.normalize(record).finalReply, stop.last_assistant_message);
-  assert.equal(rows(readFileSync(join(cwd, sink), 'utf8')).length, 1);
 });
 
 test('normalizes captured provider hooks with Stop text reserved for a completed root turn', () => {

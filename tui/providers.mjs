@@ -1,5 +1,5 @@
 import { createStatuslineSettings } from '../adapters/accounts/statusline.mjs';
-import { promptDetails, questionDetails } from '../adapters/prompt-state.mjs';
+import { questionDetails } from '../adapters/prompt-state.mjs';
 import { claudePrompt } from '../adapters/claude/hooks.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -199,11 +199,6 @@ export const providers = {
     start: options => ({ ...opencode.launch(options), sessionId: options.sessionId }),
     hook(row) {
       if (row.hook_event_name === 'SessionStart') return activity('idle');
-      if (row.hook_event_name === 'PromptOpened') {
-        const { kind, summary, options } = row.promptState ?? {};
-        return { prompt: promptDetails(kind, summary, options), promptTool: row.requestId };
-      }
-      if (row.hook_event_name === 'PromptClosed') return { clearPrompt: row.requestId };
     },
     transcriptRow: () => undefined,
   },

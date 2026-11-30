@@ -62,6 +62,7 @@ function capture() {
 
   questionDenial = agyQuestionDenial(payload, hookEventName, questionPolicy);
 
+  // 续接模块使用，阶段④随续接模块重做
   // Follow relay/hooks.mjs's per-worker append-only sink and keep the native correlation fields.
   const fields = ['invocationNum', 'initialNumSteps', 'executionNum', 'terminationReason', 'fullyIdle', 'stepIdx', 'modelName'];
   const row = {

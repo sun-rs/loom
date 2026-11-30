@@ -17,6 +17,7 @@ if (payload.hook_event_name === 'PreToolUse') {
 }
 const startup = payload.hook_event_name === 'SessionStart' &&
   typeof payload.session_id === 'string' && payload.session_id;
+// 续接模块使用，阶段④随续接模块重做
 if (sink && !payload.isSidechain && !payload.agent_id && (startup || normalize(payload))) {
   // Keep native identifiers for the caller to correlate events and deduplicate replays.
   // Follow relay/hooks.mjs and omit prompt text, tool arguments, and outputs.

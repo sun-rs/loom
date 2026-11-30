@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { execFile, spawnSync } from '../fixtures/test-process.mjs';
 import { projectIndex, socketPath } from '../cli/project.mjs';
-import { deliveryId } from '../inbox/message.mjs';
+import { deliveryId, wireText } from '../inbox/message.mjs';
 import { encodeClaudeProjectPaths } from '../adapters/claude/locate.mjs';
 import { openNativeTui } from '../runtimes/tui/transport.mjs';
 import { createSupervisor } from './supervisor.mjs';
@@ -737,7 +737,7 @@ console.log(JSON.stringify({ info: { id: process.argv[idx + 1] }, messages: [] }
   const d = f.startDaemon({ sessionOptions: { openPane, getPane, callHc, exportOpenCode: async () => ({ events: [] }) } });
   t.after(() => d.shutdown());
 
-  const { session: codexTui } = await d.handle('spawn', {
+  const { session: codexTui, deliveryId: firstId } = await d.handle('spawn', {
     role: 'leader', cli: 'codex', model: 'gpt-6.2-sol', effort: 'high', mode: 'tui', cwd: f.project, project: f.project, prompt: 'start tui',
   });
   const { session: opencodeTui } = await d.handle('spawn', {
@@ -747,6 +747,14 @@ console.log(JSON.stringify({ info: { id: process.argv[idx + 1] }, messages: [] }
   const openJob = f.read(`loomd/sessions/${opencodeTui.addr}.json`);
   projectIndex(f.project).update(opencodeTui.addr, { sessionId: openJob.plannedNativeId });
   await d.tick();
+
+  // Native acceptance can precede the first durable inbox receipt.
+  const hook = fileURLToPath(new URL('../adapters/codex/hook-capture.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [hook, eventPath(f.project, codexTui.addr)], {
+    input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: codexTui.sessionId,
+      cwd: codexTui.cwd, prompt: wireText(firstId, 'start tui') }),
+  });
+  assert.equal(result.status, 0);
 
   // Crash both TUI panes.
   panes.get(codexTui.addr).state = 'finished';
@@ -759,6 +767,8 @@ console.log(JSON.stringify({ info: { id: process.argv[idx + 1] }, messages: [] }
   const resumed = await d.handle('resume', { target: codexTui.addr });
   assert.equal(resumed.resumed, true);
   assert.equal(resumed.session.sessionId, codexTui.sessionId);
+  assert.ok(resumed.deduplicatedDeliveries.includes(firstId));
+  assert.ok(!resumed.replayedDeliveries.includes(firstId));
   const resumeCall = opened.find(item => item.addr === codexTui.addr && item.resumeNativeId);
   assert.ok(resumeCall);
   assert.equal(resumeCall.resumeNativeId, codexTui.sessionId);

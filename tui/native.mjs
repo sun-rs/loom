@@ -11,10 +11,9 @@ function inside(root, path) {
   return child !== '' && child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
 }
 
-export function nativeState(provider, { hookSink, promptSink, evidenceRoot, cwd, sessionId, configDir, boundTranscript = false,
+export function nativeState(provider, { hookSink, evidenceRoot, cwd, sessionId, configDir, boundTranscript = false,
   resumedAt, expectedPayload, includeEndTurn = false }) {
   const readHook = jsonlTail();
-  const readPrompt = jsonlTail();
   const readTranscript = jsonlTail();
   const receipts = new Map();
   const changedInputs = new Set();
@@ -35,7 +34,7 @@ export function nativeState(provider, { hookSink, promptSink, evidenceRoot, cwd,
 
   async function hooks() {
     const observations = [];
-    for (const row of [...await readHook(hookSink), ...await readPrompt(promptSink)]) {
+    for (const row of await readHook(hookSink)) {
       if (resumedAt !== undefined && !(row.receivedAt >= resumedAt)) continue;
       if (provider.id === 'claude' && row.hook_event_name === 'SessionBindingChanged' &&
           row.session_id === sessionId && row.observed_session_id !== sessionId) {
@@ -147,6 +146,7 @@ export function nativeState(provider, { hookSink, promptSink, evidenceRoot, cwd,
           }
         }
       }
+      // 续接模块使用，阶段④随续接模块重做
       let verifiedEnds;
       for (const row of await readTranscript(transcript)) {
         if (row.isSidechain || row.parent_tool_use_id || row.parentToolUseId ||

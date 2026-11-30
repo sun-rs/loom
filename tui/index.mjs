@@ -37,7 +37,7 @@ export function createTuiHost(backend) {
       const ownedStaging = staging && dirname(staging) === sessionDir ? staging : undefined;
       if (executable) spec.argv[0] = executable;
       const name = `tui-host-0-${randomUUID().slice(0, 16)}`;
-      const evidence = { cwd, evidenceRoot, hookSink, sessionId: spec.sessionId, promptSink: spec.promptSink };
+      const evidence = { cwd, evidenceRoot, hookSink, sessionId: spec.sessionId };
       let terminal;
       try {
         terminal = await backend.launch({ cwd, argv: spec.argv, env: { ...env, ...spec.env }, unset, name, provider: cli, evidence, sessionDir });

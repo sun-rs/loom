@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import { approval, choice, promptDetails, questionDetails } from '../prompt-state.mjs';
 
 // Orca b7fd7caa3: src/main/claude/hooks/claude-managed-hook-events.ts (root turn and tool events).
@@ -12,19 +11,6 @@ const eventTypes = new Map([
   ['PermissionRequest', 'tool'],
   ['Notification', 'notification'],
 ]);
-
-export function hookSettings(sink) {
-  const hook = {
-    type: 'command',
-    command: process.execPath,
-    args: [fileURLToPath(new URL('./capture-hook.mjs', import.meta.url)), sink],
-    timeout: 5,
-  };
-  return { hooks: Object.fromEntries([...eventTypes].map(([name, type]) => [
-    name, [{ ...(type === 'tool' ? { matcher: '*' } : type === 'notification' ?
-      { matcher: promptNotifications } : {}), hooks: [hook] }],
-  ])) };
-}
 
 const promptNotifications = 'permission_prompt|elicitation|elicitation_dialog|elicitation_url_dialog|elicitation_complete|elicitation_response';
 

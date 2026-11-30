@@ -153,6 +153,7 @@ export function completedClaudeTurns(path, id, { includeEndTurn = false } = {}) 
 const eventRank = row => row.hook_event_name === 'UserPromptSubmit' ? 0 :
   ['Stop', 'StopFailure', 'Interrupt'].includes(row.hook_event_name) ? 1 : 2;
 
+// 续接模块使用，阶段④随续接模块重做
 export function withClaudeTranscriptStops(terminal, events, sessionId, { hcDoneAt } = {}) {
   const bound = events.filter(row => !row.agent_id && !row.isSidechain && row.session_id);
   const id = sessionId ?? bound.at(-1)?.session_id;

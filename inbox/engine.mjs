@@ -937,6 +937,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const replayed = [];
     const deduplicated = [];
     let changed = false;
+    // 续接模块使用，阶段④随续接模块重做
     const clearFields = [
       'active', 'barrier', 'issue', 'refusedAt', 'attemptAt', 'typedAt', 'stopAttemptAt', 'stopKeySent',
       'stoppedAt', 'hostAttempt', 'hostStopAttempt', 'nativeAttempt', 'providerPendingUntil',

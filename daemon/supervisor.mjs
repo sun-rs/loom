@@ -33,7 +33,7 @@ import { relay } from '../relay/project.mjs';
 import { withClaudeTranscriptStops } from '../relay/sources.mjs';
 import { createWatcher } from '../watch/index.mjs';
 import { createLiveness, returnedToShell } from '../watch/liveness.mjs';
-import { opencodeExportFailureLimit, ownedSessions, validDispatchReason, validInput } from './sessions.mjs';
+import { ownedSessions, validDispatchReason, validInput } from './sessions.mjs';
 import { jsonRows, prepareJournal, readText } from './io.mjs';
 import { archiveNotifications, desktopEnabled, notifyExternal, projectNotifications } from './notifications.mjs';
 import { bypassesTodoOwner, projectTodos, retiredTodoNotices } from './todos.mjs';
@@ -1093,7 +1093,6 @@ export function createSupervisor(project, {
           project: row.project, addr: row.addr, role: row.role, at: now(), reason: 'needs-you',
           summary: agent.reason, text: `Loom ${row.role} ${row.pane ?? row.addr} needs-you · ${agent.reason}`, externalOnly: true });
       }
-      if (job?.exportFailure?.count >= opencodeExportFailureLimit) mark(job.exportFailure, 'opencode-export-failed');
       if (job?.pipeRecovery?.exhausted) mark(job.pipeRecovery, 'codex-resume-exhausted');
     }
     for (const event of jsonRows(readText(watchJournal)).filter(event => event.type === 'stuck')) {
@@ -3326,7 +3325,7 @@ export function createSupervisor(project, {
         const observed = progress.get(row.addr);
         const liveness = row.endedAt !== null ? job?.exit : isReleased(job) ? undefined : observed?.health;
         const agent = agentView(row, deliveryAttention());
-        const runtimeState = agent?.state === 'needs-you' ? agent.state :
+        const runtimeState = agent && agent.state !== 'unreported' ? agent.state :
           userPrompt?.kind ?? liveness?.status ?? reportedState(snapshot, incident);
         const worker = workerStatus(row, snapshot);
         return { addr: row.addr, state: row.endedAt !== null ? 'exited' : runtimeState,

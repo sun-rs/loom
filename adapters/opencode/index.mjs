@@ -56,16 +56,15 @@ function parse(text) {
 export const promptObserver = fileURLToPath(new URL('./prompt-events', import.meta.url));
 export const openCodeQuestionDeny = { action: 'question', resource: '*', effect: 'deny' };
 
-function launch({ model, effort, sessionId, hookSink, allowNativeQuestions, toolGuard }) {
+function launch({ model, effort, sessionId, allowNativeQuestions, toolGuard }) {
   const variant = effort ? `${model}#${effort}` : model;
-  const promptSink = hookSink && sessionId ? hookSink + '.prompts' : undefined;
   const permissions = allowNativeQuestions === false ? [openCodeQuestionDeny] : undefined;
   const env = { OPENCODE_CONFIG_CONTENT: JSON.stringify({
     default_agent: 'loom', agents: { loom: { mode: 'primary', model: variant, permissions } },
-    ...((promptSink || toolGuard) && { plugins: [promptObserver] }),
+    ...(toolGuard && { plugins: [promptObserver] }),
   }) };
-  if (promptSink) Object.assign(env, { LOOM_OPENCODE_PROMPT_SINK: promptSink, LOOM_OPENCODE_PROMPT_SESSION: sessionId });
-  return { argv: ['opencode', '--standalone', '--session', sessionId, '--agent', 'loom', '--model', variant], env, promptSink };
+  if (toolGuard && sessionId) env.LOOM_OPENCODE_PROMPT_SESSION = sessionId;
+  return { argv: ['opencode', '--standalone', '--session', sessionId, '--agent', 'loom', '--model', variant], env };
 }
 
 const miniMenuFooter = / · ctrl\+p menu\s*$/i;

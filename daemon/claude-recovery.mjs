@@ -29,6 +29,7 @@ export function claudeRecoveryProof(row, job, env = process.env) {
     const original = job.claudeRecoveryProfile;
     if (!profile || profile.entry !== original.entry || profile.version !== original.version ||
         profile.cwd !== original.cwd || profile.cwd !== row.cwd) return false;
+    // 续接模块使用，阶段④随续接模块重做
     const turns = completedClaudeTurns(transcriptFor(row), row.sessionId);
     const turn = turns.at(-1);
     const finishedBackgrounds = new Set(turns.filter(provesClaudeTurnEnd).flatMap(item => item.backgroundPrompts ?? []));
