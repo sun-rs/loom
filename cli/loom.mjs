@@ -13,6 +13,7 @@ import { CommandError, predecessors, readState, resolveTarget } from './sessions
 import { presentState } from './state.mjs';
 import { withTuiVersionWarnings } from './tui-version.mjs';
 import { pendingWork } from '../inbox/engine.mjs';
+import { messageIdPattern } from '../inbox/message.mjs';
 import { readText } from '../daemon/io.mjs';
 import { readNotifications } from '../daemon/notifications.mjs';
 import { readProjectTodos } from '../daemon/todos.mjs';
@@ -124,6 +125,7 @@ const commands = {
   assign: { ...projectArgs, ...flags('resume-attempt'), ...strings('reason') },
   keep: { ...projectArgs, ...flags('clear') },
   release: projectArgs,
+  'delivery-admin': { ...projectArgs, ...strings('reason'), ...flags('json') },
   'worker-check': projectArgs,
   'worker-handoff': { ...projectArgs, ...strings('wip', 'passed', 'pending', 'reason', 'evidence') },
   status: { ...projectArgs, ...flags('json', 'all') },
@@ -469,6 +471,19 @@ async function runCommand(routing, argv) {
     if (command === 'grant') {
       emit(await workerGrant(rest));
       return 0;
+    }
+    if (command === 'delivery-admin') {
+      const { values, positionals: [action, id, ...extra] } = parse(command, rest);
+      const { project, reason, json } = values;
+      if (extra.length || (action === 'check' ? id !== undefined || reason !== undefined :
+        !['mark-delivered', 'cancel', 'release'].includes(action) || !messageIdPattern.test(id ?? '') ||
+        (action !== 'release' || reason !== undefined) && !reason?.trim())) {
+        invalid('Use loom admin delivery mark-delivered|cancel ID --reason TEXT, release ID [--reason TEXT], or check');
+      }
+      const result = await request(projectDirectory(project), command, { action, id, reason });
+      if (json || action === 'check') emit(result);
+      else console.log(`OK delivery ${id} ${result.delivery.status}`);
+      return action === 'check' && result.check.status !== 'ok' ? upgradePendingExit : 0;
     }
     if (command === 'upgrade') {
       const result = await upgrade(rest);

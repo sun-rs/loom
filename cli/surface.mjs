@@ -36,6 +36,7 @@ const entries = [
   ['admin accounts codex reset-card consume', '[account] [--card ID] [--confirm] [--codex-home DIR] [--json]', superOnly],
   ['admin accounts codex reset-card history', '[--json]', superOnly],
   ['admin daemon', 'start|stop|restart|status', superOnly],
+  ['admin delivery', 'mark-delivered|cancel ID --reason TEXT | release ID [--reason TEXT] | check [--json]', superOnly],
   ['admin doctor', '', senior], ['admin lint', '', senior], ['admin upgrade', '--release DIR [--check] | --status', superOnly],
 ];
 
@@ -116,7 +117,7 @@ const simple = {
   card: { check: 'worker-check', handoff: 'worker-handoff', reassign: 'worker-handoff', keep: 'keep', release: 'release', show: 'state' },
   gate: { finding: 'audit-findings', escalate: 'escalate' },
   role: { show: 'state', spawn: 'spawn', stop: 'stop', resume: 'resume', switch: 'switch' },
-  admin: { accounts: 'accounts', daemon: 'daemon', doctor: 'doctor', lint: 'lint', upgrade: 'upgrade' },
+  admin: { accounts: 'accounts', daemon: 'daemon', delivery: 'delivery-admin', doctor: 'doctor', lint: 'lint', upgrade: 'upgrade' },
   project: { recover: 'recover', pause: 'pause', unpause: 'pause' },
 };
 const internal = new Set(['notifications', 'layout', 'handover', 'rotation-policy', 'mem', 'daemon', 'upgrade']);

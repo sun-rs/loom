@@ -12,7 +12,7 @@ import { boundTranscript, finalFromStop, terminalEvents, withClaudeTranscriptSto
 import { agyDeliveryParts, checksDeliveryIntegrity, claudeDigestVersion, claudeNativeDigest, deliveryId, payloadDigest } from './message.mjs';
 import { controlTui } from '../runtimes/tui/transport.mjs';
 import { screenPrompt } from '../adapters/prompt-state.mjs';
-import { corroboratePrompt, hcBusy, hcStatus, hcWritable } from '../adapters/hc-status.mjs';
+import { corroboratePrompt, hcBusy, hcDoneAfter, hcStatus, hcWritable } from '../adapters/hc-status.mjs';
 import { readRequestBook } from '../tui/request-book.mjs';
 
 const exec = promisify(execFile);
@@ -108,6 +108,7 @@ export function turnEnd(frame, observation, { forQueue = false } = {}) {
       row.backgroundPromptId === frame.turnId ||
       frame.pty && observation.provider === 'claude' && !row.turn_id && !row.prompt_id));
   if (stop) return { at: stop.receivedAt, canceled: canceled(stop) };
+  if (forQueue && observation.agyDoneFor?.(frame)) return { at: observation.hcStatus.at, source: 'hc-done' };
   // A fresh hc idle or done can release the queue once the holder can prove it
   // is safe to write. It cannot acknowledge a delivery or an interrupt.
   const status = observation.hcStatus;
@@ -336,17 +337,25 @@ export function nativeDelivery(message, observation) {
 
 export function tui(project, call = hc, fixtureSend, control = controlTui) {
   async function observe(terminal, provider, sessionId, binding) {
+    const osc = hcStatus(terminal, provider);
     let events = terminalEvents(project, terminal.address, terminal, sessionId ?? binding?.evidence?.sessionId)
       .filter(row => !row.agent_id && session(row) && (!sessionId || session(row) === sessionId));
-    if (provider === 'claude') events = withClaudeTranscriptStops(terminal, events, sessionId);
+    if (provider === 'claude') events = withClaudeTranscriptStops(terminal, events, sessionId,
+      { hcDoneAt: osc?.state === 'done' ? osc.at : undefined });
     const lastStop = provider === 'claude' && events.findLast(event => !event.paused &&
       ['Stop', 'StopFailure', 'Interrupt'].includes(event.hook_event_name));
     const hookGap = lastStop?.hookGap && { at: lastStop.receivedAt, source: 'transcript' };
-    const osc = hcStatus(terminal, provider);
     const snapshot = { terminal, events, provider, tui: binding, strictEnd: true, ...(hookGap && { hookGap }), ...(osc && { hcStatus: osc }) };
     if (terminal.state === 'finished') return { ...snapshot, state: 'finished' };
     const native = nativeInputState(provider, events);
     if (['loom-pty', 'holder-v3'].includes(binding?.transport)) {
+      const partial = provider === 'agy' && native.background && events.findLast(event => event.receivedAt === native.proof?.at &&
+        event.hook_event_name === 'Stop' && event.fullyIdle === false);
+      const agyDone = hcDoneAfter(partial?.receivedAt, osc);
+      const agyDoneFor = evidence => agyDone && session(partial) === evidence.sessionId &&
+        partial.receivedAt >= (evidence.since ?? evidence.at) && (!evidence.turnId ||
+          String(partial.turn_id ?? partial.prompt_id ?? partial.executionNum ?? '') === evidence.turnId);
+      const hcEndEvidence = partial ? agyDone : hcWritable(osc?.state) && osc.at >= (native.proof?.at ?? 0);
       const status = terminal.status?.state;
       let frame;
       try { frame = await control(binding, 'state', undefined, terminal.address); }
@@ -356,7 +365,7 @@ export function tui(project, call = hc, fixtureSend, control = controlTui) {
           fallback.how === 'screen' && typeof fallback.text === 'string';
         const kind = visible ? adapters.get(provider).screen.classify(fallback.text) : 'unknown';
         const details = visible && corroboratePrompt(screenPrompt(kind, fallback.text), osc, native.proof?.at);
-        return { ...snapshot, state: details?.kind ?? 'unknown',
+        return { ...snapshot, state: details?.kind ?? 'unknown', agyDoneFor, hcEndEvidence,
           ...(visible && { livenessScreen: { kind, text: fallback.text } }),
           ...(details && { userPrompt: { ...details, cli: provider, source: 'screen' } }), writeEvidence: {
           transport: binding.transport, screen: 'unavailable', hc: status ?? null, reason: error.code ?? 'control-unavailable',
@@ -370,14 +379,16 @@ export function tui(project, call = hc, fixtureSend, control = controlTui) {
         pty: true, hcTurn: terminal.turn, since: holderNative.activeSince, sessionId: holderNative.sessionId, turnId: holderNative.activeTurn,
       };
       const veto = hcBusy(status) || ['blocked', 'error'].includes(status);
-      const state = frame.exit ? 'finished' : userPrompt?.kind ?? frame.blocker ?? (native.background ? 'busy' : frame.ready && !veto ? 'idle' :
+      const background = native.background && !(agyDone && session(partial) === holderNative.sessionId);
+      const state = frame.exit ? 'finished' : userPrompt?.kind ?? frame.blocker ?? (background ? 'busy' : frame.ready && !veto ? 'idle' :
         ['blocked', 'error'].includes(status) ? 'blocked' : screen.kind === 'busy' && active ? 'busy' :
           ['idle', 'busy'].includes(screen.kind) ? 'unknown' : screen.kind);
-      return { ...snapshot, state, active, generation: host.generation, livenessScreen: screen,
-        holderSessionId: holderNative.sessionId,
+      return { ...snapshot, state, active, generation: host.generation, livenessScreen: screen, agyDoneFor, hcEndEvidence,
+        holderSessionId: holderNative.sessionId, holderWritable: frame.ready === true && !background, hcVeto: veto,
         ...(frame.exit && { exit: frame.exit }),
-        ...(userPrompt && !frame.exit && { userPrompt }), urgentReady: !userPrompt && frame.urgentReady && !veto, writeEvidence: {
+        ...(userPrompt && !frame.exit && { userPrompt }), urgentReady: !userPrompt && frame.urgentReady && !veto && !background, writeEvidence: {
         transport: binding.transport, screen: screen.kind, native: native.background ? 'background-in-progress' : holderNative.phase ?? 'unknown', hc: status ?? null,
+        ...(agyDone && { turnEndSource: 'agy-partial-stop+hc-done' }), ...(hookGap && { turnEndSource: 'claude-transcript' }),
         complete: screen.text !== undefined, humanActive: host.humanActive, composerEmpty: screen.empty,
         pendingDeliveryId: frame.pending, submittedDeliveryId: frame.submittedDeliveryId,
         retryableDeliveryId: frame.retryableDeliveryId,

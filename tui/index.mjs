@@ -7,6 +7,7 @@ import { deliveryId, messageIdPattern, wireText } from '../inbox/message.mjs';
 import { agyPasteSegments, QUIET_OUTPUT_MS } from './agent-input.mjs';
 import { draftExpectation, isAgyDraftSubset, verifyAgyDraft, verifyDraft, verifyReflowedDraft } from './composer-draft.mjs';
 import { screenPrompt } from '../adapters/prompt-state.mjs';
+import { hcDoneAfter } from '../adapters/hc-status.mjs';
 import { blocksInput, currentTitle, isDialog, isFailure } from './agent-status.mjs';
 import { hcBackend, hcWrappedBackend } from './backends.mjs';
 import { nativeState } from './native.mjs';
@@ -58,11 +59,12 @@ export function createTuiHost(backend) {
 }
 
 export function bindTuiSession(terminal, provider, {
-  ownedStaging, bookPath, incarnation, requireNative, autoTrustWorkspace, readPending,
+  ownedStaging, bookPath, incarnation, requireNative, autoTrustWorkspace, readPending, readHcStatus,
   report = message => process.stderr.write(`loom-tui: ${message}\n`), ...evidence
 }) {
   const { requests, put } = openRequestBook(bookPath);
-  const native = nativeState(provider, { ...evidence, ...(terminal.provePaste && { expectedPayload: id => requests.get(id)?.digest }) });
+  const native = nativeState(provider, { ...evidence, includeEndTurn: Boolean(readHcStatus),
+    ...(terminal.provePaste && { expectedPayload: id => requests.get(id)?.digest }) });
   let sequence = Promise.resolve();
   const pendingRequest = ([id, entry]) => messageIdPattern.test(id) && !entry.confirmation?.count;
   const unsafeRequest = ([id, entry]) => pendingRequest([id, entry]) && entry.hostReceipt?.accepted !== true;
@@ -103,6 +105,11 @@ export function bindTuiSession(terminal, provider, {
       provider.screenStartup && !native.phase && !native.turnSequence);
   }
 
+  async function corroboratedTurnEnd(native) {
+    if (native.hcEndAfter === undefined || !readHcStatus) return false;
+    return hcDoneAfter(native.hcEndAfter, await readHcStatus());
+  }
+
   function serialize(action) {
     const task = sequence.then(action);
     sequence = task.catch(() => {});
@@ -139,6 +146,7 @@ export function bindTuiSession(terminal, provider, {
     const host = hostPhase(state);
     const title = currentTitle(observation, evidence, observedAt);
     const fallback = sameInterruptedTurn(evidence);
+    const hcDone = evidence.hcEndAfter !== undefined && readHcStatus && await corroboratedTurnEnd(evidence);
     const empty = text != null && !(provider.id === 'agy' && buffer === 'alternate') &&
       provider.screen.hasEmptyComposer(composerText) &&
       (generation === undefined ? !draft : draft === '');
@@ -147,12 +155,13 @@ export function bindTuiSession(terminal, provider, {
       blocksInput(host) ? { phase: host, source: 'host' } :
       title === 'busy' && !fallback && !evidence.phase ? { phase: title, source: 'title' } : undefined;
     const status = exited ? { phase: 'exited', source: 'host' } : liveBlocker ??
-      (fallback ? { phase: 'idle', source: 'screen' } : evidence.phase ? { phase: evidence.phase, source: evidence.source } :
+      (fallback ? { phase: 'idle', source: 'screen' } : hcDone ? { phase: 'idle', source: 'hc-done' } :
+        evidence.phase ? { phase: evidence.phase, source: evidence.source } :
         { phase: host ?? screen, source: host ? 'host' : 'screen' });
     const quiet = (quietForMs ?? (lastOutputAt == null ? Infinity : observedAt - lastOutputAt)) >= QUIET_OUTPUT_MS;
     const frameReady = Boolean(!exited && writable && terminal.writeIf && status.phase === 'idle' && screen === 'idle' &&
       empty && !liveBlocker && (title !== 'busy' || fallback) && quiet && !humanActive &&
-      (!requireNative || evidence.phase === 'idle' || fallback || provider.screenStartup && !evidence.phase));
+      (!requireNative || evidence.phase === 'idle' || fallback || hcDone || provider.screenStartup && !evidence.phase));
     if (pending) {
       const entry = requests.get(pending);
       const confirmation = native.confirmations(pending);
@@ -439,7 +448,8 @@ export function bindTuiSession(terminal, provider, {
           const latest = await native.read();
           if (latest.userPrompt || native.confirmations(id).count || latest.sessionId !== state.native.sessionId ||
               latest.turnSequence !== state.native.turnSequence || latest.activeSince !== state.native.activeSince ||
-              latest.phase !== state.native.phase || reenter && latest.identityChanged) return false;
+              latest.phase !== state.native.phase || reenter && latest.identityChanged ||
+              state.source === 'hc-done' && !await corroboratedTurnEnd(latest)) return false;
           return !blocksInput(classifyFrame(frame)) &&
             (!held || heldComposer(frame)) &&
             (!collapsed || heldComposer(frame)) &&

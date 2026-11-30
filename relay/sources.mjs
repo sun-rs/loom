@@ -131,7 +131,7 @@ function readClaudeTranscriptSnapshot(path, id) {
     boundaries.set(rows[last].timestamp, rows[last].subtype);
     rows[last] = { ...rows[last], subtype: 'turn_duration' };
   }
-  const turns = parseClaude(rows.map(row => JSON.stringify(row)).join('\n')).turns
+  const turns = parseClaude(rows.map(row => JSON.stringify(row)).join('\n'), { includeEndTurn: true }).turns
     .map(turn => ({ ...turn, boundary: boundaries.get(turn.endedAt) }));
   const entry = { revision, id, turns, compactions, apiErrors };
   claudeTurnCache.delete(path);
@@ -140,14 +140,20 @@ function readClaudeTranscriptSnapshot(path, id) {
   return entry;
 }
 
-export function completedClaudeTurns(path, id) {
-  return readClaudeTranscriptSnapshot(path, id).turns;
+function withEndTurnEdges(turns, through) {
+  return turns.map(turn => !turn.boundary && turn.endTurnAt && Date.parse(turn.endTurnAt) <= through ?
+    { ...turn, boundary: 'end_turn', endedAt: turn.endTurnAt } : turn);
+}
+
+export function completedClaudeTurns(path, id, { includeEndTurn = false } = {}) {
+  const { turns } = readClaudeTranscriptSnapshot(path, id);
+  return includeEndTurn ? withEndTurnEdges(turns, Infinity) : turns;
 }
 
 const eventRank = row => row.hook_event_name === 'UserPromptSubmit' ? 0 :
   ['Stop', 'StopFailure', 'Interrupt'].includes(row.hook_event_name) ? 1 : 2;
 
-export function withClaudeTranscriptStops(terminal, events, sessionId) {
+export function withClaudeTranscriptStops(terminal, events, sessionId, { hcDoneAt } = {}) {
   const bound = events.filter(row => !row.agent_id && !row.isSidechain && row.session_id);
   const id = sessionId ?? bound.at(-1)?.session_id;
   if (!id) return events;
@@ -179,7 +185,8 @@ export function withClaudeTranscriptStops(terminal, events, sessionId) {
       transcriptPath('claude', cwd, terminal, { transcript_path: supplied, session_id: id }) === supplied ? supplied : undefined) :
     transcriptPath('claude', cwd, terminal, { session_id: id });
   if (!path) return markPending();
-  const { turns, compactions, apiErrors } = readClaudeTranscriptSnapshot(path, id);
+  const { turns: recorded, compactions, apiErrors } = readClaudeTranscriptSnapshot(path, id);
+  const turns = hcDoneAt === undefined ? recorded : withEndTurnEdges(recorded, hcDoneAt);
   if (!turns.length && !compactions.length) return markPending();
   function decorate(stop, turn) {
     if (turn.status === 'paused') return { ...stop, paused: true };

@@ -9,7 +9,7 @@ import { roles, rotatingRoles } from '../index/index.mjs';
 import { hc, hcAt, tui, addressPattern } from '../inbox/tui.mjs';
 import { deliveryId, messageIdPattern, payloadDigest, wireText } from '../inbox/message.mjs';
 import claude from '../adapters/claude/index.mjs';
-import { hcWritable } from '../adapters/hc-status.mjs';
+import { hcStatus, hcWritable } from '../adapters/hc-status.mjs';
 import { nativeClaude } from './executables.mjs';
 import { claudeRecoveryProfile, claudeRecoveryProof, requiresClaudeRecoveryProof } from './claude-recovery.mjs';
 import { recordLifecycle } from '../handover/index.mjs';
@@ -203,7 +203,10 @@ export function ownedSessions(project, index, report, {
         { kind: 'hook', reason: 'Session predates the serving release and uses a legacy hook path' },
       ] : [])];
   }
-  const holders = tuiHolders(project, controller, save, report);
+  const holders = tuiHolders(project, controller, save, report, async (addr, provider) => {
+    const terminal = await managedHc('get', addr).catch(() => undefined);
+    if (terminal?.state === 'live') return hcStatus(terminal, provider);
+  });
   const events = addr => running.get(addr)?.rows ?? jsonRows(readText(eventPath(project, addr)));
   const transportReceipt = metadata => metadata && { transport: metadata.transport, reason: metadata.reason };
   const bound = (row, extra = {}) => ({ addr: row.addr, cwd: row.cwd, provider: row.cli,

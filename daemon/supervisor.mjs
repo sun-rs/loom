@@ -27,6 +27,7 @@ import { projectIndex, runtimeDirectory } from '../cli/project.mjs';
 import { projectText, readArtifacts, safeName } from '../cli/artifacts.mjs';
 import { reportedContext } from '../cli/state.mjs';
 import { defaultStallMs, inbox, pendingWork, receipt, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
+import { checkUpgradeQueue, deliveryDecision, heldDelivery } from '../inbox/admin.mjs';
 import { conclusoryReply, deliveryFailed, isBlockedReply, messageIdPattern, receiptFields, replyConclusion } from '../inbox/message.mjs';
 import { relay } from '../relay/project.mjs';
 import { withClaudeTranscriptStops } from '../relay/sources.mjs';
@@ -1912,6 +1913,8 @@ export function createSupervisor(project, {
   }
 
   function messageTodos(message, sources) {
+    const decisions = deliveryDecision(message, project);
+    if (heldDelivery(message)) return decisions;
     if (message.idleAlarm || message.projectEvents?.some(id => id.startsWith('idle-decision:'))) return [];
     const row = sources ? sources.rows.get(message.target.addr) : sessions.rowFor(message.target.addr);
     const job = sessions.jobs.get(message.target.addr);
@@ -1973,7 +1976,7 @@ export function createSupervisor(project, {
           sessions.successorOf(job.handoverFrom)?.handoverBoundAt != null ?
             { at: sessions.successorOf(job.handoverFrom).handoverBoundAt, reason: 'superseded' } : undefined });
     }
-    return result;
+    return [...result, ...decisions];
   }
 
   function hostRenewalTodos() {
@@ -2050,7 +2053,9 @@ export function createSupervisor(project, {
     todoSampleAt = now();
     const history = notifications.list(undefined, false, true);
     const pauses = new Map(idleAlarm.status(history, now(), policy.idleAlarm).map(scope => [scope.project, scope.pause]));
+    const held = new Set(mail.messages.filter(heldDelivery).map(message => message.id));
     todos.step(todoSources(), todo => {
+      if (todo.stage !== 'upgrade-delivery' && held.has(todo.subject)) return 'upgrade-protected';
       if (pauses.get(todo.project)) return 'project-paused';
       const role = liveRole(todo.project, todo.owner);
       if (!role) return;
@@ -2071,7 +2076,9 @@ export function createSupervisor(project, {
         sessions.rowFor(item.target.addr)?.role === row.role && sessions.rowFor(item.target.addr)?.project === row.project)) return;
     const sent = new Set(previous.flatMap(item => item.todoReminders ?? []));
     const pending = todos.list({ all: false }, policy.todoSla, todoSampleAt).filter(item => item.project === row.project);
+    const protectedIds = new Set(pending.filter(item => item.stage === 'upgrade-delivery').map(item => item.subject));
     const selected = pending.filter(item => {
+      if (protectedIds.has(item.subject)) return false;
       const isOwner = item.owner === row.role;
       if (isOwner && bypassesTodoOwner(item)) return false;
       if (message.startup) return isOwner && item.overdue;
@@ -2519,6 +2526,10 @@ export function createSupervisor(project, {
   } else todos.sync(todoSources());
   return {
     tick,
+    prepareUpgradeQueue(upgrade) {
+      mail.protectUpgradeQueue(upgrade);
+      todos.sync(mail.messages.flatMap(message => deliveryDecision(message, project)));
+    },
     upgradeSessions: sessions.upgradeSessions,
     upgradeHolder: sessions.upgradeHolder,
     async reattach(expected) {
@@ -2554,6 +2565,10 @@ export function createSupervisor(project, {
     auditDeniedCodex: manualCodex.denied,
     async handle(command, args, caller, { external = false } = {}) {
       const rpcActor = caller && sessions.liveCaller(caller);
+      if (command === 'delivery-admin') {
+        if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Delivery administration requires Super');
+        if (args.action === 'check') return { check: checkUpgradeQueue(project, now()) };
+      }
       if (command === 'cli-alias') {
         if (!supportedAliases.includes(args.alias)) throw new CommandError('invalid-arguments', 'Unknown CLI alias');
         recordCliAlias(project, args.alias);
@@ -2598,6 +2613,11 @@ export function createSupervisor(project, {
         throw new CommandError('permission-denied', 'The role is in read-only verification');
       }
       if (command === 'card-evidence') return cardEvidence(args);
+      if (command === 'delivery-admin') {
+        const delivery = mail.disposeDelivery(args, now(), rpcActor?.addr ?? 'super');
+        todos.sync(messageTodos(mail.messages.find(message => message.id === delivery.id)));
+        return { delivery };
+      }
       if (['gate-show', 'gate-pass', 'gate-reject'].includes(command)) {
         if (!gateId.test(args.gate ?? '')) throw new CommandError('invalid-arguments', 'Expected a gate ID');
         const packet = currentGate(project, args.gate);
@@ -2666,6 +2686,9 @@ export function createSupervisor(project, {
         }
         const by = rpcActor?.addr ?? 'user';
         if (item.stage === 'state-gate') throw new CommandError('not-ready', 'Supply the missing transition evidence');
+        if (item.stage === 'upgrade-delivery' && item.resolvedAt == null) {
+          throw new CommandError('not-ready', 'Resolve this delivery with loom admin delivery');
+        }
         const resolved = todos.finish(item.id, by, reason.trim());
         if (decision) {
           notifications.refresh(item.subject, { resolvedAt: resolved.resolvedAt, resolvedBy: resolved.resolvedBy, resolution: resolved.resolution });

@@ -6,9 +6,10 @@ import { checksDeliveryIntegrity, combinedDeliveryText, deliveryFailed, gateVerd
 import { replyForDelivery } from './reply-file.mjs';
 import { defaultReplyBytes } from '../cli/policy.mjs';
 import { maxSkillModules } from '../lib/role-skill.mjs';
+import { disposeDelivery, heldDelivery, manuallySettled, protectUpgradeQueue, queueObservation, releasedDelivery } from './admin.mjs';
 
 export const defaultStallMs = 120_000;
-const awaitingDelivery = message => !message.received && !deliveryFailed(message);
+const awaitingDelivery = message => !message.received && !deliveryFailed(message) && !heldDelivery(message);
 export const stalledDelivery = message => awaitingDelivery(message) && message.stalledAt != null;
 
 function deliveryAge(message, at) {
@@ -37,7 +38,9 @@ const targetScope = ({ target }) => JSON.stringify([target.addr, target.createdA
 const isUrgent = message => message.superPriority || message.mode === 'interrupt';
 const awaiting = message => ['sending', 'stopping'].includes(message.phase);
 const draftReply = message => message.expectReply && message.from && !message.startup && !message.gatePacket && message.completion?.unconfirmed;
-const pendingReply = message => !deliveryFailed(message) && (draftReply(message) || !message.completion?.body && !message.completion?.noReply);
+const pendingReply = message => !deliveryFailed(message) && !heldDelivery(message) && !manuallySettled(message) &&
+  (draftReply(message) || !message.completion?.body && !message.completion?.noReply);
+const missingCompletion = message => isDone(message) && !message.received?.manual && !message.completion;
 const mayReroute = message => (['queued', 'target-ended'].includes(message.phase) ||
   message.phase === 'refused' && message.issue === 'target-exited') &&
   message.attemptAt == null && message.stopAttemptAt == null && message.mode === 'queue' &&
@@ -47,9 +50,9 @@ const providerFailures = new Set(['request-timeout', 'runtime-exited', 'retry-ex
 export function receipt(message, at = Date.now()) {
   const { id, mode, requestedMode, createdAt, received, phase } = message;
   const issue = message.issue ?? (phase === 'sending' ? 'awaiting-native-confirmation' : undefined);
-  const status = ['corrupted', 'refused', 'target-ended'].includes(phase) ? phase :
+  const status = deliveryFailed(message) ? phase : received?.manual ? 'delivered' :
     received ? { queue: 'delivered', steer: 'steered', interrupt: 'interrupted' }[mode] : 'queued';
-  const deliveryStatus = deliveryFailed(message) ? phase : stalledDelivery(message) ? 'stalled' :
+  const deliveryStatus = deliveryFailed(message) || heldDelivery(message) ? phase : stalledDelivery(message) ? 'stalled' :
     message.completion?.body ? 'answered' : received ? 'delivered' :
       message.issue?.startsWith('uncertain') ? 'uncertain' : 'accepted';
   return {
@@ -58,6 +61,7 @@ export function receipt(message, at = Date.now()) {
     ...(message.reroutedFrom && { reroutedFrom: message.reroutedFrom, redirectedTo: message.target.addr }),
     ...(awaitingDelivery(message) && { ageMs: deliveryAge(message, at), reason: message.pendingReason ??
       (phase === 'sending' || phase === 'stopping' ? 'uncertain' : 'waiting-writable') }),
+    ...(heldDelivery(message) && { reason: 'upgrade-protected', upgradeHold: message.upgradeHold }),
     ...(stalledDelivery(message) && { stalledAt: message.stalledAt }),
     ...(message.target.tui?.transport && { transport: message.target.tui.transport }),
     ...(message.target.tui?.reason && { transportReason: message.target.tui.reason }),
@@ -137,7 +141,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   const legacyCorruption = message => message.phase === 'corrupted' && message.corruption &&
     (message.target.provider === 'claude' && !message.corruption.digestVersion ||
       agyCompatibleDigests(message).includes(message.corruption.observed));
-  const needsIntegrity = message => checksDeliveryIntegrity(message.target) && !integrityScanned.has(message.id) &&
+  const needsIntegrity = message => !manuallySettled(message) && checksDeliveryIntegrity(message.target) && !integrityScanned.has(message.id) &&
     (legacyCorruption(message) || isDone(message) && !message.payloadVerified);
   const recovering = messages.filter(message =>
     (message.phase === 'sending' && !message.typedAt || message.phase === 'stopping' && !message.stopKeySent) && !message.issue);
@@ -177,6 +181,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   function reconcile(message, observation) {
+    if (heldDelivery(message) || manuallySettled(message)) return;
     const complete = !draftReply(message) && Boolean(message.completion?.body || message.completion?.noReply);
     const corrective = legacyCorruption(message);
     if (message.phase === 'target-ended' || !(message.attemptAt || message.phase === 'stopping' && message.stopAttemptAt) ||
@@ -271,7 +276,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   function barrierPassed(barrier, observation, group) {
-    return transport.turnEnd(barrier, observation, { forQueue: true }) ||
+    return transport.turnEnd?.(barrier, observation, { forQueue: true }) ||
       transport.turnReplaced?.(barrier, observation) ||
       group.some(message => message.allowIdleWithoutEnd && message.received && message.attemptAt > barrier.since) ||
       group.some(message => message.stoppedAt && transport.sameTurn(barrier, message.active));
@@ -301,7 +306,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       message.barrier = observation.active;
       save();
     }
-    return idle && (message.urgent || message.allowIdleWithoutEnd || !message.barrier ||
+    return idle && (message.urgent || message.allowIdleWithoutEnd || releasedDelivery(message) || !message.barrier ||
       barrierPassed(message.barrier, observation, group));
   }
 
@@ -455,6 +460,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     for (const wave of group.filter(message => message.combinedInto)) {
       const primary = primaries.get(wave.combinedInto);
       if (!primary) continue;
+      if ([primary, wave].some(item => heldDelivery(item) || manuallySettled(item))) continue;
       if (primary.phase === 'refused') {
         delete wave.combinedInto;
         wave.phase = 'queued';
@@ -490,12 +496,27 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     }
   }
 
-  function recordWait(message, observation) {
+  function turnPending(message, observation, group) {
+    if (!observation) return false;
+    const barrier = message.barrier ?? observation.active;
+    if (barrier) return !barrierPassed(barrier, observation, group);
+    return ['busy', 'compacting'].includes(observation.state) ||
+      ['busy', 'background-in-progress'].includes(observation.writeEvidence?.native) && !observation.writeEvidence.turnEndSource;
+  }
+
+  function recordWait(message, observation, reason) {
+    if (!observation || !['queued', 'stopped'].includes(message.phase)) return false;
     const evidence = observation.writeEvidence;
-    if (!evidence || observation.state === 'idle' ||
-        JSON.stringify(evidence) === JSON.stringify(message.waitingForWritable)) return;
-    message.waitingForWritable = evidence;
-    save();
+    const missing = observation.tui && [
+      ...(reason === 'waiting-turn-end' ? ['native-stop'] : []),
+      ...(observation.hcVeto || reason === 'waiting-turn-end' && !observation.hcEndEvidence ? ['hc-status'] : []),
+      ...(!(observation.holderWritable ?? observation.state === 'idle') ? ['holder'] : []),
+    ];
+    const waiting = evidence && (observation.state !== 'idle' || reason === 'waiting-turn-end') ?
+      { ...evidence, ...(missing?.length && { missing }) } : undefined;
+    if (JSON.stringify(waiting) === JSON.stringify(message.waitingForWritable)) return false;
+    message.waitingForWritable = waiting;
+    return true;
   }
 
   async function recoverAttempt(message, observation) {
@@ -551,7 +572,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     save();
   }
 
-  function pendingReason(message, observation) {
+  function pendingReason(message, observation, group, pendingCompletion) {
     if (observation?.userPrompt || promptKind(observation?.state)) return 'target-awaiting-user';
     const proof = observation?.writeEvidence;
     if (proof?.heldDeliveryId === message.id || proof?.pendingDeliveryId === message.id && observation.state === 'draft-held') {
@@ -561,7 +582,20 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       return message.typedAt != null || proof?.submittedDeliveryId === message.id ? 'no-native-turn' : 'uncertain';
     }
     if (message.phase === 'stopping') return 'uncertain-stop';
-    return ['trust-dialog', 'overlay', 'picker', 'permission'].includes(observation?.state) ? observation.state : 'waiting-writable';
+    if (turnPending(message, observation, group) || message.mode === 'queue' && !releasedDelivery(message) && pendingCompletion) {
+      return 'waiting-turn-end';
+    }
+    return 'waiting-writable';
+  }
+
+  function priorTurnPending(group, observation) {
+    if (!observation) return false;
+    const forced = group.findLastIndex(message => message.allowIdleWithoutEnd && message.received);
+    return group.some((message, index) => index >= forced && missingCompletion(message) &&
+      !transport.deliveryTurnReplaced?.(message, observation) && !observation.agyDoneFor?.(message.received) &&
+      !group.some(item => item.stoppedAt && item.stoppedAt >= message.attemptAt &&
+        (message.received.streamId ? item.active.streamId === message.received.streamId &&
+          item.active.turnId === message.received.turnId : item.active.hcTurn === message.writeTurn)));
   }
 
   function sweep(group, observation, at, stallMs) {
@@ -571,10 +605,14 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const busy = !awaitingUser &&
       (observation?.active || ['busy', 'compacting'].includes(observation?.state) ||
       ['busy', 'compacting', 'background-in-progress'].includes(observation?.writeEvidence?.native));
+    const pendingCompletion = priorTurnPending(group, observation);
     for (const message of group.filter(awaitingDelivery)) {
       const carrier = byId.get(message.combinedInto) ?? message;
-      const reason = !observation && message.pendingReason || pendingReason(carrier, observation);
+      const reason = !observation && message.pendingReason || pendingReason(carrier, observation, group, pendingCompletion);
       if (message.pendingReason !== reason) { message.pendingReason = reason; changed = true; }
+      if (recordWait(message, observation, reason)) changed = true;
+      const sampled = queueObservation(store.state.queueUpgrade, message, observation, at);
+      if (sampled) { message.queueObservation = sampled; changed = true; }
       // A Stop hook may land just before dispatch. Preserve the SLA earned
       // while this input was blocked behind the native turn, even on restart.
       if (busy && !message.waitedForBusy) { message.waitedForBusy = true; changed = true; }
@@ -636,7 +674,9 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const group = all.filter(message => !message.combinedInto);
     const target = group[0]?.target;
     if (!target || !observation || observation.state === 'finished' || observation.userPrompt || promptKind(observation.state)) return;
-    const eligible = message => !canDispatchMessage || canDispatchMessage(message);
+    const byId = new Map(all.map(message => [message.id, message]));
+    const eligible = message => !heldDelivery(message) && (!canDispatchMessage || canDispatchMessage(message)) &&
+      !message.combinedWaves?.some(id => heldDelivery(byId.get(id)) || manuallySettled(byId.get(id)));
     const retry = group.find(message => stalledDelivery(message) &&
       observation.writeEvidence?.retryableDeliveryId === message.id && message.retryAt == null && eligible(message));
     if (retry && (!canDispatch || canDispatch(target))) {
@@ -644,8 +684,8 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       settleCombined(all);
     }
     const queued = group.filter(message => message.phase === 'queued' && eligible(message));
-    const streams = queued.filter(message => message.streamAt != null).sort((a, b) => a.streamAt - b.streamAt);
-    const receiving = group.some(message => message.phase === 'sending' || isDone(message) && !message.completion);
+    const streams = queued.filter(message => message.streamAt != null && !releasedDelivery(message)).sort((a, b) => a.streamAt - b.streamAt);
+    const receiving = group.some(message => message.phase === 'sending' || missingCompletion(message));
     const completed = group.filter(message => message.received?.at != null && message.completion?.at != null);
     const waiting = streams.filter(message => !message.streamWaited &&
       (observation.state === 'busy' || receiving || completed.some(turn =>
@@ -661,25 +701,21 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const cohort = overdue ? streams : at >= cutoff ? streams.filter(message => message.streamAt <= cutoff) : [];
     const stream = cohort[0];
     const pending = queued.filter(message => (!urgentOnly || isUrgent(message)) &&
-      (message.streamAt != null ? message === stream : !known || known.has(message.id)));
+      (message.streamAt != null && !releasedDelivery(message) ? message === stream : !known || known.has(message.id)));
     const priority = pending.find(message => message.superPriority && message.mode === 'queue');
-    const isWave = message => message.mode === 'queue' && (message.waveBatch || message.continuationBatch);
+    const rescue = pending.find(releasedDelivery);
+    const isWave = message => message.mode === 'queue' && !releasedDelivery(message) && (message.waveBatch || message.continuationBatch);
     const waves = priority ? queued.filter(isWave) : [];
     const forcedPriority = waves.some(wave => wave.allowIdleWithoutEnd) ? priority : undefined;
     const streamPeers = overdue ? [...cohort.slice(1), ...queued.filter(message => message.streamAt == null && isWave(message))] :
       cohort.slice(1);
     const forcedStream = [stream, ...streamPeers].some(message => message?.allowIdleWithoutEnd) ? stream : undefined;
-    const forced = group.findLastIndex(message => message.allowIdleWithoutEnd && message.received);
     let next = group.find(message => message.phase === 'stopped' && (!urgentOnly || isUrgent(message)) && eligible(message)) ??
       pending.find(message => message.superPriority && message.mode !== 'queue') ??
       pending.find(message => message.mode !== 'queue') ?? pending.find(message => message.startup) ?? priority ??
-      (overdue ? stream : undefined) ?? pending[0];
-    if (next?.mode === 'queue' && !urgentOnly && group.some((message, index) => index >= forced && isDone(message) && !message.completion &&
-      !transport.deliveryTurnReplaced?.(message, observation) &&
-      !group.some(item => item.stoppedAt && item.stoppedAt >= message.attemptAt &&
-        (message.received.streamId ? item.active.streamId === message.received.streamId &&
-          item.active.turnId === message.received.turnId : item.active.hcTurn === message.writeTurn)))) {
-      next = pending.find(message => message.startup && message.allowIdleWithoutEnd) ?? forcedPriority ?? forcedStream ??
+      rescue ?? (overdue ? stream : undefined) ?? pending[0];
+    if (next?.mode === 'queue' && !urgentOnly && !releasedDelivery(next) && priorTurnPending(group, observation)) {
+      next = pending.find(message => message.startup && message.allowIdleWithoutEnd) ?? rescue ?? forcedPriority ?? forcedStream ??
         pending.find(message => message.allowIdleWithoutEnd && message.superPriority) ??
         pending.find(message => message.allowIdleWithoutEnd);
     }
@@ -692,14 +728,21 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       transport.sameTurn(message.active, next.active))) return;
     const combined = next.payloadFrozen || next.combinedWaves ? (next.combinedWaves ?? [])
       .map(id => all.find(message => message.id === id)).filter(Boolean) :
-      next === priority && !urgent ? waves : next === stream && !urgent ? streamPeers : [];
+      next === priority && !urgent && !releasedDelivery(next) ? waves : next === stream && !urgent ? streamPeers : [];
     const frame = urgent ? { ...next, urgent } : (next === forcedPriority || next === forcedStream) && !next.allowIdleWithoutEnd &&
       combined.some(message => message.allowIdleWithoutEnd) ?
       { ...next, allowIdleWithoutEnd: true } : next;
-    if (!ready(frame, observation, group)) return recordWait(next, observation);
+    const noteWait = snapshot => {
+      const reason = pendingReason(next, snapshot, group, priorTurnPending(group, snapshot));
+      if (recordWait(next, snapshot, reason) || next.pendingReason !== reason) {
+        next.pendingReason = reason;
+        save();
+      }
+    };
+    if (!ready(frame, observation, group)) return noteWait(observation);
     const fresh = await inspect(target);
     if (!fresh) return;
-    if (!ready(frame, fresh, group)) return recordWait(next, fresh);
+    if (!ready(frame, fresh, group)) return noteWait(fresh);
     if (urgent) {
       for (const message of unsettled) escalate(message, at);
     }
@@ -853,7 +896,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       'waitingForWritable', 'pendingReason', 'stalledAt',
     ];
     for (const message of affected) {
-      if (message.received) continue;
+      if (message.received || heldDelivery(message) || manuallySettled(message)) continue;
       if (confirmedIds.has(message.id)) {
         message.received = { at: message.attemptAt ?? Date.now(), sessionId: target.sessionId ?? null, recovered: true };
         message.phase = 'received';
@@ -897,5 +940,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   return { step, observe, routesForTurn, enqueue, refuseQueued, handoverMessages, replayForResume, updateMessage,
+    protectUpgradeQueue: upgrade => protectUpgradeQueue(store, upgrade),
+    disposeDelivery: (args, at, by) => disposeDelivery(store, args, at, by),
     rerouteScheduledMessages: (previous, successor) => handoverMessages(previous, successor, true, true), messages };
 }

@@ -1,4 +1,4 @@
-import { isClaudeStopSummary, isClaudeTranscriptEnd } from '../adapters/claude/parse.mjs';
+import { isClaudeEndTurn, isClaudeStopSummary, isClaudeTranscriptEnd } from '../adapters/claude/parse.mjs';
 import { completedClaudeTurns, provesClaudeTurnEnd } from '../relay/sources.mjs';
 import { lstat, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
@@ -11,7 +11,8 @@ function inside(root, path) {
   return child !== '' && child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
 }
 
-export function nativeState(provider, { hookSink, promptSink, evidenceRoot, cwd, sessionId, configDir, boundTranscript = false, resumedAt, expectedPayload }) {
+export function nativeState(provider, { hookSink, promptSink, evidenceRoot, cwd, sessionId, configDir, boundTranscript = false,
+  resumedAt, expectedPayload, includeEndTurn = false }) {
   const readHook = jsonlTail();
   const readPrompt = jsonlTail();
   const readTranscript = jsonlTail();
@@ -51,6 +52,7 @@ export function nativeState(provider, { hookSink, promptSink, evidenceRoot, cwd,
       candidate ??= event.transcriptPath;
       const begin = ['PreInvocation', 'UserPromptSubmit'].includes(row.hook_event_name) && event.phase === 'busy';
       observations.push({ ...event, beginKey: begin ? event.key ?? hookOrder : undefined,
+        ...(provider.id === 'agy' && row.hook_event_name === 'Stop' && row.fullyIdle === false && { partialStop: true }),
         startup: row.hook_event_name === 'SessionStart',
         observedAt: at(row), order: hookOrder++, source: 'hook' });
     }
@@ -81,6 +83,9 @@ export function nativeState(provider, { hookSink, promptSink, evidenceRoot, cwd,
         since: current ? userPrompt.since : event.observedAt };
     }
     if (event.clearPrompt && (event.clearPrompt === true || event.clearPrompt === userPrompt?.tool)) userPrompt = undefined;
+    if (event.endByHc && state?.phase === 'busy') {
+      state = { ...state, observedAt: event.observedAt, transcriptEndAt: event.observedAt };
+    }
     if (!event.phase) return;
     if (event.phase === 'busy') {
       if (state?.phase !== 'busy' || event.turnId && activeTurn && event.turnId !== activeTurn ||
@@ -147,12 +152,15 @@ export function nativeState(provider, { hookSink, promptSink, evidenceRoot, cwd,
         if (row.isSidechain || row.parent_tool_use_id || row.parentToolUseId ||
             row.sessionId && row.sessionId !== sessionId ||
             resumedAt !== undefined && !(Date.parse(row.timestamp ?? row.created_at) >= resumedAt)) continue;
-        const closure = provider.id === 'claude' && (isClaudeTranscriptEnd(row) || isClaudeStopSummary(row));
+        const endByHc = provider.id === 'claude' && includeEndTurn && isClaudeEndTurn(row);
+        const closure = provider.id === 'claude' && (endByHc || isClaudeTranscriptEnd(row) || isClaudeStopSummary(row));
         if (closure) {
-          verifiedEnds ??= new Set(completedClaudeTurns(transcript, sessionId).filter(provesClaudeTurnEnd).map(turn => turn.endedAt));
-          if (!verifiedEnds.has(row.timestamp)) continue;
+          verifiedEnds ??= new Map(completedClaudeTurns(transcript, sessionId, { includeEndTurn })
+            .filter(provesClaudeTurnEnd).map(turn => [turn.endedAt, turn.boundary]));
+          const boundary = verifiedEnds.get(row.timestamp);
+          if (!boundary || endByHc !== (boundary === 'end_turn')) continue;
         }
-        const event = closure ? { phase: 'idle' } : provider.transcriptRow(row, expectedPayload);
+        const event = endByHc ? { endByHc } : closure ? { phase: 'idle' } : provider.transcriptRow(row, expectedPayload);
         if (!event) continue;
         const { userText, ...fields } = event;
         const observedAt = at(row);
@@ -168,9 +176,11 @@ export function nativeState(provider, { hookSink, promptSink, evidenceRoot, cwd,
       observations.push(...await hooks());
       observations.sort((a, b) => a.observedAt - b.observedAt || (a.source === b.source ? a.order - b.order : a.source === 'hook' ? 1 : -1));
       for (const observation of observations) record(observation);
+      const hcEndAfter = state?.partialStop ? state.observedAt : state?.transcriptEndAt;
       return {
         sessionId, phase: sessionChanged ? 'unknown' : state?.phase, source: state?.source, observedAt: state?.observedAt, interruption,
         activeTurn, activeSince, activeInputId, turnSequence, transcriptPath: transcript,
+        ...(!sessionChanged && !userPrompt && hcEndAfter !== undefined && { hcEndAfter }),
         ...(!sessionChanged && userPrompt && { userPrompt: { kind: userPrompt.kind, since: userPrompt.since,
           summary: userPrompt.summary, options: userPrompt.options } }),
         ...(sessionChanged && { identityChanged: true }),

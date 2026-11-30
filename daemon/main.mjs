@@ -117,16 +117,20 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
   let closing;
   let timer;
   let switching = false;
-  let activated = !handoff;
+  let activated = false;
   function canDispatch() {
     if (!ready || closing || switching) return false;
     if (activated) return true;
     const state = upgradeState(project);
-    if (state?.id !== handoff.id || state.pid !== process.pid) return false;
-    const committed = recovering ? state.phase === 'failed' :
-      state.phase === 'committed' && (handoff.restart || activeRelease(project)?.upgradeId === handoff.id);
-    if (!committed) return false;
-    installManagedCli(project);
+    const currentUpgrade = state?.phase === 'committed' && !state.restart && activeRelease(project)?.upgradeId === state.id;
+    if (handoff) {
+      if (state?.id !== handoff.id || state.pid !== process.pid) return false;
+      const committed = recovering ? state.phase === 'failed' :
+        state.phase === 'committed' && (handoff.restart || currentUpgrade);
+      if (!committed) return false;
+      installManagedCli(project);
+    }
+    if (currentUpgrade) supervisor.prepareUpgradeQueue(state);
     return activated = true;
   }
   function serial(task) {
@@ -277,14 +281,21 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
   let handoffCheckAt = 0;
   function poll() {
     if (polling || closing) return;
-    if (!canDispatch()) {
+    let dispatch;
+    try { dispatch = canDispatch(); }
+    catch (error) {
+      if (lastPollError?.message !== error.message) console.error(error.message);
+      lastPollError = error;
+      return;
+    }
+    if (!dispatch) {
       if (handoff && !switching && Date.now() >= handoffCheckAt) {
         handoffCheckAt = Date.now() + 1000;
         polling = true;
         void liveHandoff(project, handoff.id).then(live => {
           // The launcher can persist the outcome and exit while this probe is in flight.
           if (!live && !canDispatch()) void stop();
-        }, error => console.error(error.message)).finally(() => { polling = false; });
+        }).catch(error => console.error(error.message)).finally(() => { polling = false; });
       }
       return;
     }

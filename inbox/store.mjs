@@ -33,6 +33,7 @@ function readJson(file, fallback) {
 
 const directory = project => join(project, '.project/inbox');
 const pathToState = project => join(directory(project), 'state.json');
+export const readInbox = project => readJson(pathToState(project), { messages: [] });
 
 export function publish(project, message) {
   const incoming = join(directory(project), 'incoming');
@@ -44,14 +45,14 @@ export function publish(project, message) {
 }
 
 export function lookup(project, id) {
-  return readJson(pathToState(project), { messages: [] }).messages.find(message => message.id === id);
+  return readInbox(project).messages.find(message => message.id === id);
 }
 
 export function openStore(project) {
   const incoming = join(directory(project), 'incoming');
   makeDirectory(incoming, project);
   const file = pathToState(project);
-  const state = readJson(file, { messages: [] });
+  const state = readInbox(project);
   const save = () => atomicJson(file, state);
 
   function ingest() {
@@ -70,5 +71,5 @@ export function openStore(project) {
     flushDirectory(incoming);
   }
 
-  return { messages: state.messages, save, ingest };
+  return { state, messages: state.messages, save, ingest };
 }

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 const marker = /^\[loom:([0-9a-f-]{36})\](?:\r?\n|$)/;
 export const messageIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const isBlockedReply = body => replyConclusion(body).tag === 'BLOCKED';
-export const deliveryFailed = message => ['refused', 'corrupted', 'target-ended'].includes(message?.phase);
+export const deliveryFailed = message => ['refused', 'corrupted', 'target-ended', 'cancelled'].includes(message?.phase);
 
 export function deliveryId(text) {
   if (typeof text !== 'string') return;

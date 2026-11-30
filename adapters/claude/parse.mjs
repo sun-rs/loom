@@ -17,6 +17,9 @@ function isRootSystemRow(row) {
 
 export const isClaudeTranscriptEnd = row => row.subtype === 'turn_duration' && isRootSystemRow(row);
 export const isClaudeStopSummary = row => row.subtype === 'stop_hook_summary' && row.preventedContinuation === false && isRootSystemRow(row);
+export const isClaudeEndTurn = row => row.type === 'assistant' && row.message?.stop_reason === 'end_turn' &&
+  !row.isApiErrorMessage && !row.isMeta && !row.isCompactSummary && !row.isVisibleInTranscriptOnly &&
+  Number.isFinite(Date.parse(row.timestamp));
 
 function emptyUsage() {
   return {
@@ -167,7 +170,7 @@ function collectTools(groups, results) {
   return tools;
 }
 
-export function parseClaude(text) {
+export function parseClaude(text, { includeEndTurn = false } = {}) {
   const session = { provider: 'claude', turns: [], lastReply: null, usage: emptyUsage() };
   const seenCallIds = new Set();
   let activeTurn = null;
@@ -200,6 +203,7 @@ export function parseClaude(text) {
       usage,
       calls,
       prompts: activeTurn.prompts,
+      ...(includeEndTurn && reply && groups.at(-1)?.endTurnAt && { endTurnAt: groups.at(-1).endTurnAt }),
       ...(activeTurn.origin && { backgroundPrompts: owner.prompts }),
       tools, ...(pendingTools && { pendingTools: true }),
     });
@@ -287,6 +291,7 @@ export function parseClaude(text) {
         }
       }
       const stopReason = message.stop_reason;
+      if (includeEndTurn && isClaudeEndTurn(record)) group.endTurnAt = timestamp;
       if (stopReason != null) group.stopReason = stopReason;
       group.stoppedForTool ||= stopReason === 'tool_use' || stopReason === 'pause_turn';
       group.call = readCall(message.usage, id, timestamp) ?? group.call;
