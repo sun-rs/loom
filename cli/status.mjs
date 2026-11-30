@@ -133,6 +133,8 @@ export async function projectStatus(project, { all = false, view, rpc = request,
   const activeAddresses = new Set(activeRows.map(row => row.addr));
   const states = new Map((live ?? []).map(row => [row.addr, row]));
   const jobs = new Map((compact ? activeRows : rows).map(row => [row.addr, artifacts.job(row.addr)]));
+  const livenessFor = row => states.get(row.addr)?.liveness ??
+    (!live && row.endedAt == null && jobs.get(row.addr)?.liveness?.health);
   const retentionFor = row => states.get(row.addr)?.retention ?? retentionStatus(jobs.get(row.addr), now, workerWarmMs(policy, row.cli));
   const lifecycle = row => {
     const retention = retentionFor(row);
@@ -145,10 +147,9 @@ export async function projectStatus(project, { all = false, view, rpc = request,
   const { accounts, diagnostics = [], snapshotUnavailable } = readAccountView();
   if (compact) {
     const sessions = activeRows.filter(row => row.project === project).map(row => {
-      const live = states.get(row.addr);
-      const retention = retentionFor(row);
-      return { ...live, addr: row.addr, role: row.role, task: row.task, startedAt: row.startedAt,
-        state: live?.state ?? 'offline', retention };
+      const observed = states.get(row.addr);
+      return { ...observed, addr: row.addr, role: row.role, task: row.task, startedAt: row.startedAt,
+        state: observed?.state ?? 'offline', retention: retentionFor(row), liveness: livenessFor(row) };
     });
     const active = remote?.release ? undefined : activeRelease(project)?.current;
     const release = remote?.release ?? active?.id ?? active?.root ?? releaseId();
@@ -305,7 +306,7 @@ export async function projectStatus(project, { all = false, view, rpc = request,
   });
   const sessionHealth = rows.flatMap(row => {
     if (!all && !activeAddresses.has(row.addr)) return [];
-    const health = states.get(row.addr)?.liveness ?? (!live && row.endedAt == null && jobs.get(row.addr)?.liveness?.health);
+    const health = livenessFor(row);
     return health ? [{ addr: row.addr, role: row.role, ...health,
       ...(health.status === 'waiting-poll' && { zeroProgressMs: health.zeroProgressMs ?? Math.max(0, now - health.since) }) }] : [];
   });

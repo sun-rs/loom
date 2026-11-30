@@ -86,14 +86,17 @@ function attentionGroups(result, sessions, todos, scope, now) {
   for (const [id, { since, owner, overdue }] of decisions)
     add(overdue ? 'overdue-decisions' : 'needs-decision', id, since, roleName(owner));
   const byAddress = new Map(sessions.map(row => [row.addr, row]));
+  // Expanded snapshots keep liveness separate from their active sessions.
+  const sessionHealth = new Map((result.sessionHealth ?? []).map(row => [row.addr, row]));
   for (const row of sessions) {
     const subject = row.task || roleName(row.role);
     const at = row.lastProgressAt ?? row.startedAt;
     const runtime = row.runtimeState ?? row.state;
     if (row.rules?.state === 'stale') add('stale-rules', row.addr, row.rules.since ?? at, subject);
     if (row.userPrompt || isDialog(runtime) || isStartupBlocker(runtime)) add('awaiting-user', row.addr, row.userPrompt?.since ?? at, subject);
-    const kind = issueKind(row.liveness?.status ?? runtime);
-    if (kind) add(kind, row.addr, row.liveness?.since ?? at, subject);
+    const liveness = row.liveness ?? sessionHealth.get(row.addr);
+    const kind = issueKind(liveness?.status ?? runtime);
+    if (kind) add(kind, row.addr, liveness?.since ?? at, subject);
     if (row.pathWarnings?.length) add('release-paths', row.addr, at, subject);
     if (row.retention?.releaseTimedOut) add('release-timeouts', row.addr, row.retention.releaseTimeoutAt, subject);
     if (!runningWorker(row) && ['BLOCKED', 'FAILED'].includes(row.lastResultTag)) add('blocked', row.addr, at, subject);
