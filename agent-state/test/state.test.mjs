@@ -209,3 +209,14 @@ test('W3 互动类型、中断和新宿主回合水位', t => {
   assert.equal(state(table, 'oar:codex').turn, latest.turn);
   duplicate.disconnect();
 });
+
+test('invariant persistence retires a closed hosted row into the daily archive', t => {
+  const directory = freshDirectory(t);
+  const agent = createAgentState({ directory, hc: false });
+  const at = Date.UTC(2026, 10, 30);
+  agent.observeHost('oar-worker', 'codex', { state: 'done', closed: true, eventAt: at, turn: 1 });
+  assert.deepEqual(agent.snapshot(), []);
+  assert.deepEqual(createAgentState({ directory, hc: false }).snapshot(), []);
+  const archive = readFileSync(join(directory, 'archive', '2026-11-30.jsonl'), 'utf8');
+  assert.match(archive, /"address":"oar:oar-worker"/);
+});

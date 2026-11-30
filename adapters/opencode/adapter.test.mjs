@@ -27,5 +27,7 @@ test('projects an OpenCode v2 export using the user marker and native idle outco
   assert.equal(miniDraft('┃ Ask anything, / for commands, @ for context…\n\nloom · DeepSeek V4.1 Flash 1017 · DeepSeek · ctrl+p menu'), '');
   assert.equal(miniDraft(`\n┃ [loom:${id}]\n┃ question\n\nloom · DeepSeek · OpenCode · ctrl+p menu`), `[loom:${id}]\nquestion`);
   assert.deepEqual(opencode.launch({ model: 'deepseek/deepseek-flash', sessionId }).argv.slice(-2), ['--model', 'deepseek/deepseek-flash']);
+  assert.deepEqual(opencode.launch({ model: 'deepseek/deepseek-flash', sessionId }).argv.slice(0, 4),
+    ['opencode', '--standalone', '--session', sessionId]);
   assert.equal(opencode.hooks.normalize({ hook_event_name: 'StopFailure', is_interrupt: true, session_id: sessionId }).type, 'turn-end');
 });
