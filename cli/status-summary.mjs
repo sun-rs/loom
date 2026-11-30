@@ -76,6 +76,7 @@ function attentionGroups(result, sessions, todos, scope, now) {
   const decisions = new Map((scope?.pendingDecisions ?? []).map(({ id, since }) => [id,
     { since, owner: 'super', overdue: overdueDecisions.has(id) }]));
   for (const todo of todos) {
+    if (todo.stage === 'upgrade-delivery') continue;
     const { id } = displayTodo(todo);
     const since = todo.createdAt ?? todo.at;
     if (todo.kind === 'decision') {

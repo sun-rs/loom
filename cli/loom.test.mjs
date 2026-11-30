@@ -14,6 +14,7 @@ import { readPolicy, spawnProfile } from './policy.mjs';
 import { projectIndex, socketPath } from './project.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
 import { writeMemory } from '../memory/project.mjs';
+import { deliveryDecision } from '../inbox/admin.mjs';
 import { wireText } from '../inbox/message.mjs';
 
 const executable = fileURLToPath(new URL('../bin/loom', import.meta.url));
@@ -650,6 +651,22 @@ for (const [pilot, closedTodos, closedWorkers, backlog, idleWorkers] of [
       assert.equal(count, 524);
       assert.equal(count - ids.length, omitted);
       assert.ok(ids.length > 0 && omitted > 0);
+    });
+    if (pilot === 'pilot-2') await t.test('R3 held delivery does not inflate decisions', async () => {
+      const held = deliveries[0];
+      const ordinary = open[1];
+      snapshot.todos = [ordinary, ...deliveryDecision(held, project)];
+      snapshot.health.projects[0].pendingDecisions = [];
+      snapshot.health.projects[0].pendingCount = 0;
+      writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [held] }));
+      const [text, json] = await Promise.all([run(), run('--json')]);
+      assert.match(text, /^Decisions · needs decision 1 \(/m);
+      assert.match(text, /^Needs attention · held deliveries 1 \(/m);
+      const issues = JSON.parse(json).attention.filter(row => ['needs-decision', 'held-deliveries'].includes(row.kind));
+      assert.deepEqual(issues.map(({ kind, count, ids }) => [kind, count, ids]), [
+        ['held-deliveries', 1, [held.id]], ['needs-decision', 1, [ordinary.id]],
+      ]);
+      assert.ok(bytes(text) <= 1024 && bytes(json) <= 4096);
     });
   });
 }
