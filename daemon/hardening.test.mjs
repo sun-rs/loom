@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 import { promisify } from 'node:util';
+import { opencodeRuntime } from '@botiverse/oar';
 import { projectIndex } from '../cli/project.mjs';
 import { retainedRecords } from '../handover/index.mjs';
 import codex from '../adapters/codex/index.mjs';
@@ -20,6 +21,7 @@ import { hostDirectory, hostHello, hostRequest, hostSocket } from './host-contro
 import { processCommand, processTable, sameProcess } from './processes.mjs';
 import { nextController, releaseId } from './release.mjs';
 import { nestedSeatbeltLimited } from './sandbox-test-capability.mjs';
+import { openOar } from './oar.mjs';
 
 const fixture = path => fileURLToPath(new URL('../tasks/PROTO-HARDEN-0/fixtures/' + path, import.meta.url));
 const repository = fileURLToPath(new URL('..', import.meta.url));
@@ -343,6 +345,24 @@ test('Codex host launches without Seatbelt and keeps the host tool guard', { tim
   const [entry] = f.read('.project/loomd/host-grants.json').grants;
   assert.equal(entry.id, grant.id);
   assert.deepEqual(entry.claims.map(claim => claim.addr), [session.addr]);
+});
+
+test('new OpenCode headless Worker passes a final question denial to OAR', async t => {
+  const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'loom-opencode-args-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const executable = join(cwd, 'opencode');
+  writeFileSync(executable, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const prior = { action: 'question', resource: '*', effect: 'allow' };
+  const saved = process.env;
+  process.env = { ...saved, LOOM_OPENCODE_BIN: executable, OPENCODE_CONFIG_CONTENT: JSON.stringify({ permissions: [prior] }) };
+  t.after(() => { process.env = saved; });
+  t.mock.method(opencodeRuntime, 'installation', async () => ({ kind: 'available', command: executable, version: '2.0.0' }));
+  const stop = new Error('fixture captured the launch');
+  const session = t.mock.method(opencodeRuntime, 'session', async () => { throw stop; });
+  await assert.rejects(openOar({ cwd, role: 'worker', addr: `oar-${randomUUID()}`, cli: 'opencode',
+    runtimeId: 'opencode', hostGrant: { unconfined: true, expiresAt: Date.now() + 30_000 } }, cwd), stop);
+  const config = JSON.parse(session.mock.calls[0].arguments[1].env.OPENCODE_CONFIG_CONTENT);
+  assert.deepEqual(config.permissions, [prior, { ...prior, effect: 'deny' }]);
 });
 
 test('agy host worker bypasses sandbox-exec under --unconfined grant and keeps it under default grant',

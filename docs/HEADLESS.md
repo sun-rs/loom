@@ -8,6 +8,8 @@
 - `dist/contracts/session.d.ts` 定义 `prompt`、可选的 `steer`、`abort`、`status`、`events`、`records`、可选的 `nativeSessionFile` 和 `dispose`。输入保留 Loom 投递 ID，原生确认关联同一会话、流和轮次。正文以轮末证据为准，缺少确认时标为待证。
 - 宿主拥有原生进程、控制权、请求回执和事件落盘，并在轮边界记录 Git 快照。loomd 负责排队、角色路由、转录查找、Git 差异、证据卡及历史。
 
+新启动的无头 Worker 固定使用非交互参数。Codex 使用 `approval_policy="never"` 和 OAR 的 `approvalPolicy: "never"`，关闭 `request_user_input`。Claude 以打印模式启动，关闭权限询问并禁用 `AskUserQuestion`。OpenCode 加入 `question` 拒绝规则。agy Worker 的 hook 安装按裁决留到阶段 ④。写入边界完全由沙箱、工作树和工具守卫执行，阻止的操作直接失败。
+
 ## 生命周期
 
 Worker 宿主在下次派工时随发布更新。loomd 升级接回原宿主，保留 PID、会话和事件流 ID。HOTSWAP-4 的 Worker 宿主热切路径退役。已在运行的旧 Codex pipe 会话仍能接回并运行到退出。长期角色的 TUI 继续由 holder v3 托管。
@@ -25,6 +27,8 @@ Worker 宿主在下次派工时随发布更新。loomd 升级接回原宿主，�
 ## host 档
 
 需要宿主机执行的卡片用 `loom spawn worker --tier host`，须先由 Super 签发 `loom grant <task|wave> host --reason ...`（或由策略 `roles.worker.tiers.<wave>` 预授权），按次计费并在 TTL 或卡片结案时收回。macOS 默认对非 Codex 的 host worker 保留 Loom 外层 Seatbelt 写入边界（Codex 保持直接启动以自建 Seatbelt 和 PTY）。Super 签发 grant 时可显式附加 `--unconfined`，使该 grant 启动的所有 CLI host worker 均免除 Loom 外层 Seatbelt（用于嵌套 `sandbox-exec`/`srt` 或分配 PTY），回执、通知、证据卡和状态页均标为 `unconfined` 便于审计。
+
+有效宿主机授权的工具守卫只接受规范绝对路径下的独立 `hc` 只读调用。`ls` 和 `events` 须传入本项目的 `--label herdr.space=<空间 ID>`，`get` 和 `read` 须指定已绑定到该空间的本地终端地址。所有写入和组合命令均被拒绝，投递继续走 loomd。
 
 ## 用量估算
 

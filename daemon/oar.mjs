@@ -29,7 +29,7 @@ import { managedEnvironment } from './release.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { integrationPs } from './integration-processes.mjs';
 import { accountEnvironment, claudeSecureStorageConfigDir, sandboxNativeWorker, workerEnvironment, workerNativeLogin,
-  workerProviderEnvironment } from './worker-environment.mjs';
+  workerHcEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 
 const registry = createRuntimeRegistry([codexRuntime, antigravityRuntime, opencodeRuntime, claudeRuntime]);
 const adapters = { codex, agy, claude };
@@ -59,7 +59,9 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
   const executable = row.cli === 'claude' ? nativeClaude() : row.role === 'worker' ? nativeWorkerExecutable(row.cli) : undefined;
   const managed = managedEnvironment(project, row.addr, row.role);
   const host = Boolean(row.hostGrant);
+  const freshHeadlessWorker = row.role === 'worker' && !resume;
   const isolated = host ? hostWorkerEnvironment(project, row) : workerEnvironment(row);
+  if (host && freshHeadlessWorker) Object.assign(isolated, await workerHcEnvironment(project));
   const login = host ? undefined : workerNativeLogin(row);
   const guard = seniorToolEnvironment(project, row);
   const accountEnv = row.accountDir ? (
@@ -73,7 +75,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
   let agyWorkspace;
   let agyLog;
   let integration;
-  const questions = allowNativeQuestions(project, row.role);
+  const questions = !freshHeadlessWorker && allowNativeQuestions(project, row.role);
   if (row.cli === 'opencode' && (host || !questions || guard.LOOM_SENIOR_TOOL_LOG)) {
     const existing = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
     const permissions = Array.isArray(existing.permissions) ? existing.permissions : [];
@@ -85,7 +87,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
   const effectiveCodexHome = codexHome ?? row.codexHome;
   if (row.cli === 'codex') {
     if (effectiveCodexHome) env.CODEX_HOME = effectiveCodexHome;
-    launchArgs = codexConfiguration(project, { ...row, ...(effectiveCodexHome && { codexHome: effectiveCodexHome }) }, managed, isolated);
+    launchArgs = codexConfiguration(project, { ...row, ...(effectiveCodexHome && { codexHome: effectiveCodexHome }) }, managed, isolated, { freshHeadlessWorker });
   } else if (row.cli === 'agy') {
     Object.assign(env, { AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_HOME: host ? process.env.GEMINI_HOME ?? null : login?.GEMINI_HOME ?? null });
     // The macOS worker already inherits Seatbelt. agy's inner sandbox tries
@@ -109,6 +111,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     Object.assign(env, memoryEnv);
     for (const key of claudeNetworkEnvKeys) delete env[key];
     launchArgs = [...claudeMemoryArgs(), ...(Object.keys(claudeSettings).length ? ['--settings', JSON.stringify(claudeSettings)] : [])];
+    if (freshHeadlessWorker) launchArgs.push('--permission-prompts=none');
   }
   const probe = login ? { ...env, ...isolated, CLAUDE_CONFIG_DIR: null, GEMINI_HOME: null, ANTIGRAVITY_APP_DATA_DIR: null } : env;
   try {
@@ -139,7 +142,8 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     integration = await integrationPs(row, isolated, managed.PATH);
     if (integration) {
       Object.assign(env, integration.env);
-      if (row.cli === 'codex') launchArgs = codexConfiguration(project, { ...row, ...(effectiveCodexHome && { codexHome: effectiveCodexHome }) }, { ...managed, ...integration.env }, isolated);
+      if (row.cli === 'codex') launchArgs = codexConfiguration(project, { ...row, ...(effectiveCodexHome && { codexHome: effectiveCodexHome }) },
+        { ...managed, ...integration.env }, isolated, { freshHeadlessWorker });
     }
     const { cwd, model, effort } = row;
     if (row.cli === 'codex') launchArgs.push(...codexDeveloperArgs(row.memory?.indexText));

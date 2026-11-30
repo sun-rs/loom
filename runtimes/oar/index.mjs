@@ -9,6 +9,7 @@ import { codexRuntime } from '@botiverse/oar/runtimes/codex';
 import { antigravityRuntime } from '@botiverse/oar/runtimes/antigravity';
 import { locate as locateAgy, parse as parseAgy } from '../../adapters/agy/transcript.mjs';
 import { locate as locateCodex, parse as parseCodex } from '../../adapters/codex/transcript.mjs';
+import { codexNoApproval, codexNoQuestions } from '../../daemon/worker-environment.mjs';
 import { protocolEvents } from './events.mjs';
 
 const runtimes = new Map([['codex', codexRuntime], ['agy', antigravityRuntime]]);
@@ -68,6 +69,7 @@ export async function spawnHeadless({ cli, model, effort, cwd, prompt, project, 
   };
   const launchArgs = cli === 'codex' ? [
     '-c', 'features.memories=false', '-c', 'sandbox_mode="workspace-write"',
+    ...codexNoApproval, ...codexNoQuestions,
     '-c', `projects.${JSON.stringify(cwd)}.trust_level="trusted"`,
   ] : ['--sandbox', '--log-file', join(indexDir, `${address}.log`)];
   let session;

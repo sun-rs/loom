@@ -4,7 +4,7 @@ import { allowNativeQuestions, toolGuardEnabled } from '../cli/policy.mjs';
 import { codexHookArgs } from '../adapters/codex/launch.mjs';
 import { codexEnvironmentArgs } from '../cli/project.mjs';
 import { codexFastArgs } from './executables.mjs';
-import { workerCodexArgs } from './worker-environment.mjs';
+import { codexNoApproval, codexNoQuestions, workerCodexArgs } from './worker-environment.mjs';
 import { codexMemoryArgs } from '../memory/launch-config.mjs';
 
 export function codexHomeEnvironment(row, job) {
@@ -12,7 +12,7 @@ export function codexHomeEnvironment(row, job) {
   return codexHome && !job?.account?.configDir ? { CODEX_HOME: codexHome } : {};
 }
 
-export function codexConfiguration(project, row, managed, isolated) {
+export function codexConfiguration(project, row, managed, isolated, { freshHeadlessWorker = false } = {}) {
   const host = Boolean(row.hostGrant);
   const codexHome = row.codexHome;
   const toolsEnv = host ? isolated : row.role === 'worker' ? { ...isolated, CODEX_HOME: join(isolated.HOME, '.codex') } : {};
@@ -20,9 +20,11 @@ export function codexConfiguration(project, row, managed, isolated) {
   if (effectiveCodexHome && /(?:provider-homes|(?:^|\/)memories|(?:^|\/)\.env)/.test(effectiveCodexHome)) {
     throw new Error('Unsupported CODEX_HOME for loom');
   }
-  return [...codexMemoryArgs(), '-c',
-    `features.default_mode_request_user_input=${allowNativeQuestions(project, row.role)}`, ...codexFastArgs(row.fast),
-    ...(host ? ['-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"', '-c',
+  const questions = freshHeadlessWorker ? codexNoQuestions : ['-c',
+    `features.default_mode_request_user_input=${allowNativeQuestions(project, row.role)}`];
+  return [...codexMemoryArgs(), ...questions, ...codexFastArgs(row.fast),
+    ...(!host && freshHeadlessWorker ? codexNoApproval : []),
+    ...(host ? ['-c', 'sandbox_mode="danger-full-access"', ...codexNoApproval, '-c',
       `sqlite_home=${JSON.stringify(isolated.CODEX_SQLITE_HOME)}`, '-c', `log_dir=${JSON.stringify(isolated.TMPDIR)}`,
       '-c', 'mcp_servers={}', '-c', 'web_search="disabled"', '-c', 'features.plugins=false', '-c', 'features.apps=false',
       '-c', 'features.hooks=true'] :

@@ -3,10 +3,10 @@ import test from 'node:test';
 import { protocolEvents } from './events.mjs';
 import { oarDelivery } from '../../daemon/oar.mjs';
 import { codexRuntime } from '@botiverse/oar/runtimes/codex';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnHeadless } from './entry.mjs';
+import { spawnHeadless } from './index.mjs';
 
 function fixture(cli, nativeReply = () => null) {
   const events = [];
@@ -93,13 +93,25 @@ test('OAR delivery binds root input, session and stream across loss, replay, fai
 });
 
 test('standalone headless Codex pins noninteractive launch arguments', async t => {
+  const { spawnHeadless } = await import('./entry.mjs');
   const cwd = mkdtempSync(join(tmpdir(), 'loom-oar-launch-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  t.mock.method(codexRuntime, 'installation', async () => ({ kind: 'available' }));
-  const stop = new Error('fixture captured the launch');
-  const session = t.mock.method(codexRuntime, 'session', async () => { throw stop; });
-  await assert.rejects(spawnHeadless({ cli: 'codex', cwd, project: cwd, task: 'T1', wave: 'W1', prompt: 'test' }), stop);
-  const argv = session.mock.calls[0].arguments[1].launchArgs;
+  const command = join(cwd, 'codex');
+  writeFileSync(command, `#!${process.execPath}
+import { createInterface } from 'node:readline';
+import { writeFileSync } from 'node:fs';
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'initialize') console.log(JSON.stringify({ id, result: { userAgent: 'codex/0.171.0' } }));
+  if (method !== 'thread/start') continue;
+  writeFileSync('launch.json', JSON.stringify({ argv: process.argv.slice(2), approvalPolicy: params.approvalPolicy }));
+  console.log(JSON.stringify({ id, error: { code: -32603, message: 'fixture captured the launch' } }));
+}
+`, { mode: 0o700 });
+  t.mock.method(codexRuntime, 'installation', async () => ({ kind: 'available', via: 'executable', command }));
+  await assert.rejects(spawnHeadless({ cli: 'codex', cwd, project: cwd, task: 'T1', wave: 'W1', prompt: 'test' }), /fixture captured/);
+  const { argv, approvalPolicy } = JSON.parse(readFileSync(join(cwd, 'launch.json'), 'utf8'));
+  assert.equal(approvalPolicy, 'never');
   assert.ok(argv.includes('approval_policy="never"'));
   assert.ok(argv.includes('features.default_mode_request_user_input=false'));
 });

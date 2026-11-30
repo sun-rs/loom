@@ -6,10 +6,19 @@ import { inDirectory } from '../cli/project.mjs';
 import { readPolicy } from '../cli/policy.mjs';
 import { codexUserHomes } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { readText, writeState } from './io.mjs';
+import { projectHcScope } from './herdr-layout.mjs';
 
 const workerAddress = /^(?:oar|loom)-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 const gitOverrides = ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE'];
+
+export const codexNoApproval = ['-c', 'approval_policy="never"'];
+export const codexNoQuestions = ['-c', 'features.default_mode_request_user_input=false'];
+
+export async function workerHcEnvironment(project) {
+  const scope = await projectHcScope(project);
+  return scope ? { LOOM_WORKER_HC_BIN: scope.binary, LOOM_WORKER_HC_SPACE: scope.space } : {};
+}
 
 function privateDirectory(path) {
   try { mkdirSync(path, { mode: 0o700 }); }

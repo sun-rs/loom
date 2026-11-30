@@ -16,6 +16,15 @@ const layoutPath = project => join(runtimeDirectory(project), 'layout.json');
 const localState = () => join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'loom');
 const readLayoutFile = path => JSON.parse(readText(path, 'null'));
 export const readLayout = project => readLayoutFile(layoutPath(project));
+export async function projectHcScope(project) {
+  try {
+    const space = readLayout(project)?.space?.id;
+    if (typeof space === 'string' && /^[\w-]+$/.test(space)) return { binary: await absoluteCommand('hc'), space };
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && !['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'ELOOP',
+      'invalid-arguments', 'protected-executable'].includes(error.code)) throw error;
+  }
+}
 export const visibleRoles = ['leader', 'auditor'];
 const titleFor = role => role[0].toUpperCase() + role.slice(1);
 const terminalId = /^t[0-9a-z]+$/;
