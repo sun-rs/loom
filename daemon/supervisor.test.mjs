@@ -5244,9 +5244,10 @@ test('invariant [persistence] ROLE-RULES-1 reattach invalidates the receipt when
   // Serve a changed release asset without editing repository files.
   const corePath = join(skillRoot, 'roles', 'leader.md');
   const read = fs.readFileSync;
+  let coreHeading = '# Leader v2';
   const upgradedRead = t.mock.method(fs, 'readFileSync', (path, ...args) => {
     const contents = read(path, ...args);
-    return path === corePath ? contents.replace('# Leader', '# Leader v2') : contents;
+    return path === corePath ? contents.replace('# Leader', coreHeading) : contents;
   });
   syncBuiltinESMExports();
   t.after(() => {
@@ -5272,6 +5273,21 @@ test('invariant [persistence] ROLE-RULES-1 reattach invalidates the receipt when
   assert.equal(stale.rulingsVersion, before.rulingsVersion);
   assert.equal(sent?.state, 'sent');
   assert.equal(sent.deliveryId, work.id);
+  await t.test('T208 rotation after a shipped core upgrade verifies a heavy first turn', async () => {
+    coreHeading = '# Leader v3';
+    const active = await rulesSnapshot(d, leader.addr);
+    assert.equal(active.state, 'stale');
+    assert.notEqual(active.ruleVersion, sent.ruleVersion);
+    const { session: next } = await f.spawn(d, 'leader', 'RULES-NEXT', undefined, { 'handover-from': leader.addr });
+    await d.tick();
+    const startup = f.prompts.find(item => item.addr === next.addr).input;
+    assert.match(startup, new RegExp(`ruleVersion: ${active.ruleVersion}\nrulingsVersion: ${active.rulingsVersion}`));
+    const reply = await acceptedHandover(f, d, next.addr);
+    await nativeCost(f, next, Date.now() + 100, 356_869);
+    f.sessions.get(next.addr).finish(reply);
+    await d.tick();
+    assert.equal((await d.handle('state', { target: 'leader' })).addr, next.addr);
+  });
 });
 
 test('ROLE-RULES-1 does not schedule a senior rotation without a real first action', async t => {

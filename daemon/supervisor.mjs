@@ -682,10 +682,20 @@ export function createSupervisor(project, {
     }));
   }
 
-  function versionsMatch(row, fields, deliveryId) {
-    const rules = ruleStatus(row);
-    return rules?.state === 'sent' && (!deliveryId || rules.deliveryId === deliveryId) &&
+  function versionsMatch(rules, fields) {
+    return rules &&
       fields.get('ruleVersion') === rules.ruleVersion && fields.get('rulingsVersion') === rules.rulingsVersion;
+  }
+
+  function handoverRules(job, row, message) {
+    // First-turn usage can stale the live rule status before this receipt is checked.
+    if (!row || !message.startup || message.id !== job.firstId || message.target.addr !== row.addr) return;
+    const received = message.received;
+    if (!received?.sessionId || received.recovered || received.sessionId !== row.sessionId) return;
+    const rules = message.roleRules;
+    if (!rules || rules.addr !== row.addr) return;
+    if (rules.sessionId && rules.sessionId !== received.sessionId) return;
+    return rules;
   }
 
   function firstWorkReport(job, row, message) {
@@ -700,7 +710,7 @@ export function createSupervisor(project, {
     if (/^MISMATCH(?:\b|$)/im.test(body)) return { problem: 'first-report-mismatch' };
     if (!job.handoverDigest || !fields.has('Brief SHA-256') ||
         !fields.has('ruleVersion') || !fields.has('rulingsVersion')) return {};
-    if (!versionsMatch(row, fields, message.id)) return { problem: 'first-report-rules-mismatch' };
+    if (!versionsMatch(handoverRules(job, row, message), fields)) return { problem: 'first-report-rules-mismatch' };
     if (!v2.reportMatches(job, body)) return { problem: 'first-report-mismatch' };
     const claims = body.split(/\r?\n/).filter(line =>
       !/^(?:HANDOVER-ACK |Brief SHA-256: |ruleVersion: |rulingsVersion: )/.test(line)).join('\n');
@@ -721,8 +731,9 @@ export function createSupervisor(project, {
       const done = reliableCompletion(row, first);
       if (!done) continue;
       const body = done.body?.trim() ?? '';
+      const rules = ruleStatus(row);
       if (v2.reportMatches({ rotationFacts: job.claudeRecovery.facts }, body) &&
-          versionsMatch(row, ruleFields(body)) && /^DONE(?:\s|$)/m.test(body)) {
+          rules?.state === 'sent' && versionsMatch(rules, ruleFields(body)) && /^DONE(?:\s|$)/m.test(body)) {
         delete job.claudeRecovery;
         sessions.persistJob(job);
       } else {
@@ -1858,7 +1869,7 @@ export function createSupervisor(project, {
     const body = message?.completion?.body;
     if (!body || body.trimStart().split(/\r?\n/, 1)[0] !== job.handoverAck) return;
     const version = ruleFields(body).get('rulingsVersion');
-    return terminalBlock(message) ?? (!version || !row || version !== ruleStatus(row)?.rulingsVersion ? 'rulings' : undefined);
+    return terminalBlock(message) ?? (!version || version !== handoverRules(job, row, message)?.rulingsVersion ? 'rulings' : undefined);
   }
 
   function cardEvidence(args) {
