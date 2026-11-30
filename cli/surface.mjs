@@ -7,7 +7,7 @@ const leader = ['super', 'leader'];
 const superOnly = ['super'];
 const auditor = ['auditor'];
 const entries = [
-  ['up', '', superOnly], ['down', '', superOnly], ['status', '[--json] [--all] | --live | --cost', everyone],
+  ['up', '', superOnly], ['down', '', superOnly], ['status', '[--json] [--all] [--section deliveries|todos|roles|accounts] | --live | --cost', everyone],
   ['status --live', '[--project DIR | --all] [--once]', everyone],
   ['send', 'TARGET TEXT', everyone], ['todo', '[--owner ROLE] [--overdue]', everyone],
   ['todo show', 'ID', everyone], ['todo add', 'TEXT --owner ROLE --due 2h [--kind KIND]', senior], ['todo done', 'ID --reason TEXT', senior],
@@ -145,6 +145,7 @@ export function routeCommand(argv) {
   if (group === 'status') {
     const live = has(args, '--live'), cost = has(args, '--cost');
     if (live && cost) invalid('Choose one of --live or --cost');
+    if ((live || cost) && has(args, '--section')) invalid('--section requires snapshot status');
     if (live || cost) return route(live ? 'tui' : 'cost', args.filter(arg => arg !== (live ? '--live' : '--cost')),
       live ? 'status --live' : 'status --cost');
   }

@@ -2,6 +2,13 @@ import { basename } from 'node:path';
 import { duration } from './status-accounts.mjs';
 
 export const openTodos = todos => (todos ?? []).filter(todo => todo.resolvedAt == null);
+
+export function displayTodo(row) {
+  // Keep decision notice IDs usable with todo show.
+  if (row.id === 'decision:' + row.subject) return { ...row, id: row.subject, subject: row.text };
+  return row;
+}
+
 export const liveHealthAlerts = (health, todos) => (health?.alerts ?? []).filter(alert =>
   !todos || !['decision-overdue', 'delivery-stalled', 'project-idle-warning', 'project-idle-urgent'].includes(alert.kind));
 

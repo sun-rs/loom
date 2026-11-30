@@ -3158,18 +3158,19 @@ export function createSupervisor(project, {
             ...(row.role === 'worker' && { workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) }),
             ...status }] : [];
         });
-        if (command === 'status') return { sessions: [...live, ...closedWorkers], aliasUsage: cliAliasUsage(project),
-          todos: todos.list({ all }, policy.todoSla, todoSampleAt),
-          standingHostGrants: grants.standingStatus(),
-          health: idleHealth(),
-          releaseTimeoutCount: live.filter(row => row.retention?.releaseTimedOut).length,
-          workerMetrics: metrics(rows), scheduleQueue: scheduleQueue.list(),
-          ...(v2.enabled() && { rotationPolicy: [...new Set(rows.filter(row => row.endedAt === null).map(row => row.project))]
-            .map(name => v2.snapshot(name)) }),
-          memory: await sessions.sessionMemory(), exits: rows.flatMap(row => {
-          const exit = sessions.jobs.get(row.addr)?.exit;
-          return row.endedAt !== null && exit && !sessions.successorOf(row.addr) ? [{ addr: row.addr, role: row.role, ...exit }] : [];
-        }) };
+        if (command === 'status') {
+          const snapshot = { sessions: [...live, ...closedWorkers], todos: todos.list({ all }, policy.todoSla, todoSampleAt),
+            health: idleHealth(), releaseTimeoutCount: live.filter(row => row.retention?.releaseTimedOut).length };
+          if (args.summary === true) return { ...snapshot, pid: process.pid, release: releaseId() };
+          return { ...snapshot, aliasUsage: cliAliasUsage(project), standingHostGrants: grants.standingStatus(),
+            workerMetrics: metrics(rows), scheduleQueue: scheduleQueue.list(),
+            ...(v2.enabled() && { rotationPolicy: [...new Set(rows.filter(row => row.endedAt === null).map(row => row.project))]
+              .map(name => v2.snapshot(name)) }),
+            memory: await sessions.sessionMemory(), exits: rows.flatMap(row => {
+              const exit = sessions.jobs.get(row.addr)?.exit;
+              return row.endedAt !== null && exit && !sessions.successorOf(row.addr) ? [{ addr: row.addr, role: row.role, ...exit }] : [];
+            }) };
+        }
         return { ...pendingWork(mail.messages, undefined, parentFor, targetEnded),
           workers: [...live.filter(row => row.retention), ...closedWorkers].map(({ addr, state, retention, contextPercent, lastResultTag,
             compactions, reuse, retirementReason, handoff, firstReportCheck }) =>

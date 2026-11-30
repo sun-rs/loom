@@ -48,7 +48,7 @@
 - 在卡片已结算且角色空闲时，跨项目或 Git 根、主目标重置、授权变化、连续两次经另一方核实的硬约束漏派、反复核实错误、或同会话两条裁决被取代可提出换班。普通门禁只更新边界。同项目的 integration、regression 等子阶段提供干净窗口和加严核对提醒。Super 本身不进入自动换班流程。
 - 默认比较过去 24 小时的去重卡片数 >10、子系统数 >4、原生压缩次数 ≥5，任一达到阈值后进入加严核对，并在下一个干净边界提示评估换班。计数本身只触发核对和评估。单主线且只有一个子系统时，卡片阈值放宽为 >20。可用 `rotation.densityRequiresCompaction: true` 要求切换和压缩都达到阈值。路径优先匹配最长 `rotation.subsystemPrefixes`，再按顶层目录分组。文档、卡片说明、运行元数据和账本目录不计子系统。统计使用派卡记录、交付的提交差异和原生压缩事件，缺少原生用量时保留缺测。
 - 第三次原生压缩、连续运行 48 小时及进入新阶段都会随下一次已有投递提示用命令现查每项 SHA、路径和数值。加严期间按原生轮次每 150 轮附账本检查。阈值可设置 `rotation.strictCompactions`、`rotation.strictRuntimeMs`、`rotation.ledgerTurns`。
-- loomd 在派工和待审交接单中探查缺失路径、Git SHA 及与当前引用不一致的 SHA，并按工作卡位统计重复故障原因。`rotation.repeatedWorkerFailures` 默认 3。命中是异常候选。另一方核对原件并登记确认后才计已核实错误。候选和审查回执见 `loom status --json` 的 `rotationPolicy`。
+- loomd 在派工和待审交接单中探查缺失路径、Git SHA 及与当前引用不一致的 SHA，并按工作卡位统计重复故障原因。`rotation.repeatedWorkerFailures` 默认 3。命中是异常候选。另一方核对原件并登记确认后才计已核实错误。候选和审查回执见 `loom status --all --json` 的 `rotationPolicy`。
 - 默认绝对高水位为 Claude 675,000、Codex 210,000、agy 420,000。用 `rotation.highWaterTokens` 分 CLI 覆盖或设为 `null`。高水位进入只读核对并在边界建议换班。用户纠正、原生阻塞超过 30 分钟、模型或 CLI 版本变更各自登记。阻塞或版本变更只有实际发生接任时才计一笔被动换班。
 - `rotation.protectedRefs` 为项目指定的完整受保护分支名列表。启用后，先在隔离工作树定稿目标提交和审核证据。Leader 或 Super 用 `loom notifications --gate-complete GATE --candidate SHA` 登记已收到 Auditor 明确批准的精确 SHA。该授权只消费一次。受保护分支移到未授权目标、被删除或失去祖先关系时，loomd 记 P0 并冻结其执行责任角色。普通门禁结算仍用 `--gate-complete GATE`。
 - 正常换班由在位的另一方先核对拟交接单的 SHA、路径和在途事项。loomd 用交接单与当时仓库、在途状态绑定核对回执。事实变化则重新出单。P0 保留即时冻结和启动，首轮提供独立生成的事实卡。
@@ -77,7 +77,7 @@
 
 - Worker 的首轮和批量续作结果发给 Leader。请求 `loom send --expect-reply` 后，回送匹配到的第一条结论标签，放在回复正文开头，并保留完整回复。门禁请求与高级角色显式请求的无标签结论也回送，并标记「未带结论标签」。纯确认和 `NOREPLY` 记录原因，在发送者的下一次唤醒和 `loom status` 中显示。Auditor 主动请求的回复可回送一次，自动回送到此结束。
 - Leader 核实红色事项后可运行 `loom escalate <gate-id> --reason REASON --evidence TEXT`。原因限 `protected-file`（保护或越界文件）、`assertion`（删除或削弱断言）、`skip-only`、`confirmed-fact-miss`、`sandbox-escape`。升级附证据，和门禁包共用每门禁一次的投递额度。额度已用时，结论记入通知账本，供查询。
-- Worker 的卡死、事实核验和其他常规信号随 Leader 的实际消息送达。`loom status --json` 可查看完整信号及被白名单过滤的投递。旧项目中的 `drift.deferAuditorNotices` 字段可继续读取，路由由本规则统一执行。
+- Worker 的卡死、事实核验和其他常规信号随 Leader 的实际消息送达。`loom status --all --json` 可查看完整信号及被白名单过滤的投递。旧项目中的 `drift.deferAuditorNotices` 字段可继续读取，路由由本规则统一执行。
 - Auditor 用 `loom notifications --needs-decision TEXT --kind decision` 请求 Super 裁决。阶段或目标完成用 `loom notifications --complete TEXT --phase ID` 登记。成功回执给出登记 ID 和推送去向。同一阶段的不同正文会报冲突。省略阶段时按完整正文去重。无可用推送路线时返回非零，已登记事项留在待投递列表。
 - Leader 用 `loom notifications --gate-complete ID` 登记门禁结束。常规合入回告若被静默规则过滤，发送者会收到明确回执，正文随 Auditor 的下一次允许投递附送。需要 Auditor 再作裁决时才提交新门禁轮次。
 

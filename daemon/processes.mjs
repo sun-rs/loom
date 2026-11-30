@@ -87,6 +87,14 @@ export function sameProcess(record, live) {
     record.started === live.started && record.executable === live.executable);
 }
 
+export async function trackedOarProcesses(project, currentDaemonPid) {
+  const records = JSON.parse(readText(oarProcessPath(project), '[]'));
+  if (!records.length) return [];
+  const [processes, daemonPid] = await Promise.all([processTable(records.map(row => row.pid)), currentDaemonPid()]);
+  return records.filter(row => sameProcess(row, processes.get(row.pid)))
+    .map(row => ({ ...row, residual: daemonPid !== row.daemonPid }));
+}
+
 export function processLiveness(identity, observed, signal = process.kill) {
   if (!Number.isSafeInteger(identity?.pid) || identity.pid <= 1 || !identity.started) return 'unknown';
   if (observed?.pid === identity.pid && observed.started) {

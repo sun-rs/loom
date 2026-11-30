@@ -16,6 +16,7 @@ import { pendingWork } from '../inbox/engine.mjs';
 import { messageIdPattern } from '../inbox/message.mjs';
 import { readText } from '../daemon/io.mjs';
 import { readNotifications } from '../daemon/notifications.mjs';
+import { displayTodo } from './status-health.mjs';
 import { readProjectTodos } from '../daemon/todos.mjs';
 import { readPolicy } from './policy.mjs';
 import { indexLine, searchMemory } from '../memory/project.mjs';
@@ -52,7 +53,7 @@ const help = {
     'loom mem proposals approve <id> [--project DIR] [--json]',
     'loom mem proposals reject <id> [--reason TEXT] [--project DIR] [--json]',
   ],
-  status: ['loom status [--project DIR] [--json] [--all]'],
+  status: ['loom status [--project DIR] [--json] [--all] [--section deliveries|todos|roles|accounts]'],
   pause: ['loom pause --reason TEXT [--project DIR]', 'loom pause --clear [--project DIR]'],
   accounts: [
     'loom accounts [--project DIR] [--json] [--refresh] [--cli CLI[,CLI...]]',
@@ -128,7 +129,7 @@ const commands = {
   'delivery-admin': { ...projectArgs, ...strings('reason'), ...flags('json') },
   'worker-check': projectArgs,
   'worker-handoff': { ...projectArgs, ...strings('wip', 'passed', 'pending', 'reason', 'evidence') },
-  status: { ...projectArgs, ...flags('json', 'all') },
+  status: { ...projectArgs, ...flags('json', 'all'), ...strings('section') },
   pause: { ...projectArgs, ...strings('reason'), ...flags('clear') },
   accounts: {
     ...projectArgs,
@@ -310,12 +311,6 @@ function evidencePath(value) {
 }
 
 const unavailable = name => { throw new CommandError('not-implemented', name + ' is not implemented yet'); };
-
-function displayTodo(row) {
-  // Keep decision notice IDs and their summaries usable from the CLI.
-  if (row.id === 'decision:' + row.subject) return { ...row, id: row.subject, subject: row.text };
-  return row;
-}
 
 function renderTodos(rows, invocation, all) {
   render(rows.map(row => {
@@ -855,13 +850,22 @@ async function runCommand(routing, argv) {
           }
         }
       } else if (command === 'status') {
-        const { compactStatus, projectStatus, printStatus } = await import('./status.mjs');
-        result = await projectStatus(directory, { all: values.all });
-        if (!values.json) {
-          printStatus({ ...result, ...projectReceipt(directory) }, { all: values.all });
-          return 0;
-        }
-        if (!values.all) result = compactStatus(result);
+        const { compactStatus, statusSections, statusSectionUsage } = await import('./status-summary.mjs');
+        const { projectStatus, printStatus, printStatusSection } = await import('./status.mjs');
+        const { section, all, json } = values;
+        if (section !== undefined && !statusSections.includes(section)) invalid('Invalid status section. Use --section ' + statusSectionUsage);
+        const view = section ?? (all ? undefined : 'summary');
+        const snapshot = await projectStatus(directory, { all, view });
+        const identity = projectReceipt(directory);
+        if (section) {
+          const detail = section === 'roles' ? { ok: true, roles: snapshot.sessions } : snapshot;
+          if (json) emit({ ...detail, ...identity });
+          else printStatusSection(section, detail);
+        } else if (json) {
+          const report = { ...snapshot, ...identity };
+          emit(all ? report : compactStatus(report));
+        } else printStatus({ ...snapshot, ...identity }, { all });
+        return 0;
       } else if (command === 'cost') {
         const { projectCost } = await import('./cost.mjs');
         const { sessionMemory } = await import('./status.mjs');

@@ -70,10 +70,11 @@ loomd 按会话能力凭证确认角色，`LOOM_ADDR` 只用于寻址。托管 `
 
 升级前已经运行的托管会话通过 Unix socket 对端和进程祖先链保留角色权限，可继续使用原进程和原窗口。此路径由 `/usr/bin/cc` 构建的辅助程序验证 macOS 审计令牌或 Linux `SO_PEERPIDFD`。有存量会话的升级会检查该能力。操作者和 Loom 会话使用同一个操作系统用户。
 
-- `drift.deferAuditorNotices` 默认为 `true`。事实检查和走偏通知随 Auditor 的下一条实际投递附送；完整通知仍可用 `loom status --json` 查看。
+- `drift.deferAuditorNotices` 默认为 `true`。事实检查和走偏通知随 Auditor 的下一条实际投递附送；完整通知仍可用 `loom status --all --json` 查看。
 - `delivery.replyBytes` 默认 600，最小 160，按 UTF-8 正文计量。超限的自动回传通过 `.project/replies/<sha256>.txt` 交付，文件名是保存内容的 SHA-256。
 - 设置 `rotation.mode: "v2"` 可启用 [高级角色换班政策](docs/ORG.md#高级角色换班-v2)。默认由角色或 Super 主动换班。项目也可在显式规则模式配置 `rotateAt: "gate"` 或上下文窗口阈值。
-- `loom status --json` 提供 Leader 和 Auditor 的轮次、会话时长、转录字节数、上下文窗口及来源、压缩后首个可用读数和换班原因。`loom cost` 单列已匹配到原生用量的接任简报 token。
+- `loom status` 汇总当前告警、待处理事项、运行中的卡和卫生计数。用 `loom status --section deliveries|todos|roles|accounts` 查看分项详情，可加 `--json`。
+- `loom status --all --json` 提供 Leader 和 Auditor 的轮次、会话时长、转录字节数、上下文窗口及来源、压缩后首个可用读数和换班原因。`loom cost` 单列已匹配到原生用量的接任简报 token。
 
 ## 历史与巡检
 

@@ -109,7 +109,7 @@ loomd 将 Leader、Auditor 和 Worker 的回合、工具和原生输出，与项
 
 `--take` 记录通知领取。Super 对单个待决通知的已确认原生回复，或 `loom notifications --resolve-decision ID --reason TEXT` 的登记，会结束该事项的提醒。对多个事项合并通知或通过其他渠道作出的决定，按事项 ID 登记。默认每 30 分钟重提醒仍未处理的事项。
 
-`loom tui --all` 和项目 Status 首页展示每个项目的上次进展、停滞时长、待决总数、最长等待与告警数。角色行显示运行状态、CLI、模型、卡片和上次活动。按严重度排列的告警支持鼠标单击或键盘回车展开。`loom status --json` 的 `health` 字段与 TUI 使用同一份 loomd 快照。断线时可查看最近持久化的项目进展和待决记录。
+`loom tui --all` 和项目 Status 首页展示每个项目的上次进展、停滞时长、待决总数、最长等待与告警数。角色行显示运行状态、CLI、模型、卡片和上次活动。按严重度排列的告警支持鼠标单击或键盘回车展开。`loom status --all --json` 的 `health` 字段与 TUI 使用同一份 loomd 快照。断线时可查看最近持久化的项目进展和待决记录。
 
 ### 命令映射
 

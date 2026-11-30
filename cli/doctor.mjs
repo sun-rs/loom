@@ -9,7 +9,7 @@ import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { hc } from '../inbox/tui.mjs';
 import { receipt } from '../inbox/engine.mjs';
 import { ownedPane } from '../daemon/tui.mjs';
-import { processTable, sameProcess } from '../daemon/processes.mjs';
+import { processTable, sameProcess, trackedOarProcesses } from '../daemon/processes.mjs';
 import { claimProject } from '../relay/lock.mjs';
 import { releaseRoot } from '../daemon/release.mjs';
 import { nodeVersion, releaseNode, runningNode } from '../lib/node-runtime.mjs';
@@ -121,10 +121,7 @@ async function inspect(project) {
     }
   }
 
-  const ledger = JSON.parse(projectText(project, 'loomd', 'oar-processes.json') ?? '[]');
-  const processes = await processTable(ledger.map(row => row.pid));
-  const oarChildren = ledger.filter(row => sameProcess(row, processes.get(row.pid))).map(row =>
-    ({ ...row, residual: !status.running || status.pid !== row.daemonPid }));
+  const oarChildren = await trackedOarProcesses(project, () => status.running ? status.pid : null);
   const temporary = knownDirs.flatMap(parts => {
     const dir = join(privateDir, ...parts);
     return !verifyDir(dir, true) ? [] : readdirSync(dir, { withFileTypes: true })

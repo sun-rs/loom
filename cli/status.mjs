@@ -10,10 +10,12 @@ import { summarizeAuditFindings } from '../daemon/audit-findings.mjs';
 import { readNotifications } from '../daemon/notifications.mjs';
 import { deliveryFailed, isBlockedReply } from '../inbox/message.mjs';
 import { managedProject, projectIndex, projectSessions } from './project.mjs';
+import { readProjectTodos } from '../daemon/todos.mjs';
+import { activeRelease, releaseId } from '../daemon/release.mjs';
+import { trackedOarProcesses } from '../daemon/processes.mjs';
 import { pendingWork, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
 import { isStartupBlocker } from '../tui/agent-status.mjs';
 import { auditorWakeFiltered } from '../daemon/routing.mjs';
-import { clip } from '../evidence/checks.mjs';
 import { seniorToolSummary } from '../daemon/senior-tools.mjs';
 import { readAccounts, redactAccountText } from '../daemon/accounts.mjs';
 import { buildAccountsView } from '../lib/accounts/view.mjs';
@@ -26,7 +28,8 @@ import { rootEvents, sessionContext } from '../lib/session-context.mjs';
 import { historyReader } from './history.mjs';
 import { unresolvedDecisions } from '../daemon/idle-alarm.mjs';
 import { readOfflineHealth } from '../daemon/project-health.mjs';
-import { decisionSummary, openTodos, scopeSummary } from './status-health.mjs';
+import { decisionSummary, displayTodo, openTodos, scopeSummary } from './status-health.mjs';
+import { closedRoleState, printStatusSummary, statusDeliveries } from './status-summary.mjs';
 import { readAccountAliases, readPolicy, workerReuseLimits, workerWarmMs } from './policy.mjs';
 import { retainedState, retentionStatus, reuseStatus, workerCardId, workerContext, workerDetails, workerMetrics } from '../daemon/worker-retention.mjs';
 
@@ -77,26 +80,43 @@ export function scheduleQueueLines(queue = []) {
   });
 }
 
-export async function projectStatus(project, { all = false, rpc = request, now: clock = Date.now, timeZone } = {}) {
+export async function projectStatus(project, { all = false, view, rpc = request, now: clock = Date.now, timeZone } = {}) {
   const now = typeof clock === 'function' ? clock() : clock;
   const recent = at => withinStatusWindow(at, now);
   const visible = at => all || recent(at);
+  const compact = view === 'summary';
   let remote;
-  if (managedProject(project)) {
-    try { remote = await rpc(project, 'status', { all }); }
+  if (managedProject(project) && view !== 'accounts' && view !== 'deliveries') {
+    try { remote = await rpc(project, 'status', { all, ...(compact || view === 'todos' ? { summary: true } : {}) }); }
     catch (error) { if (!daemonAbsent(error)) throw error; }
   }
-  const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, aliasUsage, todos, standingHostGrants } = remote ?? {};
+  const { sessions: live, exits, rotationPolicy, memory, workerMetrics: metrics, aliasUsage, standingHostGrants } = remote ?? {};
   let releaseTimeoutCount = remote?.releaseTimeoutCount;
-  const scheduleQueue = remote ? remote.scheduleQueue ?? [] : await offlineScheduleQueue(project);
-  const rotations = projectIndex(project).rotations();
-  const rows = projectSessions(project);
-  const activeAddresses = new Set(rows.filter(row => row.endedAt == null).map(row => row.addr));
-  const states = new Map((live ?? []).map(row => [row.addr, row]));
-  const artifacts = readArtifacts(project);
-  const jobs = new Map(rows.map(row => [row.addr, artifacts.job(row.addr)]));
   let policy = {};
   try { policy = readPolicy(project, { optional: true }); } catch {}
+  const artifacts = readArtifacts(project);
+  if (view === 'deliveries') return { ok: true, deliveries: statusDeliveries(artifacts.messages(), projectSessions(project), now, all) };
+  const readAccountView = () => buildAccountsView(readAccounts(project, { now: clock }), {
+    now: clock, timeZone, aliases: readAccountAliases(project, { includeProfiles: false }),
+  });
+  if (view === 'accounts') return { ok: true, ...readAccountView() };
+  const notifications = readNotifications(project);
+  let todos = remote?.todos;
+  if (todos === undefined && view === 'todos' && remote) {
+    try { todos = (await rpc(project, 'todo', { action: 'list', all })).todos; }
+    catch (error) { if (!daemonAbsent(error) && error.code !== 'invalid-arguments') throw error; }
+  }
+  todos ??= readProjectTodos(project, now, policy.todoSla)?.filter(row => row.project === project) ??
+    (all ? notifications.filter(row => row.type === 'needs-decision' && !row.logOnly && !row.auditor) : unresolvedDecisions(notifications))
+      .filter(row => row.project === project).map(row => ({ id: row.id, owner: 'super', text: row.text,
+        createdAt: row.at, resolvedAt: row.resolvedAt }));
+  if (!all) todos = openTodos(todos);
+  if (view === 'todos') return { ok: true, todos: todos.map(displayTodo) };
+  const rows = projectSessions(project);
+  const activeRows = rows.filter(row => row.endedAt == null);
+  const activeAddresses = new Set(activeRows.map(row => row.addr));
+  const states = new Map((live ?? []).map(row => [row.addr, row]));
+  const jobs = new Map((compact ? activeRows : rows).map(row => [row.addr, artifacts.job(row.addr)]));
   const retentionFor = row => states.get(row.addr)?.retention ?? retentionStatus(jobs.get(row.addr), now, workerWarmMs(policy, row.cli));
   const lifecycle = row => {
     const retention = retentionFor(row);
@@ -104,7 +124,33 @@ export async function projectStatus(project, { all = false, rpc = request, now: 
       row.endedAt != null ? 'exited' : 'offline');
   };
   const runtimeState = row => states.get(row.addr)?.runtimeState ?? lifecycle(row);
+  const health = remote?.health ?? readOfflineHealth(project, now, notifications, policy.idleAlarm);
   const messages = artifacts.messages();
+  const { accounts, diagnostics = [], snapshotUnavailable } = readAccountView();
+  if (compact) {
+    const sessions = activeRows.filter(row => row.project === project).map(row => {
+      const live = states.get(row.addr);
+      const retention = retentionFor(row);
+      return { ...live, addr: row.addr, role: row.role, task: row.task, startedAt: row.startedAt,
+        state: live?.state ?? 'offline', retention };
+    });
+    const active = remote?.release ? undefined : activeRelease(project)?.current;
+    const release = remote?.release ?? active?.id ?? active?.root ?? releaseId();
+    const processes = await trackedOarProcesses(project, async () => {
+      if (!live) return null;
+      if (remote.pid != null) return remote.pid;
+      try { return (await rpc(project, 'daemon-status')).pid; }
+      catch (error) { if (!daemonAbsent(error)) throw error; return null; }
+    }).catch(error => {
+      if (!error.code?.startsWith('process-enumeration-')) throw error;
+      return null;
+    });
+    const orphanProcesses = processes ? processes.filter(row => row.residual).length : null;
+    return { ok: true, running: Boolean(live), release: basename(release), health, accounts, todos, sessions,
+      orphanProcesses, releaseTimeoutCount, deliveries: statusDeliveries(messages, rows, now, false) };
+  }
+  const scheduleQueue = remote ? remote.scheduleQueue ?? [] : await offlineScheduleQueue(project);
+  const rotations = projectIndex(project).rotations();
   const incoming = Map.groupBy(messages, message => message.target.addr);
   const org = readOrg(project);
   const details = row => {
@@ -128,8 +174,6 @@ export async function projectStatus(project, { all = false, rpc = request, now: 
       ...((handoff || incident && row.endedAt == null) && { handoff: handoff ?? { reason: incident.kind, ready: false } }),
       ...(job?.firstReportCheck && { firstReportCheck: job.firstReportCheck }) };
   };
-  const notifications = readNotifications(project);
-  const health = remote?.health ?? readOfflineHealth(project, now, notifications, policy.idleAlarm);
   const closedFindings = new Set(notifications.filter(event => event.type === 'audit-finding-closed' && !visible(event.at))
     .map(event => JSON.stringify([event.project, event.phase, event.finding])));
   const auditEvents = notifications.filter(event =>
@@ -263,13 +307,6 @@ export async function projectStatus(project, { all = false, rpc = request, now: 
   }
   const deliveryAlerts = stalledDeliveries(messages).map(item =>
     ({ ...item, role: byAddress.get(item.target)?.role, since: item.stalledAt }));
-  const rawAccounts = readAccounts(project, { now: clock });
-  const accountsView = buildAccountsView(rawAccounts, {
-    now: clock,
-    timeZone,
-    aliases: readAccountAliases(project, { includeProfiles: false }),
-  });
-  const { accounts, diagnostics = [], snapshotUnavailable } = accountsView;
   const grants = standingHostGrants ?? readStandingHostGrants(project, now);
   const gateKey = (project, gate) => JSON.stringify([project, gate]);
   const currentGates = new Set(rows.filter(row => row.role === 'worker' && (inFlight(row) || recent(row.endedAt)))
@@ -281,11 +318,12 @@ export async function projectStatus(project, { all = false, rpc = request, now: 
     health: all ? health : { ...health, roles: health.roles.filter(row => row.state !== 'exited'),
       alerts: health.alerts.filter(alert => visible(alert.at) || !ended.has(alert.addr)) },
     standingHostGrants: grants.filter(grant => grant.closedAt == null && grant.expiresAt > now || visible(grant.closedAt ?? grant.expiresAt)),
-    ...(aliasUsage && Object.keys(aliasUsage).length && { aliasUsage }), ...(todos && { todos: all ? todos : openTodos(todos) }),
+    ...(aliasUsage && Object.keys(aliasUsage).length && { aliasUsage }), todos,
     ...(diagnostics.length && { accountDiagnostics: diagnostics }),
     ...(snapshotUnavailable && { accountSnapshotUnavailable: true }), running: Boolean(live), layout: readLayout(project), stalledDeliveries: deliveryAlerts, awaitingUser, sessionHealth, exits: [...incidents.values()],
     suppressedReplies: suppressedReplies(messages).filter(reply => visible(reply.at)).sort((a, b) => b.at - a.at),
-    sessions: rows.filter(row => activeAddresses.has(row.addr) || all && retentionFor(row)).map(row => {
+    sessions: rows.filter(row => all ? activeAddresses.has(row.addr) || retentionFor(row) :
+      activeAddresses.has(row.addr) && !closedRoleState(lifecycle(row)) && !closedRoleState(runtimeState(row))).map(row => {
       const job = jobs.get(row.addr);
       const authMode = row.cli === 'claude' ? job?.authMode : undefined;
       const unconfined = states.get(row.addr)?.unconfined ?? storedHostUnconfined(job);
@@ -323,88 +361,16 @@ export async function projectStatus(project, { all = false, rpc = request, now: 
 }
 
 const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').slice(0, 180);
-const brief = (value, bytes = 64) => value == null ? undefined : clip(safe(value), bytes);
-const statusTextBudget = 1024;
-const statusTextLineLimit = 20;
-const statusTextDetails = 'Details in loom status --all';
-
-function currentStalls(result, now) {
-  const active = new Set(result.sessions.map(row => row.addr));
-  return (result.stalledDeliveries ?? []).filter(row => withinStatusWindow(row.since, now) || active.has(row.target));
-}
-
-export function compactStatus(result, now = Date.now()) {
-  const { ok, running, aliasUsage, health, cost } = result;
-  const recent = at => withinStatusWindow(at, now);
-  const incident = ({ addr, role, status, kind, since, reason, summary, retryAt }) =>
-    ({ addr, role, status, kind, since, reason: brief(reason ?? summary), retryAt });
-  const todos = (result.todos ?? []).map(({ id, owner, subject, text, stage, overdue }) =>
-    ({ id, owner, text: brief(text ?? subject), stage, ...(overdue && { overdue }) }));
-  const sessions = result.sessions.map(({ addr, role, cli, task, state, rules, authMode, workerTier,
-    unconfined, awaitingHandoverAck, awaitingVerifiedReport, rotationDue, pathWarnings }) =>
-    ({ addr, role, cli, task, state, rules, authMode, workerTier, unconfined, awaitingHandoverAck, awaitingVerifiedReport, rotationDue,
-      ...(pathWarnings?.length && { pathWarnings: pathWarnings.map(({ reason }) => ({ reason: brief(reason) })) }) }));
-  const stalledDeliveries = currentStalls(result, now)
-    .map(({ id, target, since, reason, ageMs }) => ({ id, target, since, reason: brief(reason), ageMs }));
-  const alerts = health.alerts.filter(row => recent(row.at))
-    .map(({ id, kind, addr, at, text }) => ({ id, kind, addr, at, text: brief(text) }));
-  const projects = health.projects.map(({ project, lastProgressAt, stalledMs, pendingCount, pendingDecisions = [], alertCount, reason }) =>
-    ({ project, lastProgressAt, stalledMs, pendingCount, alertCount, reason,
-      ...(pendingDecisions.length && { pendingDecisions: pendingDecisions.map(({ id, text }) => ({ id, text: brief(text) })) }) }));
-  return { ok, running, todos, sessions, aliasUsage, health: { projects, ...(alerts.length && { alerts }) },
-    ...(result.cards.length && { cards: result.cards.map(({ addr, task, wave, state }) => ({ addr, task, wave, state })) }),
-    ...(stalledDeliveries.length && { stalledDeliveries }),
-    ...(result.sessionHealth.length && { sessionHealth: result.sessionHealth.map(incident) }),
-    ...(result.awaitingUser.length && { awaitingUser: result.awaitingUser.map(incident) }),
-    exits: result.exits.map(incident),
-    rotations: result.rotations.map(({ role, successor, startedAt, failedAt, verifiedAt, failure, reason }) =>
-      ({ role, successor, startedAt, failedAt, verifiedAt, reason: brief(failure ?? reason) })),
-    rotationNotices: result.rotationNotices.map(({ type, addr, at, text }) => ({ type, addr, at, text: brief(text) })),
-    suppressedReplies: result.suppressedReplies,
-    notices: result.notices.map(({ type, addr, task, at, reason, text }) =>
-      ({ type, addr, task, at, text: brief(text ?? reason) })),
-    counts: { accounts: result.accounts.length, waves: result.waves.length, continuations: result.pendingContinuations.length,
-      blocked: result.blocked.length, filteredDeliveries: result.routing.filtered.length, releaseTimeouts: result.releaseTimeoutCount,
-      standingHostGrants: result.standingHostGrants.length },
-    cost: { rawTokens: cost.rawTokens, auditorCallsPerTurn: cost.auditorCallsPerTurn,
-      auditorCallsPerTurnTarget: cost.auditorCallsPerTurnTarget },
-  };
-}
-
-function compactAccountLines(data, { now, timeZone }) {
-  const { accounts, snapshotUnavailable } = buildAccountsView(data, { now, timeZone });
-  const rows = accounts.map(account => {
-    const { cli, plan, planDisplay, displayName, tokenStatus, windows } = account;
-    const window = windows[0];
-    return redactAccountText([cli, plan && planDisplay, brief(displayName, 28),
-      Number.isFinite(window?.usedPercent) && `${window.label} ${window.usedPercent}% used`,
-      tokenStatus === 'access-token-expired' && 'token expired'].filter(Boolean).join(' '));
-  });
-  if (snapshotUnavailable) rows.push('snapshot unavailable');
-  return rows;
-}
-
 export function printStatus(result, options = {}) {
   const { all = false, now, timeZone } = options;
   const write = typeof options === 'function' ? options : console.log;
-  let bytes = Buffer.byteLength(statusTextDetails) + 1;
-  let lines = 1;
-  function print(line) {
-    if (all) return write(line);
-    const text = clip(line, 320);
-    const size = Buffer.byteLength(text) + 1;
-    if (lines >= statusTextLineLimit || bytes + size > statusTextBudget) return;
-    bytes += size;
-    lines++;
-    write(text);
-  }
-  function section(label, rows, format, limit, always = false) {
-    rows ??= [];
-    if (!all && !always && !rows.length) return;
+  if (!all) return printStatusSummary(result, typeof now === 'function' ? now() : now ?? Date.now(), write);
+  function section(label, rows = [], format, limit) {
     const shown = rows.slice(0, limit).map(row => safe(format(row)));
-    if (rows.length > limit) shown.push('… ' + (rows.length - limit) + ' more in ' + (all ? '--all --json' : '--all'));
-    print(label + ' · ' + (shown.join('  |  ') || 'none'));
+    if (rows.length > limit) shown.push('… ' + (rows.length - limit) + ' more in --all --json');
+    write(label + ' · ' + (shown.join('  |  ') || 'none'));
   }
+  const print = write;
   const stamp = value => Number.isFinite(value) ? new Date(value).toISOString() : 'unknown time';
   const incident = row => [row.role ?? 'unassigned', row.addr, row.status ?? row.kind, stamp(row.since),
     row.reason ?? row.summary, ...(row.retryAt != null ? [`retry ${stamp(row.retryAt)}`] : [])].join(' · ');
@@ -416,49 +382,13 @@ export function printStatus(result, options = {}) {
     print('Schedule queue');
     for (const line of lines) print('  ' + line);
   };
-  print('Loom · ' + safe(all ? result.project : basename(result.project)) + (result.running ? ' · online' : ' · offline'));
+  print('Loom · ' + safe(result.project) + (result.running ? ' · online' : ' · offline'));
   if (result.sessions.some(row => row.rules)) section('Rules', result.sessions.filter(row => row.rules), ({ role, rules }) =>
-    [role, rules.state, rules.ruleVersion, all && rules.rulingsVersion].filter(Boolean).join(' · '), 8);
+    [role, rules.state, rules.ruleVersion, rules.rulingsVersion].filter(Boolean).join(' · '), 8);
   section('Roles', result.sessions, row => [row.role ?? 'unassigned', row.cli, row.state,
     row.awaitingHandoverAck ? 'awaiting handover acknowledgement' :
-      row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? (all || !row.role || row.role === 'worker' ? row.addr : undefined),
-    row.rotationDue && (all ? 'rotate at card boundary' : 'rotation due')].filter(Boolean).join(' '), 6, true);
-  if (!all) {
-    const todos = result.todos ?? [];
-    if (todos.length) print(`Open todos · ${todos.length} · ` + todos.slice(0, 10).map(row => brief(row.id, 24)).join(' '));
-    const summary = row => [row.addr, row.status ?? row.kind, brief(row.reason ?? row.summary)].filter(Boolean).join(' ');
-    const rotations = new Set(result.rotationNotices.map(row => row.addr));
-    section('Exited', result.exits.filter(row => row.status !== 'handover-failed' || !rotations.has(row.addr)), summary, 6);
-    for (const [role, label] of [['leader', 'Leader'], ['auditor', 'Auditor']]) {
-      section(`${label} rotation`, result.rotationNotices.filter(row => row.type.startsWith(`${role}-`)),
-        row => [row.addr, brief(row.text)].join(' '), 6);
-    }
-    section('Suppressed replies', result.suppressedReplies, row => `${row.id} (${row.reason})`, 6);
-    section('Stalled deliveries', currentStalls(result, typeof now === 'function' ? now() : now ?? Date.now()),
-      row => `${row.id} → ${row.target} (${row.reason})`, 4);
-    section('Awaiting user', result.awaitingUser, summary, 4);
-    section('Quota and authentication', result.sessionHealth.filter(row => ['quota-wait', 'auth-expired'].includes(row.status)), summary, 4);
-    section('Session health', result.sessionHealth.filter(row => !['quota-wait', 'auth-expired'].includes(row.status)), summary, 4);
-    section('Release paths', releasePaths, row => [row.role, row.addr, brief(row.reason)].filter(Boolean).join(' '), 4, true);
-    section('Elevated workers', result.sessions.filter(row => row.workerTier && row.workerTier !== 'sandbox'), row =>
-      [row.unconfined ? `${row.workerTier}/unconfined` : row.workerTier, row.task, row.state].filter(Boolean).join(' · '), 4);
-    section('Standing host grants', result.standingHostGrants, row =>
-      [row.id, `${row.remaining} remaining`, `expires ${stamp(row.expiresAt)}`, row.recentUses[0]?.target].filter(Boolean).join(' · '), 3);
-    if (result.releaseTimeoutCount) {
-      print(`Release timeouts · ${result.releaseTimeoutCount} 超时未释放`);
-      section('Workers', result.sessions.filter(row => row.retention?.releaseTimedOut), row =>
-        [row.task ?? row.addr, row.state, '超时未释放'].join(' · '), 4);
-    }
-    section('Blocked', result.blocked, row => brief(row.reason ?? row.task ?? row.addr), 2);
-    section('Accounts', compactAccountLines(accountData, { now, timeZone }), row => row, 4);
-    queue();
-    const work = [[result.waves, 'waves'], [result.cards, 'cards'], [result.pendingContinuations, 'continuations']]
-      .flatMap(([rows, name]) => rows?.length ? [`${rows.length} ${name}`] : []);
-    if (work.length) print('Work · ' + work.join(' · '));
-    section('Progress', result.health?.projects?.filter(scope => scope.pendingCount || scope.alertCount || scope.lastProgressAt != null),
-      scope => scopeSummary(scope, true), 2);
-    return write(statusTextDetails);
-  }
+      row.awaitingVerifiedReport ? 'awaiting report' : row.task ?? row.addr,
+    row.rotationDue && 'rotate at card boundary'].filter(Boolean).join(' '), 6);
   for (const scope of result.health?.projects ?? []) {
     print(safe([basename(scope.project), scopeSummary(scope)].join(' · ')));
     for (const decision of scope.pendingDecisions) print('  ' + safe(decisionSummary(decision)));
@@ -482,7 +412,7 @@ export function printStatus(result, options = {}) {
   section('Waiting polls', result.sessionHealth.filter(row => row.status === 'waiting-poll'), row =>
     `${incident(row)} · ${Math.floor(row.zeroProgressMs / 1000)}s zero progress`, Infinity);
   section('Release paths', releasePaths,
-    row => [row.role, row.addr, row.reason, row.path].filter(Boolean).join(' · '), Infinity, true);
+    row => [row.role, row.addr, row.reason, row.path].filter(Boolean).join(' · '), Infinity);
   for (const [role, label] of [['leader', 'Leader'], ['auditor', 'Auditor']]) {
     section(`${label} rotation`, result.rotationNotices.filter(row => row.type.startsWith(`${role}-`)),
       row => [row.addr, row.text].join(' · '), 6);
@@ -556,4 +486,21 @@ export function printStatus(result, options = {}) {
   const { state, inversions } = result.cost.pyramid;
   print('Auditor calls/turn · ' + auditorCallsPerTurnLabel(result.cost.auditorCallsPerTurn, result.cost.auditorCallsPerTurnTarget));
   print('Pyramid (1h) · ' + state + inversions.map(item => ` · ${item.higher} > ${item.lower} (${item.metric})`).join(''));
+}
+
+export function printStatusSection(section, result, write = console.log) {
+  const rows = result[section];
+  write(section[0].toUpperCase() + section.slice(1) + ' · ' + rows.length);
+  if (section === 'accounts') {
+    for (const line of accountSummaryLines(result)) write('  ' + line);
+    return;
+  }
+  const format = {
+    deliveries: row => [row.id, row.status, row.role, row.target, row.reason, row.waitingForWritable?.missing,
+      Number.isFinite(row.ageMs) && `${Math.floor(row.ageMs / 60_000)}m`],
+    todos: row => [row.id, row.owner, row.resolvedAt != null ? 'resolved' : row.overdue && 'overdue', row.text ?? row.subject],
+    roles: row => [row.addr, row.role, row.cli, row.state, row.task, row.authMode, row.rules?.state, row.rules?.ruleVersion,
+      row.rules?.rulingsVersion, ...(row.pathWarnings ?? []).map(warning => warning.reason)],
+  }[section];
+  for (const row of rows) write('  ' + format(row).filter(Boolean).map(safe).join(' · '));
 }
