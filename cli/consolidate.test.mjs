@@ -419,6 +419,11 @@ test('invariant [egress] Loom separates human diagnostics and byte-compatible JS
   assert.match(nativeHelp.stdout, /Usage\n/);
   assert.match(nativeHelp.stdout, /loom agy/);
   assert.deepEqual(nativeHelp.calls, []);
+
+  const userAccounts = await f.run(['help', 'accounts', 'switch']);
+  assert.equal(userAccounts.code, 0, userAccounts.stderr);
+  assert.match(userAccounts.stdout, /loom accounts switch <cli> <account>/);
+  assert.doesNotMatch(userAccounts.stdout, /loom admin accounts switch/);
 });
 
 test('access and state rejection return distinct exits and recovery commands', async t => {

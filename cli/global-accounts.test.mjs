@@ -179,7 +179,7 @@ test('invariant persistence concurrent switches retain activations for both prov
   const f = fixture(t);
   const kimi = { cli: 'kimi', accountRef: 'other', configDir: '/fixture/kimi', models: ['model'] };
   f.global({ profiles: [h, c, kimi], activeProfiles: { agy: 'h' } });
-  t.mock.method(process.stdout, 'write', () => true);
+  captureStdout(t);
   const switchTo = (cli, ref) => main(['accounts', 'switch', cli, ref, '--project', f.project]);
   assert.deepEqual(await Promise.all([switchTo('agy', 'c'), switchTo('kimi', 'other')]), [0, 0]);
   assert.deepEqual(clone(f.table).accounts.activeProfiles, { agy: 'c', kimi: 'other' });

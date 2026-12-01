@@ -425,9 +425,8 @@ export async function main(argv, manualOptions) {
       if (invocation.mode === 'json') return fail(new CommandError('invalid-arguments', current.error.message));
       return commandOutput(current).error(current.error, current.exitCode);
     }
-    if (group === 'accounts' && ['switch', 'migrate'].includes(rest[0]) ||
-        group === 'admin' && rest[0] === 'accounts' && rest[1] === 'migrate') {
-      const { values, positionals } = parse('global-accounts', group === 'admin' ? rest.slice(1) : rest);
+    if (group === 'accounts' && ['switch', 'migrate'].includes(rest[0])) {
+      const { values, positionals } = parse('global-accounts', rest);
       const { runGlobalAccounts, formatGlobalAccounts } = await import('./global-accounts.mjs');
       const result = await runGlobalAccounts(positionals, values);
       if (values.json) output.json(result);
