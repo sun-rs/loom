@@ -3058,10 +3058,13 @@ test('TUI idle reclaim removes only the settled Worker pane and resumes its nati
         { flag: job.resumeNativeId ? 'a' : 'w' });
       const journal = join(row.cwd, '.project/relay/events', row.addr + '.jsonl');
       mkdirSync(dirname(journal), { recursive: true });
-      appendFileSync(journal, JSON.stringify({ hook_event_name: 'SessionStart', session_id: nativeId,
-        cwd: row.cwd, transcript_path: transcript, receivedAt: terminal.created_ms }) + '\n');
-      panes.set(row.addr, { terminal, row, transcript, state: 'idle', since: terminal.created_ms, inputs: [] });
-      return { terminal, nativeId };
+      const bind = () => appendFileSync(journal, JSON.stringify({ hook_event_name: 'SessionStart', session_id: nativeId,
+        cwd: row.cwd, transcript_path: transcript, receivedAt: Date.now() }) + '\n');
+      const needsFirstTurn = row.role === 'worker' && !job.resumeNativeId;
+      if (!needsFirstTurn) bind();
+      panes.set(row.addr, { terminal, row, transcript, state: 'idle', since: terminal.created_ms, inputs: [],
+        ...(needsFirstTurn && { bind }) });
+      return { terminal, nativeId: needsFirstTurn ? undefined : nativeId };
     },
     getPane: async (_job, row) => panes.get(row.addr)?.terminal,
     async callHc(command, address, input) {
@@ -3069,6 +3072,8 @@ test('TUI idle reclaim removes only the settled Worker pane and resumes its nati
       if (command === 'get') return pane.terminal;
       if (command === 'read') return { text: '' };
       if (command === 'send') {
+        pane.bind?.();
+        delete pane.bind;
         const payload = { type: 'user_message', message: input, turn_id: randomUUID() };
         const record = JSON.stringify({ type: 'event_msg', payload, timestamp: new Date().toISOString() }) + '\n';
         if (pane.row.role === 'worker' && !allowReply) pane.inputs.push(record);
@@ -3098,6 +3103,7 @@ test('TUI idle reclaim removes only the settled Worker pane and resumes its nati
   const { session: leader } = await start('leader', 'L');
   const { session: auditor } = await start('auditor', 'A');
   const { session: worker } = await start('worker', 'REAP-TUI', leader.addr, { 'keep-warm': true });
+  assert.equal(worker.sessionId, null);
   const state = () => d.handle('state', { target: worker.addr });
   const roster = () => Object.values(f.read('loomd/lifecycle-roster.json').records).find(row => row.id === worker.addr);
   const tick = async () => { for (let i = 0; i < 6; i++) await d.tick(); };
@@ -3150,12 +3156,15 @@ test('TUI idle reclaim removes only the settled Worker pane and resumes its nati
   await tick();
   assert.deepEqual(removed, [worker.pane]);
   assert.deepEqual([roster().status, roster().offlineReason], ['offline', 'idle-reclaimed']);
+  assert.equal(roster().resumable, true);
+  const originalId = roster().session.sessionId;
+  assert.ok(originalId);
   assert.equal((await state()).retention.resumable, true);
   assert.equal(panes.get(leader.addr).terminal.state, 'live');
   assert.equal(panes.get(auditor.addr).terminal.state, 'live');
   assert.deepEqual(Object.values(f.read('loomd/lifecycle-roster.json').notices).map(notice => notice.status), ['registered']);
   const { dispatch, session } = await start('worker', worker.task, leader.addr);
-  assert.deepEqual([dispatch, session.addr, session.sessionId], ['revived', worker.addr, worker.sessionId]);
+  assert.deepEqual([dispatch, session.addr, session.sessionId], ['revived', worker.addr, originalId]);
   assert.notEqual(session.pane, worker.pane);
 });
 

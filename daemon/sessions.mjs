@@ -302,11 +302,12 @@ export function ownedSessions(project, index, report, {
 
   async function deliveryTranscript(address, attempt) {
     const row = deliveryRow(address);
-    const sessionId = attempt.baseline?.sessionId ?? attempt.sessionId;
-    if (!row || !sessionId || row.sessionId !== sessionId) return;
+    const expected = attempt.baseline?.sessionId ?? attempt.sessionId;
+    const sessionId = row?.sessionId;
+    if (!sessionId || expected && sessionId !== expected) return;
     if (row.backend === 'headless') {
       const runtime = running.get(row.addr);
-      if (runtime?.session.id !== sessionId || runtime.streamId !== attempt.baseline?.streamId) return;
+      if (!expected || runtime?.session.id !== sessionId || runtime.streamId !== attempt.baseline?.streamId) return;
       const path = await getOarTranscript(runtime, row);
       if (path) {
         const observed = agentState.lookup(deliveryAddress(row));
@@ -315,11 +316,14 @@ export function ownedSessions(project, index, report, {
       }
       return;
     }
+    const raw = row.pane && agentState?.lookup(row.pane);
+    const observed = raw && deliveryStatus(raw);
+    // Some TUIs first publish their native ID on the opening turn. That
+    // transcript can prove this attempt only on the same owned HC pane.
+    if (!expected && (!observed || observed.streamId !== attempt.baseline?.streamId)) return;
     const path = row.cli === 'opencode' && row.transcriptPath === eventPath(project, row.addr) ?
       row.transcriptPath + '.native.json' : checkedTranscript(row.transcriptPath, row);
     if (!path) return;
-    const raw = row.pane && agentState?.lookup(row.pane);
-    const observed = raw && deliveryStatus(raw);
     return { path, sessionId, complete: Boolean(observed && agentState.hcOnline() &&
       observed.streamId === attempt.baseline?.streamId && writableAgent(observed) && Date.now() >= attempt.until) };
   }

@@ -149,7 +149,9 @@ export function lifecycleService(project, { sessions, delivery, now, report, idl
       const status = closed ? 'closed' : attached ? 'live' : 'offline';
       const endedAt = row.endedAt ?? job.retention?.releasedAt;
       const lastActivityAt = Math.max(row.startedAt, facts.lastActivityAt ?? sessions.lastActivity(row), old?.lastActivityAt ?? 0);
-      const resumable = Boolean(row.sessionId && !closed && old?.resumable !== false && facts.resumable !== false);
+      const newlyBoundTui = row.backend === 'tui' && old?.session.sessionId == null;
+      const resumable = Boolean(row.sessionId && !closed &&
+        (newlyBoundTui || old?.resumable !== false) && facts.resumable !== false);
       // Attachment is the only live evidence. Preserve an unverified prior
       // generation so recovery still has to prove its exit.
       if (!attached && !closed && !released && !endedAt && old?.status === 'live') return [];
