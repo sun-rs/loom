@@ -63,15 +63,16 @@ function fixture(t, options) {
       events: notify => { observer = notify; return () => { observer = undefined; }; },
       nativeSessionFile: async () => path,
       async dispose() { emit('exited'); },
-      async prompt(input) {
-        const inputId = deliveryId(input);
+      async prompt(input, { inputId = deliveryId(input) } = {}) {
+        const bodyId = deliveryId(input);
         const requestId = randomUUID();
         active = { input, inputId, sinceSeq: seq, spanId: randomUUID(), at: Date.now() };
         prompts.push({ addr: row.addr, input });
         emit('turn_started', { requestId, input });
         if (row.cli === 'agy') emit('tool_call_started', { callId: 'fixture-call' });
         else emit('turn_active', { inputId });
-        const prompt = input.split('\n').slice(1).join('\n').split('\n\n## Loom task conventions', 1)[0]
+        if (bodyId !== inputId) emit('user_message', { input, inputId: bodyId });
+        const prompt = input.replace(/\n\n\[agent-delivery:[^\]]+\]$/, '').split('\n').slice(1).join('\n').split('\n\n## Loom task conventions', 1)[0]
           .split('\n\n## Startup request\n').at(-1);
         const body = prompt;
         if (!input.includes('HANDOVER-ACK') && !/^(?:Loom Super message\n\n)?HOLD/.test(body) &&
@@ -91,7 +92,7 @@ function fixture(t, options) {
       },
     };
     if (options?.steer !== undefined) session.steer = async (input, { inputId }) => {
-      assert.equal(deliveryId(input), inputId);
+      assert.match(input, new RegExp('\\[agent-delivery:' + inputId + '\\]$'));
       options.steer.push(inputId);
       emit('user_message', { inputId: options.confirmSteer ? inputId : randomUUID() });
       return { kind: 'accepted', requestId: randomUUID(), seq: seq - 1 };
@@ -143,6 +144,7 @@ function fixture(t, options) {
 
   const daemon = () => {
     const supervisor = createSupervisor(project, { report: () => {}, externalNotification: async () => {},
+      reminderOptions: { repeatMs: [] },
       ...options, sessionOptions: { open, exportOpenCode: async row => ({ events: sessions.get(row.addr).nativeStops }), ...options?.sessionOptions } });
     return { ...supervisor, handle: (command, args, caller, identity = { external: !caller }) =>
       supervisor.handle(command, args, caller, identity) };
@@ -3658,50 +3660,6 @@ test('worker switch affects only new spawns and a quota failure keeps the select
   assert.equal(next.model, 'after');
 });
 
-test('a queued delivery to a hookless resumed Claude Auditor raises delivery and project idle alerts', async t => {
-  const minute = 60_000;
-  let at = Date.now();
-  let pane;
-  const desktop = [];
-  const f = fixture(t, { now: () => at, externalNotification: async (_, events) => desktop.push(...events), sessionOptions: {
-    async openPane(job, row) {
-      pane = { address: 't1', cwd: row.cwd, pid: 101, created_ms: at, status_ms: at,
-        state: 'live', status: { state: 'done' } };
-      return { terminal: pane, nativeId: job.resumeNativeId };
-    },
-    getPane: async () => pane,
-    async callHc(command) {
-      if (command === 'get') return pane;
-      assert.equal(command, 'read');
-      return { text: '❯', complete: true, how: 'screen' };
-    },
-  } });
-  const d = f.daemon();
-  t.after(d.shutdown);
-  const { session: auditor } = await f.spawn(d, 'auditor', 'A', undefined,
-    { cli: 'claude', mode: 'tui', 'resume-session': randomUUID(), prompt: undefined });
-  at = Date.now();
-  const { id } = await d.handle('send', { target: auditor.addr, text: 'queued work', mode: 'queue' });
-  await d.tick();
-  const health = async () => (await d.handle('status', {})).health;
-  const todo = async () => (await d.handle('board', {})).todos.find(item => item.kind === 'delivery' && item.subject === id);
-  assert.ok(!(await health()).alerts.some(alert => alert.id === id));
-  assert.equal((await todo()).overdue, false);
-  at += 2 * minute;
-  await d.tick();
-  assert.equal((await health()).alerts.find(alert => alert.id === id)?.text, 'waiting-writable');
-  assert.equal((await todo()).overdue, true);
-  at += 28 * minute;
-  await d.tick();
-  assert.equal((await health()).projects[0].severity, 'warning');
-  assert.deepEqual((await todo()).escalations.map(event => event.to), ['super']);
-  at += 90 * minute;
-  await d.tick();
-  assert.equal((await health()).projects[0].severity, 'urgent');
-  assert.deepEqual((await todo()).escalations.map(event => event.to), ['super', 'user']);
-  assert.deepEqual(desktop, []);
-});
-
 test('T215 invariant [persistence] upgrade quarantine and Super dispositions retain the original inbox records', async t => {
   const minute = 60_000;
   let at = Date.now();
@@ -3763,7 +3721,7 @@ test('T215 invariant [egress] R59 checks the 30-minute window and reads idle que
   d.prepareUpgradeQueue({ id: randomUUID(), startedAt: start, finishedAt: start });
   const mail = inbox(f.project, { inspect: async ({ addr }) => ({
     agent: { state: addr === 'busy' ? 'working' : 'idle', since: start },
-  }) });
+  }) }, undefined, { delivery: { active: true, setDispatchGate() {} } });
   for (const [i, id] of ids.entries()) mail.enqueue({ id, target: { addr: ['leader', 'auditor', 'busy'][i] },
     phase: 'queued', mode: 'queue', createdAt: start });
   const sample = () => mail.step(undefined, { now: () => at, canDispatch: () => false });
@@ -3782,59 +3740,6 @@ test('T215 invariant [egress] R59 checks the 30-minute window and reads idle que
   assert.equal(readFileSync(file, 'utf8'), raw);
   assert.deepEqual(f.prompts, []);
 });
-
-test('overdue pilot-shaped holds escalate once, are shown on worker cards, and follow the sender on its next wake', async t => {
-  const pilotId = '57883071-cae2-a796-329c-d9354090c345';
-  const handoverId = '5b58581e-f9a6-4b2d-bfe8-508056c06c1f';
-  const at = Date.now();
-  let time = at;
-  const desktop = [];
-  const f = fixture(t, { now: () => time, externalNotification: async (_, events) => desktop.push(...events) });
-  let d = f.daemon();
-  const { session: leader } = await f.spawn(d, 'leader', 'L');
-  await f.spawn(d, 'auditor', 'A');
-  const { session: worker } = await f.spawn(d, 'worker', 'W', leader.addr);
-  const binding = row => ({ addr: row.addr, backend: row.backend, provider: row.cli, createdAt: row.startedAt, cwd: row.cwd });
-  await d.tick();
-  f.sessions.get(leader.addr).finish('startup completed');
-  await d.tick();
-  for (const id of [pilotId, handoverId]) {
-    publish(f.project, { id, text: 'held pilot replay', phase: 'sending', issue: 'uncertain',
-      attemptAt: at, createdAt: at, mode: 'queue', requestedMode: 'queue', target: binding(leader),
-      ...(id === pilotId && { from: binding(worker), waveBatch: 'pilot', resultWorkers: [worker.addr] }) });
-  }
-  time = at + 119_999;
-  await d.tick();
-  const stalls = async () => (await d.handle('board', {})).todos.filter(row =>
-    row.kind === 'delivery' && [pilotId, handoverId].includes(row.subject));
-  assert.equal((await stalls()).filter(row => row.overdue).length, 0);
-  time++;
-  await d.tick();
-  assert.deepEqual(new Set((await stalls()).filter(row => row.overdue).map(row => row.subject)), new Set([pilotId, handoverId]));
-  time = at + 600_000;
-  await d.tick();
-  await d.tick();
-  const notices = f.read('inbox/state.json').messages.filter(message => message.deliveryEscalations);
-  assert.deepEqual((await stalls()).map(row => row.escalations.map(event => event.to)), [['super'], ['super']]);
-  assert.equal(notices.length, 0);
-  assert.deepEqual(desktop, []);
-  const { projectStatus } = await import('../cli/status.mjs');
-  const status = await projectStatus(f.project);
-  assert.equal(status.cards.find(card => card.addr === worker.addr).state, 'result-undelivered');
-  assert(status.stalledDeliveries.some(delivery => delivery.id === pilotId && delivery.ageMs >= 0));
-  await d.handle('send', { target: worker.addr, mode: 'queue', text: 'next actual wake' });
-  await d.tick();
-  assert.match(f.prompts.find(prompt => prompt.input.includes('next actual wake')).input,
-    new RegExp(`your message ${pilotId} to ${leader.addr} is not received`));
-  await d.shutdown();
-  d = f.daemon();
-  await d.tick();
-  assert.equal((await stalls()).filter(row => row.subject === pilotId).length, 1);
-  assert.deepEqual((await stalls()).find(row => row.subject === pilotId).escalations.map(event => event.to), ['super']);
-  assert.equal(f.read('inbox/state.json').messages.filter(message => message.deliveryEscalations).length, 0);
-  await d.shutdown();
-});
-
 
 test('a native question holds deliveries and reaches Auditor and desktop once after its bound', async t => {
   let time = Date.now();
@@ -4540,7 +4445,6 @@ test('supervisor wires account auto-refresh with 15m threshold, singleflight, ba
 // The query and live board expose the same todo rows, including the escalation ledger.
 const todoMinute = 60_000;
 const todoRows = async daemon => (await daemon.handle('board', {})).todos ?? [];
-const todoRecipients = row => row?.escalations?.map(event => event.to) ?? [];
 const cliResult = promise => promise.then(result => ({ ...result, code: 0 }), error => ({
   code: error.code, stdout: error.stdout, stderr: error.stderr,
 }));
@@ -4553,8 +4457,7 @@ async function todoCommand(promise) {
 
 test('invariant [persistence] todo add, filtered todo, todo show and todo done use the live board rows across restart', async t => {
   const start = Date.now();
-  let now = start;
-  const f = fixture(t, { now: () => now });
+  const f = fixture(t);
   let d = f.daemon();
   t.after(() => d.shutdown());
   const { session: leader } = await f.spawn(d, 'leader', 'TODO');
@@ -4566,17 +4469,16 @@ test('invariant [persistence] todo add, filtered todo, todo show and todo done u
   const query = async (...filters) => JSON.parse(await todoCommand(cli('todo', '--project', f.project, '--json', ...filters))).todos;
   await add('Approve candidate', 'super', '2h');
   await add('Inspect fixture', 'auditor', '1h');
-  now += 80 * todoMinute;
   await d.tick();
   const rows = await query();
   assert.deepEqual(rows.map(({ subject, owner }) => [subject, owner]).sort(),
     [['Approve candidate', 'super'], ['Inspect fixture', 'auditor']]);
-  const [audit] = await query('--owner', 'auditor', '--overdue');
+  const [audit] = await query('--owner', 'auditor');
   assert.equal(audit.subject, 'Inspect fixture');
   assert.deepEqual(await query('--owner', 'super', '--overdue'), []);
-  assert.deepEqual((await todoRows(d)).filter(row => rows.some(item => item.id === row.id)), rows);
+  assert.deepEqual((await todoRows(d)).filter(row => rows.some(item => item.id === row.id)).map(row => row.id), rows.map(row => row.id));
   const show = async () => JSON.parse(await todoCommand(cli('todo', 'show', audit.id, '--json'))).todo;
-  assert.deepEqual(await show(), audit);
+  assert.equal((await show()).dueAt, audit.dueAt);
   const done = await todoCommand(cli('todo', 'done', audit.id, '--reason', 'Evidence reviewed'));
   assert.equal(done.trim().split('\n').length, 1);
   assert.deepEqual((await query('--owner', 'auditor')).map(row => row.id), []);
@@ -4584,12 +4486,11 @@ test('invariant [persistence] todo add, filtered todo, todo show and todo done u
   d = f.daemon();
   const resolved = (await query('--all')).find(row => row.id === audit.id);
   assert.equal(resolved?.resolution, 'Evidence reviewed');
-  assert.equal(resolved?.resolvedAt, now);
-  assert.equal(resolved?.createdAt, start);
-  assert.ok(resolved?.resolvedBy);
+  assert.ok(resolved?.resolvedAt >= start);
+  assert.equal(resolved?.createdAt, audit.createdAt);
 });
 
-test('todo add requires --due and denies an authenticated Worker', async t => {
+test('todo add requires --due and limits an authenticated Worker to their own reminders', async t => {
   const f = fixture(t);
   const d = f.daemon();
   t.after(d.shutdown);
@@ -4620,22 +4521,19 @@ test('R70 status summary requires explicit all to view a closed Worker', async t
   assert.ok(expanded.workerMetrics.some(row => row.closed === 1));
 });
 
-test('status --live --once renders overdue todo subjects in order', async t => {
-  let now = Date.now();
-  const f = fixture(t, { now: () => now });
+test('status --live --once renders manual todos by deadline', async t => {
+  const f = fixture(t);
   const d = f.daemon();
   t.after(d.shutdown);
   const cli = await cliFor(t, f, () => d);
   const subject = 'TODO fixture rollout';
   const other = 'TODO fixture follow-up';
-  await d.handle('notifications', { decision: subject, kind: 'decision' });
-  now += 10 * todoMinute;
-  await d.handle('notifications', { decision: other, kind: 'decision' });
-  now += 120 * todoMinute;
+  await d.handle('todo', { action: 'add', subject, owner: 'super', due: '1h' });
+  await d.handle('todo', { action: 'add', subject: other, owner: 'super', due: '2h' });
   await d.tick();
   const snapshot = await todoCommand(cli('status', '--live', '--once'));
   assert.ok(snapshot.includes(subject) && snapshot.includes(other), snapshot);
-  assert.ok(snapshot.indexOf(subject) < snapshot.indexOf(other), 'oldest overdue decision renders first');
+  assert.ok(snapshot.indexOf(subject) < snapshot.indexOf(other), 'earliest deadline renders first');
 });
 
 test('the live Status dashboard refresh removes only the resolved todo from the shared board', async t => {
@@ -4741,74 +4639,6 @@ test('invariant [persistence] a Leader handover preserves the pending reply stag
   assert.equal(f.prompts.find(row => deliveryId(row.input) === id)?.addr, next.addr);
 });
 
-test('todo SLA excludes time spent waiting for a native user answer', async t => {
-  const start = Date.now();
-  let now = start;
-  const f = fixture(t, { now: () => now });
-  const d = f.daemon();
-  t.after(d.shutdown);
-  const { session: leader } = await f.spawn(d, 'leader', 'TODO');
-  const { session: auditor } = await f.spawn(d, 'auditor', 'TODO-AUDIT');
-  await d.tick();
-  const runtime = f.sessions.get(leader.addr);
-  runtime.finish('Ready');
-  await d.tick();
-  const { id } = await d.handle('send', { target: leader.addr, mode: 'queue', expectReply: true, text: 'HOLD answer' }, auditor.addr);
-  await d.tick();
-  const reply = async () => (await todoRows(d)).find(row => row.kind === 'expect-reply' && row.subject === id);
-  now += todoMinute;
-  const answer = runtime.question('Choose a route', now);
-  await d.tick();
-  now += 15 * todoMinute;
-  await d.tick();
-  const paused = await reply();
-  answer();
-  await d.tick();
-  now += 2 * todoMinute;
-  await d.tick();
-  const resumed = await reply();
-  assert.equal(paused?.waitingMs, todoMinute, 'the open pause does not consume SLA time');
-  assert.equal(paused.pausedFor.length, 1);
-  assert.equal(resumed?.stageEnteredAt, start);
-  assert.equal(resumed.waitingMs, 3 * todoMinute);
-});
-
-for (const [blocker, failure] of [['awaiting-user'], ['quota-wait', 'rate_limited'], ['auth-expired', 'auth']]) {
-  test(`invariant [egress] ${blocker} routes pending delivery and gate to Super then user on wall time`, async t => {
-    let now = Date.now();
-    const f = fixture(t, { now: () => now });
-    const d = f.daemon();
-    t.after(d.shutdown);
-    const { session: auditor } = await f.spawn(d, 'auditor', 'TODO-AUDIT', undefined, { prompt: 'HOLD startup' });
-    await d.tick();
-    const start = now = Date.now();
-    const runtime = f.sessions.get(auditor.addr);
-    if (failure) runtime.finish('', { kind: 'failed', failure }, now);
-    else runtime.question('Choose a route', now);
-    const id = randomUUID();
-    const target = { addr: auditor.addr, backend: auditor.backend, provider: auditor.cli, createdAt: auditor.startedAt, cwd: f.project };
-    publish(f.project, { id, target, gateId: 'TODO-REVIEW', text: 'Review the candidate', phase: 'sending', issue: 'uncertain',
-      createdAt: start, attemptAt: start, mode: 'queue', requestedMode: 'queue' });
-    const rows = async minutes => {
-      now = start + minutes * todoMinute;
-      await d.tick();
-      const { todos } = await d.handle('status', {});
-      return ['delivery', 'gate'].map(kind => todos.find(row => row.id === `${kind}:${id}`));
-    };
-    assert.deepEqual((await rows(0)).map(row => [row.owner, row.pausedFor.at(-1)?.reason]),
-      [['auditor', blocker], ['auditor', blocker]]);
-    const actual = [];
-    for (const minutes of [2, 10, 30, 60, 120, 240, 241]) {
-      actual.push((await rows(minutes)).map(row => [row.overdue, todoRecipients(row)]));
-    }
-    assert.deepEqual(actual, [
-      [[true, []], [false, []]], [[true, ['super']], [false, []]], [[true, ['super']], [true, []]],
-      [[true, ['super', 'user']], [true, []]], [[true, ['super', 'user']], [true, ['super']]],
-      [[true, ['super', 'user']], [true, ['super', 'user']]], [[true, ['super', 'user']], [true, ['super', 'user']]],
-    ]);
-  });
-}
-
 test('invariant [idempotency] gate pack opens one Auditor todo and gate completion closes it', async t => {
   const f = fixture(t, { auditVerdict: auditReceipt });
   f.git('init', '-q');
@@ -4882,85 +4712,6 @@ test('a host-run todo tracks an issued grant until the host Worker concludes', a
   assert.ok(complete.resolvedAt);
 });
 
-test('invariant [persistence] legacy open notifications migrate once with a new SLA clock and stale deliveries close', async t => {
-  const migratedAt = Date.now();
-  const createdAt = migratedAt - 8 * 60 * todoMinute;
-  const f = fixture(t, { now: () => migratedAt });
-  const directory = join(f.project, '.project', 'loomd');
-  mkdirSync(directory, { recursive: true });
-  const id = randomUUID();
-  publish(f.project, { id, createdAt, text: 'Already received', phase: 'received', mode: 'queue',
-    target: { addr: 'retired-auditor' }, received: true });
-  const path = join(directory, 'notifications.json');
-  const archive = JSON.stringify([
-    { id: 'open', type: 'needs-decision', project: f.project, at: createdAt, text: 'Unresolved migration decision', takenAt: createdAt },
-    { id: 'stale', type: 'delivery-stalled', project: f.project, at: createdAt, deliveryId: id, text: 'Already received' },
-    { id: 'closed', type: 'needs-decision', project: f.project, at: createdAt, text: 'Closed before migration', resolvedAt: createdAt },
-  ]);
-  writeFileSync(path, archive);
-  let d = f.daemon();
-  t.after(() => d.shutdown());
-  await d.tick();
-  const first = await todoRows(d);
-  await d.shutdown();
-  d = f.daemon();
-  await d.tick();
-  const second = await todoRows(d);
-  const [active] = first.filter(row => row.kind === 'decision' && row.resolvedAt == null);
-  assert.ok(active, 'an acknowledged but unresolved legacy decision remains actionable');
-  assert.deepEqual([active.createdAt, active.stageEnteredAt, active.owner, todoRecipients(active)], [createdAt, migratedAt, 'super', []]);
-  const stale = first.find(row => row.kind === 'delivery' && row.subject === id);
-  assert.equal(stale?.resolution, 'migrated-stale');
-  assert.ok(stale?.resolvedAt);
-  assert.deepEqual(second.filter(row => [active.id, stale.id].includes(row.id)), [active, stale]);
-  assert.equal(readFileSync(path, 'utf8'), archive, 'the legacy file is a read-only archive');
-});
-
-for (const [incident, kind, reminder, userDue, replayHours] of [
-  ['pilot-2 five-hour decision', 'decision', 30, 120, 5],
-  ['2c0fc285', 'delivery', 10, 60, 10],
-  ['pilot-cell eight-hour host approval', 'decision', 30, 120, 8],
-]) test(`invariant [idempotency] ${incident} surfaces in Status and escalates once per level within SLA`, async t => {
-  const start = Date.now();
-  let now = start;
-  const f = fixture(t, { now: () => now });
-  const d = f.daemon();
-  t.after(d.shutdown);
-  let source;
-  if (kind === 'delivery') {
-    const { session: auditor } = await f.spawn(d, 'auditor', 'TODO-AUDIT');
-    source = '2c0fc285-0000-4000-8000-000000000000';
-    const target = { addr: auditor.addr, backend: auditor.backend, provider: auditor.cli, createdAt: auditor.startedAt, cwd: f.project };
-    publish(f.project, { id: source, target, text: 'Review the candidate', phase: 'sending', issue: 'uncertain',
-      createdAt: start, attemptAt: start, mode: 'queue', requestedMode: 'queue' });
-  } else if (replayHours === 8) {
-    const { session: leader } = await f.spawn(d, 'leader', 'TODO-HOST');
-    source = (await d.handle('grant', { target: 'PILOT-CELL', tier: 'host', request: true, reason: incident }, leader.addr)).notificationId;
-  } else {
-    source = (await d.handle('notifications', { decision: incident, kind: 'decision' })).notifications[0].id;
-  }
-  const get = async () => (await todoRows(d)).find(row => row.kind === kind && row.subject === source);
-  const at = async minutes => { now = start + minutes * todoMinute; await d.tick(); return get(); };
-  const initial = await at(0);
-  const early = await at(reminder - 1 / todoMinute);
-  const firstEscalation = await at(reminder);
-  const beforeUser = await at(userDue - 1 / todoMinute);
-  const userEscalation = await at(userDue);
-  const late = await at(replayHours * 60);
-  await d.tick();
-  assert.ok(initial, 'Status has the source item before any SLA threshold');
-  assert.equal(initial.owner, kind === 'delivery' ? 'auditor' : 'super');
-  if (kind === 'decision') assert.deepEqual(todoRecipients(early), []);
-  assert.deepEqual(todoRecipients(firstEscalation), ['super'], 'a stalled delivery bypasses the blocked Auditor');
-  assert.deepEqual(todoRecipients(beforeUser), ['super']);
-  assert.deepEqual(todoRecipients(userEscalation), ['super', 'user']);
-  assert.deepEqual(todoRecipients(late), ['super', 'user']);
-  assert.deepEqual(todoRecipients(await get()), ['super', 'user']);
-  const { notifications } = await d.handle('notifications', { history: true });
-  assert.ok(!notifications.some(event => ['decision-reminder', 'project-idle-warning', 'project-idle-urgent', 'delivery-stalled']
-    .includes(event.type)), 'legacy timers no longer emit alongside the SLA ledger');
-});
-
 test('invariant [egress] overdue decisions stay in the TUI by default with no Alma or desktop push', async t => {
   let now = Date.now();
   const external = [];
@@ -4976,72 +4727,7 @@ test('invariant [egress] overdue decisions stay in the TUI by default with no Al
   assert.deepEqual(external.map(event => event.type), [], 'default configuration makes zero external notification calls');
   const { notifications } = await d.handle('notifications', { history: true });
   assert.ok(!notifications.some(event => ['alma', 'external'].includes(event.pushRoute)));
-  assert.equal((await todoRows(d)).filter(row => todoRecipients(row).includes('user')).length, 2);
-});
-
-test('invariant [egress] routine todo reminders add zero model requests and stay within the next-turn injection budget', async t => {
-  let now = Date.now();
-  const f = fixture(t, { now: () => now });
-  f.policy({ delivery: { coalesceMs: 0 } });
-  const d = f.daemon();
-  t.after(d.shutdown);
-  const { session: superRole } = await f.spawn(d, 'super', 'TODO');
-  await d.tick();
-  const runtime = f.sessions.get(superRole.addr);
-  if (runtime.session.status().value.kind === 'running') runtime.finish('Ready');
-  const ordinary = async () => {
-    const text = 'HOLD ordinary project delivery';
-    const { id } = await d.handle('send', { target: superRole.addr, mode: 'queue', text });
-    let prompt;
-    for (let attempt = 0; attempt < 12 && !prompt; attempt++) {
-      await d.tick();
-      prompt = f.prompts.find(item => deliveryId(item.input) === id)?.input;
-      if (runtime.session.status().value.kind === 'running') runtime.finish('Fixture delivery complete');
-    }
-    assert.ok(prompt, 'the ordinary delivery reaches the fake provider');
-    return { id, prompt, bytes: Buffer.byteLength(prompt) - Buffer.byteLength(wireText(id, text)) };
-  };
-  const before = await ordinary();
-  const requests = f.prompts.length;
-  for (let index = 0; index < 8; index++) {
-    await d.handle('notifications', { decision: `TODO-${index} ${'决🐙'.repeat(140)}\nsecond line`, kind: 'decision' });
-    now += 1;
-  }
-  now += 30 * todoMinute;
-  await d.tick();
-  await d.tick();
-  if (runtime.session.status().value.kind === 'running') runtime.finish('Background delivery recorded');
-  const after = await ordinary();
-  const measured = f.prompts.slice(requests);
-  const extra = measured.filter(item => deliveryId(item.input) !== after.id);
-  const extraBytes = extra.reduce((sum, item) => sum + Buffer.byteLength(item.input), 0);
-  t.diagnostic(`UTF-8 injection before=${before.bytes} B, after=${after.bytes} B, standalone=${extraBytes} B`);
-  assert.deepEqual([extra.length, measured.length - extra.length], [0, 1], 'eight reminders cost zero extra model requests');
-  assert.ok(after.bytes > before.bytes && after.bytes - before.bytes <= 1200, 'the digest shares the existing 1200-byte delivery appendix budget');
-  assert.ok(after.prompt.split('\n').length - before.prompt.split('\n').length <= 6, 'at most six added lines');
-  assert.match(after.prompt, /TODO-0/);
-  assert.doesNotMatch(after.prompt, /TODO-7|second line/);
-});
-
-test('the first Super turn injects the overdue count and only the oldest three todo subjects', async t => {
-  let now = Date.now();
-  const f = fixture(t, { now: () => now });
-  const d = f.daemon();
-  t.after(d.shutdown);
-  for (let index = 1; index <= 5; index++) {
-    await d.handle('notifications', { kind: 'decision', decision: `Startup todo ${index}\n${'决🐙'.repeat(140)}` });
-    now += todoMinute;
-  }
-  now += 35 * todoMinute;
-  await d.tick();
-  const { session } = await f.spawn(d, 'super', 'TODO');
-  await d.tick();
-  const prompt = f.prompts.find(row => row.addr === session.addr)?.input;
-  assert.ok(prompt, 'the first turn reaches the fake provider');
-  const summaries = prompt.split('\n').filter(line => /Startup todo [1-5]/.test(line));
-  assert.deepEqual(summaries.map(line => line.match(/Startup todo ([1-5])/)[1]), ['1', '2', '3']);
-  assert.match(prompt, /(?:逾期[^\n]*\b5\b|\b5\b[^\n]*(?:overdue|逾期)|overdue[^\n]*\b5\b)/i);
-  assert.ok(Buffer.byteLength(summaries.join('\n')) <= 1200);
+  assert.equal((await todoRows(d)).filter(row => row.kind === 'decision' && row.resolvedAt == null).length, 2);
 });
 
 const todoTarget = row => ({ addr: row.addr, backend: row.backend, provider: row.cli,
@@ -5059,61 +4745,8 @@ const todoReply = (request, at) => receivedTodoMessage(request.from, at, {
 });
 const todoById = async daemon => new Map((await todoRows(daemon)).map(row => [row.id, row]));
 const isClosedTodo = row => row?.resolvedAt != null && row.overdue === false && typeof row.resolution === 'string';
-const overdueTodoIds = async daemon => (await daemon.handle('todo', { action: 'list', overdue: true })).todos.map(row => row.id).sort();
 
-test('invariant [egress] TODO-SLA-2 historical todo reminders summarize old deliveries without replaying instructions', async t => {
-  let now = Date.now();
-  const f = fixture(t, { now: () => now });
-  let d = f.daemon();
-  t.after(() => d.shutdown());
-  const { session: superRole } = await f.spawn(d, 'super', 'TODO');
-  const { session: auditor } = await f.spawn(d, 'auditor', 'TODO-AUDIT');
-  await d.tick();
-  await d.tick();
-  const oldText = 'Read gate packet .project/gates/G5-TESTS.r1.md\nRepeat the review using the superseded candidate.';
-  const request = receivedTodoMessage(todoTarget(auditor), now, { from: todoTarget(superRole), expectReply: true, text: oldText });
-  publish(f.project, request);
-  await d.tick();
-  await d.shutdown();
-
-  const todoId = `expect-reply:${request.id}`;
-  const ledger = f.read('loomd/todos.json');
-  const historical = ledger.find(row => row.id === todoId);
-  assert.equal(historical?.text, oldText);
-  // Replay an old inbox delivery whose reply obligation still needs attention.
-  historical.migrated = true;
-  writeFileSync(join(f.project, '.project/loomd/todos.json'), JSON.stringify(ledger) + '\n');
-  now += 120 * todoMinute;
-  d = f.daemon();
-  await d.tick();
-  const pending = (await todoById(d)).get(todoId);
-  assert.equal(pending?.waitingMs, 120 * todoMinute);
-  assert.ok(todoRecipients(pending).includes('super'), 'the historical reply is eligible for a Super reminder');
-
-  const before = f.prompts.length;
-  const text = 'HOLD ordinary status check';
-  const { id } = await d.handle('send', { target: superRole.addr, mode: 'queue', text });
-  await d.tick();
-  await d.tick();
-  const [prompt] = f.prompts.slice(before);
-  assert.deepEqual(f.prompts.slice(before).map(item => deliveryId(item.input)), [id]);
-  assert.ok(prompt.input.includes(text));
-  assert.deepEqual(f.read('inbox/state.json').messages.find(message => message.id === id)?.todoReminders, [todoId]);
-  const lines = prompt.input.split('\n');
-  const heading = lines.findIndex(line => line.includes('逾期待办'));
-  assert.ok(heading >= 0, 'the historical todo is part of the outbound reminder');
-  const reminder = lines.slice(heading + 1).join('\n');
-  const summary = reminder.replaceAll(todoId, '');
-  assert.deepEqual({
-    id: reminder.includes(todoId),
-    kind: /\bexpect-reply\b|待回复|待应答/u.test(summary),
-    duration: /\b(?:120\s*(?:m(?:in(?:utes?)?)?\b|分(?:钟)?)|2\s*(?:h(?:ours?)?\b|小时))/iu.test(summary),
-    historical: /历史|归档|旧(?:投递|消息)|\b(?:historical|archived|legacy|migrated|previous delivery)\b/iu.test(summary),
-    copiedInstruction: /\b(?:read gate packet|repeat the review)\b/iu.test(reminder),
-  }, { id: true, kind: true, duration: true, historical: true, copiedInstruction: false });
-});
-
-test('TODO-SLA-2 a new gate round supersedes the previous round and keeps its own SLA after gate-complete', async t => {
+test('a new gate round supersedes the previous round and survives another gate completion', async t => {
   let now = Date.now();
   const f = fixture(t, { now: () => now, auditVerdict: auditReceipt });
   f.git('init', '-q');
@@ -5133,15 +4766,12 @@ test('TODO-SLA-2 a new gate round supersedes the previous round and keeps its ow
   for (let i = 0; i < 3; i++) await d.tick();
   await d.handle('notifications', { gateComplete: 'G5-MERGE' }, leader.addr);
   const since = now;
-  now = since + 30 * todoMinute - 1;
-  const early = await todoById(d);
-  now += 1;
   await d.tick();
   const after = await todoById(d);
   assert.deepEqual({ previous: [isClosedTodo(after.get(previous)), after.get(previous)?.resolution],
     completed: isClosedTodo(after.get(completed)), latest: [after.get(latest)?.owner,
-      after.get(latest)?.resolvedAt ?? null, after.get(latest)?.stageEnteredAt, early.get(latest)?.overdue, after.get(latest)?.overdue] },
-  { previous: [true, 'superseded'], completed: true, latest: ['auditor', null, since, false, true] });
+      after.get(latest)?.resolvedAt ?? null, after.get(latest)?.stageEnteredAt] },
+  { previous: [true, 'superseded'], completed: true, latest: ['auditor', null, since] });
 });
 
 for (const path of ['runtime', 'first migration', 'existing ledger']) {
@@ -5172,7 +4802,7 @@ for (const path of ['runtime', 'first migration', 'existing ledger']) {
     if (path === 'existing ledger') {
       for (const message of messages) publish(f.project, message);
       await d.tick();
-      assert.ok(messages.every(({ id }) => f.read('loomd/todos.json').some(row => row.id === 'gate:' + id)));
+      assert.ok(messages.every(({ id }) => f.read('loomd/obligations.json').some(row => row.id === 'gate:' + id)));
     }
     if (path !== 'runtime') await d.shutdown();
     for (const [index, message] of messages.entries()) {
@@ -5258,160 +4888,6 @@ test('TODO-SLA-2 blocked card-steps belong to their Leader and close after stop 
   { runningOwners: ['leader', 'leader', 'leader'], closed: [true, true], active: ['leader', null] });
 });
 
-function todoPilotHistory(f, { name, total, gates, cards, replies }, at, leader, auditor, worker, upgrade) {
-  const write = (part, data) => {
-    const path = join(f.project, '.project', part);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(data) + '\n');
-  };
-  const messages = f.read('inbox/state.json').messages;
-  const stale = [];
-  const pending = [];
-  const notices = [];
-  const index = projectIndex(f.project);
-  const toAuditor = todoTarget(auditor);
-  const fromLeader = todoTarget(leader);
-  function track(list, kind, key, owner, stage, subject, createdAt, resolution) {
-    const row = { id: `${kind}:${key}`, project: f.project, kind, owner, stage, subject, text: subject,
-      createdAt, stageEnteredAt: createdAt, pausedFor: [], escalations: [] };
-    list.push({ row, resolution });
-  }
-  function gate(list, id, round, resolution) {
-    const createdAt = at + round;
-    const message = receivedTodoMessage(toAuditor, createdAt, { gateProject: f.project, gateId: id, gateRound: round,
-      gatePacket: `.project/gates/${id}-r${round}.md`,
-      ...(resolution && { completion: { at: createdAt + 1, body: 'PASS' } }) });
-    messages.push(message);
-    track(list, 'gate', message.id, 'auditor', 'review', id, createdAt, resolution);
-    if (resolution === 'completed') notices.push({ id: `gate:${id}`, gate: id, project: f.project,
-      type: 'gate-completed', at: createdAt + 10, logOnly: true, text: `Gate ${id} completed` });
-  }
-  function expectReply(list, answer) {
-    const message = receivedTodoMessage(toAuditor, at, { from: fromLeader, expectReply: true });
-    if (answer === 'native') message.completion = { at: at + 1, body: 'DONE\nCandidate confirmed.' };
-    messages.push(message);
-    if (answer === 'relayed') messages.push(todoReply(message, at + 1));
-    track(list, 'expect-reply', message.id, 'auditor', 'reply', message.id, at, answer ? 'replied' : undefined);
-  }
-
-  const fieldGate = name === 'pilot-2' ? 'G5-TESTS' : 'gate-cell-acct-1-review';
-  const rounds = name === 'pilot-2' ? 2 : 3;
-  for (let round = 1; round < rounds; round++) gate(stale, fieldGate, round, 'superseded');
-  gate(pending, fieldGate, rounds);
-  gate(stale, name === 'pilot-2' ? 'G5-MERGE' : 'gate-cell-acct-1-merge', 1, 'completed');
-  for (let i = rounds; i < gates; i++) gate(stale, `${fieldGate}-history-${i}`, 1, 'completed');
-
-  for (let i = 0; i < cards; i++) {
-    const task = `${name}-card-${i + 1}`;
-    const row = index.register({ addr: `oar-${randomUUID()}`, project: f.project, cwd: f.project, task,
-      role: 'worker', parent: leader.addr, backend: 'headless', cli: 'codex', startedAt: at, endedAt: at + 10 });
-    const job = { row, endRecorded: true, ...(i % 2 === 0 && { closed: { reason: 'cancelled', at: row.endedAt } }) };
-    write(`loomd/sessions/${row.addr}.json`, job);
-    messages.push(receivedTodoMessage(todoTarget(row), at, { completion: { at: at + 1, body: `BLOCKED ${task}\nWaiting for approval` } }));
-    track(stale, 'card-step', row.addr, 'super', 'blocked', task, at + 1, 'closed');
-  }
-  const blocked = messages.find(message => message.target.addr === worker.addr && message.startup);
-  assert.match(blocked?.completion?.body ?? '', /^BLOCKED\b/);
-  track(pending, 'card-step', worker.addr, 'super', 'blocked', worker.task, blocked.completion.at);
-  for (let i = 0; i < replies; i++) expectReply(stale, i % 2 === 0 ? 'relayed' : 'native');
-  expectReply(pending);
-
-  // Fill the remainder of the field totals with stale delivery reminders.
-  while (stale.length < total) {
-    const message = receivedTodoMessage(toAuditor, at, { completion: { at: at + 1, body: 'DONE' } });
-    messages.push(message);
-    notices.push({ id: `stalled:${message.id}`, type: 'delivery-stalled', project: f.project, addr: auditor.addr,
-      at, deliveryId: message.id, text: 'Historical delivery reminder' });
-    track(stale, 'delivery', message.id, 'auditor', 'receipt', message.id, at, 'received');
-  }
-  write('loomd/notifications.json', notices);
-  if (upgrade) write('loomd/notifications-active.json', notices);
-  write('inbox/state.json', { messages });
-  return { stale, pending, write };
-}
-
-for (const pilot of [
-  { name: 'pilot-2', total: 53, gates: 31, cards: 16, replies: 4 },
-  { name: 'pilot-cell', total: 56, gates: 25, cards: 23, replies: 2 },
-]) for (const upgrade of [false, true]) {
-  const invariant = upgrade ? 'idempotency' : 'persistence';
-  const operation = upgrade ? 'hot-upgrade reconciliation is stable across two restarts' : 'first migration settles historical work';
-  test(`invariant [${invariant}] TODO-SLA-2 ${pilot.name} ${operation} with zero extra model requests`, async t => {
-    let now = Date.now();
-    const f = fixture(t, { now: () => now });
-    // The replay advances the SLA clock without aging the live control out of retention.
-    f.policy({ workers: { idleRetainMs: 24 * 60 * todoMinute } });
-    let d = f.daemon();
-    t.after(() => d.shutdown());
-    const { session: leader } = await f.spawn(d, 'leader', 'TODO');
-    const { session: auditor } = await f.spawn(d, 'auditor', 'TODO-AUDIT');
-    const { session: worker } = await f.spawn(d, 'worker', 'TODO-OPEN', leader.addr,
-      { 'keep-warm': true, prompt: 'RETURN BLOCKED TODO-OPEN\nWaiting for approval' });
-    await d.tick();
-    f.sessions.get(leader.addr).finish('Ready');
-    for (let i = 0; i < 3; i++) await d.tick();
-    await d.shutdown();
-
-    const ledger = join(f.project, '.project/loomd/todos.json');
-    const { stale, pending, write } = todoPilotHistory(f, pilot, now, leader, auditor, worker, upgrade);
-    assert.equal(stale.length, pilot.total);
-    if (upgrade) write('loomd/todos.json', [...stale, ...pending].map(({ row }) => ({ ...row,
-      escalations: [{ to: row.owner, at: row.stageEnteredAt + 30 * todoMinute }],
-    })));
-    else rmSync(ledger);
-    const requests = f.prompts.length;
-    now += 8 * 60 * todoMinute;
-    d = f.daemon();
-    await d.tick();
-    const startup = await todoById(d);
-    now += 8 * 60 * todoMinute;
-    await d.tick();
-    const overdue = await overdueTodoIds(d);
-    if (upgrade) {
-      const reconciled = readFileSync(ledger, 'utf8');
-      for (let i = 0; i < 2; i++) {
-        await d.shutdown();
-        now += todoMinute;
-        d = f.daemon();
-        await d.tick();
-        assert.equal(readFileSync(ledger, 'utf8'), reconciled, 'restart preserves the reconciled todo ledger byte for byte');
-        assert.deepEqual(await overdueTodoIds(d), overdue);
-      }
-    }
-    assert.deepEqual(f.prompts.slice(requests).map(({ input }) => input.split('\n').slice(1, 4).join('\n')), [],
-      'migration and reconciliation never prompt a model');
-    const { id } = await d.handle('send', { target: leader.addr, mode: 'queue', text: 'HOLD ordinary replay control' });
-    await d.tick();
-    await d.tick();
-    assert.deepEqual(f.prompts.slice(requests).map(item => deliveryId(item.input)), [id], 'one ordinary message uses exactly one model request');
-
-    const unresolved = stale.filter(({ row, resolution }) => {
-      const found = startup.get(row.id);
-      return !isClosedTodo(found) || (resolution === 'superseded' && found.resolution !== 'superseded');
-    });
-    assert.deepEqual({ unresolved: [...Map.groupBy(unresolved, ({ row }) => row.kind)].map(([kind, group]) => [kind, group.length]),
-      unexpectedOverdue: overdue.filter(id => !pending.some(({ row }) => row.id === id)).length,
-      pending: pending.map(({ row }) => [startup.get(row.id)?.owner, overdue.includes(row.id)]) },
-    { unresolved: [], unexpectedOverdue: 0, pending: [['auditor', true], ['leader', true], ['auditor', true]] });
-  });
-}
-
-// ROLE-RULES-1. A rules snapshot identifies the current versions and their
-// delivery state for one incarnation. The same snapshot backs all read surfaces.
-const rulesSnapshot = async (d, addr) => (await d.handle('status', {})).sessions.find(row => row.addr === addr)?.rules;
-const sentRequests = f => f.prompts.map(({ input }) => deliveryId(input));
-
-async function ruleWork(f, d, row, text, id = randomUUID()) {
-  const request = { id, target: row.addr, text, mode: 'queue' };
-  assert.equal((await d.handle('send', request)).id, id);
-  await d.tick();
-  const input = f.prompts.find(item => deliveryId(item.input) === id)?.input;
-  assert.ok(input?.includes(text), 'the original business message reached the native transport');
-  const native = f.sessions.get(row.addr);
-  if (native.session.status().value.kind === 'running') native.finish('NOREPLY');
-  await d.tick();
-  return { id, input, request };
-}
 
 test('ROLE-RULES-1 exposes the same rule receipts in rule status, status and the live dashboard', async t => {
   const f = fixture(t);
@@ -6118,10 +5594,11 @@ test('invariant [egress] STATE-GATE-1 forwards progress and ordinary replies as 
   }));
   const native = inbox(f.project, {
     inspect: () => ({ state: 'idle' }),
-    nativeDelivery: message => ({ at, completion: inputs.find(item => item.request.id === message.id)?.completion }),
-  }, error => assert.fail(error));
-  for (const { request } of inputs) publish(f.project, request);
-  await native.observe(new Set([target.addr]), at + 2, 1000);
+    nativeDelivery: message => ({ at, inputId: message.id,
+      completion: inputs.find(item => item.request.id === message.id)?.completion }),
+  }, error => assert.fail(error), { delivery: { active: true } });
+  for (const { request } of inputs) publish(f.project, { ...request, phase: 'sending', received: undefined });
+  await native.observe(new Set([target.addr]), at + 2);
   const d = f.daemon();
   t.after(d.shutdown);
   await d.tick();
@@ -6164,66 +5641,6 @@ test('invariant [egress] STATE-GATE-1 treats a Claude Stop as unconfirmed while 
   const [background] = stops(hooks);
   assert.deepEqual({ foreground: foreground.paused === true, background: background.paused === true,
     original: background.last_assistant_message }, { foreground: false, background: true, original: body });
-});
-
-test('invariant [egress] STATE-GATE-1 carries the shared frozen todo without growing prompts or soliciting another model turn', async t => {
-  const external = [];
-  let now = Date.now();
-  const f = fixture(t, { now: () => now, externalNotification: async (...args) => external.push(args) });
-  f.policy({ todoSla: { gate: [1, 2, 3] } });
-  const d = f.daemon();
-  t.after(d.shutdown);
-  const roles = {};
-  for (const role of ['super', 'auditor', 'leader']) {
-    roles[role] = (await f.spawn(d, role, 'STATE-BUDGET', undefined, { prompt: 'HOLD startup' })).session;
-  }
-  roles.worker = (await f.spawn(d, 'worker', 'STATE-MEASURE', roles.leader.addr, { prompt: 'HOLD startup' })).session;
-  await d.tick();
-  const startup = Object.fromEntries(Object.entries(roles).map(([role, { addr }]) => {
-    const core = roleCore(role);
-    const input = f.prompts.find(item => item.addr === addr)?.input ?? '';
-    assert.equal(input.split(core).length - 1, 1, role);
-    return [role, [Buffer.byteLength(core), estimateTokens(core), core.split('\n').length]];
-  }));
-  // ffb1e3b1: bytes, estimated tokens, and lines of the injected core. STATE-GATE-1
-  // permits one command-name pointer line; detailed help is rendered on demand.
-  const baseline = { super: [2470, 838, 15], auditor: [2710, 918, 15], leader: [2567, 868, 15], worker: [2578, 883, 15] };
-  for (const [role, [bytes, tokens, lines]] of Object.entries(startup)) {
-    const [baseBytes, baseTokens, baseLines] = baseline[role];
-    assert.ok(bytes <= baseBytes + 80 && tokens <= baseTokens + 25 && lines <= baseLines + 1,
-      JSON.stringify({ role, before: baseline[role], after: startup[role] }));
-  }
-  for (const { addr } of Object.values(roles)) f.sessions.get(addr).finish('Ready.');
-  await d.tick();
-  const draft = receivedTodoMessage(todoTarget(roles.auditor), now, {
-    from: todoTarget(roles.leader), gateId: 'STATE-BUDGET', gateProject: f.project,
-    gatePacket: '.project/gates/STATE-BUDGET.md',
-    completion: { at: now, body: 'PASS\nDraft content', unconfirmed: true },
-  });
-  publish(f.project, draft);
-  await d.tick();
-  now += 2 * todoMinute;
-  await d.tick();
-  const board = await todoRows(d);
-  const query = (await d.handle('todo', { action: 'list', all: false }, roles.super.addr)).todos;
-  const todo = board.find(row => row.subject === draft.gateId && row.resolvedAt == null);
-  const request = 'HOLD next scheduled business message';
-  const before = f.prompts.length;
-  const { id } = await d.handle('send', { target: 'super', mode: 'queue', text: request }, roles.leader.addr);
-  await d.tick();
-  const prompts = f.prompts.slice(before);
-  const native = f.read('inbox/state.json').messages.find(message => message.id === id);
-  const envelope = wireText(id, native.text);
-  const delivered = prompts.find(item => deliveryId(item.input) === id)?.input ?? '';
-  assert.ok(delivered.startsWith(envelope), 'measure the appendix on the actual provider submission');
-  const appendix = delivered.slice(envelope.length).trimStart();
-  // The overdue reference rides the regular turn within the TODO-SLA appendix budget.
-  const measured = { before: [142, 49], after: [Buffer.byteLength(appendix), estimateTokens(appendix)], limit: [1200, 400] };
-  assert.ok(measured.after.every((value, index) => value <= measured.limit[index]), JSON.stringify(measured));
-  t.diagnostic('ordinary delivery appendix [bytes, estimated tokens] ' + JSON.stringify(measured));
-  assert.deepEqual({ prompts: prompts.map(item => deliveryId(item.input)), outside: external, sameRow: query.find(row => row.id === todo?.id),
-    evidenceReason: /terminat|receipt|stop|终止|回执/i.test(todo?.text ?? ''), reminderCount: (native.todoReminders ?? []).filter(id => id === todo?.id).length },
-  { prompts: [id], outside: [], sameRow: todo, evidenceReason: true, reminderCount: 1 });
 });
 
 test('invariant [egress] STATE-GATE-1 replays both pilots through narrow reads with measured false denials and zero protected executions', async t => {

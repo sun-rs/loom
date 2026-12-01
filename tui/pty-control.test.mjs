@@ -8,7 +8,6 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import xterm from '@xterm/headless';
 import { encodeClaudeProjectPath } from '../adapters/claude/locate.mjs';
-import { inbox, receipt } from '../inbox/engine.mjs';
 import { wireText } from '../inbox/message.mjs';
 import { tui } from '../inbox/tui.mjs';
 import { bindTuiSession } from './index.mjs';
@@ -133,13 +132,10 @@ test('agy welcome without shortcuts delivers the queued compact handover exactly
     assert.equal(command, 'get');
     return pane;
   }, undefined, (_binding, method, params) => f.account(method, params));
-  const mail = inbox(f.cwd, transport);
   const id = randomUUID();
-  mail.enqueue({ id, target: { addr: pane.address, cwd: f.cwd, pid: pane.pid, createdAt: pane.created_ms,
-    provider: 'agy', tui: { transport: 'holder-v3', bookPath: f.bookPath } }, createdAt: Date.now(),
-  text: 'Read .project/replies/fixture.txt. Reply with its exact HANDOVER-ACK.', phase: 'queued', startup: true,
-  mode: 'queue', requestedMode: 'queue' });
-  const result = () => receipt(mail.messages.find(message => message.id === id));
+  const target = { addr: pane.address, cwd: f.cwd, pid: pane.pid, createdAt: pane.created_ms,
+    provider: 'agy', tui: { transport: 'holder-v3', bookPath: f.bookPath } };
+  const prompt = 'Read .project/replies/fixture.txt. Reply with its exact HANDOVER-ACK.';
   // agy 1.5.18 startup paint: bright-black placeholder at the caret, a
   // rule wider than the viewport, and no shortcut or model footer.
   const welcome = (hint, paint = '') => '\x1b[2J\x1b[HAntigravity CLI 1.5.18\r\n' + '─'.repeat(80) +
@@ -147,14 +143,15 @@ test('agy welcome without shortcuts delivers the queued compact handover exactly
   const hint = 'Accept-edits mode: file edits auto-approved (shift+tab to cycle)';
   f.data(welcome(hint));
   await sleep(150);
-  await mail.step();
-  assert.equal(result().reason, 'waiting-writable');
+  const draft = await transport.inspect(target);
+  assert.notEqual(draft.state, 'idle');
   assert.deepEqual(f.writes, []);
   f.data(welcome(hint, '\x1b[90m'));
   await sleep(150);
-  await mail.step();
-  await mail.step();
-  assert.equal(result().deliveryStatus, 'delivered', JSON.stringify(result()));
+  const frame = await transport.inspect(target);
+  assert.equal(frame.state, 'idle');
+  const result = await f.account('submit', { id, text: prompt, generation: frame.generation, timeoutMs: 900 });
+  assert.equal(result.kind, 'confirmed', JSON.stringify(result));
   assert.equal(f.writes.filter(bytes => bytes === '\r').length, 1);
 });
 
@@ -209,14 +206,11 @@ test('agy 1.5.18 with empty statusLine footer delivers first handover without dr
   await sleep(150);
   const pane = { address: 't-rot2', cwd, state: 'live', pid: 102, created_ms: Date.now(), status: { state: 'idle' } };
   const transport = tui(cwd, async () => pane, undefined, (_binding, method, params) => account(method, params));
-  const mail = inbox(cwd, transport);
-  mail.enqueue({ id: gi.deliveryId, target: { addr: pane.address, cwd, pid: pane.pid, createdAt: pane.created_ms,
-    provider: 'agy', tui: { transport: 'holder-v3', bookPath } }, createdAt: Date.now(),
-  text: gi.prompt, phase: 'queued', startup: true, mode: 'queue', requestedMode: 'queue' });
-  await mail.step();
-  await mail.step();
-  const status = receipt(mail.messages.find(message => message.id === gi.deliveryId));
-  assert.equal(status.deliveryStatus, 'delivered', JSON.stringify(status));
+  const frame = await transport.inspect({ addr: pane.address, cwd, pid: pane.pid, createdAt: pane.created_ms,
+    provider: 'agy', tui: { transport: 'holder-v3', bookPath } });
+  assert.equal(frame.state, 'idle');
+  const result = await account('submit', { id: gi.deliveryId, text: gi.prompt, generation: frame.generation, timeoutMs: 900 });
+  assert.equal(result.kind, 'confirmed', JSON.stringify(result));
   assert.equal(writes.filter(bytes => bytes === '\r').length, 1);
 });
 

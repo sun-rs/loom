@@ -8,9 +8,9 @@ import { runtimeDirectory } from '../cli/project.mjs';
 import { roles, rotatingRoles } from '../index/index.mjs';
 import { writableAgent } from '../lib/agent-state/state.mjs';
 import { hc, hcAt, tui, addressPattern } from '../inbox/tui.mjs';
-import { deliveryId, messageIdPattern, payloadDigest, wireText } from '../inbox/message.mjs';
+import { deliveryId, messageIdPattern, payloadDigest } from '../inbox/message.mjs';
 import claude from '../adapters/claude/index.mjs';
-import { hcStatus, hcWritable } from '../adapters/hc-status.mjs';
+import { hcStatus } from '../adapters/hc-status.mjs';
 import { nativeClaude } from './executables.mjs';
 import { claudeRecoveryProfile, claudeRecoveryProof, requiresClaudeRecoveryProof } from './claude-recovery.mjs';
 import { recordLifecycle } from '../handover/index.mjs';
@@ -322,10 +322,13 @@ export function ownedSessions(project, index, report, {
     const runtime = row && running.get(row.addr);
     const session = runtime?.session;
     if (!session?.id) return;
-    if (!runtime.hosted) return session;
     const submit = action => async (text, { inputId }) => {
       const active = runtime.active?.();
       try {
+        if (!runtime.hosted) {
+          if (action === 'prompt') return session.prompt(text, { inputId });
+          return session.steer(text, { inputId });
+        }
         return await runtime.control(action, { id: inputId, text, active });
       } catch (error) {
         if (['status_mismatch', 'steer-unavailable'].includes(error.kind)) return { kind: 'rejected', code: 'busy' };
@@ -333,15 +336,31 @@ export function ownedSessions(project, index, report, {
       }
     };
     const inspectDelivery = (record, attempt) => {
-      const inputId = attempt.steering ? attempt.inputId : record.id;
+      const inputId = attempt.inputId;
       const binding = { id: inputId, target: targetBinding(row), attemptAt: attempt.sentAt,
         received: { sessionId: session.id, streamId: runtime.streamId } };
-      const native = oarDelivery(binding, { events: events(row.addr), row }, { boundOnly: true });
+      const observation = { events: events(row.addr), row };
+      const native = oarDelivery(binding, observation, { boundOnly: true }) ??
+        (!attempt.steering && oarDelivery({ ...binding, id: record.id }, observation, { boundOnly: true }));
       if (native?.at <= attempt.until) return { kind: 'found', at: native.at, nativeTurn: native.turnId };
       return { kind: attempt.transport === 'not-sent' ? 'absent' : 'unknown' };
     };
     return { id: session.id, records: () => session.records?.() ?? [], inspectDelivery,
       prompt: submit('prompt'), ...(session.steer && { steer: submit('steer') }) };
+  }
+
+  async function prepareDelivery(message) {
+    if (message.memoryAccess) await validateMemory(message);
+    if (message.target.backend !== 'tui') return;
+    try { saveTuiInputHead(project, rowFor(message.target.addr), message); }
+    catch (error) { report(error.message); }
+  }
+
+  function linkDeliveryReceipt(message) {
+    if (message.target.backend !== 'tui' || !message.received) return;
+    const row = rowFor(message.target.addr);
+    try { if (row) linkTuiInputHead(project, row, message, { ...message.received, completion: message.completion }); }
+    catch (error) { report(error.message); }
   }
 
   async function deliveryReply(address, criteria) {
@@ -373,12 +392,7 @@ export function ownedSessions(project, index, report, {
     return terminalCall(job, command, row.pane, ...args);
   }
 
-  // Injected protocol fixtures emulate the preexisting hc-shaped native peer.
-  const fixtureSend = callHc !== hc && ((message, snapshot) => {
-    const status = snapshot.terminal.status?.state;
-    return managedHc('send', message.target.addr, wireText(message.id, message.text), ...(hcWritable(status) ? ['--if', status] : []));
-  });
-  const local = tui(project, managedHc, fixtureSend, async (binding, method, params, addr) => {
+  const local = tui(project, managedHc, callHc !== hc, async (binding, method, params, addr) => {
     if (binding.transport !== 'holder-v3') return controlTui(binding, method, params);
     const row = rowFor(addr);
     const job = jobs.get(addr);
@@ -496,25 +510,6 @@ export function ownedSessions(project, index, report, {
       return native?.completion ? native : recorded ?? native;
     },
     plan: (provider, mode) => local.plan(provider, mode),
-    async send(message, observation) {
-      if (message.memoryAccess) await validateMemory(message);
-      if (message.target.backend !== 'headless') {
-        try { saveTuiInputHead(project, rowFor(message.target.addr), message); }
-        catch (error) { report(error.message); }
-        return local.send(message, observation);
-      }
-      const runtime = running.get(message.target.addr);
-      const action = message.mode === 'steer' ? 'steer' : 'prompt';
-      if (agentState && action === 'prompt' && !writableAgent(observation.agent)) {
-        throw Object.assign(new Error('Agent state changed before delivery'), { kind: 'status_mismatch' });
-      }
-      const result = runtime.hosted ? await runtime.control(action, message) : await oarControl(runtime, action, message, observation);
-      return { streamId: runtime.streamId, requestId: result.requestId, seq: result.seq, deadlineAt: result.deadlineAt };
-    },
-    async retryMissingTurn(message, observation) {
-      if (message.memoryAccess) await validateMemory(message);
-      return local.retryMissingTurn(message, observation);
-    },
     async interrupt(message, _keys, observation) {
       if (!canInterrupt(message.target)) throw Object.assign(new Error('Target does not support guarded interruption'), { kind: 'input-refused' });
       if (message.target.backend === 'tui') return local.interrupt(message, observation);
@@ -1857,7 +1852,7 @@ export function ownedSessions(project, index, report, {
   }
 
   return { rows, rowFor, events, agentState, deliveryAddress, deliveryRow, deliverySnapshot, deliveryStatus, deliveryHcTarget,
-    deliveryTranscript, deliverySession, deliveryReply,
+    deliveryTranscript, deliverySession, deliveryReply, prepareDelivery, linkDeliveryReceipt,
     observationOnline: row => row.backend === 'headless' ?
       running.has(row.addr) && !unavailableObservations.has(running.get(row.addr)) : agentState.hcOnline(), targetBinding, transport, requestedMode, canInterrupt, resolve, requireLive, prepareJob, persistJob,
     activate, failSpawn, failHandover, runtimeSelection, refresh, stop, closeWorker, release, resume, resumeSession, setRetention,

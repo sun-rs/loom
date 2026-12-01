@@ -10,8 +10,9 @@ export function auditorWakeSource(message, { startupId, handoverId, handoverFoll
   if (message.startup && startupId && startupId === message.id ||
       message.id && [handoverId, handoverFollowupId].includes(message.id)) return 'succession';
   if (message.rotationVerification) return 'succession';
+  if (message.waveBatch && message.resultWorkers?.length) return 'worker-result';
   if (message.gatePacket) return message.redEscalation ? 'escalation' : 'gate';
-  if (message.replyKey || message.replyTo || message.waveBatch || message.continuationBatch ||
+  if (message.replyKey || message.replyTo || message.continuationBatch ||
       message.reviewerResult || message.stuckOf || message.watchResume || message.corruptedOf ||
       message.uncertainOf || message.projectEvents || message.orgEvents && !message.orgAppendix) return;
   if (message.userWake || message.superPriority && (!message.from || senderRole === 'super')) return 'user';

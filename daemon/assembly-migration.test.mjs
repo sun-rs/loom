@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import test from 'node:test';
 import { publish, readInbox } from '../inbox/store.mjs';
+import { auditorWakeSource } from './routing.mjs';
 import { inbox } from '../inbox/engine.mjs';
 import { projectReminders, readReminderView } from './reminder-service.mjs';
 
@@ -39,7 +40,7 @@ test('历史在途投递有据则记原回执，未知尝试隔离，解除后�
   };
   const transport = {
     inspect: async () => ({ state: 'idle', agent: { state: 'idle', since: at - 600 } }),
-    nativeDelivery: message => message.id === ids[1] ? { at, sessionId: 'prior', turnId: 'confirmed' } : undefined,
+    nativeDelivery: message => message.id === ids[1] ? { at, sessionId: 'prior', turnId: 'confirmed', inputId: message.id } : undefined,
     send: () => assert.fail('legacy send used'),
   };
   const mail = inbox(project, transport, undefined, { delivery });
@@ -96,4 +97,9 @@ test('旧逾期待办保留原 ID 和期限，独立提醒只含安全摘要，�
   await nextTurn();
   assert.equal(readReminderView(project).count, 0);
   assert.equal(records.size, 1);
+});
+
+test('Auditor admits the relay copy of a worker result', () => {
+  assert.equal(auditorWakeSource({ waveBatch: 'wave-result', resultWorkers: ['worker'] }), 'worker-result');
+  assert.equal(auditorWakeSource({ waveBatch: 'unattributed' }), undefined);
 });

@@ -71,6 +71,8 @@ export function projectDelivery(project, sessions, { onEvent, longQueueMs, confi
       for (const refresh of subscribers) refresh();
       active?.wake();
     },
+    prepare: sessions.prepareDelivery,
+    linkReceipt: sessions.linkDeliveryReceipt,
     send(message, text) {
       const row = sessions.deliveryRow(message.target.addr);
       if (!row) throw new Error('投递目标没有作业绑定');

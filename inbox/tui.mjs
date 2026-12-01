@@ -9,7 +9,7 @@ import codex from '../adapters/codex/index.mjs';
 import { parseCodexTranscriptLine } from '../adapters/codex/transcript.mjs';
 import opencode from '../adapters/opencode/index.mjs';
 import { boundTranscript, finalFromStop, terminalEvents, withClaudeTranscriptStops } from '../relay/sources.mjs';
-import { canWrite, isTurn, writableAgent } from '../lib/agent-state/state.mjs';
+import { isTurn, writableAgent } from '../lib/agent-state/state.mjs';
 import { wireText, agyDeliveryParts, checksDeliveryIntegrity, claudeDigestVersion, claudeNativeDigest, deliveryId, payloadDigest } from './message.mjs';
 import { controlTui } from '../runtimes/tui/transport.mjs';
 import { screenPrompt } from '../adapters/prompt-state.mjs';
@@ -336,7 +336,7 @@ function boundReply(message, snapshot, readReply) {
       source: 'native transcript', noReply: true, outcome: { kind: 'aborted' } } }) };
 }
 
-export function tui(project, call = hc, fixtureSend, control = controlTui, agent) {
+export function tui(project, call = hc, legacyProbe, control = controlTui, agent) {
   async function observe(terminal, provider, sessionId, binding) {
     const osc = hcStatus(terminal, provider);
     let events = terminalEvents(project, terminal.address, terminal, sessionId ?? binding?.evidence?.sessionId)
@@ -398,7 +398,7 @@ export function tui(project, call = hc, fixtureSend, control = controlTui, agent
           heldDraftBytes: frame.heldDraftBytes }),
       } };
     }
-    const readOnly = binding?.transport === 'plain-hc' || (!fixtureSend && binding);
+    const readOnly = binding?.transport === 'plain-hc' || (!legacyProbe && binding);
     const frame = await call('read', terminal.address, '--lines', '0').catch(error => {
       if (!readOnly) throw error;
     });
@@ -442,7 +442,7 @@ export function tui(project, call = hc, fixtureSend, control = controlTui, agent
       (binding.pid && terminal.pid !== binding.pid) || realpathSync(terminal.cwd) !== binding.cwd) {
       throw new Error(`pane identity changed: ${binding.addr}`);
     }
-    if (!agent) return observe(terminal, binding.provider, binding.sessionId, binding.tui ?? (fixtureSend ? undefined : {}));
+    if (!agent) return observe(terminal, binding.provider, binding.sessionId, binding.tui ?? (legacyProbe ? undefined : {}));
     const row = agent.lookup(binding, terminal) ?? null;
     const state = terminal.state === 'finished' ? 'finished' : row?.closed ? 'unknown' :
       writableAgent(row) ? 'idle' : row?.state === 'working' ? 'busy' : row?.state ?? 'unknown';
@@ -453,63 +453,13 @@ export function tui(project, call = hc, fixtureSend, control = controlTui, agent
 
   }
 
-  async function send(message, snapshot, retry = false) {
-    if (message.mode === 'steer') throw Object.assign(new Error('TUI steer requires queueing'), { kind: 'steer-unavailable' });
-    if (agent) {
-      const terminal = await call('get', message.target.addr);
-      if (terminal.address !== snapshot.terminal.address || terminal.created_ms !== snapshot.terminal.created_ms ||
-          terminal.pid !== snapshot.terminal.pid || terminal.state !== 'live' || realpathSync(terminal.cwd) !== message.target.cwd) {
-        throw Object.assign(new Error('Target binding changed before delivery'), { kind: 'status_mismatch' });
-      }
-      const row = agent.lookup(message.target, terminal);
-      if (retry || !writableAgent(row) || row.turn !== snapshot.agent?.turn || row.seq !== snapshot.agent?.seq || terminal.reported === false ||
-          isTurn(terminal.turn) && isTurn(row.turn) && terminal.turn > row.turn ||
-          terminal.status?.state != null && !canWrite(terminal.status.state)) {
-        throw Object.assign(new Error('Agent state changed before delivery'), { kind: 'status_mismatch' });
-      }
-      // HC's native draft guard is part of the send transaction. Its receipt's turn can be stale.
-      const result = await call('send', message.target.addr, wireText(message.id, message.text.toWellFormed()),
-        ...(row.state === 'idle' ? ['--if', 'idle'] : []));
-      if (result?.address === row.address && result.started === false &&
-          ['draft_wait', 'status_mismatch', 'blocked'].includes(result.reason)) {
-        throw Object.assign(new Error(result.reason), { kind: result.reason });
-      }
-      return;
-    }
-    if (fixtureSend && !snapshot.tui) return fixtureSend(message, snapshot);
-    if (!snapshot.tui || snapshot.state !== 'idle' && !(message.urgent && snapshot.urgentReady) &&
-        !(retry && snapshot.writeEvidence?.retryableDeliveryId === message.id)) {
-      throw Object.assign(new Error('TUI control is unavailable or blocked'), { kind: 'blocked' });
-    }
-    const result = await control(snapshot.tui, 'submit', {
-      id: message.id, text: message.text, generation: snapshot.generation, timeoutMs: 900, urgent: message.urgent, retry,
-    }, snapshot.terminal.address).catch(error => {
-      if (error.code === 'INPUT_SIZE') error.kind = 'input-refused';
-      throw error;
-    });
-    if (result.hostReceipt?.partialWrite) {
-      const { written, total } = result.hostReceipt.partialWrite;
-      throw Object.assign(new Error(`Holder could not finish writing ${written}/${total} bytes`),
-        { kind: 'holder-partial-write', partialWrite: result.hostReceipt.partialWrite });
-    }
-    if (result.kind !== 'confirmed') {
-      const kind = result.kind === 'unconfirmed' && result.hostReceipt?.accepted === true ? 'no-native-turn' :
-        result.kind !== 'refused' || result.code === 'previous-input-unconfirmed' ? 'unconfirmed' :
-        ['invalid-input', 'id-conflict'].includes(result.code) ? 'input-refused' :
-          result.code === 'human-active' || result.code === 'frame-changed' ? result.code : 'blocked';
-      throw Object.assign(new Error(`TUI submit ${result.code ?? result.kind}`), { kind });
-    }
-    return result;
-  }
-
   return {
-    resolve, inspect, send, sameTurn, plan: inputPlan,
+    resolve, inspect, sameTurn, plan: inputPlan,
     interruptOutcome(message, snapshot) {
       const receipt = book(snapshot).get(`abort:${message.id}`)?.receipt;
       if (receipt?.kind === 'confirmed') return { canceled: true };
     },
     nativeDelivery: agent ? (message, snapshot) => boundReply(message, snapshot, agent.readReply) : nativeDelivery,
-    retryMissingTurn: (message, snapshot) => send(message, snapshot, true),
     async interrupt(message, snapshot) {
       if (!snapshot?.tui?.socket) {
         throw Object.assign(new Error('TUI does not support guarded interruption'), { kind: 'input-refused' });

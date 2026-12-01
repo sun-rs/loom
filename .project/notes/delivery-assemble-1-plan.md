@@ -4,31 +4,31 @@
 
 ## 调用点
 
-| 当前入口 | 计划接入点 |
+| 当前入口 | 接入点 |
 | --- | --- |
-| `cli/loom.mjs:send`、`cli/send.mjs:send`、`inbox/cli.mjs:main` | 保留 CLI 参数、权限、错误码和 ID 语义。由 `daemon/supervisor.mjs:handle('send')` 在业务门禁后调用宿主投递入口。CLI 等待原生回复时通过守护进程按 ID 查询。 |
+| `cli/loom.mjs:send`、`cli/send.mjs:send` | 保留 CLI 参数、权限、错误码和 ID 语义。由 `daemon/supervisor.mjs:handle('send')` 在业务门禁后调用宿主投递入口。CLI 等待原生回复时通过守护进程按 ID 查询。 |
 | `daemon/supervisor.mjs:saved` | 同一入口承接角色间消息、交接、审核、异常和继续执行的投递。保留原有确定性 ID，重复请求复用相同目标和已经冻结的正文。外部 Super 没有原生地址时由现有用户办理通道记账。 |
 | `inbox/engine.mjs:route`、`daemon/supervisor.mjs:continuations` | 基于已绑定的 `reply` 事件保存卡片完成信息。反向消息借用现有三行回执解析，用来源投递 ID 和收件角色派生单一 ID。 |
 | `relay/project.mjs:relay`、`daemon/supervisor.mjs:stepRelay` | wave/stream 仍聚合结果。Leader 和 Auditor 各有稳定收件 ID，每个收件人一条独立记录。聚合 outbox 在新入口持久接收后才确认。收件角色暂不可用时保留 outbox。 |
 | `daemon/supervisor.mjs:handle('todo')`、`cli/loom.mjs:todo`、`cli/status.mjs` | add、done、list、show 委托给 reminders。显示按角色查找，存放经过验证的实际状态地址。默认取列表计数和最多 8 条 48 字符摘要。 |
-| `daemon/supervisor.mjs:todoAppendix`、`daemon/notifications.mjs:push` | OA 提醒从独立的 reminders outbox 发送。只保留非 OA 的事件记录、审计和授权通知。放弃、长排队、阻塞、结果滞留作为自动来源。Worker 阻塞交 Leader；Leader 层交 Super。 |
+| `daemon/reminder-service.mjs:submit`、`daemon/notifications.mjs:push` | OA 提醒从独立的 reminders outbox 发送。只保留非 OA 的事件记录、审计和授权通知。放弃、长排队、阻塞、结果滞留作为自动来源。Worker 阻塞交 Leader；Leader 层交 Super。 |
 | `inbox/admin.mjs:checkUpgradeQueue` | 运行中由守护进程通过新投递查询提供 R59 只读结果。合并历史隔离记录和同一代 agent-state 的最新观测。保持 30 分钟窗口、空闲超 5 分钟规则和零外发。 |
 
 先做权限、轮转、切号、角色身份和中断保护，再交给模块。保留 `[loom:<ID>]` 信封和旧 ID 的解析，使用末尾 `[agent-delivery:<inputId>]` 绑定原生记录。启动注入正文预算以 R54 四角色夹具确认。旧的批次附件、棘手的三行回执和 gate 验证保持原协议。
 
 ## 关闭与热升级
 
-`daemon/main.mjs:canDispatch` 当前等 handoff 提交后启用业务投递，`daemon/upgrade.mjs:handoff` 已在拉起下一代前确认上一代进程死亡。计划由上一代先停止接收、等待现有业务串行任务、关闭提醒，然后等待投递 `close()` 和 agent-state 退订，最后交回项目锁。下一代在项目锁、会话挂接和 handoff 提交之后才打开投递及 SQLite 提醒写入器。两个实例共享同一底层 agent-state。回调重放用原事件 ID 对账，聚合、业务回复和 OA 提醒保留确定性 outbox ID。
+`daemon/main.mjs:canDispatch` 当前等 handoff 提交后启用业务投递，`daemon/upgrade.mjs:handoff` 已在拉起下一代前确认上一代进程死亡。上一代先停止接收、等待现有业务串行任务、关闭提醒，然后等待投递 `close()` 和 agent-state 退订，最后交回项目锁。下一代在项目锁、会话挂接和 handoff 提交之后才打开投递及 SQLite 提醒写入器。两个实例共享同一底层 agent-state。回调重放用原事件 ID 对账，聚合、业务回复和 OA 提醒保留确定性 outbox ID。
 
-候选挂接失败时，旧守护进程只有在候选死亡后恢复。旧版回滚仍能读取其老账本，因此迁移之前须定义旧版如何看见已转移或隔离的旧记录，并用夹具证明回滚不会重发。对活动队列的热升级和 SIGKILL 分别验收。复核待确认记录、隔离记录、旧队列尾部和新提醒 outbox，比较每个 ID 的最终去向和实际外发次数。
+候选挂接失败时，旧守护进程只有在候选死亡后恢复。已接管的记录保留原 ID 和业务阶段。旧写入缺少确定证据时保持隔离，原版本回退夹具核对同一 ID 的写入次数。对活动队列的热升级和 SIGKILL 分别验收。复核待确认记录、隔离记录、旧队列尾部和新提醒 outbox，比较每个 ID 的最终去向和实际外发次数。
 
 ## 在途迁移
 
 - 排队且无尝试的记录按原队列顺序交新模块，保留 ID、创建时钟、角色和业务元数据。迁移断点写在源记录旁，通过新模块查询 ID 幂等恢复。
-- 已发送待确认的记录先只读核对原 ID、目标绑定和完整原生输入。确认成功移入已送达历史，确认缺失后才同 ID 入队。仍不确定的项进入人工隔离，持续对账。原件的公开接口缺少导入原尝试和确认字段的能力，接线前需确定模块如何实现这一点。
+- 老版本已尝试的记录只读核对原 ID、目标绑定和原生输入。匹配原生输入 ID 或原文证明时记录历史回执。其余进入 `legacy-write-uncertain` 隔离，由 Super 核对和处置。新模块只对自身已建档、且完整转录确认未写入的尝试按上限重投。
 - `upgrade-held`、已经人工撤销或确认、冻结组合中的各成员以及未完成 `delivery check` 保留顺序、操作回执和证据。只有经授权释放的队首符合新入口接收条件。
-- 旧待办保持未办人、期限、进度和结案状态。先清点通知、当前待办及已结历史，保存旧新 ID 映射和逾期数。建议直接使用新的待办导入接口保留原字段，或把已结历史留在只读归档。迁移历史摘要据旧类型、时长与任务 ID 生成。原投递指令正文仍保存在权限受限的账本。
-- 候选夹具至少使用仓内 T215 历史队列回放、TODO-SLA-2 历史形态回放和提供的现场台账副本。现有仓内回放不包含完整的现场台账副本。两个 pilot 的在线状态按本任务红线隔离。
+- 旧待办保持未办人、期限、进度和结案状态。先清点通知、当前待办及已结历史，保存旧新 ID 映射和逾期数。开放行按原公开 ID 幂等导入，关闭行和历史通知继续留档。治理状态在 `obligations.json` 记录，供门禁、交接、授权续签和升级隔离查询。迁移历史摘要据旧类型、时长与任务 ID 生成。原投递指令正文仍保存在权限受限的账本。
+- 候选夹具核对 T215 历史队列。现场台账经授权只读复制并脱敏，分别复跑热升级保护与冷接管迁移，结果见 REPORT.md。
 
 ## 转录绑定
 
@@ -36,13 +36,14 @@
 
 ## 删除范围与续接保留
 
-| 旧位置 | 计划 |
+| 删除位置 | 处置 |
 | --- | --- |
-| `inbox/engine.mjs:step/processTarget/send/reconcile/recoverAttempt/retryMissingTurn/sweep` | 删除旧传输、重发、SLA、批量冻结和旧送达判定。现有业务投递元数据、回执解析和升级隔离语义按上表接线。 |
-| `inbox/cli.mjs:main`、`inbox/store.mjs:publish/openStore` | 删除独立旧入口和旧写队列。迁移只读入口有单独生命周期。 |
-| `inbox/tui.mjs:nativeDelivery/send/retryMissingTurn`、`daemon/sessions.mjs:transport` | 删除只为旧投递发送及确认服务的路径，保留有活跃调用的挂接、恢复和有回合保护的 interrupt 控制。 |
-| `relay/project.mjs:relay` 的旧 `call('send')` | 移除旁路投递，保留聚合、证据和 outbox。 |
-| `daemon/todos.mjs`、`daemon/supervisor.mjs:messageTodos/todoSources/todoAppendix`、`daemon/notifications.mjs` 中的 OA 提醒逻辑 | 替换成 reminders 接线。保留仍供审计、角色生命周期、账号观察和授权使用的通知。 |
+| `inbox/engine.mjs:reconcile/legacyAgyBatchDigests/legacyAgySkillDigests/needsIntegrity` | 删除旧确认器、历史 digest 特判和重复扫描。一次性账本迁移只消费可核对的原生证据。 |
+| `inbox/engine.mjs:ready/send/recoverAttempt/retryMissingTurn/sweep` 和 `processTarget` 旧兼容分支 | 删除旧可写轮询、原生写入、固定 SLA、补发及绕行。保留业务门禁、聚合、升级持有和 guarded interrupt。 |
+| `inbox/cli.mjs:main`、`inbox/tui.mjs:send/retryMissingTurn`、`daemon/sessions.mjs:transport.send/retryMissingTurn` | 删除独立 CLI 和宿主旧写入方法。宿主保留目标绑定、原生证据读取、输入快照和中断控制。 |
+| `daemon/todos.mjs:activePause/usesDirectClock/slaClocks/limits/bypassesTodoOwner/projectTodos.step/add` | 删除旧时钟、暂停、路由、手工新增及 SLA 层级。保留只记治理证据的账本和用于读旧配置的字段校验。 |
+| `daemon/supervisor.mjs:stepTodos/todoAppendix/todoSummaries` 和工作中积压的旧通知生成器 | 删除旧定时机与业务提示词里的催办摘要。OA 期限与提醒由 agent-reminders 执行，既有非 OA 事项继续作治理记录。 |
+| `inbox/agent-delivery.test.mjs`、`inbox/inbox.test.mjs` 旧投递夹具，`daemon/idle-alarm.test.mjs`、`daemon/supervisor.test.mjs` 旧 SLA 夹具 | 删除仅覆盖旧机制的用例。保留和重接 T215、门禁生命周期、提醒迁移与独立发送断言；holder 夹具直接覆盖原生提交约束。 |
 | `relay/sources.mjs:withClaudeTranscriptStops`、`daemon/sessions.mjs:resume/replayForResume`、`daemon/recover.mjs` 的旧 journal 读取 | 续接模块使用，阶段④随续接模块重做。 |
 | `adapters/agy/capture-hook.mjs` 的 journal、`inbox/engine.mjs:replayForResume` 的 `barrier` 清理 | 续接模块使用，阶段④随续接模块重做。 |
 | `adapters/codex/launch.mjs` 输入 hook 与 `hook-capture.mjs`、`tui/native.mjs` Claude 无 hook 续接检查和 `daemon/claude-recovery.mjs` 引用的 transcript 闭合函数 | 续接模块使用，阶段④随续接模块重做。 |
@@ -51,7 +52,7 @@
 
 下表列出等价断言。冻结的 T215 测试保留，新增的旧账本迁移夹具和隔离热升级补充新路径证据。
 
-| 原用例 | 计划的等价测试 |
+| 原用例 | 等价测试 |
 | --- | --- |
 | inbox 的 T215 R2 保护 stalled 和 waiting 队首 | 写入来源与跟随项并升级，检查队首和跟随项按原序持有。只有 release 许可后才发送同 ID，一次外发。 |
 | supervisor 的 T215 持久化和 Super 处置 | 对历史冻结 ID 执行 mark-delivered、cancel、release。模拟重启和相同请求重试，核对说明、原正文摘要、其它冻结项和每个实际发送 ID。 |
@@ -63,4 +64,4 @@
 
 普通投递在确认窗口内持续核对同会话、同输入的原生记录。原生最终回复先到时可独立确认并绑定回复。写入前崩溃时先过确认窗口，再核对由宿主认证为完整的同一原生记录。仅证明缺失的尝试可以按上限补送。无头 steer 在缺原生事件标记时，可按所属会话转录核对完整原文、标记和时间窗。
 
-宿主通过项目锁建立两个 SQLite 的单写入条件，通过可调度回调延续升级隔离、会话边界和中断保护。真实投递由 agent-delivery 发出。遗留待确认数据优先走只读核对；缺证据的旧记录继续等待人工处置。旧账本仍承担业务元数据、历史视图和续接兼容。物理删除与现场台账副本复跑属于尚未完成的验收项。
+宿主通过项目锁建立两个 SQLite 的单写入条件，通过可调度回调延续升级隔离、会话边界和中断保护。真实投递由 agent-delivery 发出。遗留待确认数据优先走只读核对；缺证据的旧记录继续等待人工处置。旧账本仍承担业务元数据、历史视图和续接兼容。现场副本复跑分别覆盖升级保护和无旧尝试的原 ID 入队。

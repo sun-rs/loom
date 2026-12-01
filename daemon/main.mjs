@@ -106,6 +106,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
     partialWindow: optionalTimeout('LOOM_WAVE_PARTIAL_MS'), uncertainWindow: optionalTimeout('LOOM_UNCERTAIN_MS'),
     blockedWindow: optionalTimeout('LOOM_BLOCKED_COALESCE_MS'),
     ...options,
+    deferActivation: true,
     deliveryOptions: { longQueueMs: optionalTimeout('LOOM_LONG_QUEUE_MS'),
       confirmMs: optionalTimeout('LOOM_DELIVERY_CONFIRM_MS'), ...options.deliveryOptions },
     reminderOptions: options.reminderOptions ?? {
