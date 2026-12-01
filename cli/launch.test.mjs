@@ -31,25 +31,27 @@ function fixture(t, insideHc = true) {
   return { cwd, project, configDir, codexHome, messages, options };
 }
 
-const args = ['--flag', 'a b', '--flag', '', '--', "'$(literal)'", '--help-all', '--project', '/native'];
+const args = ['--flag', 'a b', '--flag', '', '--', "a'\";$(printf unsafe)`printf unsafe`\n中文", '--help-all', '--project', '/native'];
 
 test('Claude runs in the current hc terminal, uses CCP and forwards the entire native argv', async t => {
   const f = fixture(t);
   let command;
-  const code = await main(['--project', f.project, 'claude', ...args], { ...f.options,
+  const code = await main(['claude', '--project', f.project, ...args], { ...f.options,
     connectHerdr: assert.fail, resolveExecutable: assert.fail,
     runForeground: (argv, cwd) => { command = argv; assert.equal(cwd, f.cwd); return 17; },
   });
   assert.equal(code, 17);
   assert.ok(command.includes('CLAUDE_CODE_ENTRYPOINT=loom'));
-  for (const key of ['LOOM_CAPABILITY', 'LOOM_ADDR', 'LOOM_ROLE']) assert.equal(command[command.indexOf(key) - 1], '-u');
+  for (const key of ['LOOM_CAPABILITY', 'LOOM_ADDR', 'LOOM_ROLE', 'LOOM_PROJECT', 'HC_TERMINAL_ID']) {
+    assert.equal(command[command.indexOf(key) - 1], '-u');
+  }
   assert.deepEqual(command.slice(command.indexOf('/Users/sun/.local/bin/claude') + 1), args);
 });
 
 test('Codex starts a fresh hc terminal in the local 用户 space with the project home', async t => {
   const f = fixture(t, false);
   let command;
-  const code = await main(['--project', f.project, 'codex', ...args], { ...f.options,
+  const code = await main(['codex', '--project', f.project, ...args], { ...f.options,
     runForeground: assert.fail, connectHerdr: async () => ({
       spaces: async () => [{ id: 'remote', name: '用户', machine: 'host' }, { id: 'sp-user', name: '用户' }],
       hc: async (verb, ...argv) => {
@@ -69,7 +71,7 @@ test('Codex starts a fresh hc terminal in the local 用户 space with the projec
 
 test('the first external manual launch creates the local 用户 space and starts there', async t => {
   const f = fixture(t, false);
-  const code = await main(['--project', f.project, 'claude', '--help'], { ...f.options,
+  const code = await main(['claude', '--project', f.project, '--help'], { ...f.options,
     runForeground: assert.fail, connectHerdr: async () => ({
       spaces: async () => [{ id: 'remote', name: '用户', machine: 'host' }], hc: assert.fail,
       app: async (verb, { name, folder, argv }) => {
@@ -88,7 +90,7 @@ test('the first external manual launch creates the local 用户 space and starts
 test('agy injects the active profile and reports the launched account mismatch without blocking', async t => {
   const f = fixture(t);
   const native = ['--conversation', 'id', '--', '--flag'];
-  const code = await main(['--project', f.project, 'agy', ...native], { ...f.options,
+  const code = await main(['agy', '--project', f.project, ...native], { ...f.options,
     runForeground: argv => {
       assert.ok(argv.includes(`ANTIGRAVITY_APP_DATA_DIR=${f.configDir}`));
       assert.ok(argv.includes(`HOME=${join(f.cwd, 'login')}`));
@@ -107,8 +109,36 @@ test('agy injects the active profile and reports the launched account mismatch w
 
 test('agy keeps the native exit code when the startup log has no account evidence', async t => {
   const f = fixture(t);
-  assert.equal(await main(['--project', f.project, 'agy', '--help'], { ...f.options, runForeground: () => 9 }), 9);
+  assert.equal(await main(['agy', '--project', f.project, '--help'], { ...f.options, runForeground: () => 9 }), 9);
   assert.match(f.messages.join('\n'), /unverified.*actual unknown/);
+});
+
+test('agy passes native conversation and stops consuming project options at the separator', async t => {
+  const f = fixture(t);
+  const previous = process.env.LOOM_PROJECT;
+  process.env.LOOM_PROJECT = f.project;
+  t.after(() => {
+    if (previous === undefined) delete process.env.LOOM_PROJECT;
+    else process.env.LOOM_PROJECT = previous;
+  });
+  for (const args of [['--conversation', 'c1'], ['--', '--project', 'x'], ['--conversation', 'c1', '--project', 'x']]) {
+    const code = await main(['agy', ...args], { ...f.options, runForeground: command => {
+      assert.deepEqual(command.slice(command.indexOf(join(f.cwd, 'agy')) + 3), args);
+      return 0;
+    } });
+    assert.equal(code, 0);
+  }
+});
+
+test('agy consumes a project before an explicit separator and leaves the other arguments intact', async t => {
+  const f = fixture(t);
+  const args = ['--conversation', 'c1', '--project', f.project, '--', '--project', 'native'];
+  const code = await main(['agy', ...args], { ...f.options, runForeground: command => {
+    assert.deepEqual(command.slice(command.indexOf(join(f.cwd, 'agy')) + 3),
+      ['--conversation', 'c1', '--', '--project', 'native']);
+    return 0;
+  } });
+  assert.equal(code, 0);
 });
 
 test('help lists manual launch syntax while help tokens after the CLI stay native', async t => {
@@ -116,5 +146,5 @@ test('help lists manual launch syntax while help tokens after the CLI stay nativ
   const log = mock.method(console, 'log', () => {});
   await main(['--help']);
   await main(['help', 'agy']);
-  for (const call of log.mock.calls) assert.match(call.arguments[0], /loom \[--project DIR\] agy \[CLI args…\]/);
+  for (const call of log.mock.calls) assert.match(call.arguments[0], /loom agy \[--project DIR\] \[CLI args…\]/);
 });
