@@ -1,3 +1,76 @@
+隔离真机已验证 AGY h → c → h 启动身份和 Codex TUI Worker 闲置回收、同卡原生续接。
+
+## ACCT-SWITCH-LIVE-1
+
+代码候选 `bc8aefd9bcbcabafd1c5f5f018ea9543f58ae10c`，分支 `fix/acct-switch-live`，基线 `3ac34837`。报告单独提交，候选从代码提交构建。任务文件保留在工作区。
+
+### AGY 全局切换与项目交接
+
+全局切换在临时工作树组合 CLI-LAUNCH-2 `730eba6c` 与本卡的 AGY 修复 `d1b4fde9`，随后也敷入只涉及 TUI 首轮绑定的最终补丁。合并冲突采用 CLI-LAUNCH-2 的账号解析和跨账号暖复用校验。全局指针由 `LOOM_ACCOUNTS_FILE` 指向隔离表，项目关闭配额自动刷新。执行 `loom accounts switch agy c --json`、`loom accounts switch agy h --json`，各自在隔离项目启动新角色。启动请求留在 Loom 队列，宿主模型请求账本三次均为 0。
+
+| 步骤 | 角色 | 原生日志账号 | Loom 核验 |
+| --- | --- | --- | --- |
+| 初始 h | Leader | `hevroncandler434` | `verified` |
+| 切到 c | Auditor | `conquer9799` | `verified` |
+| 切回 h | Leader | `hevroncandler434` | `verified` |
+
+三个原生会话 ID 各异。切到 c 后原 h 仍在线且核验为 `verified`。隔离项目显式覆盖 h 时，切 c 回执包含 `projectOverride: "h"`。切回 h 后尝试按旧 c 会话续接，返回 `resume-mismatch`。验收驱动逐一停止三个隔离角色并确认退出。
+
+项目级交接保留 `loom admin accounts switch agy` 的原有确认流程。监督器夹具执行 h → c → h，验证等旧 Worker 空闲、生成实际交接单、新开原生会话、旧会话关闭及切换队列清空。真机 c 只启动，当期没有执行需要首轮确认的项目级高级角色交接。
+
+两份 pilot 仅做只读核对。两次索引快照均为 56 条 AGY 活跃记录，地址、会话 ID、终端和可核对的 PID 一致。pilot-cell Leader 在长间隔快照间从 `done` 进入 `working`，终端身份未变。
+
+### AGY Leader 未核实根因
+
+| 现场 | 原作业日志 | 日志头有 OAuth 行 | 原日志尾 128 KiB 有 OAuth 行 | 原作业有档案绑定 |
+| --- | --- | --- | --- | --- |
+| pilot-2 `t43x` | 已记录，236560 字节 | 有 | 无 | 无 |
+| pilot-cell `t44y` | 已记录，224282 字节 | 有 | 无 | 无 |
+
+两个终端当前代次都带 `--log-file`，对应作业中的日志路径，能确定它们在支持核验日志参数后启动。日志头的 `server_oauth.go:226` 认证行均为 h。旧逻辑既丢失了已移出日志尾部的启动证据，也因旧作业缺少 `account`、`accountDir` 且没有遗留 `agyAuthAccount` 得不到期望账号。对已核对 HC 地址、PID 和创建时间的旧作业，从同一终端启动参数恢复账号目录，再通过原有档案目录查期望账号。读取仍局限于这次启动的日志，末尾优先，末尾没有完整认证行时补读开头。用临时全局表和 CLI-LAUNCH-2 解析器只读重算，两条都得到 `verified`。缺少有效证据的旧会话仍显示 `unverified`，`mismatch` 和 `unverified` 继续允许投递。
+
+```text
+I1201 13:58:41.284350     392 server_oauth.go:226] OAuth: authenticated successfully as [h]
+I1201 14:51:14.015595     298 server_oauth.go:226] OAuth: authenticated successfully as [h]
+```
+
+无头 AGY 1.5.21 另有独立问题。OAR 默认添加 `--process-per-session`，ACP 前端的指定日志有启动记录，OAuth 行却写到子进程的共享原生日志。Leader、Auditor 和 Super 已各自拥有独立会话宿主，因此让这三个角色在各自 ACP 进程内完成初始化。隔离实测中，原生 OAuth 行随即出现在本次启动的独立日志。
+
+### TUI Worker 闲置回收
+
+TUI Worker 有已确认结果和父级收据、无排队投递且确实空闲时，和 headless Worker 共用生命周期回收。关闭通过 agent-session，确认终端退出后移除窗格。名册记录 `offline / idle-reclaimed`，原生 ID 用于同卡续接。测试覆盖未结卡、排队、`working`、`keep`、`keepWarm` 及 Leader、Auditor TUI 保留。复活仍使用名册的上下文门限。
+
+真实 TUI 的首轮启动之前可能没有原生 ID。旧实现即使后来绑定了相同 HC 终端的原生转录，也无法回收首轮结果，并把当时的不可续接永久保留在名册里。现在只有同一 HC 启动代次可补认首轮转录。在名册尚无原生 ID 时，首次绑定可信原生 ID 后重新评估可续接状态。
+
+宿主使用原生 Codex `0.172.0`、真实 hc 和 `holder-v3`。模型响应来自本机回环夹具。Worker 得到父级原生收据后前移验收时钟 61 秒，旧窗格 `t1` 移除，名册恰登记一条生命周期提醒。同卡再派发返回 `dispatch=revived`，新窗格 `t2`，原生会话 ID 同为 `01a23211-10a6-7313-b1e6-6445c8aedc35`。前置实测曾用原生 AGY TUI，当时卡在首轮有输入收据却无结果的边界，最终回收和复活取证使用 Codex。清理后隔离进程、终端和项目均为 0。
+
+### 凭据元数据
+
+验收脚本用 `lstat` 比较文件 mtime 和大小，未打开、复制或打印凭据内容。两槽的最终换号轮逐文件一致。
+
+| 档案及相对路径 | 验收前后 mtime ns | 前后大小 |
+| --- | --- | --- |
+| h `.gemini/antigravity-cli/antigravity-oauth-token` | `1796135416784552527` | 566 B |
+| h `Library/Application Support/antigravity/credential-user-scope` | `1796135839415646423` | 17 B |
+| c `.gemini/antigravity-cli/antigravity-oauth-token` | `1796134763006001316` | 562 B |
+| c `Library/Application Support/antigravity/credential-user-scope` | 前后均不存在 | — |
+
+较早的启动探针中，h token mtime 从 `1796135382117933760` 到 `1796135416784552527`，大小仍为 566 B。h 的 `credential-user-scope` 在后续 AGY TUI 探测前后也出现 mtime 变化，大小仍为 17 B。同期有现场原生 AGY 进程运行，未对写入进程做系统调用级归因。Loom 账号切换只写临时账号表，核验只打开各次进程自己的日志。项目交接回归也检查了两份只读合成凭据的 mtime 和大小。
+
+### 验证与候选 release
+
+- 先复现缺失的 AGY 启动日志、两种旧 TUI 日志场景、闲置回收缺口以及首轮才报告原生 ID 的情况。最终定向回归 8/8。
+- 受影响集合覆盖 `daemon/memory-*`、`agent-status`、`hardening`、`supervisor`、`lifecycle-resume`、`upgrade`、Codex/AGY 账号接线、`agent-lifecycle` 和 `agent-session`。早期并行构建期间的受影响集合通过 526/527，其中 R69 的耗时断言超阈值。单独重跑 `agent-status` 3/3，通过时摘要 411 B、JSON 587 B。lint 检查 492 个文件通过。
+- 固定 `bc8aefd9` 在 macOS 宿主执行 `npm test -- --test-concurrency=4`，退出 0，1983/1983 通过，失败、跳过及取消均为 0，用时 575 秒。最终全量的 R69 输出仍为人读 411 B、JSON 587 B。记录见 `full-final.log` 和 `full-final.exit`。
+- 候选 release 位于 `/Users/sun/.loom-cell/releases/bc8aefd9`，Node `26.13.1`，ABI `147`。`bin/build-release` 退出 0，smoke 4/4，`bin/loomd --self-check` 通过。用 `/Users/sun/.loom-cell/releases/0e426d65/daemon/release.mjs` 的算法独立计算，完整摘要 `27b8eaa56378317a3d4fd82da1f349294c6a454ffd997e41a9f747dde19c97a0`、兼容摘要 `74b2c5e1334acd342fa27d8023f3b5d77bf66150a2c5bfc51a8fe4c5845b1298`，均与候选自检一致。
+- 本卡未改 `lib/agent-*` 副本。`agent-lifecycle` 在宿主和仓外原件的清单各通过 22 项。
+
+保留的脱敏证据位于 `/private/tmp/loom-acct-switch-evidence.501/`。`live-switch.mjs` 与 `live-switch-merged.log` 记录全局切换，预期三次 `verified`、三次 `modelRequests: 0`、清理计数 0。`pilot-auth-replay.jsonl` 记录现场日志只读重算。`live-tui-codex.mjs` 与 `live-tui-codex-final.log` 记录真实 TUI，预期为 `noticeCount: 1`、`paneRemoved: true`、`dispatch: "revived"`，新旧原生 ID 一致。测试前置失败另存 `red.log`、`legacy-red.log`、`auth-red.log`、`tui-context-red.log`、`tui-first-turn-red.log`。
+
+---
+
+## 既有生命周期验收
+
 生命周期模块已接入 Loom，宿主全量 1981/1981，候选发布和隔离真机验收通过。
 
 ## 候选
