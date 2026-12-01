@@ -11,7 +11,8 @@ function captureConsole(fn) {
   return lines.join('\n');
 }
 
-test('printStatus keeps a short Accounts line and preserves live quota and auth alerts', () => {
+test('printStatus keeps a short Accounts line and preserves live quota and auth alerts', async t => {
+  const now = () => Date.parse('2026-12-01T09:00:00Z');
   const report = {
     project: '/tmp/demo',
     running: true,
@@ -60,13 +61,19 @@ test('printStatus keeps a short Accounts line and preserves live quota and auth 
     ],
   };
 
-  const output = captureConsole(() => printStatus(report));
-  assert.match(output, /^Accounts · codex —$/m);
+  const output = captureConsole(() => printStatus(report, { now }));
+  assert.match(output, /^Accounts · codex 42% left \(stale\) reset 1d 22h$/m);
   assert.match(output, /^Needs attention · .*auth expired 1.*quota waits 1/m);
   assert.doesNotMatch(output, /example\.com|58%|429 rate limit exceeded|archived-worker/);
-  const expanded = captureConsole(() => printStatus(report, { all: true }));
+  const expanded = captureConsole(() => printStatus(report, { all: true, now }));
   assert.match(expanded, /^Accounts · .*a\*\*\*@example\.com.*58%/m);
   assert.match(expanded, /^Quota and authentication · .*quota-wait.*auth-expired/m);
+
+  await t.test('compact Accounts line shows a dash after the quota window resets', () => {
+    const now = () => Date.parse('2026-12-03T07:01:00Z');
+    const output = captureConsole(() => printStatus(report, { now }));
+    assert.match(output, /^Accounts · codex —$/m);
+  });
 });
 
 test('boardLines renders Accounts section in Status TUI and stays compatible with legacy boards lacking accounts', () => {
