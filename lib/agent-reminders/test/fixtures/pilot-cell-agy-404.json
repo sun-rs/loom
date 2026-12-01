@@ -1,0 +1,12 @@
+{
+  "terminal": "t44y",
+  "holderSegment": "pty-i9zKTU/events-000000000000002b",
+  "lastWorkingBeforeError": "state=working:app=antigravity",
+  "errorOsc": "state=error:app=antigravity:msg=Tk9UX0ZPVU5EIChjb2RlIDQwNCk6IFJlcXVlc3RlZCBlbnRpdHkgd2FzIG5vdCBmb3VuZC4=",
+  "errorMessage": "NOT_FOUND (code 404): Requested entity was not found.",
+  "recoveryOsc": "state=idle:app=antigravity",
+  "precedingIdleOsc": "state=idle:app=antigravity",
+  "lastKnownDoneAt": 1796113667241,
+  "recoveredAt": 1796116690437,
+  "queuedAt": [1796113778490, 1796114407218, 1796114457739, 1796114876246, 1796114876578]
+}

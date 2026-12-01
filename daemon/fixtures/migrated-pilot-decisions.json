@@ -1,0 +1,364 @@
+{
+  "loom-pilot2": {
+    "notifications": [
+      {
+        "id": "9534b8bd-daad-42f0-a27d-40ed2de81a8f",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "at": 1796043268504,
+        "type": "needs-decision",
+        "text": "现场正文已省略",
+        "kind": "decision",
+        "addr": "loom-43233343-d238-43e6-9f70-b2a69f9f575c",
+        "pushBatch": "d2b8727b-6f21-4b07-adc6-aeaebde370bf",
+        "pushedAt": 1796043283419,
+        "pushRoute": "external",
+        "resolvedAt": 1796104569282,
+        "resolvedBy": "user",
+        "resolution": "现场正文已省略"
+      },
+      {
+        "id": "d9a38fe7-0dde-40ca-8308-b51fef520475",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "at": 1796044556291,
+        "type": "needs-decision",
+        "text": "现场正文已省略",
+        "kind": "decision",
+        "addr": "loom-43233343-d238-43e6-9f70-b2a69f9f575c",
+        "pushBatch": "f4e79b08-f0b8-43fe-b5ca-4a37d05e5ffd",
+        "pushedAt": 1796044557890,
+        "pushRoute": "external",
+        "resolvedAt": 1796104581465,
+        "resolvedBy": "user",
+        "resolution": "现场正文已省略"
+      },
+      {
+        "id": "5372fdbf-7839-4064-b7c5-5e7440e3a79f",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "at": 1796045343527,
+        "type": "needs-decision",
+        "text": "现场正文已省略",
+        "kind": "decision",
+        "addr": "loom-43233343-d238-43e6-9f70-b2a69f9f575c",
+        "pushBatch": "e221f7fe-c3e5-4ffd-bf39-f94220ed2405",
+        "pushedAt": 1796045354643,
+        "pushRoute": "external",
+        "resolvedAt": 1796104593324,
+        "resolvedBy": "user",
+        "resolution": "现场正文已省略"
+      },
+      {
+        "id": "c36e1b55-884e-49e9-a90f-86e020e7a19e",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "at": 1796052539143,
+        "type": "needs-decision",
+        "text": "现场正文已省略",
+        "kind": "decision",
+        "addr": "loom-43233343-d238-43e6-9f70-b2a69f9f575c",
+        "pushBatch": "acfeb104-354e-49f3-aec3-4155de616400",
+        "pushedAt": 1796052541032,
+        "pushRoute": "external",
+        "resolvedAt": 1796104608053,
+        "resolvedBy": "user",
+        "resolution": "现场正文已省略"
+      }
+    ],
+    "obligations": [
+      {
+        "pausedFor": [],
+        "escalations": [],
+        "id": "decision:9534b8bd-daad-42f0-a27d-40ed2de81a8f",
+        "kind": "decision",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "subject": "9534b8bd-daad-42f0-a27d-40ed2de81a8f",
+        "text": "现场正文已省略",
+        "owner": "super",
+        "stage": "decision",
+        "createdAt": 1796043268504,
+        "stageEnteredAt": 1796043268504
+      },
+      {
+        "pausedFor": [],
+        "escalations": [],
+        "id": "decision:d9a38fe7-0dde-40ca-8308-b51fef520475",
+        "kind": "decision",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "subject": "d9a38fe7-0dde-40ca-8308-b51fef520475",
+        "text": "现场正文已省略",
+        "owner": "super",
+        "stage": "decision",
+        "createdAt": 1796044556291,
+        "stageEnteredAt": 1796044556291
+      },
+      {
+        "pausedFor": [],
+        "escalations": [],
+        "id": "decision:5372fdbf-7839-4064-b7c5-5e7440e3a79f",
+        "kind": "decision",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "subject": "5372fdbf-7839-4064-b7c5-5e7440e3a79f",
+        "text": "现场正文已省略",
+        "owner": "super",
+        "stage": "decision",
+        "createdAt": 1796045343527,
+        "stageEnteredAt": 1796045343527
+      },
+      {
+        "pausedFor": [],
+        "escalations": [],
+        "id": "decision:c36e1b55-884e-49e9-a90f-86e020e7a19e",
+        "kind": "decision",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "subject": "c36e1b55-884e-49e9-a90f-86e020e7a19e",
+        "text": "现场正文已省略",
+        "owner": "super",
+        "stage": "decision",
+        "createdAt": 1796052539143,
+        "stageEnteredAt": 1796052539143
+      }
+    ],
+    "todos": [
+      {
+        "pausedFor": [],
+        "escalations": [
+          {
+            "to": "super",
+            "at": 1796045068959
+          },
+          {
+            "to": "user",
+            "at": 1796050476413
+          }
+        ],
+        "id": "decision:9534b8bd-daad-42f0-a27d-40ed2de81a8f",
+        "kind": "decision",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "subject": "9534b8bd-daad-42f0-a27d-40ed2de81a8f",
+        "text": "现场正文已省略",
+        "owner": "super",
+        "stage": "decision",
+        "createdAt": 1796043268504,
+        "stageEnteredAt": 1796043268504
+      },
+      {
+        "pausedFor": [],
+        "escalations": [
+          {
+            "to": "super",
+            "at": 1796046366629
+          },
+          {
+            "to": "user",
+            "at": 1796051764495
+          }
+        ],
+        "id": "decision:d9a38fe7-0dde-40ca-8308-b51fef520475",
+        "kind": "decision",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "subject": "d9a38fe7-0dde-40ca-8308-b51fef520475",
+        "text": "现场正文已省略",
+        "owner": "super",
+        "stage": "decision",
+        "createdAt": 1796044556291,
+        "stageEnteredAt": 1796044556291
+      },
+      {
+        "pausedFor": [],
+        "escalations": [
+          {
+            "to": "super",
+            "at": 1796047149462
+          },
+          {
+            "to": "user",
+            "at": 1796052543577
+          }
+        ],
+        "id": "decision:5372fdbf-7839-4064-b7c5-5e7440e3a79f",
+        "kind": "decision",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "subject": "5372fdbf-7839-4064-b7c5-5e7440e3a79f",
+        "text": "现场正文已省略",
+        "owner": "super",
+        "stage": "decision",
+        "createdAt": 1796045343527,
+        "stageEnteredAt": 1796045343527
+      },
+      {
+        "pausedFor": [],
+        "escalations": [
+          {
+            "to": "super",
+            "at": 1796054346667
+          },
+          {
+            "to": "user",
+            "at": 1796059739767
+          }
+        ],
+        "id": "decision:c36e1b55-884e-49e9-a90f-86e020e7a19e",
+        "kind": "decision",
+        "project": "/Users/sun/Code/loom-pilot2",
+        "subject": "c36e1b55-884e-49e9-a90f-86e020e7a19e",
+        "text": "现场正文已省略",
+        "owner": "super",
+        "stage": "decision",
+        "createdAt": 1796052539143,
+        "stageEnteredAt": 1796052539143
+      }
+    ],
+    "reminders": [
+      {
+        "owner": "super",
+        "subject": "历史待办 · decision · decision:9534b8bd-daad-42f0-a27d-40ed2de81a8f",
+        "type": "migrated",
+        "stage": "历史待办 decision:9534b8bd-daad-42f0-a27d-40ed2de81a8f",
+        "stageStartedAt": 1796043268504,
+        "dueAt": 1796045068504,
+        "key": "[\"explicit\",\"super\",\"migrated\",\"decision:9534b8bd-daad-42f0-a27d-40ed2de81a8f\"]",
+        "id": "088653767781412d",
+        "status": "done",
+        "createdAt": 1796104326740,
+        "count": 1,
+        "reminders": 0,
+        "nextReminderAt": null,
+        "reachedDueAt": 1796104326794,
+        "closedAt": 1796104569282,
+        "reason": "现场正文已省略"
+      },
+      {
+        "owner": "super",
+        "subject": "历史待办 · decision · decision:d9a38fe7-0dde-40ca-8308-b51fef520475",
+        "type": "migrated",
+        "stage": "历史待办 decision:d9a38fe7-0dde-40ca-8308-b51fef520475",
+        "stageStartedAt": 1796044556291,
+        "dueAt": 1796046356291,
+        "key": "[\"explicit\",\"super\",\"migrated\",\"decision:d9a38fe7-0dde-40ca-8308-b51fef520475\"]",
+        "id": "08814f2767b6351c",
+        "status": "done",
+        "createdAt": 1796104326740,
+        "count": 1,
+        "reminders": 0,
+        "nextReminderAt": null,
+        "reachedDueAt": 1796104326794,
+        "closedAt": 1796104581465,
+        "reason": "现场正文已省略"
+      },
+      {
+        "owner": "super",
+        "subject": "历史待办 · decision · decision:5372fdbf-7839-4064-b7c5-5e7440e3a79f",
+        "type": "migrated",
+        "stage": "历史待办 decision:5372fdbf-7839-4064-b7c5-5e7440e3a79f",
+        "stageStartedAt": 1796045343527,
+        "dueAt": 1796047143527,
+        "key": "[\"explicit\",\"super\",\"migrated\",\"decision:5372fdbf-7839-4064-b7c5-5e7440e3a79f\"]",
+        "id": "2e8656b90b38f62f",
+        "status": "done",
+        "createdAt": 1796104326740,
+        "count": 1,
+        "reminders": 0,
+        "nextReminderAt": null,
+        "reachedDueAt": 1796104326794,
+        "closedAt": 1796104593324,
+        "reason": "现场正文已省略"
+      },
+      {
+        "owner": "super",
+        "subject": "历史待办 · decision · decision:c36e1b55-884e-49e9-a90f-86e020e7a19e",
+        "type": "migrated",
+        "stage": "历史待办 decision:c36e1b55-884e-49e9-a90f-86e020e7a19e",
+        "stageStartedAt": 1796052539143,
+        "dueAt": 1796054339143,
+        "key": "[\"explicit\",\"super\",\"migrated\",\"decision:c36e1b55-884e-49e9-a90f-86e020e7a19e\"]",
+        "id": "cfd692e361a90620",
+        "status": "done",
+        "createdAt": 1796104326740,
+        "count": 1,
+        "reminders": 0,
+        "nextReminderAt": null,
+        "reachedDueAt": 1796104326794,
+        "closedAt": 1796104608053,
+        "reason": "现场正文已省略"
+      }
+    ]
+  },
+  "loom-pilot-cell": {
+    "notifications": [
+      {
+        "id": "super-inbox:d4e4c166-8718-4a97-99eb-040f6f2dc345",
+        "type": "needs-decision",
+        "kind": "super-inbox",
+        "project": "/Users/sun/Code/loom-pilot-cell",
+        "addr": "loom-f1f61a04-4a73-4300-8a41-5b5105034a40",
+        "at": 1796096657797,
+        "text": "现场正文已省略",
+        "externalOnly": true,
+        "expectReply": false,
+        "pushBatch": "b6646de9-acae-4f03-99be-b09ba7d2f273",
+        "pushedAt": 1796096929916,
+        "pushRoute": "external",
+        "resolvedAt": 1796104621865,
+        "resolvedBy": "user",
+        "resolution": "现场正文已省略"
+      }
+    ],
+    "obligations": [
+      {
+        "pausedFor": [],
+        "escalations": [],
+        "id": "decision:super-inbox:d4e4c166-8718-4a97-99eb-040f6f2dc345",
+        "kind": "decision",
+        "project": "/Users/sun/Code/loom-pilot-cell",
+        "subject": "super-inbox:d4e4c166-8718-4a97-99eb-040f6f2dc345",
+        "text": "现场正文已省略",
+        "owner": "super",
+        "stage": "decision",
+        "createdAt": 1796096657797,
+        "stageEnteredAt": 1796096657797
+      }
+    ],
+    "todos": [
+      {
+        "pausedFor": [],
+        "escalations": [
+          {
+            "to": "super",
+            "at": 1796098458156
+          },
+          {
+            "to": "user",
+            "at": 1796103858237
+          }
+        ],
+        "id": "decision:super-inbox:d4e4c166-8718-4a97-99eb-040f6f2dc345",
+        "kind": "decision",
+        "project": "/Users/sun/Code/loom-pilot-cell",
+        "subject": "super-inbox:d4e4c166-8718-4a97-99eb-040f6f2dc345",
+        "text": "现场正文已省略",
+        "owner": "super",
+        "stage": "decision",
+        "createdAt": 1796096657797,
+        "stageEnteredAt": 1796096657797
+      }
+    ],
+    "reminders": [
+      {
+        "owner": "super",
+        "subject": "历史待办 · decision · decision:super-inbox:d4e4c166-8718-4a97-99eb-040f6f2dc345",
+        "type": "migrated",
+        "stage": "历史待办 decision:super-inbox:d4e4c166-8718-4a97-99eb-040f6f2dc345",
+        "stageStartedAt": 1796096657797,
+        "dueAt": 1796098457797,
+        "key": "[\"explicit\",\"super\",\"migrated\",\"decision:super-inbox:d4e4c166-8718-4a97-99eb-040f6f2dc345\"]",
+        "id": "54d9024c48c1fa7c",
+        "status": "done",
+        "createdAt": 1796104292023,
+        "count": 1,
+        "reminders": 0,
+        "nextReminderAt": null,
+        "reachedDueAt": 1796104292090,
+        "closedAt": 1796104621865,
+        "reason": "现场正文已省略"
+      }
+    ]
+  }
+}

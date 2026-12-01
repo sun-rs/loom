@@ -23,6 +23,7 @@ import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
 import { printStatusSummary } from '../cli/status-summary.mjs';
 import { createAgentState } from '../lib/agent-state/index.mjs';
+import { oscEvent } from '../lib/agent-state/state.mjs';
 import { agentStateDirectory } from './agent-status.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { projectDelivery } from './delivery-service.mjs';
@@ -271,7 +272,7 @@ test('only Leader and Auditor get a bounded project memory block on spawn', asyn
   assert.doesNotMatch(f.prompts.find(item => item.addr === worker.addr).input, /项目记忆|memory\/items/);
 });
 
-async function cliFor(t, f, daemon, caller) {
+async function cliFor(t, f, daemon, caller, { external = false } = {}) {
   const state = mkdtempSync(join(realpathSync(tmpdir()), 'loom-cli-auth-'));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   const capabilities = socketCapabilities(f.project, { XDG_STATE_HOME: state });
@@ -291,7 +292,8 @@ async function cliFor(t, f, daemon, caller) {
   const loom = new URL('../bin/loom', import.meta.url);
   const runAs = (asCaller, ...args) => promisify(execFile)(process.execPath, [loom.pathname, ...args], {
     env: { ...process.env, LOOM_PROJECT: f.project, LOOM_ADDR: asCaller ?? '',
-      LOOM_CAPABILITY: asCaller ? capabilities.ensureSession(asCaller).token : '', HC_TERMINAL_ID: '' },
+      LOOM_CAPABILITY: asCaller ? capabilities.ensureSession(asCaller).token : external ? undefined : '',
+      LOOM_EXTERNAL_SUPER: external ? '1' : '', XDG_STATE_HOME: state, HC_TERMINAL_ID: '' },
   });
   return Object.assign((...args) => runAs(caller, ...args), { as: runAs });
 }
@@ -1048,6 +1050,74 @@ test('agent-state startup blocker notice uses the reported reason and start time
   await d.tick();
   const { notifications } = await d.handle('notifications', { history: true });
   assert(notifications.some(event => event.addr === leader.addr && event.type === 'needs-decision' && event.reason === 'unknown'));
+});
+
+test('pilot-cell TUI 404 reaches the current Auditor and external Super and appears once in status', async t => {
+  const recorded = JSON.parse(readFileSync(new URL(
+    '../lib/agent-reminders/test/fixtures/pilot-cell-agy-404.json', import.meta.url)));
+  const listeners = new Set();
+  let terminal, address, observed;
+  const sessionOptions = {
+    async openPane(_job, row) {
+      address = row.addr;
+      terminal = { address: recorded.terminal, cwd: row.cwd, pid: 101, created_ms: 1,
+        state: 'live', status: { state: 'idle', app: 'antigravity' } };
+      return { terminal };
+    },
+    getPane: async () => terminal,
+    async callHc(command) {
+      if (command === 'get') return terminal;
+      if (command === 'read') return { text: recorded.errorMessage };
+      throw new Error('unexpected fixture HC command ' + command);
+    },
+  };
+  const f = fixture(t, { sessionOptions });
+  const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+  sessionOptions.agentState = { ...table, hcOnline: () => true,
+    lookup: addr => addr === recorded.terminal ? observed : table.lookup(addr),
+    subscribe(listener) {
+      listeners.add(listener);
+      const close = table.subscribe(listener);
+      return () => { listeners.delete(listener); close(); };
+    },
+  };
+  let seq = 0;
+  function reportStatus(payload, age = 0) {
+    const status = Object.fromEntries(payload.split(':').map(field => field.split(/=(.*)/).slice(0, 2)));
+    const at = Date.now() - age;
+    terminal.status = status;
+    const event = oscEvent({ address: terminal.address, status, status_ms: at, turn: 7 });
+    observed = { ...event, loomAddr: address, cli: event.provider, pid: terminal.pid, created: terminal.created_ms,
+      seq: ++seq, since: at, observedAt: at };
+    for (const listener of listeners) listener({ type: 'status', row: observed });
+  }
+  const d = f.daemon();
+  const { session: leader } = await f.spawn(d, 'leader', 'OA-LEADER', undefined, { cli: 'agy', mode: 'tui' });
+  const { session: auditor } = await f.spawn(d, 'auditor', 'OA-AUDITOR');
+  await d.tick();
+  reportStatus(recorded.precedingIdleOsc, 3_200_000);
+  reportStatus(recorded.lastWorkingBeforeError, 3_030_000);
+  reportStatus(recorded.errorOsc, 3_000_000);
+  assert.equal(observed.kind, null);
+  const sent = [];
+  for (const _ of recorded.queuedAt) sent.push((await d.handle('send', {
+    target: leader.addr, mode: 'queue', text: 'queued on 404',
+  }, auditor.addr)).id);
+  for (let i = 0; i < 4; i++) { await d.tick(); await nextTurn(); }
+  const cli = await cliFor(t, f, () => d, undefined, { external: true });
+  const status = await todoCommand(cli('status'));
+  assert.equal(status.split('\n').filter(line => /^Needs attention.*error 1.*leader/.test(line)).length, 1, status);
+  const { deliveries } = JSON.parse(await todoCommand(cli('status', '--section', 'deliveries', '--json')));
+  assert.equal(deliveries.filter(row => sent.includes(row.id)).length, 5);
+  assert.equal(f.prompts.filter(({ addr, input }) => addr === auditor.addr && input.includes('Leader 运行出错')).length, 1);
+  const { notifications } = await d.handle('notifications', { history: true });
+  assert.equal(notifications.filter(row => row.type === 'delivery-health' && row.externalOnly &&
+    row.text.includes('Leader 运行出错')).length, 1);
+  reportStatus(recorded.recoveryOsc);
+  await nextTurn();
+  const history = (await d.handle('todo', { action: 'list', all: true })).todos.filter(row => row.kind === 'monitor-error');
+  assert.equal(history.length, 2);
+  assert.ok(history.every(row => row.resolvedAt != null && row.reminders === 1));
 });
 
 test('OpenCode export failure leaves the reported agent state intact until the reply evidence recovers', async t => {
@@ -4785,6 +4855,55 @@ test('invariant [persistence] todo add, filtered todo, todo show and todo done u
   assert.equal(resolved?.resolution, 'Evidence reviewed');
   assert.ok(resolved?.resolvedAt >= start);
   assert.equal(resolved?.createdAt, audit.createdAt);
+});
+
+test('invariant [persistence] resolved pilot decisions stay closed through restart and upgrade queue handoff', async t => {
+  const pilots = JSON.parse(readFileSync(new URL('./fixtures/migrated-pilot-decisions.json', import.meta.url)));
+  for (const [pilot, { todos, obligations, notifications, reminders }] of Object.entries(pilots)) await t.test(pilot, async t => {
+    const f = fixture(t, { deferActivation: true });
+    const dir = join(f.project, '.project/loomd');
+    const write = (name, rows) => writeFileSync(join(dir, name + '.json'),
+      JSON.stringify(rows.map(row => ({ ...row, project: f.project }))));
+    mkdirSync(dir);
+    write('todos', todos);
+    write('obligations', obligations);
+    write('notifications-active', notifications);
+    const store = openReminderStore(join(dir, 'agent-reminders'));
+    try { for (const row of reminders) store.save(row); }
+    finally { store.close(); }
+
+    let d = f.daemon();
+    d.activateDelivery();
+    const cli = await cliFor(t, f, () => d, undefined, { external: true });
+    const open = async () => JSON.parse(await todoCommand(cli('todo', '--owner', 'super', '--json'))).todos;
+    const ids = new Set(todos.map(row => row.subject));
+    for (const row of todos) {
+      await todoCommand(cli('todo', 'done', row.subject, '--reason', '现场已完成'));
+    }
+    assert.deepEqual((await open()).filter(row => ids.has(row.id)), []);
+    for (const mode of ['restart', 'handoff']) {
+      await d.shutdown();
+      d = f.daemon();
+      await d.reattach([]);
+      d.activateDelivery();
+      if (mode === 'handoff') d.prepareUpgradeQueue({ id: 'pilot-upgrade', startedAt: Date.now(), finishedAt: Date.now() });
+      assert.deepEqual((await open()).filter(row => ids.has(row.id)), []);
+    }
+    const history = JSON.parse(await todoCommand(cli('todo', '--all', '--json'))).todos.filter(row => ids.has(row.id));
+    assert.equal(history.length, ids.size);
+    for (const row of history) {
+      const again = JSON.parse(await todoCommand(cli('todo', 'done', row.id, '--reason', '重复结案', '--json'))).todo;
+      assert.deepEqual([again.id, again.resolvedAt, again.resolution], [row.id, row.resolvedAt, row.resolution]);
+      assert.equal(row.resolvedAt, notifications.find(event => event.id === row.id).resolvedAt);
+    }
+    await d.shutdown();
+    const reopened = openReminderStore(join(dir, 'agent-reminders'));
+    try {
+      assert.equal(reopened.todos('open').some(row => ids.has(row.stage.slice('历史待办 decision:'.length))), false);
+      assert.deepEqual(reopened.todos('done').map(({ id, count, reminders }) => [id, count, reminders]),
+        reminders.map(({ id, count, reminders }) => [id, count, reminders]));
+    } finally { reopened.close(); }
+  });
 });
 
 test('todo add requires --due and limits an authenticated Worker to their own reminders', async t => {

@@ -145,16 +145,22 @@ test('macOS native workers can write their worktree and state without making the
     const cwd = join(project, 'work');
     const loginHome = join(project, 'login');
     const data = join(loginHome, '.gemini', 'antigravity-cli');
+    const simulatedCredential = join(loginHome, '.codex', 'auth.json');
+    const runtime = join(project, '.project', 'loomd');
     const login = { HOME: loginHome, ANTIGRAVITY_APP_DATA_DIR: data };
-    for (const path of [cwd, join(data, 'brain'), join(data, 'bin')]) mkdirSync(path, { recursive: true });
-    const row = { role: 'worker', cli: 'agy', addr: `oar-${randomUUID()}`, cwd };
+    for (const path of [cwd, join(data, 'brain'), join(data, 'bin'), dirname(simulatedCredential), runtime]) {
+      mkdirSync(path, { recursive: true });
+    }
+    writeFileSync(simulatedCredential, '{"fixture":true}');
+    const row = { role: 'worker', cli: 'agy', addr: `oar-${randomUUID()}`, cwd, codexHome: dirname(simulatedCredential) };
     const env = fixtureWorkerEnvironment(row, project);
     t.after(() => rmSync(dirname(env.HOME), { recursive: true, force: true }));
     const launch = sandboxNativeWorker(project, row, login, env, '/bin/sh');
     execFileSync(launch, ['-c', [
       'test "$HOME" = "$1" && : > "$2/work" && : > "$3/log" && : > "$4/brain/session" && : > "$4/bin/agentapi" &&',
-      '! ( : > "$1/outside" ) 2>/dev/null && ! ( : > "$4/settings" ) 2>/dev/null && ! ( : > "$4/bin/other" ) 2>/dev/null',
-    ].join(' '), 'loom-fixture', login.HOME, cwd, env.HOME, data], {
+      '! ( : > "$1/outside" ) 2>/dev/null && ! ( : > "$4/settings" ) 2>/dev/null && ! ( : > "$4/bin/other" ) 2>/dev/null &&',
+      '! /bin/cat "$5" >/dev/null 2>&1 && ! ( : > "$6/outside" ) 2>/dev/null',
+    ].join(' '), 'loom-fixture', login.HOME, cwd, env.HOME, data, simulatedCredential, runtime], {
       cwd, env: { ...process.env, ...env, ...login }, stdio: 'pipe',
     });
     const pty = execFileSync(launch, ['-c', '/usr/bin/script -q "$1/pty" /bin/echo loom-pty-fixture',
