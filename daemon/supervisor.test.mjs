@@ -6266,3 +6266,50 @@ test('invariant [retry] STATE-GATE-1 gate pass uses the authorized Auditor recei
     unsignedOpen: rows.some(row => row.subject === pending.gateId && row.resolvedAt == null),
   }, { valid: 0, wrongShaRejected: true, unsignedRejected: true, unsignedClosed: false, unsignedOpen: true });
 });
+
+test('same-card warm dispatch uses the newly selected global account', async t => {
+  let timeStep = 0;
+  const f = fixture(t, { now: () => Date.now() + timeStep });
+  f.policy({ workers: { idleRetainMs: 1_200_000 }, delivery: { coalesceMs: 0 } });
+  const table = join(f.project, 'accounts.json');
+  const profiles = ['first', 'next'].map(accountRef => ({
+    cli: 'codex', accountRef, configDir: join(f.project, accountRef), models: ['model'],
+  }));
+  const activate = codex => writeFileSync(table,
+    JSON.stringify({ accounts: { profiles, activeProfiles: { codex } } }), { mode: 0o600 });
+  const old = process.env.LOOM_ACCOUNTS_FILE;
+  process.env.LOOM_ACCOUNTS_FILE = table;
+  t.after(() => old === undefined ? Reflect.deleteProperty(process.env, 'LOOM_ACCOUNTS_FILE') : process.env.LOOM_ACCOUNTS_FILE = old);
+  activate('first');
+  const d = f.daemon();
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  await d.tick();
+  const spawn = () => f.spawn(d, 'worker', 'WARM-ACCOUNT', leader.addr, { prompt: 'HOLD worker' });
+  const { session: first } = await spawn();
+  await d.tick();
+  f.sessions.get(leader.addr).finish('Dispatch ended.');
+
+  async function release() {
+    f.sessions.get(first.addr).context(60_000);
+    f.sessions.get(first.addr).finish('DONE WARM-ACCOUNT');
+    for (let i = 0; i < 4; i++) await d.tick();
+    timeStep += 120_001;
+    await d.tick();
+    assert.equal((await d.handle('release', { target: first.addr }, leader.addr)).state, 'offline');
+  }
+
+  await release();
+  const same = await spawn();
+  assert.equal(same.dispatch, 'revived');
+  assert.equal(same.session.sessionId, first.sessionId);
+  await d.tick();
+  await release();
+
+  activate('next');
+  const next = await spawn();
+  assert.equal(next.dispatch, 'new');
+  assert.notEqual(next.session.sessionId, first.sessionId);
+  const accountDir = addr => f.read(`loomd/sessions/${addr}.json`).accountDir;
+  assert.equal(accountDir(first.addr), profiles[0].configDir);
+  assert.equal(accountDir(next.session.addr), profiles[1].configDir);
+});
