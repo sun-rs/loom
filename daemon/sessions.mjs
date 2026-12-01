@@ -21,6 +21,7 @@ import { eventPath, jsonRows, readText, syncDirectory, writeState } from './io.m
 import { bindOarTranscript, checkedTranscript, oarControl, oarDelivery, oarEndedTurn, oarSnapshot, trackOar } from './oar.mjs';
 import { managedHookPath, openCodeExport, openTui, ownedPane, refreshOpenCode } from './tui.mjs';
 import { tuiHolders } from './tui-holder.mjs';
+import { verifyTuiHolderAttachment } from './tui-holder-attachment.mjs';
 import { recoverNativeDelivery } from './recovery.mjs';
 import { claudeAuthMode, spawnProfile, enforceDeny, readPolicy } from '../cli/policy.mjs';
 import { headAt, linkTuiInputHead, observeTuiHeads, saveTuiInputHead } from './turn-heads.mjs';
@@ -1122,7 +1123,9 @@ export function ownedSessions(project, index, report, {
       if (row.pane !== terminal.address || nativeId && row.sessionId !== nativeId) {
         row = index.update(row.addr, { pane: terminal.address, ...(nativeId && { sessionId: nativeId }) });
       }
-      if (job.tui?.transport === 'holder-v3') await holders.attach(job, row, terminal);
+      if (job.tui?.transport === 'holder-v3') {
+        await verifyTuiHolderAttachment(job.tui, row, terminal, { controller, save: () => save(job) });
+      }
       bindings.set(row.addr, bound(row, { ...job.paneBinding, tui: transportReceipt(job.tui) }));
       if (agentState && !job.herdr) {
         await layout?.labelForObservation?.(row, terminal).catch(error => report(`agent-state pane ${row.addr}: ${error.message}`));
@@ -1794,16 +1797,9 @@ export function ownedSessions(project, index, report, {
             throw new Error('loom-pty native session identity changed');
           }
         } else if (binding?.transport === 'holder-v3') {
-          protocol = 3;
-          const { terminal: native, session } = await holders.attach(job, row, terminal);
-          const state = await session.readState({ passive: true });
-          if (state.exit || state.native.identityChanged || row.sessionId && state.native.sessionId !== row.sessionId) {
-            throw new Error('Holder native session identity changed');
-          }
-          const snapshot = await native.client.hello();
-          return { ...base, status: 'attached', protocol, transport: binding.transport, incarnation: binding.incarnation,
-            release: binding.holderRelease.root, pid: terminal.pid, paneCreatedAt: terminal.created_ms, childPid: snapshot.childPid,
-            holderGeneration: String(snapshot.generation) };
+          const identity = await verifyTuiHolderAttachment(binding, row, terminal, { save: () => save(job) });
+          return { ...base, ...identity, status: 'attached', transport: binding.transport, incarnation: binding.incarnation,
+            release: binding.holderRelease.root, pid: terminal.pid };
         }
         return { ...base, status: 'attached', transport: binding?.transport, incarnation: binding?.incarnation, release: job.release,
           pid: terminal.pid, protocol };

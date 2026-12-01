@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { probeAttachments } from '../daemon/attachment-check.mjs';
 import { releaseDigest } from '../daemon/release.mjs';
 import { checkHolder, holderAsset, holderName, holderAssets, manifestHeader, pipeManifestHeader, platforms, sha256 } from './assets.mjs';
 import { decodeEvents, frame, frameDecoder, u32, holderClient, events } from './protocol.mjs';
@@ -40,12 +41,11 @@ function stagedHolder(dir, asset) {
   return path;
 }
 
-function spawnHolder(t) {
-  const dir = fixture(t);
+function spawnHolder(t, fixtureAsset, dir = fixture(t)) {
   const socket = join(dir, 's');
   const controllerFile = join(dir, 'controller.json');
   const controller = { generation: 1, id: randomUUID() };
-  const asset = holderAsset(root);
+  const asset = fixtureAsset ?? holderAsset(root);
   const binding = { socket, incarnation: randomUUID() };
   const peer = holderClient(binding, controller);
   const register = value => writeFileSync(controllerFile, JSON.stringify(value));
@@ -65,7 +65,7 @@ function spawnHolder(t) {
     await until(() => output.includes('READY'));
     return peer.claim();
   }
-  return { dir, binding, peer, register, ready, gone, outer, output: () => output };
+  return { dir, binding, controller, peer, register, ready, gone, outer, output: () => output };
 }
 
 function candidate(t, bytes) {
@@ -289,4 +289,56 @@ test('holder grid replay keeps a UTF-8 code point divided by snapshots', { skip:
   assert.match((await terminal.read()).text, /READY。/);
   await f.peer.signal('SIGTERM');
   await f.gone;
+});
+
+test('terminal attachment remains eligible past the native journal capacity', { skip: !supported }, async t => {
+  const dir = fixture(t);
+  const binary = join(dir, 'small-holder');
+  const cc = process.platform === 'darwin' ? '/usr/bin/clang' : '/usr/bin/cc';
+  execFileSync(cc, ['-Werror', '-Wall', '-Wextra', '-DJOURNAL_LIMIT=32768',
+    join(import.meta.dirname, 'holder.c'), join(import.meta.dirname, 'sha256.c'), '-o', binary]);
+  const asset = candidate(t, readFileSync(binary));
+  const f = spawnHolder(t, asset, dir);
+  const { holderTerminal } = await import('../tui/holder-terminal.mjs');
+  const start = await f.ready();
+  const addr = 'loom-' + randomUUID(), sessionId = randomUUID();
+  const hc = join(dir, 'hc'), hookSink = join(dir, 'hooks.jsonl');
+  const metadata = join(dir, '.project', 'loomd', 'sessions');
+  const jobPath = join(metadata, addr + '.json');
+  const pane = { address: 't1', name: 'fixture', state: 'live', pid: start.pid, created_ms: 1, cwd: f.dir,
+    labels: { 'loom.session': addr } };
+  const row = { addr, backend: 'tui', pane: pane.address, sessionId };
+  const job = { row: { ...row, cli: 'codex', cwd: f.dir }, paneBinding: { pid: pane.pid, createdAt: pane.created_ms },
+    herdr: { hcName: pane.name, hcCommand: hc }, tui: { ...f.binding, transport: 'holder-v3', childPid: start.childPid,
+      holderRelease: { digest: asset.digest, root: dir }, evidence: { cwd: f.dir, sessionId, hookSink } } };
+  mkdirSync(metadata, { recursive: true });
+  writeFileSync(hc, `#!${process.execPath}\nconsole.log(${JSON.stringify(JSON.stringify(pane))});\n`, { mode: 0o700 });
+  const persist = () => writeFileSync(jobPath, JSON.stringify(job));
+  const writeNative = id => writeFileSync(hookSink, JSON.stringify({ hook_event_name: 'SessionStart', session_id: id, cwd: f.dir }) + '\n');
+  persist();
+  writeNative(sessionId);
+  const paint = '\x1b[0m'.repeat(2000);
+  for (let i = 0; i < 6; i++) {
+    f.outer.write(paint);
+    await until(() => f.peer.snapshot(), value => value?.outputOffset >= BigInt(5 + (i + 1) * paint.length));
+  }
+  const full = await f.peer.hello();
+  assert.equal(full.gap, true);
+  assert.match(f.output(), /READY/);
+  await assert.rejects(holderTerminal(f.binding, undefined, 'codex'), { code: 'HOLDER_GAP' });
+  const guarded = await f.peer.write(guard(full, 0n), 'must-not-write', randomUUID());
+  assert.equal(guarded.status, 'gap');
+  assert(!f.output().includes('must-not-write'));
+
+  const probe = async () => (await probeAttachments(dir, [row]))[0];
+  const attachment = await probe();
+  assert.equal(attachment.status, 'attached', attachment.reason);
+  assert.equal(attachment.holderGuard, 'journal-gap');
+  job.tui.childPid++;
+  persist();
+  assert.equal((await probe()).status, 'unavailable');
+  job.tui.childPid--;
+  persist();
+  writeNative(randomUUID());
+  assert.equal((await probe()).status, 'unavailable');
 });
