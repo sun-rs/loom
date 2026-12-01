@@ -174,11 +174,11 @@ test('help lists manual launch syntax while help tokens after the CLI stay nativ
 for (const cli of ['opencode', 'kimi']) {
   test(`${cli} preserves native arguments and clears role identity both inside and outside hc`, async t => {
     const f = fixture(t);
-    for (const key of identity.filter(key => key !== 'HC_TERMINAL_ID')) env(t, key, 'synthetic-role');
+    for (const key of identity.filter(key => key !== 'HC_TERMINAL_ID' && !key.endsWith('_HC_ONLY'))) {
+      env(t, key, 'synthetic-role');
+    }
     const receipt = witness(f, cli);
     writeFileSync(join(f.project, '.project', 'policy.json'), 'intentionally invalid');
-    env(t, 'LOOM_HOST_HC_ONLY', undefined);
-    env(t, 'LOOM_WORKER_HC_ONLY', undefined);
     const input = ['--version', ...args];
     assert.equal(await main([cli, ...input], f.options), 0);
     assert.deepEqual(receipt(), { rolePresent: false, argv: input });

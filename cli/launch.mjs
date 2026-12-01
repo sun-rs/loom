@@ -4,6 +4,7 @@ import { statSync } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { constants, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { launchTerminal } from '../lib/agent-session/lib/lifecycle.mjs';
 import { CLAUDE, CLIS, accountName, launchEnvironment, normalizedAgyAccount } from '../lib/agent-session/lib/providers.mjs';
 import { readPrefix, until } from '../lib/agent-session/lib/system.mjs';
@@ -17,13 +18,11 @@ import { absoluteCommand } from '../runtimes/tui/transport.mjs';
 import { resolveAccounts } from '../lib/accounts/global.mjs';
 import { activeAccount } from '../lib/accounts/profiles.mjs';
 import { CommandError } from './sessions.mjs';
+import { roleEnvironmentKeys } from './launch-environment.mjs';
 
 export const manualClis = CLIS;
 const userSpace = '用户';
-const roleKeys = ['LOOM_PROJECT', 'LOOM_ROLE', 'LOOM_ADDR', 'LOOM_CAPABILITY', 'LOOM_EXTERNAL_SUPER', 'HC_TERMINAL_ID',
-  'OAR_SESSION_ID', 'LOOM_BIN', 'LOOM_NODE', 'LOOM_NODE_ROOT', 'LOOM_RELEASE_ID', 'LOOM_SKILL_ROOT', 'LOOM_HOOK_RELEASE', 'LOOM_WORKER_TMP',
-  'LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT', 'LOOM_HOST_ADDR', 'LOOM_HOST_PROJECT',
-  'LOOM_HOST_GUARD', 'LOOM_HOST_EXPIRES', 'LOOM_HOST_CARD_GRANT', 'LOOM_HOST_UNCONFINED', 'LOOM_WORKER_HC_BIN', 'LOOM_WORKER_HC_SPACE'];
+const paneEntry = fileURLToPath(new URL('./launch-environment.mjs', import.meta.url));
 const agyLogin = /^[IWEF]\d{4} [\d:.]+[ \t]+(\d+)[ \t]+[^\]\r\n]+\][ \t]+(?:OAuth:[ \t]+)?(?:authenticated|logged in|signed in)(?: successfully)? (?:as|with account)[ \t]*[:=]?[ \t]*([\w.+@-]+)(?=[ \t\r]*\n)/gim;
 
 function useCodexHome(account) {
@@ -115,15 +114,14 @@ export async function launchManualCli({ cli, args }, {
   const nativeTmp = tmpdir();
   const environment = { ...launchEnvironment(cli, binary, login.ANTIGRAVITY_APP_DATA_DIR), ...login,
     ...(cli === 'claude' && { HOME: userInfo().homedir }), ...(cli === 'agy' && { TMPDIR: nativeTmp }) };
-  const unset = [...new Set([...roleKeys,
-    ...Object.keys(process.env).filter(key => /^(LOOM_(?:HOST|WORKER_HC|ROLE|SENIOR)_)/.test(key)),
-    ...Object.keys(environment).filter(key => environment[key] === null)])].flatMap(key => ['-u', key]);
+  const unset = [...roleEnvironmentKeys(),
+    ...Object.keys(environment).filter(key => environment[key] === null)].flatMap(key => ['-u', key]);
   const set = Object.entries(environment).flatMap(([key, value]) => value === null ? [] : [`${key}=${value}`]);
   const argv = ['/usr/bin/env', ...unset, ...set, binary, ...args];
   const since = Date.now();
   if (!process.env.HC_TERMINAL_ID) {
     // The fixed shell program quotes the positional parameters individually. No CLI text is shell source.
-    const paneArgv = ['/bin/sh', '-c', 'exec "$@"', 'loom-cli', ...argv];
+    const paneArgv = ['/bin/sh', '-c', 'exec "$@"', 'loom-cli', process.execPath, paneEntry, ...argv];
     const commands = await connectHerdr();
     const pane = await openUserPane(commands, { cli, cwd, argv: paneArgv });
     report(`Started ${cli} in hc terminal ${pane.address} (${userSpace})`);

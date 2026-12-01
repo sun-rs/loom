@@ -4,13 +4,13 @@
 
 - 工作树 `/Users/sun/Code/loom-pilot2/.worktrees/CLI-LAUNCH-2`，分支 `feat/cli-launch-2`，基线 `61fd3e7c93ab99507d8a15640f354edc9b7d5aa0`。
 - RED 提交 `1762a38130d938d2144b99871882c12c75c84f28`，实现提交 `94da278cf39e1388fbc850db030fcf48701d6f20`。最终 HEAD 为包含本报告的提交，在本分支可用 `git log -1 --format=%H -- cli/CLI-LAUNCH-2-REPORT.md` 核验。
-- 初次 `loom card check CLI-LAUNCH-2` 退出 2，提示命令无任务位置参数。正确命令 `"${LOOM_BIN:-loom}" card check` 退出 4，返回 `Card check cannot reach loomd.sock (EPERM).`。按卡面例外运行 `git rev-parse HEAD` 和 `git status --short`，核得指定基线，状态输出为空。
+- 初次 `loom card check CLI-LAUNCH-2` 退出 2，提示命令无任务位置参数。正确命令 `"${LOOM_BIN:-loom}" card check` 退出 4，返回 `Card check cannot reach loomd.sock (EPERM).`。按卡面例外运行 `git rev-parse HEAD` 和 `git status --short`，核得指定基线，状态输出为空。Auditor 复核轮再次执行正确命令，仍退出 4 并收到同一 `EPERM`。当时 HEAD 为 `e293462eb6cd823cb2ff760031baeaa4868d21af`，包含指定基线，工作树干净。
 - 裁决账本 SHA-256 为 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8`。专项验收源为 `.project/notes/verdict-cli-launch-2.md`。
 
 ## 用法
 
 - `loom agy [原生参数…]`、`loom claude [原生参数…]`、`loom codex [原生参数…]`、`loom opencode [原生参数…]`、`loom kimi [原生参数…]`。原生 CLI 收到完整 argv，包括 `--help`、`--project /x`、裸 `--` 和其后的参数。使用 `loom help <cli>` 查看 Loom 启动说明。
-- hc 内继承当前 TTY 并返回原生退出状态。hc 外用当前 cwd 在本地「用户」space 新建终端，调用端退出码表示开终端是否成功。启动会清除 Loom 角色身份变量和 `HC_TERMINAL_ID`。Claude 经 `/Users/sun/.local/bin/claude` 验证后启动，并设置 `CLAUDE_CODE_ENTRYPOINT=loom`。agy 的启动核对仅报告 `verified`、`mismatch` 或 `unverified`。核对根据原生默认日志中的 PID 与时间，使用自定义日志位置或缺少登录记录时可得到 `unverified`。
+- hc 内继承当前 TTY 并返回原生退出状态。hc 外用当前 cwd 在本地「用户」space 新建终端，调用端退出码表示开终端是否成功。启动会清除 Loom 角色身份变量和 `HC_TERMINAL_ID`。hc 外也在新 pane 内清理 Herdr 注入的 `LOOM_HOST_*` 和 `LOOM_WORKER_HC_*`，然后用 `execve` 执行原生启动命令。Claude 经 `/Users/sun/.local/bin/claude` 验证后启动，并设置 `CLAUDE_CODE_ENTRYPOINT=loom`。agy 的启动核对仅报告 `verified`、`mismatch` 或 `unverified`。核对根据原生默认日志中的 PID 与时间，使用自定义日志位置或缺少登录记录时可得到 `unverified`。
 - `loom accounts switch <cli> <accountRef> [--project DIR]` 原子切换全局激活，提示当前项目是否仍有覆盖。重复切同一引用不重写文件。全局切换只影响新开会话，原会话保留已记录的账号目录。原项目级 agy 交接与 Codex vault 热切换仍可分别通过 `loom admin accounts switch agy <accountRef>` 和 `loom admin accounts switch codex <account>` 执行。
 
 ## 配置与优先级
@@ -68,6 +68,11 @@ loom accounts migrate /Users/sun/Code/loom-pilot2 /Users/sun/Code/loom-pilot-cel
 
 真实策略的脱敏快照位于 [pilot2](./fixtures/loom-pilot2-accounts.json) 与 [pilot-cell](./fixtures/loom-pilot-cell-accounts.json)。两份快照迁移前各有 `accounts.profiles`、`accounts.activeProfiles`，激活 h。测试迁移后全局仍有两个原始引用，激活 h，两个项目的 `remainingAccountKeys` 均为 `[]`，备份路径为夹具项目内的上述模板，其他策略字段与备份一致。迁移冲突的合成用例另验证原始权限、原始字节与重复执行。
 
+复核轮从隔离副本直接执行 `bin/loom accounts migrate <两副本路径> --json`，再以 `--apply --json` 执行两次，三次均退出 0。日志与表位于 `$TMPDIR/cli-launch-2-pilots.DC4Wh7`。迁移前全局表缺失，迁移后全局表为上表的两个原始引用与脱敏目录，激活 h。两份项目策略的 `remainingAccountKeys` 均为 `[]`，复跑报告 `globalChanged:false`，无新增备份。实际备份相对于该目录的路径如下。
+
+- `loom-pilot2/.project/policy.json.bak-2026-12-01T13-58-41.598Z-6bdb21e3-6323-4869-90de-b812f28aecdd`
+- `loom-pilot-cell/.project/policy.json.bak-2026-12-01T13-58-41.615Z-c93c5908-6dae-4989-a70c-cfcadbd285c5`
+
 在夹具中已验证用户和项目均按 h → c → h 解析。在现场执行切换验证时使用原始引用。
 
 ```sh
@@ -77,17 +82,24 @@ loom accounts switch agy agy-hevroncandler434
 
 ## 读取点对照
 
-| 入口 | 基线 | 候选 |
+| 文件与调用点 | 基线读取 | 候选读取 |
 | --- | --- | --- |
-| 用户启动 | `cli/launch.mjs` 解析 `--project`，直读项目档案 | `resolveAccounts()` 只解析全局档案 |
-| 角色启动与续接 | `daemon/sessions.mjs` 的 agy 特判及原生目录默认值 | `configuredSessionAccount` 使用共享解析，保存账号绑定并校验续接 |
-| agy 账号环境与核对 | `configuredAgyAccount`、`expectedAgyAccount` 直读策略 | `readProjectAccountsConfig`，已绑定会话优先用记录的账号 |
-| TUI、headless 启动 | `daemon/tui.mjs`、`daemon/oar.mjs` 另择 agy 档案 | 使用会话账号绑定，旧会话调用共享解析校验目录 |
-| 额度、状态、别名、调度和隔离路径 | `lib/account-runtime/index.mjs`、`daemon/supervisor.mjs`、`cli/policy.mjs`、`daemon/worker-environment.mjs` 直读策略档案 | 共享解析提供合并后的档案，额度仍按原引用，历史探针无需迁移 |
-| 项目 agy 交接、全局切换和迁移 | `lib/account-runtime/switch-agy.mjs` 校验并写入项目激活 | 交接通过共享解析验证目标并写项目覆盖，用户级命令读取和更新锁内的全局表 |
+| `cli/launch.mjs`，用户 CLI | `manualInvocation` 解析项目参数，直接查项目的 `activeProfiles.agy` 和 `profiles` | `resolveAccounts()` + `activeAccount` 只查全局表，`manualInvocation` 已删除 |
+| `cli/policy.mjs`，`validateAccounts` | 档案和激活 inline 校验，另校验遗留 `agyAuthAccount` | 调用共享 `validateAccountProfiles` 和 `validateActiveProfiles`，档案引用由合并后校验，遗留字段仍校验 |
+| `cli/policy.mjs`，`readAccountScheduling` | 从单项目 `accounts` 解构 `profiles` | `resolveAccounts(accounts)` |
+| `cli/policy.mjs`，`readAccountAliases` | 直接遍历 `policy.accounts.profiles` | 遍历 `resolveAccounts(policy.accounts).profiles`。CLI 状态和状态面板调用此函数解析档案别名，额度证据继续读取项目快照 |
+| `daemon/worker-environment.mjs`，`configuredAgyAccount` | 直接查项目 `profiles`、`activeProfiles.agy` | `readProjectAccountsConfig` + `activeAccount`，校验绑定目录 |
+| `daemon/worker-environment.mjs`，`credentialPaths` | 直接遍历项目 Codex `profiles` | 遍历 `readProjectAccountsConfig` 的合并档案 |
+| `daemon/agy-auth.mjs`，`expectedAgyAccount` | 从项目 `profiles` 按记录匹配，未绑定旧会话读遗留 `agyAuthAccount` | 优先用已绑定记录，其他会话从合并档案按记录匹配，保留未绑定旧会话的遗留证据字段 |
+| `daemon/sessions.mjs`，`prepareJob`、`resumeSession` | agy 调 `configuredAgyAccount`，其他 provider 用原生目录 | 所有项目角色经 `configuredSessionAccount` 走共享解析，持久化绑定并校验续接目录 |
+| `daemon/tui.mjs`，`openTui`，及 `daemon/oar.mjs`，`openOar` | 调 `configuredAgyAccount` 再选 agy 档案 | 使用会话已记录的账号，旧 agy 会话经 `configuredAgyAccount` 验证目录 |
+| `daemon/supervisor.mjs`，`boundAccount`、tick 的 `quota.refresh` | 直接取 `policy.accounts.profiles` | `accountSettings(project)` 取合并档案，agy 调度经 `configuredAgyAccount`，沿用原额度与暂停键 |
+| `lib/account-runtime/index.mjs`，`accountSettings` 与 `refreshProjectAccounts` | `readPolicy(...).accounts`，探针从其 `settings.profiles` 取档案 | `readProjectAccountsConfig` 统一解析，探针使用合并结果和 `activeAccount` |
+| `lib/account-runtime/switch-agy.mjs`，`agyAccountSwitch` 的 `apply`、`start` | 直接从项目 `profiles` 查目标，读写项目激活 | 目标经 `readProjectAccountsConfig` 校验，项目交接操作仍显式读写项目激活 |
+| `cli/global-accounts.mjs`，`switchAccount`、`migrationPlan` | 无 | 全局锁内读原表与写激活。项目提醒及每份迁移结果使用 `mergeAccountSettings`，保留源 policy 的原始读取用于迁移和备份 |
+| `lib/accounts/global.mjs`、`lib/accounts/profiles.mjs` | 无 | `readTable`、`validateGlobalAccounts`、`mergeAccountSettings` 与 `activeAccount` 集中处理读取、校验、优先级及选择 |
 
-保留的原始档案读取用于 schema 校验、迁移、写覆盖与遗留无绑定 agy 日志比对。两种配置的档案 schema 共用 `validateAccountProfiles`。
-
+核对读取点用 `git grep -n -E 'activeProfiles|agyAuthAccount|\.profiles|\{ profiles' <版本> -- cli daemon lib/account-runtime lib/accounts`，以上列出实体档案和激活的生产调用点。候选中的直接读取用于共享 schema、合并、选择、写入前检查及历史证据绑定。
 ## 执行证据
 
 所有 Worker 命令的 cwd 为本卡工作树，基线对照用 `git archive 61fd3e7c` 展开到卡私有 `$TMPDIR`。测试用 `--import "$TMPDIR/cli-launch-2-isolate.mjs"`，在 runner 的 `LOOM_TEST_FIXTURE_ROOT` 下设置独立 `LOOM_ACCOUNTS_FILE`。本卡未运行根目录全量 `npm test`。
@@ -111,6 +123,13 @@ bin/loom-node test-support/run.mjs --import "$TMPDIR/cli-launch-2-isolate.mjs" \
   daemon/adopt-launch.test.mjs daemon/cli-skill-budget.test.mjs lib/host-tool-guard.test.mjs \
   'daemon/memory-*.test.mjs' daemon/lifecycle-resume.test.mjs daemon/upgrade.test.mjs
 ```
+
+## Auditor 复核轮
+
+- 第二轮 RED `52e42200ce9c1fe47890e005b911a6bbe9c3eeb0`。运行同一 runner 的 `cli/launch.test.mjs cli/global-accounts.test.mjs`，退出 1，23 通过、2 失败。失败断言证实在 hc 实际环境里新增的身份变量能穿过旧启动器。
+- 第二轮 GREEN 对相同测试及 `daemon/account-wiring-codex-agy.test.mjs daemon/cli-skill-budget.test.mjs` 跑齐 38/38，预算仍为 9/9。新增迁移测试证明缺 `authAccount` 时全局与策略文件原样保留，模型不同的档案保留为项目覆盖。原始输出为 `$TMPDIR/cli-launch-2-audit-{red,green}.log`。
+- 补跑同一 runner 的 `cli/accounts.test.mjs cli/account-status.test.mjs cli/loom.test.mjs cli/consolidate.test.mjs 'cli/*policy*.test.mjs' lib/host-tool-guard.test.mjs`，退出 0，202/202，原始输出为 `$TMPDIR/cli-launch-2-audit-cli.log`。
+- `npm run lint` 退出 0，481 文件通过。再次核对 `lib/agent-session` 和角色注入 diff、脚本语法与 help。关闭 Herdr 运行脚本的夹具阶段，三项账号操作退出 0，整体退出 1 并给出 `remaining=0`。扩展套件中保留的宿主相关用例和真机收据仍待 Super 补验。
 
 ## 真机交接
 

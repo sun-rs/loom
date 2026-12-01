@@ -57,8 +57,11 @@ const read = path => JSON.parse(readFileSync(path, 'utf8'));
 
 if (mode === 'native') {
   const [cli, ...argv] = rest;
-  const offset = argv[0] === '/bin/sh' ? 4 : 0;
-  if (offset) assert.deepEqual(argv.slice(0, offset), ['/bin/sh', '-c', 'exec "$@"', 'loom-cli']);
+  const offset = argv[0] === '/bin/sh' ? 6 : 0;
+  if (offset) {
+    assert.deepEqual(argv.slice(0, offset), ['/bin/sh', '-c', 'exec "$@"', 'loom-cli', process.execPath,
+      join(root, 'cli', 'launch-environment.mjs')]);
+  }
   assert.equal(argv[offset], '/usr/bin/env');
   let binary = offset + 1;
   while (argv[binary] === '-u') binary += 2;
