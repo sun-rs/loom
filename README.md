@@ -76,6 +76,24 @@ loomd 按会话能力凭证确认角色，`LOOM_ADDR` 只用于寻址。托管 `
 - `loom status` 汇总当前告警、待处理事项、运行中的卡和卫生计数。用 `loom status --section deliveries|todos|roles|accounts` 查看分项详情，可加 `--json`。
 - `loom status --all --json` 提供 Leader 和 Auditor 的轮次、会话时长、转录字节数、上下文窗口及来源、压缩后首个可用读数和换班原因。`loom cost` 单列已匹配到原生用量的接任简报 token。
 
+## 账号额度与手动切换
+
+`loom admin accounts` 和 `loom status --section accounts` 读取同一份脱敏额度快照。loomd 默认每 15 分钟发起一轮只读刷新。以下项目策略把 AGY 的停工线设为 3%，Codex 只在剩余 0% 时停工。
+
+```json
+{
+  "accounts": {
+    "autoRefresh": { "enabled": true, "intervalMs": 900000 },
+    "lowWaterPercent": 3,
+    "lowWaterByCli": { "agy": 3, "codex": 0 }
+  }
+}
+```
+
+统一水位默认是剩余 3%。`lowWaterByCli` 覆盖指定 CLI，取值 0 到 100。达到水位线时，loomd 暂停向对应账号派新活，通过待办提醒同项目另一位高级角色和 Super。进行中的回合继续。新读数确认恢复后自动解除。
+
+已登录账号由 Super 执行 `loom accounts switch agy <accountRef>` 或 `loom accounts switch codex <accountRef>`。AGY 从 `accounts.profiles` 取账号目录，等角色空闲后用交接单新开会话。Codex 从独占存档选取已导入账号，重启专用 app-server 并重连 TUI。Claude 账号通过 CCP 切换。换号和重置卡消费都由人显式发起。[策略和真机手册](docs/ACCOUNTS.md)
+
 ## 历史与巡检
 
 - `hist ADDR --turn N` 取该会话的一轮。用 `--outcome failed|aborted|quota|blocked|unverified` 查异常，用 `--grep KW --project DIR` 在项目内查命令、错误和路径。

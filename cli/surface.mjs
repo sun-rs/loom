@@ -32,6 +32,7 @@ const entries = [
   ['admin accounts', '[--json]', everyone],
   ['admin accounts add codex', '--from-home DIR [--alias NAME] [--codex-home DIR] [--json]', superOnly],
   ['admin accounts remove codex', '<account> [--json]', superOnly],
+  ['admin accounts switch agy', '<accountRef> [--json]', superOnly],
   ['admin accounts switch codex', '<account> [--codex-home DIR] [--json]', superOnly],
   ['admin accounts codex reset-card consume', '[account] [--card ID] [--confirm] [--codex-home DIR] [--json]', superOnly],
   ['admin accounts codex magpie import', '<magpie-id> --from-logins FILE --operation-id UUID --confirm-source-paused [--json]', superOnly],

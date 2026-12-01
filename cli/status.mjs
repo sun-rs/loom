@@ -19,8 +19,9 @@ import { pendingWork, stalledDeliveries, stallText, suppressedReplies, suppresse
 import { isStartupBlocker } from '../tui/agent-status.mjs';
 import { auditorWakeFiltered } from '../daemon/routing.mjs';
 import { seniorToolSummary } from '../daemon/senior-tools.mjs';
-import { readAccounts, redactAccountText } from '../daemon/accounts.mjs';
-import { buildAccountsView } from '../lib/accounts/view.mjs';
+import { redactAccountText } from '../lib/agent-accounts/daemon/accounts.mjs';
+import { readProjectAccounts } from '../lib/account-runtime/index.mjs';
+import { formatView } from '../lib/agent-accounts/index.mjs';
 import { readStandingHostGrants } from '../daemon/host-grants.mjs';
 import { accountSummaryLines } from './accounts.mjs';
 import { readLayout } from '../daemon/herdr-layout.mjs';
@@ -114,8 +115,8 @@ export async function projectStatus(project, { all = false, view, rpc = request,
   try { policy = readPolicy(project, { optional: true }); } catch {}
   const artifacts = readArtifacts(project);
   if (view === 'deliveries') return { ok: true, deliveries: statusDeliveries(artifacts.messages(), projectSessions(project), now, all) };
-  const readAccountView = () => buildAccountsView(readAccounts(project, { now: clock }), {
-    now: clock, timeZone, aliases: readAccountAliases(project, { includeProfiles: false }),
+  const readAccountView = () => formatView(readProjectAccounts(project, { now: clock, aliases: readAccountAliases(project) }), {
+    now: clock, timeZone, aliases: readAccountAliases(project),
   });
   if (view === 'accounts') return { ok: true, ...readAccountView() };
   const notifications = readNotifications(project);

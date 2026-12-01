@@ -1,0 +1,1 @@
+cwd=/private/tmp/lw-61c39b97-ccb2-41b7-ab0a-cfb499254d14/t/agent-accounts-final.vRBCAtfr/module node --test exit 0 npm test exit 0 npm log HTTP scan exit 1

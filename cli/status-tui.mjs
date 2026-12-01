@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
 import { herdrProjects } from '../daemon/herdr-layout.mjs';
 import { managedCliPath, releaseRoot } from '../daemon/release.mjs';
-import { readAccounts } from '../daemon/accounts.mjs';
+import { readProjectAccounts } from '../lib/account-runtime/index.mjs';
 import { offlineScheduleQueue } from './status.mjs';
 import { request } from '../daemon/rpc.mjs';
 import { roles } from '../index/index.mjs';
@@ -162,13 +162,13 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
     await Promise.all(projects.map(async directory => {
       try {
         const board = await rpc(directory, 'board', {}, { timeout: 3_000 });
-        snapshots.set(directory, { board, ...(!board.accounts && { offlineAccounts: readAccounts(directory, { now }) }) });
+        snapshots.set(directory, { board, ...(!board.accounts && { offlineAccounts: readProjectAccounts(directory, { now }) }) });
       } catch (error) {
         const offlineRelease = snapshots.get(directory)?.board?.release ?? snapshots.get(directory)?.offlineRelease;
         let offlineHealth, offlineTodos;
         try { offlineHealth = readOfflineHealth(directory, now()); } catch {}
         try { offlineTodos = readProjectTodos(directory, now(), readPolicy(directory, { optional: true }).todoSla); } catch {}
-        snapshots.set(directory, { offlineHealth, offlineTodos, offlineRelease, offlineAccounts: readAccounts(directory, { now }),
+        snapshots.set(directory, { offlineHealth, offlineTodos, offlineRelease, offlineAccounts: readProjectAccounts(directory, { now }),
           offlineQueue: await offlineScheduleQueue(directory), error: ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'not-ready'].includes(error.code) ?
           'Waiting for loomd to reconnect.' : error.message });
       }

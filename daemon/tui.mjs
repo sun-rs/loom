@@ -16,7 +16,7 @@ import { allowNativeQuestions } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
 import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
-import { statuslinePath } from './account-collection.mjs';
+import { statuslinePath } from '../lib/account-runtime/collection.mjs';
 
 const exec = promisify(execFile);
 export const paneName = (addr, resumes) => {

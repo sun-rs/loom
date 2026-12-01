@@ -81,7 +81,7 @@ test('palette honors NO_COLOR and writes only changed terminal rows', () => {
 
 test('account data shows unknowns and protects the account label', () => {
   const unmasked = ['unsafe', 'example.test'].join('@');
-  const document = { accounts: [{ cli: 'test', accountMasked: unmasked, windows: [
+  const document = { accounts: [{ cli: 'codex', accountMasked: unmasked, windows: [
     { label: '5h', usedPercent: null, source: 'fixture', observedAt: null, resetsAt: null },
   ] }] };
   const text = accountRows(document, 80, now, theme()).map(line => line.text).join('\n');

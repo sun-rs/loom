@@ -16,6 +16,7 @@
     "test:agent-state": "bin/loom-node test-support/run.mjs 'lib/agent-state/test/*.test.mjs'",
     "test:agent-delivery": "bin/loom-node test-support/run.mjs 'lib/agent-delivery/test/*.test.mjs'",
     "test:agent-reminders": "bin/loom-node test-support/run.mjs 'lib/agent-reminders/test/*.test.mjs'",
+    "test:agent-accounts": "bin/loom-node test-support/run.mjs 'lib/agent-accounts/**/*.test.mjs'",
     "test:agent-session": "bin/loom-node --test lib/agent-session/test/session.test.mjs",
     "postinstall": "bin/loom-node tui/install-pty.mjs",
     "release:smoke": "bin/loom-node test-support/run.mjs --test-name-pattern='release CLI and daemon|release self-check|failed verification restores' daemon/node-runtime.test.mjs daemon/upgrade.test.mjs"

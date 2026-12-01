@@ -1,39 +1,31 @@
-# Accounts
+# 账号额度和手动切换
 
-`loom accounts --json` reads the project's masked quota snapshot. The Accounts panel in the Status TUI Cost tab and `loom status` read the same store. `R` in the TUI reloads the snapshot. An authenticated Super or a Worker with an active host grant can request a provider probe with `loom accounts --refresh`. An external Super uses `LOOM_EXTERNAL_SUPER=1` with the project's existing socket capability.
+`loom admin accounts --json`、`loom status --section accounts` 和状态 TUI 共用项目快照。用 `loom admin accounts refresh --cli codex,agy --json` 触发只读查询。联网刷新需要已认证的 Super 或持有效 host 授权的 Worker。外部 Super 在本机 shell 使用 `LOOM_EXTERNAL_SUPER=1`。
 
-| Responsibility | Files and interfaces |
-| --- | --- |
-| Collection and passive extraction | `adapters/accounts/passive.mjs` normalizes Codex rollout and push records, Claude raw events and statuslines, and agy statuslines. `transcript.mjs` incrementally reads the bound session. `statusline.mjs` collects masked observations and passes stdin and output through the existing statusline command. `versions.mjs` identifies previously verified versions. |
-| Session binding | `daemon/account-collection.mjs` binds evidence to the owned session and generation. `daemon/sessions.mjs`, `daemon/oar.mjs`, and `daemon/codex-pipe-session.mjs` pass session evidence through those interfaces. `daemon/tui.mjs`, `runtimes/tui/transport.mjs`, `tui/providers.mjs`, and the agy launch adapter pass launch-scoped statusline settings for agy; Claude runs through CCP without `--settings` statusline injection and relies on transcript/headless passive events plus `loom accounts --refresh`. |
-| Store and public projection | `daemon/accounts.mjs` exposes `createAccountStore` and `readAccounts`. It writes `.project/loomd/accounts.json` atomically, merges passive and refresh evidence, and renders the public accounts document without internal identity keys. [JSON contract](ACCOUNTS-SCHEMA.md) |
-| Refresh | `daemon/account-refresh.mjs` selects an account and returns normalized observations and per-provider outcomes. `daemon/account-refresh/providers.mjs` validates native replies, `claude-time.mjs` parses provider reset times, and `process.mjs` owns bounded subprocesses and cancellation. Per user ruling (2026-11-27), `daemon/executables.mjs` requires Claude to launch through its CCP entry (`/Users/sun/.local/bin/claude`, never realpathing or falling back to native versions, rejecting non-CCP paths with `ccp-required`) while continuing to reject CCP paths for other CLIs. |
-| RPC and alerts | `daemon/account-service.mjs` coalesces refresh, stores observations, and publishes durable warnings. `daemon/main.mjs`, `daemon/socket-auth.mjs`, `daemon/rpc.mjs`, and `daemon/supervisor.mjs` expose authenticated refresh and the board snapshot. `daemon/notifications.mjs` routes account notices to Super. `accounts.warningPercent` in `cli/policy.mjs` defaults to 85. |
-| CLI and rendering | `cli/accounts.mjs` implements the snapshot reader and text renderer. `cli/loom.mjs` registers the command. `cli/status.mjs`, `cli/status-tui.mjs`, `cli/status-view.mjs`, and `cli/status-accounts.mjs` consume the public projection. |
+- `lib/agent-accounts` 负责归一化会话证据、执行探针协议、保存快照、计算水位和生成视图。原件接口是 `collect`、`readSnapshot`、`refresh`、`formatView`。快照位于 `.project/loomd/accounts.json`。
+- `lib/account-runtime` 负责绑定项目策略和进程环境。AGY 账号目录通过 `agyLoginEnvironment` 注入，Claude 探针使用 CCP 入口。Codex 探针使用 app-server 的 `account/read`（`refreshToken: false`）与 `account/rateLimits/read`。Codex 离位存档使用留档读数。重置卡列表由独立预览命令核对。
+- 项目默认每 900000 毫秒检查额度。用 `accounts.autoRefresh.intervalMs` 调整，`accounts.autoRefresh.enabled: false` 可关闭定时刷新。超过两小时或已过窗口重置时间的证据标为陈旧。发现计费信号时，该提供商进入持久停刷状态。
+- 默认停工线是剩余 3%。`accounts.lowWaterPercent` 设置项目默认值，`accounts.lowWaterByCli` 覆盖单个 CLI。比如 `{"codex":0,"agy":3}`。已在运行的回合继续。达到水位时，暂停向该账号派新活。待办系统分别通知另一位高级角色和 Super。新读数确认恢复时解除暂停并结案提醒。
 
-The native providers manage their own login. Loom receives bounded, structured responses, masks account labels before persistence, and uses a project-local opaque identity for aggregation. Passive collection takes priority for the same quota window while it is fresh. A recorded snapshot becomes stale after two hours or at its recorded reset.
+## AGY
 
-The allowlist identifies previously verified CLI versions. Valid payloads from other versions remain visible with `unverified version`, and loomd sends Super one notice per provider and version. A structural mismatch emits a diagnostic and supplies no new usage numbers. Earlier valid samples retain their timestamps and freshness.
+在 `accounts.profiles` 中为每个已登录的槽设置 `cli: "agy"`、`accountRef`、绝对路径 `configDir` 和 `models`，可选 `alias` 与用于验证原生日志的 `authAccount`。多个 AGY profile 时用 `accounts.activeProfiles.agy` 指定当前引用。
 
-## Manual Codex operations
+运行 `loom accounts switch agy <accountRef> --json`。命令更新当前引用，按顺序处理现有角色。忙碌角色留在待切换队列，空闲后生成交接单并新开原模型会话。高级角色走交接确认。用 `loom status --section roles --json` 查看每个新会话的 `agyAuth`。Worker 使用交接单检查原卡和工作区。
 
-`loom admin accounts [--json]` reads the project snapshot. Where available, the Codex row includes the masked identity, plan, 5-hour and weekly quota windows, weekly reset time, and reset card counts, IDs, and UTC expiry times. `loom admin accounts refresh --cli codex` can query the dedicated active `CODEX_HOME` using GET requests and its existing access token. Inactive archives use stored evidence.
+## Codex 真机操作
 
-`loom admin accounts switch codex <account> [--codex-home DIR] [--json]` calls the `accounts.codexHotswap` loomd RPC. An operator shell can use `LOOM_EXTERNAL_SUPER=1` to send its project capability. The handler authorizes Super, drains matching sessions, stops the credential writer, swaps the vault login, restarts the dedicated app-server, and verifies the selected identity through `account/read` with refresh disabled. The switch journal stays pending until verification. A failed verification can be reconciled by rerunning the same target. The command rejects `next` and `--offline`. Attempts write masked records to `.project/loomd/codex-switch-audit.jsonl`.
+1. 由用户指定 Magpie 中两个已保存账号的确切 ID。暂停 Magpie 对所选账号的续期，确认没有客户端继续写同一份登录。准备专用 `~/.loom/codex-home`，文件后端目录权限为 `0700`，凭据文件为 `0600`。
+2. 为每个账号生成独立操作 UUID。进入目标 Loom 项目后执行下面的导入命令。使用绝对本机路径传入 Magpie 本机文件。保存脱敏结果中的 `accountRef` 和操作 UUID。
 
-`loom admin accounts codex reset-card consume [account] [--card ID] [--codex-home DIR] [--json]` previews the active login's available card IDs and UTC expiries through loomd. Submit with `--card ID --confirm`. Loom checks the selected credit's availability and expiry again and records the submission before making the request. A pending or unknown attempt blocks another submission of that credit. An optional account selector must identify the live login by ID, alias, or masked email. `loom admin accounts codex reset-card history [--json]` displays the five newest masked outcomes from `${LOOM_STATE_DIR:-$HOME/.loom}/codex-resets-used.json`.
+   ```sh
+   LOOM_EXTERNAL_SUPER=1 loom admin accounts codex magpie import MAGPIE_ID \
+     --from-logins /absolute/path/to/logins.json --operation-id UUID --confirm-source-paused --json
+   ```
 
-`loom admin accounts add codex --from-home DIR [--alias NAME] [--codex-home DIR]` registers a prepared native login from a separate dedicated home whose app-server has stopped. Retire the prepared copy after import so a second client cannot rotate the same credentials. `loom admin accounts remove codex <account>` removes an archive through loomd. Both require the same Super capability and write masked records to `.project/loomd/codex-vault-audit.jsonl`.
+3. 导入中断时先执行 `loom admin accounts codex magpie reconcile --json`，并用原 UUID 重试。用 `loom accounts list codex --json` 核对已存档账号。需要在线保留 TUI 时，TUI 要连到这个专用 home 的 app-server。
+4. 执行 `LOOM_EXTERNAL_SUPER=1 loom accounts switch codex ACCOUNT_REF --json`。等待回合排空、旧凭据写入进程停止、文件原子替换、app-server 重启和只读身份验证。核对返回的 `daemonRestarted`、`reconnectedTuiSessions`、`resumedSessions` 与 `failedSessions`。身份验证失败时用同一目标重试。审计位于 `.project/loomd/codex-switch-audit.jsonl`。
+5. 查看重置卡可以运行 `loom admin accounts codex reset-card consume ACCOUNT_REF --json`。只有改用 `--card CARD_ID --confirm` 才提交消费。真实卡消费需要单独授权。
+6. 回交前切离目标账号和排空会话。运行 `loom admin accounts codex magpie export ACCOUNT_REF --output /absolute/private/new.json --operation-id UUID --json`。接收目录需在同一文件系统且权限为 `0700`。确认 Magpie 接收后，执行 `loom admin accounts codex magpie ack --operation-id UUID --confirm-received --json`，再恢复该账号的 Magpie 续期。中断时先对账并沿用原 UUID 和路径。
 
-The `loom accounts` spelling remains available. Codex auto-switch and account scheduling default to off. The legacy auto-switch policy remains readable. Loom's runtime routes switch and reset requests only through the authenticated manual RPCs.
-
-### Magpie custody handoff
-
-| Super command under `loom admin accounts codex magpie` | Purpose |
-| --- | --- |
-| `import <magpie-id> --from-logins FILE --operation-id UUID --confirm-source-paused` | Archive the exact saved Codex ID after pausing its Magpie renewal. Use the returned account reference with the existing manual switch command to activate it. |
-| `reconcile` | Resolve interrupted imports and report handbacks awaiting completion. |
-| `export <account-ref> --output FILE --operation-id UUID` | Freeze the drained account and publish its latest native Codex credential file. |
-| `ack --operation-id UUID --confirm-received` | Confirm receipt using the export UUID and permanently retire the Loom copy. |
-
-Use absolute input and output paths. Export requires a new JSON path in a user-owned `0700` receiver directory on the vault filesystem. Switch away and drain the managed Codex home before exporting. If export is interrupted, reconcile and rerun it with the original UUID and path. Resume Magpie renewal only after acknowledgement. Import leaves the source file byte-for-byte intact. The vault records custody in `handoff/state.json` and emits redacted receipts.
+Claude 账号使用 CCP 管理。Loom 的 Claude 切换命令会返回 CCP 提示。

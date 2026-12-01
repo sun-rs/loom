@@ -59,6 +59,7 @@ const help = {
     'loom accounts [--project DIR] [--json] [--refresh] [--cli CLI[,CLI...]]',
     'loom accounts add codex --from-home DIR [--alias NAME] [--codex-home DIR] [--json]',
     'loom accounts list [codex] [--json]',
+    'loom accounts switch agy <accountRef> [--json]',
     'loom accounts switch codex <account> [--codex-home DIR] [--json]',
     'loom accounts remove codex <account> [--json]',
     'loom accounts codex reset-card consume [account] [--card ID] [--confirm] [--codex-home DIR] [--json]',

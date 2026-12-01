@@ -89,7 +89,7 @@ export function projectReminders(project, delivery, {
       const match = /^([0-9a-f]{16}) (.*)$/.exec(line);
       const item = match && instance.show(match[1]);
       if (!item) return line;
-      if (item.type?.startsWith('monitor-')) notices.push(item.subject);
+      if ((item.type?.startsWith('monitor-') || item.type === 'account-low-water')) notices.push(item.subject);
       const age = Math.max(0, Math.floor((Date.now() - item.stageStartedAt) / minute));
       const label = item.type === 'migrated' ? '历史待办' : '待办';
       return `${item.id} · ${item.type} · ${age}m · ${label} · ${match[2]}`;
@@ -118,8 +118,8 @@ export function projectReminders(project, delivery, {
       checkpoint();
     },
     onDeliveryEvent: event => instance?.onDeliveryEvent(event),
-    add({ subject, owner, kind, dueMs }) {
-      const result = instance.add({ subject, owner, type: kind, delayMs: dueMs });
+    add({ subject, owner, kind, dueMs, dedupeKey }) {
+      const result = instance.add({ subject, owner, type: kind, delayMs: dueMs, dedupeKey });
       checkpoint();
       return display(result);
     },
@@ -129,6 +129,11 @@ export function projectReminders(project, delivery, {
       return display(result);
     },
     migratedGate,
+    migratedGateClosure(id) {
+      const row = previous.get(id);
+      return row?.kind === 'gate' && row.stage === 'state-gate' && row.resolvedAt != null ?
+        { at: row.resolvedAt, by: row.resolvedBy, reason: row.resolution } : undefined;
+    },
     finishMigratedGate(id, by, reason, at) {
       const rows = archivedRows();
       const row = rows.find(item => item.id === id && item.project === project);

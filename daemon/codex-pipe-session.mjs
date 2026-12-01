@@ -1,4 +1,4 @@
-import { accountTime, parseCodexPushNotification } from '../adapters/accounts/passive.mjs';
+import { accountTime, parseCodexPushNotification } from '../lib/agent-accounts/adapters/accounts/passive.mjs';
 import { codexPrompt } from '../adapters/prompt-state.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, constants } from 'node:fs';

@@ -1,13 +1,14 @@
+import { accountSettings, codexAccountBinding, projectAccounts } from '../lib/account-runtime/index.mjs';
+import { accountDispatch } from '../lib/account-runtime/dispatch.mjs';
+import { agyAccountSwitch } from '../lib/account-runtime/switch-agy.mjs';
+import { configuredAgyAccount } from './worker-environment.mjs';
+import { writeWorkerHandoff } from './worker-handoff.mjs';
 import { approval, choice } from '../adapters/prompt-state.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { accountStaleMs, accountVersion, accountsPath, readAccounts, readLatestObservedAt, redactAccountText, refreshAccountDiagnostic, refreshAccountSources } from './accounts.mjs';
-import { createAccountAutoRefresh, DEFAULT_PROVIDERS } from './account-auto-refresh.mjs';
-import { configuredApiKeyProviders } from './account-refresh/api-key.mjs';
-import { apiKeySources } from '../lib/accounts/api-key.mjs';
 import { createManualCodexRpc } from './codex-manual-rpc.mjs';
-import { readCodexDaemonAccount } from './account-refresh/process.mjs';
+import { readCodexDaemonAccount } from '../lib/account-runtime/process.mjs';
 import { resolveCliExecutable } from './executables.mjs';
 import { createCodexHotswapCoordinator } from './codex-hotswap.mjs';
 import { manualCodexAction } from '../lib/accounts/codex-manual.mjs';
@@ -16,13 +17,10 @@ import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
 import { ensureCodexHomeConfig, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { cleanStaleCodexDaemonFiles, restartCodexDaemon, stopCodexDaemon } from '../lib/accounts/codex-vault/codex-daemon.mjs';
 import { parseAccountClis } from '../cli/accounts.mjs';
-import { buildAccountsView } from '../lib/accounts/view.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { createScheduleQueue } from '../lib/cell/queue.mjs';
-import { selectAccount } from '../lib/cell/scheduler.mjs';
 import { supportedAliases } from '../cli/surface.mjs';
 import { cliAliasUsage, recordCliAlias } from '../lib/cli-usage.mjs';
-import { accountService } from './account-service.mjs';
 import { projectIndex, runtimeDirectory } from '../cli/project.mjs';
 import { projectText, readArtifacts, safeName } from '../cli/artifacts.mjs';
 import { reportedContext } from '../cli/state.mjs';
@@ -40,7 +38,7 @@ import { projectTodos, retiredTodoNotices } from './todos.mjs';
 import { organization } from './org.mjs';
 import { clip } from '../evidence/checks.mjs';
 import { checkFacts, plannedCardPaths } from '../evidence/facts.mjs';
-import { defaultCoalesceMs, readAccountScheduling, readPolicy, setWorkerProfile, workerHandoffLimits,
+import { defaultCoalesceMs, readPolicy, setWorkerProfile, workerHandoffLimits,
   workerLimit, workerReuseLimits, workerWarmMs } from '../cli/policy.mjs';
 import { isStartupBlocker } from '../tui/agent-status.mjs';
 import { recordAuditFinding, requireAuditRegressions } from './audit-findings.mjs';
@@ -160,26 +158,26 @@ export function createSupervisor(project, {
     const row = sessions.rowFor(addr);
     return row ? row.endedAt === null : sessions.jobs.has(addr);
   } });
-  const accounts = accountService(project, { now, report, notifications: { add: (...items) => notifications.add(...items) },
-    rows: () => sessions.rows(), options: {
-      profiles: () => {
-        const profiles = checkedProfiles(readSchedulingConfig().profiles);
-        return profiles.length ? profiles : undefined;
-      },
-      ...accountOptions,
-    }, accountBinding: accountOptions.bindSession ?? sessionOptions?.accountBinding });
+  let codexBinding = { cli: 'codex', accountRef: 'default' };
+  function boundAccount(row, job = sessions.jobs.get(row.addr)) {
+    const explicit = (accountOptions.bindSession ?? sessionOptions?.accountBinding)?.(row);
+    const home = row.cli === 'codex' && sessions.sessionCodexHome(row);
+    if (!explicit?.accountRef && home && home === codexBinding.configDir) return codexBinding;
+    const ref = job?.account?.accountRef ?? job?.accountRef ?? explicit?.accountRef;
+    if (ref) return { ...explicit, cli: row.cli, accountRef: ref };
+    const profiles = policy.accounts?.profiles ?? [];
+    const profile = profiles.find(item => item.cli === row.cli && item.configDir === job?.accountDir);
+    if (profile) return { ...explicit, cli: row.cli, accountRef: profile.accountRef };
+    if (row.cli === 'agy') return explicit;
+    return { ...explicit, cli: row.cli, accountRef: 'default' };
+  }
+  const accounts = projectAccounts(project, { now, report, notifications, options: accountOptions, accountBinding: boundAccount });
   const localAgentState = sessionOptions?.agentState ? undefined :
     createAgentState({ directory: agentStateDirectory(project), hc: false });
   const stopLocalAgentState = localAgentState?.subscribe(() => {});
   const sessions = ownedSessions(project, index, report, {
     agentState: localAgentState,
     ...sessionOptions, hostGrants: grants, ...accounts.collectors, memoryInjection: () => injection,
-    observeAccounts: batch => {
-      accounts.collectors.observeAccounts(batch);
-      for (const row of batch ?? []) {
-        if (row?.cli) accountAutoRefresh.observePassive(row.cli, { observedAt: row.observed_at });
-      }
-    },
   });
   const memory = createProjectMemory(project, { sessions, now, options: memoryOptions, report });
   injection = createMemoryInjection(project, sessionOptions?.memoryStore?.access ?? memory.access, entry => !roleRules.ownsRuling(entry));
@@ -188,130 +186,7 @@ export function createSupervisor(project, {
     catch { return {}; }
   };
   let policy = policyForTick();
-  const readSchedulingConfig = () => schedulingOptions.readConfig?.(project) ?? readAccountScheduling(project);
-  const accountSchedulingEnabled = () => readSchedulingConfig().enabled === true;
-  function checkedProfiles(profiles) {
-    const paths = new Set();
-    for (const { cli, configDir } of profiles) {
-      let key;
-      try {
-        const path = realpathSync(configDir);
-        if (statSync(path).isDirectory()) key = JSON.stringify([cli, path]);
-      } catch { /* Report only the policy field. */ }
-      if (!key || paths.has(key)) throw new CommandError('invalid-policy', 'Invalid accounts.profiles.configDir');
-      paths.add(key);
-    }
-    return profiles;
-  }
   const setTimer = schedulingOptions.setTimer ?? ((callback, delay) => setTimeout(callback, delay).unref());
-  const autoRefreshLastAttempts = new Map();
-  const autoRefreshConfig = accountOptions.autoRefresh ?? {};
-  const accountRefreshEnv = accountOptions.env ?? process.env;
-  const autoRefreshProviders = autoRefreshConfig.providers ??
-    (accountOptions.executables ? Object.keys(accountOptions.executables) : undefined);
-  function persistedAccountSecret() {
-    try {
-      const saved = JSON.parse(readText(accountsPath(project), 'null'));
-      if (typeof saved?.identity_key === 'string' && /^[a-f0-9]{64}$/.test(saved.identity_key)) {
-        return Buffer.from(saved.identity_key, 'hex');
-      }
-    } catch { /* Fall back to refreshAccounts' per-map key. */ }
-  }
-  const accountAutoRefresh = createAccountAutoRefresh({
-    ...autoRefreshConfig,
-    ...(autoRefreshProviders && { providers: autoRefreshProviders }),
-    statePath: join(runtimeDirectory(project), 'account-auto-refresh-state.json'),
-    onHalted: (cli, event) => notifications.add({ id: `account-auto-refresh-halted:${cli}`, type: 'account-auto-refresh-halted', project, cli, reason: event.reason, haltedAt: event.haltedAt, batch: 'account-evidence' }),
-    now,
-    readSnapshot: () => readAccounts(project, { now }),
-    refreshProvider: async (cli, { signal, reason }) => {
-      const refresh = accountOptions.refresh ?? (await import('./account-refresh.mjs')).refreshAccounts;
-      const profiles = checkedProfiles(readSchedulingConfig().profiles);
-      return refresh({
-        project,
-        executables: accountOptions.executables,
-        accounts: profiles.length ? profiles : undefined,
-        providers: [cli],
-        env: accountRefreshEnv,
-        ...(reason === 'manual' && cli === 'codex' && { codexDirectUsage: true, fetchImpl: accountOptions.fetchImpl }),
-        ...(Object.hasOwn(apiKeySources, cli) && { fetchImpl: accountOptions.fetchImpl, resolveApiKey: accountOptions.resolveApiKey }),
-        now,
-        secret: persistedAccountSecret(),
-        lastAttempts: autoRefreshLastAttempts,
-        minRefreshIntervalMs: 60_000,
-        lockDir: accountOptions.lockDir,
-        lockStaleMs: accountOptions.lockStaleMs,
-        lockPollMs: accountOptions.lockPollMs,
-        readLatestObservedAt: accountOptions.readLatestObservedAt ??
-          ((targetCli, profile) => readLatestObservedAt(project, targetCli, profile)),
-        signal,
-      });
-    },
-    onObservations: (_cli, result) => {
-      if (result?.observations?.length) accounts.collectors.observeAccounts(result.observations);
-      const observedAt = result?.refreshed_at ?? new Date(now()).toISOString();
-      const diagnostics = [];
-      for (const [name, outcome] of Object.entries(result?.outcomes ?? {})) {
-        const cli = outcome.cli ?? name.split(':', 1)[0];
-        const diagnostic = refreshAccountDiagnostic(cli, outcome, observedAt);
-        if (diagnostic) diagnostics.push(diagnostic);
-      }
-      if (diagnostics.length) accounts.collectors.observeAccountDiagnostics(diagnostics);
-      accounts.publishWarnings();
-    },
-    onError: () => report('Could not auto-refresh project account evidence'),
-  });
-  const policyAutoRefreshEnabled = () => {
-    try { return readPolicy(project, { optional: true })?.accounts?.autoRefresh?.enabled === true; }
-    catch { return false; }
-  };
-  const autoRefreshAutoStart = autoRefreshConfig.enabled === true ||
-    process.env.LOOM_ACCOUNT_AUTO_REFRESH === '1' || policyAutoRefreshEnabled();
-  if (autoRefreshAutoStart) accountAutoRefresh.start();
-  function formatRefreshResponse(batch) {
-    const publicOutcomes = {};
-    let refreshed_at;
-    let resolvedExecutables;
-    for (const outcome of Object.values(batch.outcomes)) {
-      if (outcome.refreshed_at && (!refreshed_at || outcome.refreshed_at > refreshed_at)) {
-        refreshed_at = outcome.refreshed_at;
-      }
-      if (outcome.resolvedExecutables) {
-        resolvedExecutables ??= {};
-        for (const [k, v] of Object.entries(outcome.resolvedExecutables)) {
-          if (!Object.hasOwn(resolvedExecutables, k) || resolvedExecutables[k] === 'not-selected') {
-            resolvedExecutables[k] = v;
-          }
-        }
-      }
-      const entries = outcome.rawOutcomes ? Object.entries(outcome.rawOutcomes) : [[outcome.cli, outcome]];
-      for (const [name, item] of entries) {
-        const cli = item.cli ?? name.split(':', 1)[0];
-        if (!Object.hasOwn(refreshAccountSources, cli) ||
-            !['ok', 'not-signed-in', 'unsupported', 'timeout', 'error', 'cooldown', 'fresh', 'backoff'].includes(item.status)) continue;
-        const version = accountVersion(item.version);
-        const diagnostic = refreshAccountDiagnostic(cli, item, refreshed_at ?? new Date(now()).toISOString());
-        let publicKey = cli;
-        for (let n = 2; Object.hasOwn(publicOutcomes, publicKey); n++) publicKey = cli + ':' + n;
-        publicOutcomes[publicKey] = {
-          cli,
-          status: item.status,
-          ...(diagnostic && { reason: diagnostic.reason }),
-          ...(['dedicated-auth-unavailable', 'access-token-expired'].includes(item.reason) && { reason: item.reason }),
-          ...(item.versionStatus === 'unverified' && { versionStatus: 'unverified' }),
-          ...(version !== null && { version }),
-          ...(outcome.preservedStatus && { preservedStatus: outcome.preservedStatus }),
-        };
-      }
-    }
-    const stored = readAccounts(project, { now });
-    return buildAccountsView({
-      ...stored,
-      refreshed_at: refreshed_at ?? new Date(now()).toISOString(),
-      outcomes: publicOutcomes,
-      ...(resolvedExecutables && { resolvedExecutables }),
-    }, { now, staleMs: accountStaleMs, aliases: accountOptions.aliases });
-  }
   const scheduleQueue = createScheduleQueue(project, {
     now,
     setTimer: (callback, delay) => setTimer(() => runScheduled(callback), delay),
@@ -365,6 +240,42 @@ export function createSupervisor(project, {
     },
     notifySuper(event) {
       notifications.add({ ...event, type: 'delivery-health', project, externalOnly: true });
+    },
+  });
+  const quota = accountDispatch(project, { read: accounts.read, settings: () => accountSettings(project),
+    binding: boundAccount, rows: sessions.rows, reminders });
+  const agySwitch = agyAccountSwitch(project, {
+    rows: sessions.rows, jobs: sessions.jobs,
+    ready: async (row, job) => isReleased(job) ||
+      (await sessions.transport.inspect(sessions.targetBinding(row)).catch(() => undefined))?.state === 'idle',
+    async replace(row, job, ref) {
+      const options = { role: row.role, cwd: row.cwd, cli: row.cli, model: row.model, effort: row.effort, mode: row.backend };
+      if (row.role === 'worker') {
+        const cardId = currentCard(row, job) ?? job.firstId;
+        const path = await writeWorkerHandoff(project, row, job.card ?? '', 'agy-account-switch', { cardId, startedAt: row.startedAt });
+        const target = configuredAgyAccount(project);
+        quota.assert(row, { accountRef: target.accountRef });
+        if (row.endedAt === null) {
+          const ended = await sessions.stop(row);
+          if (ended.endedAt === null) throw new CommandError('not-ready', '原 agy Worker 尚未退出');
+        }
+        Object.assign(options, { ...job.scheduleRequest, parent: row.parent ? parentFor(row.parent) : undefined,
+          prompt: `先读交接单 ${path}。核对原卡及工作区，只继续未完成事项。`, deliver: 'stream', barrier: undefined });
+      } else {
+        Object.assign(options, { 'handover-from': row.addr, prompt: '## 立即继续\n- 核对交接简报和在途事项后接任。' });
+      }
+      const successor = await sessions.prepareJob(options, undefined, checkBarrier, occupied, handoverState);
+      successor.agySwitchFrom = row.addr;
+      sessions.persistJob(successor);
+      try {
+        const active = await launchSession(successor);
+        sessions.requireLive(active);
+        if (row.role === 'worker') mail.rerouteScheduledMessages(row.addr, sessions.targetBinding(active));
+      } catch (error) {
+        await sessions.failSpawn(successor, error);
+        throw error;
+      }
+      return successor;
     },
   });
   function activateDelivery() {
@@ -1099,16 +1010,7 @@ export function createSupervisor(project, {
           summary: reason, text: `${row.role} ${row.addr} · ${status} · ${reason}${retry}`, externalOnly: true });
       }
       if (result) {
-        const healthOutcome = accounts.observeHealth(row, job, snapshot, incident);
-        if (incident && ['quota-wait', 'auth-expired'].includes(incident.status)) {
-          accountAutoRefresh.observeLiveIncident(row.cli, {
-            status: incident.status,
-            observedAt: incident.since ?? now(),
-            resetsAt: incident.retryAt,
-          });
-        } else if (healthOutcome === 'recovered') {
-          accountAutoRefresh.clearLiveIncident(row.cli, { observedAt: now() });
-        }
+        accounts.observeHealth(row, snapshot, incident, boundAccount(row, job)?.accountRef);
         progress.set(row.addr, result);
         sessions.rememberLiveness(row.addr, { ...result, observedAt: now() });
       }
@@ -1648,45 +1550,6 @@ export function createSupervisor(project, {
     }
   }
 
-  const schedulingNotice = 'account-scheduling-unavailable';
-  const schedulingKey = row => batchDeliveryId(row.project, JSON.stringify([row.cli, row.model]));
-  function announceScheduling(row, decision) {
-    const key = schedulingKey(row);
-    const open = notifications.list(row.project, false, true)
-      .findLast(event => event.type === schedulingNotice && event.schedulingKey === key && event.resolvedAt == null);
-    if (decision.kind === 'select') {
-      if (open) notifications.refresh(open.id, { resolvedAt: now() });
-    } else if (!open) {
-      const at = now();
-      const retry = decision.resetsAt == null ? '' : ` · ${new Date(decision.resetsAt).toISOString()}`;
-      notifications.add({ id: randomUUID(), project: row.project, at, type: schedulingNotice, schedulingKey: key,
-        reason: decision.reason, text: redactAccountText(`${row.cli} / ${row.model} · ${decision.reason}${retry}`) });
-    }
-  }
-
-  function accountDecision(row, required = false) {
-    const config = readSchedulingConfig();
-    if (config.enabled !== true) return;
-    if (!required && !config.profiles.some(profile => profile.cli === row.cli)) return;
-    const profiles = checkedProfiles(config.profiles);
-    return selectAccount({ ...config, ...accounts.readScheduling(), profiles, cli: row.cli, model: row.model, now: now() });
-  }
-
-  function bindScheduledAccount(job, decision) {
-    if (!decision) return;
-    const { accountRef, configDir } = decision.account;
-    job.account = { accountRef, configDir };
-    announceScheduling(job.row, decision);
-  }
-
-  function enqueueScheduled(job, id, decision, previousAddr) {
-    const { task, wave, cli, model } = job.row;
-    const { reason, resetsAt } = decision;
-    if (decision.kind !== 'select') announceScheduling(job.row, decision);
-    return scheduleQueue.enqueue({ id, task, wave, cli, model, reason, resetsAt,
-      request: job.scheduleRequest, ...(previousAddr && { previousAddr }) });
-  }
-
   async function launchSession(job) {
     if (!job.herdr) await sessionOptions?.layout?.ensure(false).catch(error => {
       if (error.code !== 'herdr-unavailable') throw error;
@@ -1695,19 +1558,9 @@ export function createSupervisor(project, {
     return sessions.activate(job, mail);
   }
 
-  async function stopScheduledWorker(addr) {
-    const row = sessions.rowFor(addr);
-    if (row?.endedAt === null) {
-      const ended = await sessions.stop(row);
-      if (ended.endedAt === null) throw new CommandError('not-ready', 'Scheduled worker has not stopped');
-    }
-  }
-
   async function resumeScheduled(entry) {
-    if (!accountSchedulingEnabled()) {
-      return { kind: 'deferred', reason: entry.reason, resetsAt: entry.resetsAt };
-    }
-    await stopScheduledWorker(entry.previousAddr);
+    const prior = sessions.rowFor(entry.previousAddr);
+    if (prior?.endedAt === null) return { kind: 'deferred', reason: 'previous-worker-live', resetsAt: null };
     const jobs = [...sessions.jobs.values()];
     const previous = sessions.jobs.get(entry.previousAddr);
     const placeholder = jobs.find(job => job.schedulePlaceholder === entry.id);
@@ -1733,13 +1586,11 @@ export function createSupervisor(project, {
         job.scheduleStartedAt = original.scheduleStartedAt ?? original.row.startedAt;
       }
       if (typeof entry.request.fast === 'boolean') job.fast = entry.request.fast;
-      const decision = accountDecision(job.row, Boolean(previous));
-      if (decision && decision.kind !== 'select') {
-        announceScheduling(job.row, decision);
-        return { kind: 'deferred', reason: decision.reason, resetsAt: decision.resetsAt };
+      try { quota.assert(job.row, job); }
+      catch (error) {
+        if (error.code === 'account-low-water') return { kind: 'deferred', reason: error.code, resetsAt: null };
+        throw error;
       }
-      bindScheduledAccount(job, decision);
-      if (!job.account) delete job.scheduleRequest;
       job.scheduleQueueId = entry.id;
       job.scheduleLaunchPending = true;
     }
@@ -1778,62 +1629,13 @@ export function createSupervisor(project, {
     return { kind: 'dispatched' };
   }
 
-  function nativeAccountIncident(row) {
-    return sessions.events(row.addr).findLast(event => event.type === 'account-incident' &&
-      event.addr === row.addr && event.sessionId === row.sessionId)?.incident;
-  }
-
-  async function queueInterruptedWorkers() {
-    if (!accountSchedulingEnabled()) return;
-    for (const row of workers()) {
-      const job = sessions.jobs.get(row.addr);
-      if (!job.account || !job.scheduleRequest || job.scheduleLaunchPending) continue;
-      if (job.scheduleStopPending && row.endedAt !== null) continue;
-      const finished = mail.messages.find(message => message.id === job.firstId)?.completion;
-      if (!job.scheduleStopPending && (job.stopping || finished?.body || finished?.noReply)) continue;
-      let decision = job.scheduleInterruption;
-      if (!decision) {
-        const latest = nativeAccountIncident(row);
-        let retryAt;
-        if (latest?.status === 'quota-wait' && !latest.cleared_at) {
-          accounts.collectors.observeAccountIncidents(
-            [{ ...latest, cli: row.cli, account_ref: job.account.accountRef, session_id: row.addr }]);
-          retryAt = latest.resets_at;
-        } else if (!latest && row.endedAt === null) {
-          const { snapshot } = await inspectSession(row);
-          const result = await liveness.observe(row, snapshot, job.liveness);
-          if (result?.health?.status !== 'quota-wait') continue;
-          accounts.observeHealth(row, job, snapshot, result.health);
-          retryAt = result.health.retryAt;
-        } else continue;
-        const resetsAt = typeof retryAt === 'string' ? Date.parse(retryAt) : retryAt;
-        decision = { reason: 'quota-wait', resetsAt: Number.isSafeInteger(resetsAt) && resetsAt >= 0 ? resetsAt : null };
-        job.scheduleInterruption = decision;
-        job.scheduleStopPending = 'quota-' + row.addr;
-        sessions.persistJob(job);
-      }
-      const selected = accountDecision(row, true);
-      const retry = selected?.kind === 'select' ? { ...decision, kind: 'select', resetsAt: now() } : selected ?? decision;
-      enqueueScheduled(job, job.scheduleStopPending, retry, row.addr);
-      await stopScheduledWorker(row.addr).catch(() => report(`${row.addr}: could not stop scheduled worker`));
-    }
-  }
-
   let scheduleEvidence;
-  function scheduleWakeState() {
-    return JSON.stringify([
-      schedulingOptions.readConfig?.(project) ?? policy.accounts, accounts.readScheduling(), workerLimit(policy),
-      scheduleQueue.list().map(entry => entry.id),
-      workers().flatMap(row => row.endedAt === null && !sessions.jobs.get(row.addr).scheduleLaunchPending && occupied(row) ? [row.addr] : []),
-    ]);
-  }
-
   async function wakeSchedule() {
-    if (!scheduleQueue.list().length || !accountSchedulingEnabled()) { scheduleEvidence = undefined; return; }
-    const state = scheduleWakeState();
+    if (!scheduleQueue.list().length) return;
+    const state = JSON.stringify([accounts.read().snapshots, sessions.rows().map(row => [row.addr, row.endedAt]), workerLimit(policy)]);
     if (state === scheduleEvidence) return;
     await scheduleQueue.wake();
-    scheduleEvidence = scheduleWakeState();
+    scheduleEvidence = state;
   }
 
   async function spawnSession(args, caller, selfHandoff) {
@@ -1859,14 +1661,11 @@ export function createSupervisor(project, {
         ...mail.handoverMessages(old.addr).map(item => `- ${item.id} ${item.action}`),
       ]) } : selfHandoff;
     const job = await sessions.prepareJob(args, caller, checkBarrier, occupied, handoverState, checkedHandoff);
-    const decision = job.row.role === 'worker' ? accountDecision(job.row) : undefined;
-    if (decision && decision.kind !== 'select') {
-      job.schedulePlaceholder = randomUUID();
-      sessions.persistJob(job);
-      return { queued: enqueueScheduled(job, job.schedulePlaceholder, decision) };
+    if (job.row.cli === 'codex') {
+      codexBinding = await codexAccountBinding(accountOptions.env ?? process.env, accountOptions).catch(() => codexBinding);
+      if (codexBinding.accountRef !== 'default') job.accountDir = job.codexHome = codexBinding.configDir;
     }
-    bindScheduledAccount(job, decision);
-    if (!job.account) delete job.scheduleRequest;
+    quota.assert(job.row, job);
     sessions.persistJob(job);
     if (safety) v2.begin(old, job, safety.phase);
     let session;
@@ -2110,7 +1909,7 @@ export function createSupervisor(project, {
           text: stateGateReasons[blocker] } :
           needsVerification ? { owner: senderRole, stage: 'verify-reply',
           text: `${message.gateId} 核对门禁回复 ${message.id}（${suppression}）` } : { text: message.gateId, stage: 'review' }),
-        close: gateClose ?? (failed && !versionedGate(message) ? { at: failedAt, reason: 'superseded' } : replied) });
+        close: reminders.migratedGateClosure('gate:' + message.id) ?? gateClose ?? (failed && !versionedGate(message) ? { at: failedAt, reason: 'superseded' } : replied) });
     }
     if (message.superInbox && !message.expectReply) result.push({ ...scope,
       id: 'super-inbox:' + message.id, kind: 'decision', stage: 'review', text: message.text,
@@ -2311,7 +2110,11 @@ export function createSupervisor(project, {
       }
     }
     if (v2.enabled()) v2.checkProtectedRefs();
-    await queueInterruptedWorkers();
+    codexBinding = await codexAccountBinding(accountOptions.env ?? process.env, accountOptions).catch(() => codexBinding);
+    await accounts.flush();
+    quota.refresh([...['claude', 'opencode'].map(cli => ({ cli, accountRef: 'default' })), codexBinding, ...(policy.accounts?.profiles ?? [])]);
+    accounts.auto(policy.accounts ?? {});
+    await agySwitch.advance().catch(error => report('agy 切换等待处理 · ' + (error.code ?? 'launch-failed')));
     for (const job of sessions.jobs.values()) {
       await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
     }
@@ -2348,7 +2151,7 @@ export function createSupervisor(project, {
         const queued = new Set(mail.messages.filter(message => message.phase === 'queued').map(message => message.target.addr));
         for (const row of rows) {
           if (row.endedAt !== null || !isReleased(sessions.jobs.get(row.addr)) || !queued.has(row.addr) ||
-              hotswapPausedAddrs.has(row.addr)) continue;
+              hotswapPausedAddrs.has(row.addr) || quota.low(row)) continue;
           await resumeWorker(row).catch(error => report(`${row.addr} resume: ${error.message}`));
         }
         seats = workerSeats(workerLimit(policy));
@@ -2373,6 +2176,8 @@ export function createSupervisor(project, {
       now,
       messageIssue,
       canDispatchMessage(message) {
+        const row = sessions.rowFor(message.target.addr);
+        if (row && (quota.low(row) || row.cli === 'agy' && agySwitch.pending(row.addr))) return false;
         if (hotswapPausedAddrs.has(message.target.addr) || waitingForSchedule(message.target.addr) ||
             sessions.holdsForHandover(message) || rotation.holds(message.target.addr) || !v2.deliverable(message)) return false;
         return true;
@@ -2557,7 +2362,6 @@ export function createSupervisor(project, {
     await wakeSchedule();
     health = new Map((await watcher.poll()).map(row => [row.addr, row]));
     publishNotifications();
-    accounts.publishWarnings();
     await reapSessions();
     await refreshProjectHealth();
     syncObligations();
@@ -2624,13 +2428,11 @@ export function createSupervisor(project, {
       reminders.close();
       await delivery.close();
       stopLocalAgentState?.();
-      await accountAutoRefresh.close();
       await scheduleQueue.close();
       await extractor.shutdown();
       await accounts.close();
       await sessions.shutdown();
     },
-    accountAutoRefresh,
     liveCaller: sessions.liveCaller,
     workerMayPlanUpgrade(actor) {
       if (actor?.role !== 'worker' || actor.backend !== 'headless') return false;
@@ -2770,9 +2572,12 @@ export function createSupervisor(project, {
             throw new CommandError('forbidden', 'Only authenticated Super can close an orphaned migrated gate');
           }
           const packet = currentGate(project, item.subject);
-          const gatePresent = mail.messages.some(message => message.gateId === item.subject &&
+          const gatePresent = mail.messages.some(message => message.gateId &&
+            (message.gateId === item.subject || item.id === 'gate:' + message.id) &&
             (message.gateProject ?? project) === project && !deliveryFailed(message) &&
-            !message.received && !message.completion && message.phase !== 'received');
+            !message.received && !message.completion && message.phase !== 'received' &&
+            !mail.messages.some(reply => reply.replyTo === message.id && reply.received &&
+              reply.from?.addr === message.target.addr && reply.target.addr === message.from?.addr));
           const packetFile = packet && !deliveryFailed(packet) && evidenceFile(project, packet.gatePacket);
           const completed = packet && notifications.list(project, false, true).some(event =>
             gateCompletion(event) && event.gate === packet.gateId &&
@@ -2782,6 +2587,9 @@ export function createSupervisor(project, {
           }
           const todo = reminders.finishMigratedGate(item.id, external ? 'external-super' : by, reason.trim(), now());
           if (!todo) throw new CommandError('not-found', 'Missing archived todo');
+          todos.sync([{ id: todo.id, project, kind: todo.kind, subject: todo.subject, stage: todo.stage,
+            owner: todo.owner, text: todo.text, stageEnteredAt: todo.stageEnteredAt,
+            close: { at: todo.resolvedAt, by: todo.resolvedBy, reason: todo.resolution } }]);
           return { todo };
         }
         if (item.stage === 'upgrade-delivery' && item.resolvedAt == null) {
@@ -2826,6 +2634,8 @@ export function createSupervisor(project, {
             hostTask = cardRow(job, currentCard(row, job)).task;
             recordHostCardEnds();
           }
+          const target = sessions.rowFor(args.target) ?? sessions.resolve(args.target, caller);
+          quota.assert(target);
           return await sessions.resumeSession(args.target, { ...args, hostTask, recoveryFacts: v2.repositoryFacts }, mail);
         } catch (error) {
           if (error.code === 'ccp-required') {
@@ -2849,16 +2659,26 @@ export function createSupervisor(project, {
           throw new CommandError('forbidden', 'Account refresh requires authenticated Super or a Worker with an active host grant');
         }
         const providers = parseAccountClis(args?.providers ?? args?.clis);
-        const batch = args?.auto === true || args?.force === false
-          ? await accountAutoRefresh.ensureFresh({ providers, reason: 'query' })
-          : await accountAutoRefresh.refresh({
-            providers: providers ?? [...(autoRefreshProviders ?? DEFAULT_PROVIDERS), ...configuredApiKeyProviders(accountRefreshEnv)],
-            force: true, reason: 'manual',
-          });
-        return formatRefreshResponse(batch);
+        return accounts.refresh({ providers, force: !(args?.auto === true || args?.force === false) });
+      }
+      if (command === 'accounts-switch-agy') {
+        if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', '切换 agy 账号需要 Super 授权');
+        return accounts.mutate(() => agySwitch.start(args.accountRef));
       }
       if (manualCodexAction(command)) {
-        return manualCodex.handle(command, args, external ? { role: 'super', external: true } : rpcActor);
+        const result = await accounts.mutate(() => manualCodex.handle(command, args, external ? { role: 'super', external: true } : rpcActor));
+        const previous = codexBinding;
+        codexBinding = await codexAccountBinding(accountOptions.env ?? process.env, accountOptions).catch(() => codexBinding);
+        if (previous.accountRef !== codexBinding.accountRef) {
+          for (const row of sessions.rows()) {
+            const job = sessions.jobs.get(row.addr);
+            if (!job || sessions.sessionCodexHome(row) !== codexBinding.configDir) continue;
+            delete job.boundAccount;
+            accounts.clearHealth(row.addr);
+            sessions.persistJob(job);
+          }
+        }
+        return result;
       }
       if (command === 'grant') {
         const spec = hostGrantSpec(args);
@@ -3005,7 +2825,7 @@ export function createSupervisor(project, {
           scheduleQueue: scheduleQueue.list(),
           todos: todoList({ all: true }),
           health: idleHealth(),
-          accounts: accounts.read(),
+          accounts: accounts.view(),
           roles, workers, releaseTimeoutCount: workers.filter(worker => worker.releaseTimedOut).length, delivery, gates,
           attention: attentionBoard(delivery, roles, workers, gates, events, roleFor),
           notifications: notificationBoard(events, roleFor),
@@ -3333,6 +3153,7 @@ export function createSupervisor(project, {
           return { addr: row.addr, retention: retentionFor(row) };
         }
         if (command === 'assign') {
+          quota.assert(row, job);
           if (!validDispatchReason(args.reason)) throw new CommandError('invalid-arguments', 'Expected a one-line dispatch reason');
           const dispatch = isReleased(job) ? 'revived' : 'continued';
           const dispatchReason = args.reason ?? (dispatch === 'revived' ? 'reuse task context' : 'continue in live context');
@@ -3471,6 +3292,7 @@ export function createSupervisor(project, {
       if (!holdForRole && !waitingForQuota) sessions.requireLive(successor);
       if (from) sessions.requireLive(from);
       const targetJob = sessions.jobs.get(successor.addr);
+      if (args.mode !== 'interrupt') quota.assert(successor, targetJob);
       if (targetJob?.handoverFailure) {
         throw new CommandError('not-ready', 'Failed successors do not accept follow-up messages');
       }

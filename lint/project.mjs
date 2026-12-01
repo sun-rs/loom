@@ -18,6 +18,7 @@ const configPath = /^\/(?:Users|home)\/[^/]+\/(?:\.config|\.codex|\.claude|\.gem
 const secretPath = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.kube|keychains?|\.env[^/]*|provider-homes|id_(?:rsa|ed25519)|(?:auth|\.?credentials|oauth_creds|tokens?)\.json)(?:\/|$)|\/(?:gh\/hosts\.yml|\.docker\/config\.json)$/i;
 const fixtureProcess = 'fixtures/test-process.mjs';
 const upstreamFixtures = {
+  'lib/agent-accounts/daemon/account-refresh/lock.test.mjs': 'b13fbf5adcd38765cd33f08819568c517eb620a206af3d6641f61b3b51c8b460',
   'lib/agent-delivery/test/delivery.test.mjs': '397ccebacf2b4ca07820e208339d1a10c6c6cb2fe7b2e51cdb971b6dc4b5dda8',
   'lib/agent-session/fixtures/oar.mjs': '4279146b1bf6c482eb1e126c9aff53226c9194af87e7627715e7022c6a3df61a',
   'lib/agent-session/fixtures/tty.mjs': '63ec91f0aef0ba23b8014d6582d291ada4f61d95f3933896ff950f73dcd7badc',

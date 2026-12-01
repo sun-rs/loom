@@ -18,7 +18,7 @@ const now = () => Date.parse('2026-11-26T15:00:00Z');
 
 test('Codex account info explains missing evidence', async () => {
   const { formatAccountsText } = await import('./accounts.mjs');
-  const { buildAccountsView } = await import('../lib/accounts/view.mjs');
+  const { buildAccountsView } = await import('../lib/agent-accounts/lib/accounts/view.mjs');
   const missing = { accounts: [{ cli: 'codex', accountMasked: 'a***@example.com', active: false, windows: [] }] };
   const info = buildAccountsView(missing, { now }).accounts[0];
   assert.ok(info.unknownFields['5h'] && info.unknownFields.weekly && info.unknownFields.resetCards);
@@ -29,7 +29,8 @@ test('invariant [persistence] Codex card IDs and expiry survive a fresh read of 
   const project = makeProject();
   t.after(() => rmSync(project, { recursive: true, force: true }));
   const { refreshCodexDirectUsage } = await import('../lib/accounts/codex-direct-usage.mjs');
-  const { createAccountStore } = await import('../daemon/accounts.mjs');
+  const { createAccountStore: storeAt } = await import('../lib/agent-accounts/daemon/accounts.mjs');
+    const createAccountStore = (project, options) => storeAt(join(project, '.project/loomd'), options);
   const { formatAccountsText, runAccounts } = await import('./accounts.mjs');
   const expiresAt = '2026-12-05T00:00:00.000Z';
   const weeklyReset = '2026-12-03T15:00:00.000Z';
@@ -52,17 +53,22 @@ test('invariant [persistence] Codex card IDs and expiry survive a fresh read of 
   assert.match(formatAccountsText(result, { now }), /selected-card.*2026-12-05/);
 });
 
-test('manual Codex account refresh opts into the dedicated-home GET lookup', async t => {
+test('manual Codex account refresh uses only read-only app-server requests', async t => {
   const project = makeProject();
   t.after(() => rmSync(project, { recursive: true, force: true }));
   const { runAccounts } = await import('./accounts.mjs');
-  let direct;
+  const calls = [];
   await runAccounts({ project, cli: 'codex', refresh: true }, {
     env: { HOME: project }, codexVault: { listAccounts: async () => [] },
     request: async () => { throw Object.assign(new Error('offline'), { code: 'ENOENT' }); },
-    refresh: async options => { direct = options.codexDirectUsage; return { observations: [] }; },
+    runner: async options => {
+      calls.push(...options.requests);
+      return { initialize: { result: { userAgent: 'codex-app-server/0.172.0' } },
+        account: { result: { account: null, requiresOpenaiAuth: true } }, limits: { result: {} } };
+    },
   });
-  assert.equal(direct, true);
+  assert.deepEqual(calls.map(row => row.method), ['initialize', 'initialized', 'account/read', 'account/rateLimits/read']);
+  assert.equal(calls[2].params.refreshToken, false);
 });
 const sampleWindow = {
   id: 'codex-weekly',
@@ -134,7 +140,7 @@ test('running cli/loom.mjs directly emits accounts refresh JSON', () => {
     });
     assert.deepEqual(output.accounts.map(a => a.cli), ['codex', 'claude', 'agy', 'opencode']);
     assert.ok(output.accounts.every(a => a.windows.length === 0));
-    assert.equal(output.accounts[0].unknownReason, '专用 Codex 登录不可读');
+    assert.equal(output.accounts[0].unknownReason, '刷新失败');
     assert.ok(output.accounts.slice(1).every(a => a.unknownReason === '刷新失败'));
   } finally {
     rmSync(project, { recursive: true, force: true });
@@ -144,7 +150,7 @@ test('running cli/loom.mjs directly emits accounts refresh JSON', () => {
 test('accounts --refresh prints each resolved executable in JSON and text only on refresh', async t => {
   const project = realpathSync(makeProject());
   t.after(() => rmSync(project, { recursive: true, force: true }));
-  const { refreshAccounts } = await import('../daemon/account-refresh.mjs');
+  const { refreshProjectAccounts } = await import('../lib/account-runtime/index.mjs');
   const { socketPath } = await import('./project.mjs');
   const executables = {};
   const expected = {};
@@ -167,7 +173,7 @@ test('accounts --refresh prints each resolved executable in JSON and text only o
       symlinkSync(expected[cli], executables[cli]);
     }
   }
-  const refresh = await refreshAccounts({ executables, env: { HOME: project, PATH: '' } });
+  const refresh = await refreshProjectAccounts(project, { executables, env: { HOME: project, PATH: '' } });
   const server = createServer(socket => socket.once('data', () => {
     socket.end(JSON.stringify({ ok: true, accounts: [], outcomes: refresh.outcomes,
       resolvedExecutables: refresh.resolvedExecutables }));
@@ -281,7 +287,8 @@ test('runAccounts with --refresh calls accounts-refresh RPC once and degrades gr
 test('accounts JSON groups snapshots by identity and preserves account and model-window fields', async () => {
   const project = makeProject();
   try {
-    const { createAccountStore } = await import('../daemon/accounts.mjs');
+    const { createAccountStore: storeAt } = await import('../lib/agent-accounts/daemon/accounts.mjs');
+    const createAccountStore = (project, options) => storeAt(join(project, '.project/loomd'), options);
     const { runAccounts } = await import('./accounts.mjs');
     const store = createAccountStore(project, { now });
     const observation = {
@@ -485,7 +492,8 @@ test('formatAccountsText dates cross-day resets and keeps same-day resets short'
 test('ACCT-4A: duplicate historical rollout snapshots collapse to one row per account and all 4 CLIs are always shown', async () => {
   const project = makeProject();
   try {
-    const { createAccountStore } = await import('../daemon/accounts.mjs');
+    const { createAccountStore: storeAt } = await import('../lib/agent-accounts/daemon/accounts.mjs');
+    const createAccountStore = (project, options) => storeAt(join(project, '.project/loomd'), options);
     const { formatAccountsText, runAccounts } = await import('./accounts.mjs');
     const store = createAccountStore(project, { now });
     const rows = [];
@@ -567,10 +575,16 @@ test('ACCT-4K: --cli filters offline standalone refresh, skips unselected CLIs, 
 echo called > "${codexSentinel}"
 exit 99
 `, { mode: 0o755 });
-    const { createAccountStore } = await import('../daemon/accounts.mjs');
+    const { createAccountStore: storeAt } = await import('../lib/agent-accounts/daemon/accounts.mjs');
+    const createAccountStore = (project, options) => storeAt(join(project, '.project/loomd'), options);
     createAccountStore(project).observe([{ cli: 'codex', source: 'codex-wham-direct', observed_at: new Date().toISOString(),
       masked_account: 'a***@example.com', limit_id: 'codex', bucket: 'primary', used_percent: 42, window_minutes: 300 }]);
 
+    const agyDir = join(project, 'agy-account');
+    mkdirSync(agyDir);
+    writeFileSync(join(project, '.project/policy.json'), JSON.stringify({
+      accounts: { profiles: [{ cli: 'agy', accountRef: 'test-agy', configDir: agyDir, models: ['model'] }] },
+    }));
     const reset = Date.now() + 3 * 60 * 60_000;
     const agyBin = join(binDir, 'agy');
     writeFileSync(agyBin, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
@@ -635,8 +649,8 @@ exit 99
     assert.equal(parsed.resolvedExecutables.agy, realpathSync(agyBin));
     assert.equal(parsed.resolvedExecutables.claude, 'not-selected');
     assert.equal(parsed.resolvedExecutables.opencode, 'not-selected');
-    assert.equal(parsed.outcomes.codex.status, 'error');
-    assert.equal(parsed.outcomes.codex.reason, 'dedicated-auth-unavailable');
+    assert.equal(parsed.outcomes.codex.status, 'not-signed-in');
+    assert.equal(parsed.outcomes.codex.reason, 'not-signed-in');
     assert.equal(existsSync(codexSentinel), false);
     assert.equal(parsed.outcomes.agy.status, 'ok');
     assert.equal(parsed.outcomes.claude, undefined);

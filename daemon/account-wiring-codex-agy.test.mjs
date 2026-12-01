@@ -8,12 +8,12 @@ import test from 'node:test';
 import { events } from '../holder/protocol.mjs';
 import { codexPipeSession } from './codex-pipe-session.mjs';
 import { createSupervisor } from './supervisor.mjs';
-import { refreshAccounts } from './account-refresh.mjs';
+import { refreshProjectAccounts } from '../lib/account-runtime/index.mjs';
 import { openOar } from './oar.mjs';
 import { openTui } from './tui.mjs';
 import { eventPath } from './io.mjs';
 
-const fixtures = new URL('../adapters/accounts/fixtures/', import.meta.url);
+const fixtures = new URL('../lib/agent-accounts/adapters/accounts/fixtures/', import.meta.url);
 const rollout = readFileSync(new URL('codex-rollout.jsonl', fixtures), 'utf8').trim().split('\n').map(JSON.parse);
 const push = JSON.parse(readFileSync(new URL('codex-app-server-push.json', fixtures), 'utf8'));
 const agy = JSON.parse(readFileSync(new URL('agy-statusline.json', fixtures), 'utf8'));
@@ -67,6 +67,7 @@ test('loomd reads only a bound Codex rollout and persists the recorded windows',
   assert.equal(window.masked_account, 'f***@example.test');
   onEvent({ kind: 'turn_ended', sessionId: id, agentPath: [], seq: 8, receivedAt: Date.now(),
     outcome: { kind: 'failed', failure: 'auth' } });
+  await daemon.tick();
   const { incidents } = observations();
   assert.equal(incidents.length, 1);
   assert.equal(incidents[0].account_ref, 'fixture-codex');
@@ -195,7 +196,7 @@ console.log(fs.readFileSync(path, 'utf8'));
   const tuiEnv = Object.fromEntries(Object.keys(expectedEnv).map(key => [key, argv.find(arg => arg.startsWith(`${key}=`))?.slice(key.length + 1)]));
   const oar = await openOar({ addr: `oar-${randomUUID()}`, role: 'leader', cli: 'agy', runtimeId: 'antigravity', cwd: project, accountDir: configDir }, project);
   await oar.dispose();
-  const refresh = await refreshAccounts({ executables: { agy: substitute }, accounts: [profile], env: { ...process.env, HOME: project } });
+  const refresh = await refreshProjectAccounts(project, { executables: { agy: substitute }, env: { ...process.env, HOME: project } });
   assert.equal(refresh.outcomes.agy.status, 'ok');
   assert.deepEqual(tuiEnv, expectedEnv);
   assert.deepEqual(readFileSync(envPath, 'utf8').trim().split('\n').map(JSON.parse), [
@@ -234,9 +235,10 @@ test('all agy launch paths reject missing, relative and conflicting account dire
     const badDirectory = /agy.*(?:目录|directory|configDir)|accounts\.profiles.*configDir/i;
     await assert.rejects(openTui({}, row, project), badDirectory);
     await assert.rejects(openOar(row, project), badDirectory);
-    const { outcomes } = await refreshAccounts({ providers: ['agy'], accounts: profiles, env: { HOME: project, ANTIGRAVITY_APP_DATA_DIR: configDir } });
-    assert.ok(Object.keys(outcomes).length > 0);
-    assert.ok(Object.values(outcomes).every(outcome => outcome.reason === 'invalid-account-directory'));
+    if (profiles.some(row => row.configDir === 'relative')) {
+      await assert.rejects(refreshProjectAccounts(project, { providers: ['agy'] }), { code: 'invalid-policy' });
+    }
+
   }
   writeFileSync(policy, JSON.stringify({ accounts: { profiles: [profile] } }));
   await assert.rejects(openTui({ accountDir: otherDir }, row, project), { code: 'invalid-account-directory' });

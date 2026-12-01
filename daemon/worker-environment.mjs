@@ -94,16 +94,18 @@ export function agyLoginEnvironment(accountDir) {
 export function configuredAgyAccount(project, ...boundDirs) {
   const { accounts } = readPolicy(project, { optional: true });
   const profiles = (accounts?.profiles ?? []).filter(profile => profile.cli === 'agy');
-  if (profiles.length !== 1) {
-    throw new CommandError('invalid-account-directory', '请在 accounts.profiles 为 agy 配置唯一的绝对账号目录（configDir）');
+  const ref = accounts?.activeProfiles?.agy;
+  const profile = ref ? profiles.find(row => row.accountRef === ref) : profiles.length === 1 ? profiles[0] : undefined;
+  if (!profile) {
+    throw new CommandError('invalid-account-directory', '请在 accounts.profiles 配置 agy 账号目录，多个账号时指定 accounts.activeProfiles.agy');
   }
-  const { ANTIGRAVITY_APP_DATA_DIR: configDir } = agyLoginEnvironment(profiles[0].configDir);
+  const { ANTIGRAVITY_APP_DATA_DIR: configDir } = agyLoginEnvironment(profile.configDir);
   for (const dir of boundDirs.filter(dir => dir != null)) {
     if (agyLoginEnvironment(dir).ANTIGRAVITY_APP_DATA_DIR !== configDir) {
       throw new CommandError('invalid-account-directory', 'agy 会话账号目录与项目配置冲突');
     }
   }
-  return { ...profiles[0], configDir };
+  return { ...profile, configDir };
 }
 
 export function accountEnvironment(cli, account) {

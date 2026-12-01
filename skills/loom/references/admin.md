@@ -15,6 +15,8 @@ Leader 可用 `--request` 向 Super 申请，`--unconfined` 由 Super 签发或�
 
 `loom admin accounts --json` 读脱敏快照。只有已认证 Super 或持有效 host 授权的 Worker 可按授权用 `loom admin accounts refresh --json` 实时核对。外部 Super 需使用 `LOOM_EXTERNAL_SUPER=1`。
 
+`loom admin accounts switch agy <accountRef>` 切换项目策略中的 AGY 登录槽，角色等空闲后用交接单新开会话。`loom admin accounts switch codex <accountRef>` 切换已独占导入的存档账号，并重启专用 app-server。Claude 从 CCP 切换。项目策略 `accounts.lowWaterPercent` 及 `accounts.lowWaterByCli` 控制停工线。恢复以新额度读数为准。重置卡消费需要显式 `--confirm`。
+
 ## 换班例外
 
 对现任目标用 `loom role rotate leader|auditor`，需要时加 `--prepare` 或获准的 `--cli`、`--model`、`--effort`。v2 阶段锁由 loomd 判定。

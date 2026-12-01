@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, writeSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseAgyStatuslinePayload, parseClaudeStatuslinePayload } from './passive.mjs';
+import { parseAgyStatuslinePayload, parseClaudeStatuslinePayload } from '../../lib/agent-accounts/adapters/accounts/passive.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const parsers = { claude: parseClaudeStatuslinePayload, agy: parseAgyStatuslinePayload };

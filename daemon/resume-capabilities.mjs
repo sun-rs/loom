@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { accountVersion, verifiedAccountVersion } from '../adapters/accounts/versions.mjs';
+import { accountVersion, verifiedAccountVersion } from '../lib/agent-accounts/adapters/accounts/versions.mjs';
 import { transcriptFor } from '../cli/sessions.mjs';
 import { provesIdleClaudeSession } from '../lib/agent-session/lib/claude-turn-evidence.mjs';
 import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';

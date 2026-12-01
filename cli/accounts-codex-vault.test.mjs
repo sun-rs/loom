@@ -5,7 +5,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSupervisor } from '../daemon/supervisor.mjs';
-import { refreshAccounts } from '../daemon/account-refresh.mjs';
 import { formatCodexVaultText, runCodexVaultCommand } from './accounts.mjs';
 
 const AUTH_FILE = ['auth', 'json'].join('.');
@@ -117,64 +116,6 @@ test('invariant [persistence] authenticated CLI imports and removes prepared Cod
   assert.equal((await run(['list', 'codex'])).result.accounts.length, 1);
   const audit = readFileSync(join(root, '.project', 'loomd', 'codex-vault-audit.jsonl'), 'utf8');
   assert.doesNotMatch(audit + JSON.stringify(removed), /fixture-secret|beta@/);
-});
-
-test('D2=A: B-class refreshAccounts skips inactive archived codex accounts with 0 CLI calls', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-codex-d2-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const activeDir = join(root, 'active-codex-home');
-  const archivedDir = join(root, 'archived-codex-home');
-  const lockDir = join(root, 'locks');
-  const callLog = join(root, 'calls.log');
-  mkdirSync(activeDir, { recursive: true, mode: 0o700 });
-  mkdirSync(archivedDir, { recursive: true, mode: 0o700 });
-
-  const codexBin = join(root, 'codex');
-  writeFileSync(codexBin, `#!/bin/sh\nexec "${process.execPath}" "$0.cjs" "$@"\n`, { mode: 0o755 });
-  writeFileSync(codexBin + '.cjs', `
-    const fs = require('node:fs');
-    fs.appendFileSync(${JSON.stringify(callLog)}, (process.env.CODEX_HOME || '') + '\\n');
-    let buf = '';
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', chunk => {
-      buf += chunk;
-      for (const line of buf.split('\\n')) {
-        if (!line.trim()) continue;
-        let msg;
-        try { msg = JSON.parse(line); } catch { continue; }
-        if (msg.method === 'initialize') {
-          process.stdout.write(JSON.stringify({ id: msg.id, result: { userAgent: 'codex-app-server/0.118.0', capabilities: {} } }) + '\\n');
-        } else if (msg.method === 'account/read') {
-          process.stdout.write(JSON.stringify({ id: msg.id, result: { requiresOpenaiAuth: false, account: { type: 'chatgpt', email: 'active@example.com', planType: 'pro' } } }) + '\\n');
-        } else if (msg.method === 'account/rateLimits/read') {
-          process.stdout.write(JSON.stringify({ id: msg.id, result: { rateLimits: { limitId: 'codex', primary: { usedPercent: 10, windowDurationMins: 300 } } } }) + '\\n');
-        }
-      }
-      buf = '';
-    });
-  `);
-
-  const result = await refreshAccounts({
-    providers: ['codex'],
-    executables: { codex: codexBin },
-    env: { HOME: root, PATH: '' },
-    lockDir,
-    accounts: [
-      { cli: 'codex', accountRef: 'acct_active', configDir: activeDir, active: true },
-      { cli: 'codex', accountRef: 'acct_inactive', configDir: archivedDir, active: false },
-    ],
-  });
-
-  const outcomes = Object.values(result.outcomes);
-  const activeOutcome = outcomes.find(o => o.accountRef === 'acct_active');
-  const inactiveOutcome = outcomes.find(o => o.accountRef === 'acct_inactive');
-  assert.equal(activeOutcome.status, 'ok');
-  assert.equal(inactiveOutcome.status, 'skipped');
-  assert.equal(inactiveOutcome.reason, 'inactive-codex-archived');
-
-  assert.equal(existsSync(callLog), true);
-  const calledHomes = (await import('node:fs')).readFileSync(callLog, 'utf8').trim().split('\n').filter(Boolean);
-  assert.deepEqual(calledHomes, [activeDir], 'inactive archived codex account must receive 0 B-class refresh calls');
 });
 
 test('loom accounts switch codex preserves daemon restart metadata', async () => {

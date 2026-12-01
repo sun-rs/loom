@@ -4589,84 +4589,110 @@ test('T103 Auditor wake budget re-alerts in a new cycle after rotation, phase co
   assert.equal(afterGateComplete[2].usage.wakes, 4, 'usage.wakes must count only new-cycle wakes after --gate-complete');
 });
 
-test('supervisor wires account auto-refresh with 15m threshold, singleflight, backoff, and timer cleanup on shutdown', async t => {
-  let time = Date.parse('2026-11-26T15:00:00.000Z');
-  let nextTimerId = 1;
-  const timers = new Map();
+test('loomd 定时通过账号模块刷新，并合并并发的手动刷新', async t => {
+  let time = Date.now();
   const calls = [];
-  let releaseCodex;
+  let release;
   const f = fixture(t, {
     now: () => time,
     accountOptions: {
-      refresh: async ({ providers = [] }) => {
-        const cli = providers[0];
-        calls.push({ cli, at: time });
-        if (cli === 'codex' && releaseCodex) {
-          await releaseCodex;
-        }
-        const observed_at = new Date(time).toISOString();
+      autoRefresh: { providers: ['codex'] },
+      async runner({ requests }) {
+        calls.push(requests.map(request => request.method));
+        if (release) await release;
         return {
-          ok: true,
-          refreshed_at: observed_at,
-          outcomes: { [cli]: { cli, status: 'ok', version: '1.0.0' } },
-          observations: [{
-            cli,
-            source: cli === 'codex' ? 'codex-app-server' : 'claude-cli',
-            generation: 'refresh:' + cli,
-            bucket: 'session',
-            used_percent: 33,
-            window_minutes: 300,
-            resets_at: new Date(time + 3_600_000).toISOString(),
-            observed_at,
-          }],
+          initialize: { result: { userAgent: 'codex-app-server/0.172.0' } },
+          account: { result: { requiresOpenaiAuth: false, account: { type: 'chatgpt', planType: 'pro' } } },
+          limits: { result: { rateLimits: { primary: { usedPercent: 20, windowDurationMins: 300 } } } },
         };
-      },
-      autoRefresh: {
-        enabled: true,
-        providers: ['codex'],
-        pollIntervalMs: 60_000,
-        setTimer: (cb, delay) => {
-          const id = nextTimerId++;
-          timers.set(id, { cb, runAt: time + delay });
-          return id;
-        },
-        clearTimer: id => timers.delete(id),
       },
     },
   });
+  f.policy({ accounts: { autoRefresh: { intervalMs: 1000 } } });
   const d = f.daemon();
-  assert.equal(timers.size, 1);
-
-  // Concurrent accounts-refresh requests coalesce onto a single in-flight refresh
+  await d.tick();
+  assert.equal(calls.length, 0);
   let unblock;
-  releaseCodex = new Promise(resolve => { unblock = resolve; });
-  const r1 = d.handle('accounts-refresh', {}, undefined, { external: true });
-  const r2 = d.handle('accounts-refresh', { auto: true }, undefined, { external: true });
-  assert.equal(calls.length, 1);
+  release = new Promise(resolve => { unblock = resolve; });
+  const a = d.handle('accounts-refresh', {});
+  const b = d.handle('accounts-refresh', {}, undefined, { external: true });
   unblock();
-  releaseCodex = undefined;
-  const [res1, res2] = await Promise.all([r1, r2]);
-  assert.equal(res1.outcomes.codex.status, 'ok');
-  assert.equal(res2.outcomes.codex.status, 'ok');
-
-  // Within 15 minutes: auto query skips refresh
-  time += 14 * 60_000;
-  const fresh = await d.handle('accounts-refresh', { auto: true }, undefined, { external: true });
-  assert.equal(fresh.outcomes.codex.status, 'fresh');
-  assert.equal(calls.length, 1);
-
-  // Past 15 minutes: periodic timer triggers refresh
-  time += 2 * 60_000;
-  const [entry] = [...timers.values()];
-  timers.clear();
-  entry.cb();
-  await new Promise(resolve => setImmediate(resolve));
-  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await a).outcomes.codex.status, 'ok');
+  assert.equal((await b).outcomes.codex.status, 'ok');
+  assert.deepEqual(calls, [['initialize', 'initialized', 'account/read', 'account/rateLimits/read']]);
+  release = undefined;
+  time += 1000;
+  await d.tick();
+  assert.equal((await d.handle('accounts-refresh', {})).outcomes.codex.status, 'ok');
   assert.equal(calls.length, 2);
+});
 
-  // Shutdown must clear all active auto-refresh timers
-  await d.shutdown();
-  assert.equal(timers.size, 0);
+test('逐 CLI 水位暂停派活并提醒高级角色和 Super，到账后恢复', async t => {
+  let at = Date.now();
+  const f = fixture(t, { now: () => at });
+  f.policy({ accounts: { autoRefresh: { enabled: false }, lowWaterPercent: 0, lowWaterByCli: { agy: 3 } } });
+  const d = f.daemon();
+  const { session: leader } = await f.spawn(d, 'leader', 'QUOTA-LEADER', undefined, { cli: 'agy' });
+  const { session: auditor } = await f.spawn(d, 'auditor', 'QUOTA-AUDITOR');
+  const { session: superRole } = await f.spawn(d, 'super', 'QUOTA-SUPER');
+  const { collect } = await import('../lib/agent-accounts/index.mjs');
+  const inject = used => collect({ kind: 'observations', payload: [{
+    cli: 'agy', source: 'agy-cli', account_ref: 'fixture-agy', limit_id: 'agy', bucket: 'primary',
+    used_percent: used, observed_at: new Date(++at).toISOString(), resets_at: new Date(at + 500_000).toISOString(),
+  }] }, { storageDir: join(f.project, '.project/loomd'), now: () => at });
+  await d.tick();
+  await inject(97);
+  for (let i = 0; i < 5; i++) { await d.tick(); await nextTurn(); }
+  await assert.rejects(d.handle('send', { target: leader.addr, mode: 'queue', text: '新增工作' }), { code: 'account-low-water' });
+  await assert.rejects(f.spawn(d, 'worker', 'QUOTA-WORKER', leader.addr, { cli: 'agy' }), { code: 'account-low-water' });
+  const notices = (await d.handle('todo', { action: 'list' })).todos.filter(row => row.kind === 'account-low-water');
+  assert.deepEqual(notices.map(row => row.owner).sort(), ['auditor', 'super']);
+  for (const row of [auditor, superRole]) {
+    assert.ok(f.prompts.some(({ addr, input }) => addr === row.addr && input.includes('已暂停派活')));
+  }
+  const stillLive = (await d.handle('state', { target: leader.addr })).state;
+  assert.notEqual(stillLive, 'exited');
+  await inject(20);
+  await d.tick();
+  assert.equal((await d.handle('todo', { action: 'list' })).todos.some(row => row.kind === 'account-low-water'), false);
+  assert.ok((await d.handle('send', { target: leader.addr, mode: 'queue', text: '恢复派活' })).id);
+});
+
+test('agy 手动切换等 Worker 空闲，保留模型并通过交接单新开会话', async t => {
+  const f = fixture(t);
+  const dirs = ['agy', 'agy-other'].map(dir => join(f.project, '.project', dir));
+  mkdirSync(dirs[1]);
+  const refs = ['fixture-agy', 'agy-other'];
+  f.policy({ accounts: { autoRefresh: { enabled: false }, activeProfiles: { agy: refs[0] },
+    profiles: dirs.map((configDir, index) => ({ cli: 'agy', accountRef: refs[index], configDir, models: ['model'] })) } });
+  const d = f.daemon();
+  const { session: leader } = await f.spawn(d, 'leader', 'AGY-SWITCH');
+  const { session: worker } = await f.spawn(d, 'worker', 'AGY-HANDOVER', leader.addr, { cli: 'agy', prompt: 'HOLD' });
+  for (let i = 0; i < 3; i++) await d.tick();
+  const switchTo = accountRef => d.handle('accounts-switch-agy', { accountRef });
+  await assert.rejects(d.handle('accounts-switch-agy', { accountRef: refs[1] }, leader.addr), { code: 'forbidden' });
+  assert.deepEqual((await switchTo(refs[1])).pending, [worker.addr]);
+  f.sessions.get(worker.addr).finish('DONE AGY-HANDOVER');
+  let previous = worker;
+  const switched = async index => {
+    for (let i = 0; i < 5; i++) await d.tick();
+    const rows = projectIndex(f.project).query();
+    assert.equal(f.read('policy.json').accounts.activeProfiles.agy, refs[index]);
+    const active = rows.find(row => row.role === 'worker' && row.endedAt === null);
+    assert.ok(active);
+    assert.equal(active.model, previous.model);
+    assert.notEqual(active.sessionId, previous.sessionId);
+    const job = f.read('loomd/sessions/' + active.addr + '.json');
+    assert.equal(job.accountDir, dirs[index]);
+    assert.match(job.prompt, /交接单/);
+    assert.equal(job.agySwitchFrom, previous.addr);
+    assert.equal(f.read('loomd/agy-account-switch.json').pending.length, 0);
+    previous = active;
+  };
+  await switched(1);
+  await switchTo(refs[0]);
+  await switched(0);
+  assert.deepEqual(f.resumes, []);
 });
 
 // The query and live board expose the same todo rows, including the escalation ledger.
@@ -5098,6 +5124,7 @@ test('only Super can close an orphaned migrated state gate and the closure survi
   const restarted = await todoById(d);
   assert.equal(isClosedTodo(restarted.get(id)), true);
   assert.equal(restarted.get(activeId).resolvedAt ?? null, null);
+  assert.ok(!(await d.handle('todo', { action: 'list' })).todos.some(row => row.id === id));
   assert.ok(!(await d.handle('todo', { action: 'list', overdue: true })).todos.some(row => row.id === id));
 });
 

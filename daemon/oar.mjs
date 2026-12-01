@@ -4,7 +4,7 @@ import { writableAgent } from '../lib/agent-state/state.mjs';
 import { openOarSession } from '../lib/agent-session/lib/lifecycle.mjs';
 import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';
 import { createOarObserver } from '../lib/agent-state/oar.mjs';
-import { accountTime, parseClaudeRateLimitEvent } from '../adapters/accounts/passive.mjs';
+import { accountTime, parseClaudeRateLimitEvent } from '../lib/agent-accounts/adapters/accounts/passive.mjs';
 import { approval, choice, codexPrompt, promptDetails } from '../adapters/prompt-state.mjs';
 import { appendFileSync, constants, lstatSync, realpathSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -222,8 +222,10 @@ export function trackOar(project, row, session, onError, incarnation, onExit, ac
     if (incarnation && (observations.length || diagnostics.length)) {
       append(frame, 'account-evidence', { observations, diagnostics });
     } else {
-      if (observations.length) accounts.observeAccounts?.(observations);
-      if (diagnostics.length) accounts.observeAccountDiagnostics?.(diagnostics);
+      return Promise.all([
+        observations.length && accounts.observeAccounts?.(observations),
+        diagnostics.length && accounts.observeAccountDiagnostics?.(diagnostics),
+      ]);
     }
   }
 
@@ -372,7 +374,7 @@ export function trackOar(project, row, session, onError, incarnation, onExit, ac
   }, { cursor: { sessionId: session.id, afterSeq: session.records().at(-1)?.seq ?? -1 } });
   if (row.cli === 'claude' && (incarnation || accounts.observeAccounts || accounts.observeAccountDiagnostics) && session.rawEvents) {
     unsubscribeRaw = session.rawEvents(frame => {
-      try { onRaw(frame); }
+      try { return onRaw(frame); }
       catch { onError(new Error('Could not collect Claude account evidence')); }
     }, { sessionId: session.id, afterSeq: -1 });
     if (!readingRaw) stopRaw();

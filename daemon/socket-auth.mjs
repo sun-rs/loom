@@ -142,9 +142,9 @@ export function socketCapabilities(project, env = process.env) {
 
 const readCommands = new Set(['hello', 'daemon-status', 'upgrade-status', 'board', 'status', 'ls', 'state', 'session-memory', 'gate-show', 'card-evidence', 'rule-status']);
 const superCommands = new Set(['daemon-stop', 'upgrade', 'upgrade-apply', 'upgrade-holder', 'layout-up', 'layout-adopt',
-  'switch', 'recover', 'resume', 'pause', 'delivery-admin']);
+  'switch', 'recover', 'resume', 'pause', 'delivery-admin', 'accounts-switch-agy']);
 const memoryCommands = new Set(['mem', 'memory-proposals', 'memory-review', 'memory-index', 'memory-show']);
-export const mayUseLegacyCaller = command => command !== 'delivery-admin' && !manualCodexAction(command) && !memoryCommands.has(command) &&
+export const mayUseLegacyCaller = command => !['delivery-admin', 'accounts-switch-agy'].includes(command) && !manualCodexAction(command) && !memoryCommands.has(command) &&
   (!readCommands.has(command) || command === 'state');
 
 export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan = false } = {}) {

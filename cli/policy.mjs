@@ -146,7 +146,7 @@ function validateCodexAutoSwitch(codexAutoSwitch) {
 
 function validateAccounts(accounts) {
   if (accounts === undefined) return;
-  if (!isObject(accounts) || Object.keys(accounts).some(key => !['warningPercent', 'profiles', 'scheduling', 'aliases', 'codexAutoSwitch', 'agyAuthAccount'].includes(key))) {
+  if (!isObject(accounts) || Object.keys(accounts).some(key => !['warningPercent', 'profiles', 'scheduling', 'aliases', 'codexAutoSwitch', 'agyAuthAccount', 'activeProfiles', 'autoRefresh', 'lowWaterPercent', 'lowWaterByCli'].includes(key))) {
     throw new Error('Invalid accounts');
   }
   const { warningPercent, profiles, scheduling, aliases, codexAutoSwitch } = accounts;
@@ -160,6 +160,23 @@ function validateAccounts(accounts) {
   if (profiles !== undefined) validateAccountProfiles(profiles);
   if (accounts.agyAuthAccount !== undefined && (typeof accounts.agyAuthAccount !== 'string' ||
       !agyAccountName.test(accounts.agyAuthAccount))) throw new Error('Invalid accounts.agyAuthAccount');
+  const { activeProfiles, autoRefresh, lowWaterPercent, lowWaterByCli } = accounts;
+  if (lowWaterPercent !== undefined && !isPercent(lowWaterPercent)) {
+    throw new Error('Expected accounts.lowWaterPercent from 0 to 100');
+  }
+  if (lowWaterByCli !== undefined && (!isObject(lowWaterByCli) || Object.entries(lowWaterByCli)
+    .some(([cli, value]) => !['codex', 'claude', 'agy', 'opencode', 'deepseek', 'kimi-open', 'kimi-code'].includes(cli) || !isPercent(value)))) {
+    throw new Error('Invalid accounts.lowWaterByCli');
+  }
+  if (autoRefresh !== undefined && (!isObject(autoRefresh) || Object.keys(autoRefresh).some(key => !['enabled', 'intervalMs'].includes(key)) ||
+      autoRefresh.enabled !== undefined && typeof autoRefresh.enabled !== 'boolean' ||
+      autoRefresh.intervalMs !== undefined && (!Number.isSafeInteger(autoRefresh.intervalMs) || autoRefresh.intervalMs < 1000))) {
+    throw new Error('Invalid accounts.autoRefresh');
+  }
+  if (activeProfiles !== undefined && (!isObject(activeProfiles) || Object.entries(activeProfiles)
+    .some(([cli, ref]) => cli !== 'agy' || !profiles?.some(row => row.cli === cli && row.accountRef === ref)))) {
+    throw new Error('Invalid accounts.activeProfiles');
+  }
   if (codexAutoSwitch !== undefined) validateCodexAutoSwitch(codexAutoSwitch);
   if (scheduling === undefined) return;
   if (!isObject(scheduling) || Object.keys(scheduling).some(key => !['maxUsedPercent', 'nearResetMs'].includes(key))) {

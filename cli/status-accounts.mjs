@@ -1,5 +1,6 @@
 import { inside, meter, pad, row, safe, widthOf, wrap } from './status-layout.mjs';
-import { buildAccountsView, redactText } from '../lib/accounts/view.mjs';
+import { redactText } from '../lib/agent-accounts/lib/accounts/view.mjs';
+import { formatView } from '../lib/agent-accounts/index.mjs';
 
 const minute = 60_000;
 const when = value => typeof value === 'string' ? Date.parse(value) : NaN;
@@ -63,12 +64,16 @@ export function accountRows(document, width, now, paint, options = {}) {
   const space = inside(width);
   if (!Array.isArray(document?.accounts)) return [row(paint('muted', 'Waiting for loom accounts snapshots.'))];
 
-  const view = buildAccountsView(document, { now, timeZone: options.timeZone ?? 'UTC', aliases: options.aliases });
+  const legacyKimi = document.accounts.some(account => account?.cli === 'kimi') &&
+    !document.accounts.some(account => account?.cli === 'kimi-code');
+  const snapshot = legacyKimi ? { ...document, accounts: document.accounts.map(account =>
+    account?.cli === 'kimi' ? { ...account, cli: 'kimi-code' } : account) } : document;
+  const view = formatView(snapshot, { now, timeZone: options.timeZone ?? 'UTC', aliases: options.aliases });
   const lines = [row(paint('muted', 'Usage shown as used % / left % · │ elapsed window time'))];
 
   for (const account of view.accounts) {
     const planLabel = account.plan ? privateText(account.planDisplay) : null;
-    const name = [privateText(account.cli), planLabel].filter(Boolean).join('·');
+    const name = [privateText(legacyKimi && account.cli === 'kimi-code' ? 'kimi' : account.cli), planLabel].filter(Boolean).join('·');
     const identity = privateText(account.displayName);
     const windows = account.windows ?? [];
     const nextReset = when(account.nextResetAt);

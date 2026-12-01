@@ -47,7 +47,7 @@ import { recordHostEvidence } from '../evidence/host.mjs';
 import { hostGrantRow } from './host-grants.mjs';
 import { agyAuthEvidence, expectedAgyAccount } from './agy-auth.mjs';
 import { boundAgentRow } from './agent-status.mjs';
-import { accountCollector } from './account-collection.mjs';
+import { accountCollector } from '../lib/account-runtime/collection.mjs';
 import { roleCore, roleSkillVersion, skillModules } from '../lib/role-skill.mjs';
 
 const runtimeIds = { codex: 'codex', agy: 'antigravity', claude: 'claude', opencode: 'opencode' };
@@ -873,9 +873,11 @@ export function ownedSessions(project, index, report, {
     }
     const fast = selfHandoff?.inheritFast ? jobs.get(predecessor.addr)?.fast : selected.fast;
     const requestedFast = selfHandoff?.inheritFast ? jobs.get(predecessor.addr)?.fastRequested : fastRequested;
+    const agyAccount = cli === 'agy' ? configuredAgyAccount(project) : undefined;
     const job = { row, ...(prompt !== undefined && { firstId: randomUUID(), prompt }),
       ...(resumeSession === undefined && { roleSkillVersion }), gate, requested, deny, release: releaseId(),
-      accountDir: cli === 'agy' ? configuredAgyAccount(project).configDir : resolveAccountDir(cli),
+      accountDir: agyAccount?.configDir ?? resolveAccountDir(cli),
+      ...(agyAccount && { accountRef: agyAccount.accountRef }),
       ...(resumeSession && { resumeNativeId: resumeSession }),
       ...(needsClaudeRecoveryReview(row) && { claudeRecoveryProfile: claudeEntryProfile(cwd) }),
       ...(actor && jobs.has(actor.addr) && { sender: targetBinding(actor) }),
@@ -1463,7 +1465,7 @@ export function ownedSessions(project, index, report, {
   function sessionCodexHome(row) {
     if (row?.cli !== 'codex') return undefined;
     const job = jobs.get(row.addr);
-    return job?.account?.configDir ?? job?.codexHome ?? row.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex');
+    return job?.account?.configDir ?? job?.codexHome ?? job?.accountDir ?? row.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex');
   }
 
   async function suspendForHotswap(row, at = Date.now()) {

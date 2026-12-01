@@ -160,7 +160,9 @@ test('ACCT-4F: compact status shows one quota fragment per provider and account 
   const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { createAccountStore, readAccounts } = await import('../daemon/accounts.mjs');
+  const { createAccountStore: storeAt, readAccounts: readAt } = await import('../lib/agent-accounts/daemon/accounts.mjs');
+  const createAccountStore = (project, options) => storeAt(join(project, '.project/loomd'), options);
+  const readAccounts = (project, options) => readAt(join(project, '.project/loomd'), options);
   const { projectStatus } = await import('./status.mjs');
   const { formatAccountsText, runAccounts } = await import('./accounts.mjs');
   const { boardView } = await import('./status-view.mjs');

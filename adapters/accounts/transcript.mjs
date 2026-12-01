@@ -1,6 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { jsonlTail } from '../../runtimes/tui/read-jsonl.mjs';
-import { accountTime, parseClaudeTranscriptLine, parseCodexRolloutLine } from './passive.mjs';
+import { accountTime, parseClaudeTranscriptLine, parseCodexRolloutLine } from '../../lib/agent-accounts/adapters/accounts/passive.mjs';
 
 export function accountTranscript(cli, sessionId) {
   let read = jsonlTail();
