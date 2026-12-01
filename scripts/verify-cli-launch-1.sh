@@ -42,7 +42,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 cat > "$scratch/audit.mjs" <<'NODE'
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -115,6 +115,7 @@ if (mode === 'native') {
   } else {
     const { herdrCommands } = await fromRoot('daemon/herdr-layout.mjs');
     const { launchTerminal } = await fromRoot('lib/agent-session/lib/lifecycle.mjs');
+    const { until } = await fromRoot('lib/agent-session/lib/system.mjs');
     const commands = await herdrCommands();
     const owned = new Set();
     const stopped = new AbortController();
@@ -132,25 +133,15 @@ if (mode === 'native') {
     });
     const userSpace = async () => (await commands.spaces()).find(space => space.name === '用户' && !space.machine);
 
-    function waitReceipt(path) {
-      const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(25_000)]);
-      signal.throwIfAborted();
-      return new Promise((resolve, reject) => {
-        const watcher = watch(outDir, { signal }, check);
-        watcher.once('error', finish);
-        signal.addEventListener('abort', finish, { once: true });
-        check();
-        function finish(error, value) {
-          watcher.close();
-          signal.removeEventListener('abort', finish);
-          if (error) reject(error);
-          else resolve(value);
-        }
-        function check() {
-          try { finish(null, read(path)); }
-          catch (error) { if (error.code !== 'ENOENT') finish(error); }
-        }
-      });
+    async function waitReceipt(path) {
+      // macOS directory watches can miss the witness's atomic rename.
+      const result = await until(() => {
+        stopped.signal.throwIfAborted();
+        try { return read(path); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }, 25_000);
+      if (!result) throw new Error('Timed out waiting for ' + basename(path));
+      return result;
     }
 
     function auditedTransport(cli) {
