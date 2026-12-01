@@ -2,12 +2,14 @@ import { registerHooks } from 'node:module';
 
 const deliveryTests = new URL('../lib/agent-delivery/test/', import.meta.url).href;
 const agentState = new URL('../lib/agent-state/index.mjs', import.meta.url).href;
+const fixtureProcess = new URL('../fixtures/test-process.mjs', import.meta.url).href;
 
-// Resolve the standalone package import when running from the project root.
+// Use the root runner's fixtures while keeping the standalone tests portable.
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === 'agent-state' && context.parentURL?.startsWith(deliveryTests)) {
-      return nextResolve(agentState, context);
+    if (context.parentURL?.startsWith(deliveryTests)) {
+      if (specifier === 'agent-state') return nextResolve(agentState, context);
+      if (specifier === 'node:child_process') return nextResolve(fixtureProcess, context);
     }
     return nextResolve(specifier, context);
   },

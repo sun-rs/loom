@@ -21,6 +21,7 @@ const upstreamFixtures = {
   'lib/agent-memory/memory/memory.test.mjs': '85ae094cb05f81a5a2a5ea557f46f21c8dd44f72c8fd237f2241505a5ee5c8e8',
   'lib/agent-memory/organizer/memory-wiring.test.mjs': '5bdc1af7058c65731d6e1705eb58b049a2bd7a9cb8efb8d6ccb359d7f14ac388',
   'lib/agent-accounts/daemon/account-refresh/lock.test.mjs': 'b13fbf5adcd38765cd33f08819568c517eb620a206af3d6641f61b3b51c8b460',
+  'lib/agent-delivery/test/delivery.test.mjs': 'bc7e6f822ea447864d069aad58c21fe9d5b258cc7257d8d07f4c9e149ea70143',
   'lib/agent-session/fixtures/oar.mjs': '4279146b1bf6c482eb1e126c9aff53226c9194af87e7627715e7022c6a3df61a',
   'lib/agent-session/fixtures/tty.mjs': '63ec91f0aef0ba23b8014d6582d291ada4f61d95f3933896ff950f73dcd7badc',
   'lib/agent-session/fixtures/vendor.mjs': '65b7ac8089a36d70dac188decbeae98931b8098c7c6d6fe742097912bd5b0f57',
