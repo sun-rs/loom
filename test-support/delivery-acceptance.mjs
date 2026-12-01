@@ -147,3 +147,37 @@ delivery.send(${JSON.stringify(message('follower', '队首之后的结果'))});
   assert.equal(get('head').status, 'delivered');
   assert.equal(f.writes().length, 2);
 });
+
+test('关停投递写入者后用同一目录接续待确认和排队记录', async t => {
+  const f = fixture(t, { confirmMs: 400 });
+  const previous = f.start();
+  previous.send(message('pending', '已写入但待确认'));
+  previous.send(message('queued', '交接期间仍排队'));
+  const attempt = await until(() => {
+    const current = previous.query({ id: 'pending' })[0].attempts[0];
+    return current?.transport === 'returned' && current;
+  });
+  assert.ok(attempt);
+  assert.equal(previous.query({ id: 'queued' })[0].status, 'queued');
+  await previous.close();
+
+  f.nativeReply(attempt, '已确认收到第一条');
+  const successor = f.start();
+  const record = id => successor.query({ id })[0];
+  await until(() => record('pending').status === 'delivered');
+  assert.equal(record('pending').attempts.length, 1);
+  assert.equal(record('pending').status, 'delivered');
+  const next = await until(() => {
+    const current = record('queued').attempts[0];
+    return current?.transport === 'returned' && current;
+  });
+  assert.ok(next);
+  f.nativeReply(next, '已确认收到第二条');
+  f.state.advance();
+  await until(() => record('queued').status === 'delivered');
+  assert.deepEqual(successor.query().map(item => [item.id, item.status, item.attempts.length]), [
+    ['pending', 'delivered', 1],
+    ['queued', 'delivered', 1],
+  ]);
+  assert.deepEqual(f.writes(), [attempt.prompt, next.prompt]);
+});
