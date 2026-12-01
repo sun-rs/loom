@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { findNativeInput } from '../lib/agent-delivery/channel.mjs';
+import { createChannels, findNativeInput } from '../lib/agent-delivery/channel.mjs';
 import { createAgentDelivery } from '../lib/agent-delivery/index.mjs';
 import { createAgentReminders } from '../lib/agent-reminders/index.mjs';
 import { readReply } from '../lib/agent-state/transcript.mjs';
@@ -96,6 +96,21 @@ console.log(JSON.stringify({ turn: 1234 }));
 }
 
 const message = (id, text) => ({ id, sender: 'worker', target: 't1', text });
+
+test('无头 steer 缺少事件绑定时仍可按已绑定会话的原生转录确认', async t => {
+  const f = fixture(t);
+  const target = 'oar:worker';
+  const attempt = { inputId: 'steer-input', prompt: '追加内容\n\n[agent-delivery:steer-input]',
+    steering: true, sentAt: Date.now(), until: Date.now() + 1_000,
+    baseline: { source: 'oar', cli: 'codex', sessionId: f.binding.sessionId } };
+  const session = { id: f.binding.sessionId, records: () => [] };
+  const channels = createChannels({ sessions: new Map([[target, session]]),
+    resolveTranscript: (_row, binding) => binding.sessionId === session.id && f.binding });
+  const record = { target };
+  assert.equal((await channels.inspect(record, attempt)).kind, 'absent');
+  f.nativeReply(attempt, '收到追加内容');
+  assert.equal((await channels.inspect(record, attempt)).kind, 'found');
+});
 
 for (const early of [true, false]) {
   test(early ? '原生回复早于 HC 回合帧时立即确认' : '原生回复晚于 HC 回合帧时保留相同输入绑定', async t => {
