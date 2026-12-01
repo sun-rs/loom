@@ -1,0 +1,89 @@
+import { join } from 'node:path';
+import { runtimeDirectory } from '../cli/project.mjs';
+import { createAgentDelivery } from '../lib/agent-delivery/index.mjs';
+import { wireText } from '../inbox/message.mjs';
+
+export function projectDelivery(project, sessions, { onEvent, longQueueMs, confirmMs } = {}) {
+  const agent = sessions.agentState;
+  let active;
+  let permitted = () => false;
+  const subscribers = new Set();
+  const state = {
+    snapshot: () => sessions.deliverySnapshot().map(sessions.deliveryStatus).filter(Boolean),
+    subscribe(listener) {
+      const aliases = new Map();
+      const published = new Map();
+      const publish = row => {
+        const mapped = sessions.deliveryStatus(row);
+        if (mapped) {
+          const key = JSON.stringify([mapped.streamId, mapped.sessionId, mapped.seq, mapped.turn, mapped.state, mapped.closed]);
+          if (published.get(row.address) === key) return;
+          published.set(row.address, key);
+          aliases.set(row.address, mapped.address);
+          listener({ type: 'status', row: mapped });
+        } else if (aliases.has(row.address)) {
+          listener({ type: 'removed', address: aliases.get(row.address) });
+          aliases.delete(row.address);
+          published.delete(row.address);
+        }
+      };
+      const refresh = () => sessions.deliverySnapshot().filter(row => row.source !== 'hc' || agent.hcOnline()).forEach(publish);
+      subscribers.add(refresh);
+      const unsubscribe = agent.subscribe(event => {
+        if (event.type === 'snapshot') {
+          refresh();
+          if (agent.hcOnline()) listener({ type: 'connected', source: 'hc' });
+        } else if (event.type === 'status') publish(event.row);
+        else if (event.type === 'removed') {
+          listener({ ...event, address: aliases.get(event.address) ?? event.address });
+          aliases.delete(event.address);
+          published.delete(event.address);
+        } else {
+          if (event.type === 'disconnected') published.clear();
+          listener(event);
+        }
+      });
+      return () => {
+        subscribers.delete(refresh);
+        unsubscribe();
+      };
+    },
+    readReply: sessions.deliveryReply,
+  };
+  const runtimes = new Map();
+  runtimes.get = sessions.deliverySession;
+
+  return {
+    state,
+    get active() { return Boolean(active); },
+    activate() {
+      active ??= createAgentDelivery({
+        directory: join(runtimeDirectory(project), 'agent-delivery'), state, sessions: runtimes,
+        resolveHcTarget: sessions.deliveryHcTarget, resolveTranscript: (_row, attempt) =>
+          sessions.deliveryTranscript(attempt.target, attempt),
+        canSend: record => permitted(record.id), onEvent,
+        ...(longQueueMs > 0 && { longQueueMs }),
+        ...(confirmMs > 0 && { confirmMs }),
+      });
+    },
+    setDispatchGate(allow) {
+      permitted = allow;
+      for (const refresh of subscribers) refresh();
+      active?.wake();
+    },
+    send(message, text) {
+      const row = sessions.deliveryRow(message.target.addr);
+      if (!row) throw new Error('投递目标没有作业绑定');
+      return active.send({
+        id: message.id, target: sessions.deliveryAddress(row), sender: message.from?.addr ?? 'loom',
+        text: wireText(message.id, text), steer: message.mode === 'steer',
+      });
+    },
+    sendRaw: input => active.send(input),
+    query: filter => active?.query(filter) ?? [],
+    close() {
+      permitted = () => false;
+      return active?.close();
+    },
+  };
+}

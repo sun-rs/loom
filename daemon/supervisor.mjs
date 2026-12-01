@@ -53,6 +53,7 @@ import { startedOutstanding } from '../handover/outstanding.mjs';
 import { denialIdPattern } from '../lib/senior-command.mjs';
 import { authorizeSeniorTool, seniorToolEvents } from './senior-tools.mjs';
 import { replyForDelivery } from '../inbox/reply-file.mjs';
+import { projectDelivery } from './delivery-service.mjs';
 import { auditEscalations, auditorWakeFiltered, auditorWakeSource, redReasons } from './routing.mjs';
 import { readLayout } from './herdr-layout.mjs';
 import { attentionBoard, contextBoard, deliveryBoard, gateBoard, notificationBoard, workerBoard } from './status-board.mjs';
@@ -145,7 +146,7 @@ export function createSupervisor(project, {
   report = console.log, window = 900_000, sealWindow = window, partialWindow = Math.min(window, 120_000),
   uncertainWindow, blockedWindow = 60_000, sessionOptions, now = Date.now, watchOptions,
   externalNotification = notifyExternal, accountOptions = {}, memoryOptions, memoryExtractorOptions,
-  schedulingOptions = {}, runScheduled = callback => callback(),
+  schedulingOptions = {}, deliveryOptions, runScheduled = callback => callback(),
 } = {}) {
   if (![window, sealWindow, partialWindow, uncertainWindow ?? defaultStallMs, blockedWindow].every(value => Number.isSafeInteger(value) && value >= 0)) {
     throw new RangeError('Invalid loomd timeout in milliseconds');
@@ -316,7 +317,8 @@ export function createSupervisor(project, {
     resume: resumeScheduled,
     onError: () => report('Could not resume a scheduled worker'),
   });
-  const mail = inbox(project, sessions.transport, report, { replyLimit: () => policy.delivery?.replyBytes,
+  const delivery = deliveryOptions && sessions.agentState && projectDelivery(project, sessions, deliveryOptions);
+  const mail = inbox(project, sessions.transport, report, { delivery, replyLimit: () => policy.delivery?.replyBytes,
     isSeniorSender: addr => ['super', 'leader', 'auditor'].includes(sessions.rowFor(addr)?.role) });
   const hotswapPausedAddrs = new Set();
   const codexVaultEnv = accountOptions.env ?? process.env;
@@ -914,11 +916,17 @@ export function createSupervisor(project, {
       if (!row) return;
       const late = batch.lateWorker && sessions.rowFor(batch.lateWorker);
       if (late && superseded(late, workers())) return;
-      saved(sessions.targetBinding(row), batch.message, { id: batchDeliveryId(batch.id, addr), waveBatch: batch.id, waveKey: batch.waveKey, waveKind: batch.waveKind,
-        ...(batch.failed && { workerResultsFailed: true }),
-        ...(batch.resultWorkers?.length && { resultWorkers: batch.resultWorkers }),
-        ...(batch.streamAt != null && { streamAt: batch.streamAt }),
-        ...(late && { lateWorker: late.addr }) });
+      const auditor = delivery && liveRole(row.project, 'auditor');
+      for (const recipient of [row, ...(auditor && auditor.addr !== row.addr ? [auditor] : [])]) {
+        saved(sessions.targetBinding(recipient), batch.message, {
+          id: batchDeliveryId(batch.id, recipient === row ? addr : recipient.addr),
+          waveBatch: batch.id, waveKey: batch.waveKey, waveKind: batch.waveKind,
+          ...(batch.failed && { workerResultsFailed: true }),
+          ...(batch.resultWorkers?.length && { resultWorkers: batch.resultWorkers }),
+          ...(batch.streamAt != null && { streamAt: batch.streamAt }),
+          ...(late && { lateWorker: late.addr }),
+        });
+      }
     },
   });
 
@@ -2507,7 +2515,7 @@ export function createSupervisor(project, {
       },
       canDispatch(target) {
         const job = sessions.jobs.get(target.addr);
-        return job?.row.role !== 'worker' || seats.has(target.addr);
+        return job?.row.role !== 'worker' || seats?.has(target.addr) === true;
 
       },
     });
@@ -2586,6 +2594,7 @@ export function createSupervisor(project, {
   } else todos.sync(todoSources());
   return {
     tick,
+    activateDelivery: () => delivery?.activate(),
     prepareUpgradeQueue(upgrade) {
       mail.protectUpgradeQueue(upgrade);
       todos.sync(mail.messages.flatMap(message => deliveryDecision(message, project)));
@@ -2606,6 +2615,7 @@ export function createSupervisor(project, {
       return attached;
     },
     async shutdown() {
+      await delivery?.close();
       await accountAutoRefresh.close();
       await scheduleQueue.close();
       await extractor.shutdown();
@@ -2627,7 +2637,7 @@ export function createSupervisor(project, {
       const rpcActor = caller && sessions.liveCaller(caller);
       if (command === 'delivery-admin') {
         if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Delivery administration requires Super');
-        if (args.action === 'check') return { check: checkUpgradeQueue(project, now()) };
+        if (args.action === 'check') return { check: checkUpgradeQueue(project, now(), delivery?.query({ status: 'queued' })) };
       }
       if (command === 'cli-alias') {
         if (!supportedAliases.includes(args.alias)) throw new CommandError('invalid-arguments', 'Unknown CLI alias');
@@ -3457,7 +3467,8 @@ export function createSupervisor(project, {
       if (observation?.state === 'finished') throw new CommandError('not-ready', 'Target has exited');
       const active = observation?.active;
       if (effectiveMode === 'interrupt' && !active) throw new CommandError('not-ready', 'interrupt requires an active turn');
-      const mode = sessions.requestedMode(target, effectiveMode, active);
+      const mode = delivery && effectiveMode === 'steer' && target.backend === 'tui' && active ?
+        'steer' : sessions.requestedMode(target, effectiveMode, active);
       const continuation = mode === 'queue' && from?.role === 'leader' && row.role === 'worker' && from.project === row.project;
       const lastWorkerReply = continuation && !args.nextCard &&
         deliveries(row.addr).findLast(item => item.completion?.body)?.completion.body;

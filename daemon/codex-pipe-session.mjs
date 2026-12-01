@@ -141,13 +141,16 @@ export function codexPipeSession(project, row, dir, incarnation, client, verify,
   }
 
   function input(item) {
-    const id = deliveryId(item.content?.filter(p => p.type === 'text').map(p => p.text).join('\n'));
-    if (!messageIdPattern.test(id ?? '') || state.active.inputIds.includes(id)) return;
-    state.active.inputIds.push(id);
-    add('input-received', { ...turnFields(), inputId: id });
-    for (const action of ['prompt', 'steer']) {
-      const request = state.requests[`${action}:${id}`];
-      if (request?.status === 'pending') request.status = 'accepted';
+    const text = item.content?.filter(p => p.type === 'text').map(p => p.text).join('\n');
+    const marker = /\[agent-delivery:([0-9a-f-]{36})\]$/.exec(text ?? '')?.[1];
+    for (const id of new Set([deliveryId(text), marker])) {
+      if (!messageIdPattern.test(id ?? '') || state.active.inputIds.includes(id)) continue;
+      state.active.inputIds.push(id);
+      add('input-received', { ...turnFields(), inputId: id });
+      for (const action of ['prompt', 'steer']) {
+        const request = state.requests[`${action}:${id}`];
+        if (request?.status === 'pending') request.status = 'accepted';
+      }
     }
   }
 
@@ -489,7 +492,7 @@ export function codexPipeSession(project, row, dir, incarnation, client, verify,
         throw refusal('Codex turn changed', action === 'steer' ? 'steer-unavailable' : 'status_mismatch');
       }
       const input = action === 'abort' ? {} : {
-        input: [{ type: 'text', text: wireText(id, text), text_elements: [] }], clientUserMessageId: id,
+        input: [{ type: 'text', text: deliveryId(text) ? text : wireText(id, text), text_elements: [] }], clientUserMessageId: id,
       };
       const call = issue(actions[action], { threadId: state.threadId, ...input,
         ...(action === 'abort' ? { turnId: current.turnId } : action === 'steer' ? { expectedTurnId: current.turnId } : {}),

@@ -106,7 +106,7 @@ export function pendingWork(messages, addr, parentFor = value => value, targetEn
 
 // The adapter-facing transport supplies pane binding, events and native input.
 // A headless runtime can supply the same operations when it owns its event stream.
-export function inbox(project, transport, report = console.error, { replyLimit, isSeniorSender } = {}) {
+export function inbox(project, transport, report = console.error, { replyLimit, isSeniorSender, delivery } = {}) {
   const store = openStore(project);
   const { messages, save } = store;
   const integrityScanned = new Set();
@@ -267,6 +267,73 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     }
   }
 
+  function reconcileAgentDelivery(message, observation, at) {
+    if (heldDelivery(message) || manuallySettled(message)) return;
+    const record = delivery.query({ id: message.id })[0] ?? delivery.send(message, message.deliveryPayload);
+    const attempt = record.attempts.at(-1);
+    const basis = attempt?.completion ?? attempt?.advance ?? attempt?.baseline;
+    let changed = false;
+    const phase = record.status === 'queued' ? 'queued' : 'sending';
+    if (!deliveryFailed(message) && !message.received && !['delivered', 'abandoned'].includes(record.status) &&
+        message.phase !== phase) {
+      message.phase = phase;
+      changed = true;
+    }
+    if (attempt && message.attemptAt !== attempt.sentAt) {
+      message.attemptAt = attempt.sentAt;
+      changed = true;
+    }
+    if (record.status === 'delivered' && !message.received) {
+      message.phase = 'received';
+      message.received = { at: record.deliveredAt, sessionId: basis?.sessionId,
+        turnId: record.proof?.nativeTurn ?? basis?.turn, inputId: attempt?.inputId, streamId: basis?.streamId };
+      delete message.issue;
+      delete message.pendingReason;
+      delete message.stalledAt;
+      changed = true;
+    }
+    if (record.status === 'abandoned' && message.phase !== 'refused') {
+      message.phase = 'refused';
+      message.refusedAt = record.abandonedAt;
+      message.issue = 'delivery-abandoned';
+      changed = true;
+    }
+    if (record.status === 'queued' && observation) {
+      const reason = pendingReason({ ...message, phase: 'queued' }, observation);
+      const sampled = queueObservation(store.state.queueUpgrade, { ...message, phase: 'queued' }, observation, at);
+      if (reason !== message.pendingReason) {
+        message.pendingReason = reason;
+        changed = true;
+      }
+      if (sampled) {
+        message.queueObservation = sampled;
+        changed = true;
+      }
+    }
+    if (record.reply?.text && !message.completion?.body) {
+      const body = record.reply.text;
+      const completion = { at: record.reply.at ?? basis?.observedAt ?? at, sessionId: basis?.sessionId,
+        turnId: record.reply.turnId ?? record.proof?.nativeTurn ?? basis?.turn,
+        nativeTurnId: record.reply.nativeTurnId ?? record.proof?.nativeTurn,
+        nativeTurnIndex: record.reply.nativeTurnIndex ?? basis?.turn, body, source: 'agent-delivery',
+        outcome: { kind: 'completed' }, ...receiptFields(body) };
+      const { relay, reply } = message.expectReply ? route(message, completion) : {};
+      message.completion = { ...completion, ...(relay && { relay }) };
+      if (reply) messages.push(reply);
+      changed = true;
+    }
+    if (changed) save();
+  }
+
+  function holdLegacyAttempt(message, at) {
+    if (message.phase !== 'sending' || message.received || message.deliveryModule) return;
+    const upgrade = store.state.queueUpgrade ??= { id: randomUUID(), startedAt: at, finishedAt: at };
+    message.phase = 'upgrade-held';
+    message.upgradeHold = { id: upgrade.id, at, target: message.target.addr, reason: 'legacy-write-uncertain',
+      ageMs: deliveryAge(message, at) };
+    save();
+  }
+
   function targetTurnEnded(message) {
     message.issue = 'target-turn-ended';
     if (message.mode === 'interrupt') {
@@ -405,7 +472,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       for (const wave of waves) wave.combinedInto = message.id;
     }
     message.phase = 'sending';
-    message.attemptAt = Date.now();
+    if (!delivery) message.attemptAt = Date.now();
     message.writeTurn = Object.hasOwn(observation, 'agent') ? observation.agent?.turn : observation.terminal.turn;
     if (Object.hasOwn(observation, 'agent')) {
       message.writeSeq = observation.agent?.seq;
@@ -416,6 +483,13 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const input = { ...message, urgent, text };
     if (checksDeliveryIntegrity(message.target)) message.payloadDigest = payloadDigest(input.text);
     delete message.waitingForWritable;
+    if (delivery) {
+      message.deliveryModule = true;
+      message.deliveryPayload = text;
+      save();
+      delivery.send(message, text);
+      return;
+    }
     save();
     try {
       const attempt = await transport.send(input, observation);
@@ -575,7 +649,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const busy = !awaitingUser &&
       (observation?.active || ['busy', 'compacting'].includes(observation?.state) ||
       ['busy', 'compacting', 'background-in-progress'].includes(observation?.writeEvidence?.native));
-    for (const message of group.filter(awaitingDelivery)) {
+    for (const message of group.filter(item => !item.deliveryModule && awaitingDelivery(item))) {
       const carrier = byId.get(message.combinedInto) ?? message;
       const reason = !observation && message.pendingReason || pendingReason(carrier, observation);
       if (message.pendingReason !== reason) { message.pendingReason = reason; changed = true; }
@@ -621,8 +695,11 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   async function observeTarget(all, at, stallMs, canDispatchMessage) {
     const observation = await inspect(all[0].target);
     const group = all.filter(message => !message.combinedInto);
+    if (delivery?.active) for (const message of group.filter(item => item.deliveryModule)) {
+      reconcileAgentDelivery(message, observation, at);
+    }
     if (observation) {
-      for (const message of group) reconcile(message, observation);
+      for (const message of group.filter(item => !item.deliveryModule)) reconcile(message, observation);
       if (observation.state === 'finished') {
         const pending = group.filter(message => pendingReply(message) &&
           !(mayReroute(message) && canDispatchMessage?.(message) === false));
@@ -635,7 +712,10 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         }
         if (pending.length) save();
       } else {
-        for (const message of group) await recoverAttempt(message, observation);
+        for (const message of group) {
+          if (delivery && message.phase !== 'stopping') holdLegacyAttempt(message, at);
+          else await recoverAttempt(message, observation);
+        }
       }
     }
     for (const message of group) {
@@ -654,13 +734,13 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const byId = new Map(all.map(message => [message.id, message]));
     const eligible = message => !heldDelivery(message) && (!canDispatchMessage || canDispatchMessage(message)) &&
       !message.combinedWaves?.some(id => heldDelivery(byId.get(id)) || manuallySettled(byId.get(id)));
-    const retry = group.find(message => stalledDelivery(message) &&
+    const retry = !delivery && group.find(message => stalledDelivery(message) &&
       observation.writeEvidence?.retryableDeliveryId === message.id && message.retryAt == null && eligible(message));
     if (retry && (!canDispatch || canDispatch(target))) {
       await retryMissingTurn(retry, observation);
       settleCombined(all);
     }
-    const queued = group.filter(message => message.phase === 'queued' && eligible(message));
+    const queued = group.filter(message => !message.deliveryModule && message.phase === 'queued' && eligible(message));
     const streams = queued.filter(message => message.streamAt != null && !releasedDelivery(message)).sort((a, b) => a.streamAt - b.streamAt);
     const receiving = group.some(message => message.phase === 'sending' || missingCompletion(message));
     const completed = group.filter(message => message.received?.at != null && message.completion?.at != null);
@@ -672,7 +752,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     if (canDispatch && !canDispatch(target)) return;
     for (const message of group.filter(message => message.phase === 'stopping')) confirmStop(message, observation);
     const unsettled = group.filter(awaiting);
-    const urgentOnly = unsettled.length > 0;
+    const urgentOnly = !delivery && unsettled.length > 0;
     const cutoff = streams[0]?.streamAt + coalesceMs;
     const overdue = streams.some(message => message.streamWaited);
     const cohort = overdue ? streams : at >= cutoff ? streams.filter(message => message.streamAt <= cutoff) : [];
@@ -705,6 +785,10 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         save();
       }
     };
+    if (delivery && (next.mode !== 'interrupt' || next.phase === 'stopped')) {
+      await send(next, observation, combined, urgent, decorate);
+      return;
+    }
     if (!ready(next, observation, urgent)) return noteWait(observation);
     const fresh = await inspect(target);
     if (!fresh) return;
@@ -737,6 +821,13 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     now = Date.now, coalesceMs = 0, stallMs = defaultStallMs, decorate } = {}) {
     store.ingest();
     const dispatchAllowed = blocked => message => !blocked.has(message.id) && canDispatchMessage?.(message) !== false;
+    delivery?.setDispatchGate(id => {
+      const message = messages.find(item => item.id === id);
+      const interrupting = message && messages.some(item => item !== message && item.target.addr === message.target.addr &&
+        item.mode === 'interrupt' && ['stopping', 'stopped'].includes(item.phase));
+      return Boolean(message && !deliveryFailed(message) && !heldDelivery(message) && !manuallySettled(message) &&
+        !interrupting && canDispatch?.(message.target) !== false && dispatchAllowed(upgradeQueueBlockers(store))(message));
+    });
     function reroute() {
       protectQueuedFollowers(store, now());
       const blocked = upgradeQueueBlockers(store);

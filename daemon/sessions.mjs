@@ -259,6 +259,89 @@ export function ownedSessions(project, index, report, {
     if (terminal?.state === 'live') return hcStatus(terminal, provider);
   });
   const events = addr => running.get(addr)?.rows ?? jsonRows(readText(eventPath(project, addr)));
+  const deliveryAddress = row => row.backend === 'headless' ? `oar:${row.addr}` : row.addr;
+  const deliveryRow = address => rowFor(address.replace(/^oar:/, ''));
+  const deliverySnapshot = () => rows().flatMap(row => {
+    const address = row.backend === 'headless' ? deliveryAddress(row) : row.pane;
+    const value = address && agentState.lookup(address);
+    return value ? [{ ...value, source: row.backend === 'headless' ? 'oar' : 'hc' }] : [];
+  });
+  function deliveryStatus(observed) {
+    const row = rowFor(observed.loomAddr ?? observed.address.replace(/^oar:/, ''));
+    const job = row && jobs.get(row.addr);
+    if (!job || row.endedAt != null || job.stopping || isReleased(job) || job.hotswap) return;
+    if (row.backend === 'headless') {
+      const runtime = running.get(row.addr);
+      if (!runtime || unavailableObservations.has(runtime) ||
+          observed.sessionId !== runtime.session.id || observed.streamId !== runtime.streamId) return;
+      return { ...observed, address: deliveryAddress(row) };
+    }
+    const bound = boundAgentRow(row, address => address === observed.address ? observed : undefined, job);
+    if (!bound) return;
+    return { ...observed, address: row.addr, sessionId: observed.sessionId ?? row.sessionId,
+      streamId: `hc:${job.paneBinding.createdAt}:${job.paneBinding.pid}` };
+  }
+
+  async function deliveryHcTarget(observed) {
+    const row = deliveryRow(observed.address);
+    const job = row && jobs.get(row.addr);
+    if (!job || row.endedAt != null || !row.pane || !agentState?.hcOnline()) return;
+    const current = agentState.lookup(row.pane);
+    const bound = current && deliveryStatus(current);
+    if (!bound || bound.streamId !== observed.streamId || bound.sessionId !== observed.sessionId ||
+        bound.state !== observed.state || bound.turn !== observed.turn) return;
+    const terminal = await terminalCall(job, 'get', row.pane).catch(() => undefined);
+    if (terminal?.state !== 'live' || terminal.created_ms !== job.paneBinding.createdAt ||
+        terminal.pid !== job.paneBinding.pid || terminal.address !== row.pane) return;
+    return { address: row.pane, binary: job.herdr?.hcCommand ?? process.env.LOOM_HC_BIN,
+      ...(callHc !== hc && { submit: text => terminalCall(job, 'send', row.pane, text) }) };
+  }
+
+  function deliveryTranscript(address, attempt) {
+    const row = deliveryRow(address);
+    const sessionId = attempt.baseline?.sessionId ?? attempt.sessionId;
+    if (!row || !sessionId || row.sessionId !== sessionId) return;
+    const path = row.cli === 'opencode' && row.transcriptPath === eventPath(project, row.addr) ?
+      row.transcriptPath + '.native.json' : checkedTranscript(row.transcriptPath, row);
+    if (!path) return;
+    const raw = row.pane && agentState?.lookup(row.pane);
+    const observed = raw && deliveryStatus(raw);
+    return { path, sessionId, complete: Boolean(observed && agentState.hcOnline() &&
+      observed.streamId === attempt.baseline?.streamId && writableAgent(observed) && Date.now() >= attempt.until) };
+  }
+
+  function deliverySession(address) {
+    const row = deliveryRow(address);
+    const runtime = row && running.get(row.addr);
+    const session = runtime?.session;
+    if (!session?.id) return;
+    if (!runtime.hosted) return session;
+    const submit = action => async (text, { inputId }) => {
+      const active = runtime.active?.();
+      try {
+        const prompt = text.endsWith(`[agent-delivery:${inputId}]`) ? text : `${text}\n\n[agent-delivery:${inputId}]`;
+        return await runtime.control(action, { id: inputId, text: prompt, active });
+      } catch (error) {
+        if (['status_mismatch', 'steer-unavailable'].includes(error.kind)) return { kind: 'rejected', code: 'busy' };
+        throw error;
+      }
+    };
+    return { id: session.id, records: () => session.records?.() ?? [],
+      prompt: submit('prompt'), ...(session.steer && { steer: submit('steer') }) };
+  }
+
+  async function deliveryReply(address, criteria) {
+    const row = deliveryRow(address);
+    if (!row) return;
+    if (row.backend === 'tui') {
+      if (criteria.sessionId !== row.sessionId || !row.pane) return;
+      return agentState.readReply(row.pane, criteria);
+    }
+    const native = transport.nativeDelivery({ id: criteria.inputId, target: targetBinding(row), attemptAt: criteria.sentAt }, {
+      events: events(row.addr), row,
+    });
+    if (native?.completion?.body) return { text: native.completion.body, ...native.completion };
+  }
   const transportReceipt = metadata => metadata && { transport: metadata.transport, reason: metadata.reason };
   const bound = (row, extra = {}) => ({ addr: row.addr, cwd: row.cwd, provider: row.cli,
     createdAt: row.startedAt, backend: row.backend, ...extra });
@@ -1758,7 +1841,8 @@ export function ownedSessions(project, index, report, {
     return layout.adopt(entries);
   }
 
-  return { rows, rowFor, events, agentState,
+  return { rows, rowFor, events, agentState, deliveryAddress, deliveryRow, deliverySnapshot, deliveryStatus, deliveryHcTarget,
+    deliveryTranscript, deliverySession, deliveryReply,
     observationOnline: row => row.backend === 'headless' ?
       running.has(row.addr) && !unavailableObservations.has(running.get(row.addr)) : agentState.hcOnline(), targetBinding, transport, requestedMode, canInterrupt, resolve, requireLive, prepareJob, persistJob,
     activate, failSpawn, failHandover, runtimeSelection, refresh, stop, closeWorker, release, resume, resumeSession, setRetention,

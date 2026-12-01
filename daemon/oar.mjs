@@ -466,7 +466,8 @@ export async function oarControl(runtime, action, message, observation) {
   let result;
   try {
     result = action === 'abort' ? await session.abort() :
-      await session[action](wireText(message.id, message.text.toWellFormed()), { inputId: message.id });
+      await session[action](deliveryId(message.text) ? message.text.toWellFormed() :
+        wireText(message.id, message.text.toWellFormed()), { inputId: message.id });
   } catch (error) {
     undoAbort?.();
     throw error;

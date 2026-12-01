@@ -136,7 +136,7 @@ export function disposeDelivery(store, { action, id, reason }, at, by) {
   return { id, status, action, at };
 }
 
-export function checkUpgradeQueue(project, at) {
+export function checkUpgradeQueue(project, at, queued) {
   // Inspect the dispatcher's saved observations without opening its writer or touching a target.
   const { queueUpgrade, messages } = readInbox(project);
   const start = queueUpgrade?.finishedAt;
@@ -153,9 +153,10 @@ export function checkUpgradeQueue(project, at) {
   const scope = { ...evidence, upgradeId: queueUpgrade.id, windowStart: start, windowEnd };
   if (at < start || at > windowEnd) return { ...scope, ok: false, status: 'outside-window' };
   let unobserved = 0;
+  const moduleQueue = new Set(queued?.map(record => record.id));
   for (const message of messages) {
     const ageMs = at - message.createdAt;
-    if (message.phase !== 'queued' || ageMs <= 5 * minute) continue;
+    if ((message.phase !== 'queued' && !moduleQueue.has(message.id)) || ageMs <= 5 * minute) continue;
     const observation = message.queueObservation;
     if (observation?.upgradeId !== queueUpgrade.id || observation.state === 'unknown') unobserved++;
     else if (observation.state === 'idle' && at - observation.since > 5 * minute) {

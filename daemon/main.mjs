@@ -106,6 +106,8 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
     partialWindow: optionalTimeout('LOOM_WAVE_PARTIAL_MS'), uncertainWindow: optionalTimeout('LOOM_UNCERTAIN_MS'),
     blockedWindow: optionalTimeout('LOOM_BLOCKED_COALESCE_MS'),
     ...options,
+    deliveryOptions: { longQueueMs: optionalTimeout('LOOM_LONG_QUEUE_MS'),
+      confirmMs: optionalTimeout('LOOM_DELIVERY_CONFIRM_MS'), ...options.deliveryOptions },
     runScheduled: callback => serial(() => canDispatch() && callback()).catch(error => {
       lastPollError = error;
       console.error(error.message);
@@ -138,6 +140,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
       if (!committed) return false;
       installManagedCli(project);
     }
+    supervisor.activateDelivery();
     if (currentUpgrade) supervisor.prepareUpgradeQueue(state);
     return activated = true;
   }
@@ -262,8 +265,8 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
       clearInterval(timer);
       server.close();
       await chain;
-      stopAgentState();
       await supervisor.shutdown();
+      stopAgentState();
       try { markProjectShutdown(project, 'normal', process.env, Date.now()); }
       catch (error) { console.error(`global registry shutdown: ${error.message}`); }
       release();
