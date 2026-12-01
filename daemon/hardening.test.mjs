@@ -134,8 +134,8 @@ function fixtureProject(t, options = {}) {
   const children = [];
   const extraHosts = [];
   const authDir = join(authState, 'loom', 'socket-auth', createHash('sha256').update(project).digest('hex'));
-  const rpc = (command, args) => request(project, command, args, { capability: command === 'send' && args.from ?
-    readFileSync(join(authDir, args.from), 'utf8').trim() :
+  const rpc = (command, args, caller = command === 'send' ? args.from : undefined) => request(project, command, args, { capability: caller ?
+    readFileSync(join(authDir, caller), 'utf8').trim() :
     clientCapability(project, { XDG_STATE_HOME: authState, LOOM_EXTERNAL_SUPER: '1' }) });
   function launch() {
     const child = spawnProcess(process.execPath, ['--import', fixture('fault.mjs'), fixture('loomd.mjs'), project], {
@@ -346,6 +346,24 @@ test('Codex host launches without Seatbelt and keeps the host tool guard', { tim
   const [entry] = f.read('.project/loomd/host-grants.json').grants;
   assert.equal(entry.id, grant.id);
   assert.deepEqual(entry.claims.map(claim => claim.addr), [session.addr]);
+});
+
+test('a detached Codex Worker resumes its native card with a supplemental host grant', { timeout: 25_000 }, async t => {
+  const f = fixtureProject(t);
+  f.write('codex-host-probes.json', true);
+  await f.start();
+  const { session: leader } = await f.spawn('leader', 'LEADER');
+  const task = 'HOST-PROMOTION';
+  const { session: worker, deliveryId } = await f.spawn('worker', task, { parent: leader.addr, prompt: 'HOLD active card' });
+  await f.waitMail(deliveryId, message => message?.received);
+  const spec = { target: task, tier: 'host', reason: 'Fixture supplemental grant' };
+  const { grant } = await f.rpc('grant', spec, leader.addr);
+  const { session, hostGrant } = await f.rpc('resume', { target: worker.addr, tier: 'host' }, leader.addr);
+  assert.deepEqual([session.addr, session.sessionId, hostGrant.id], [worker.addr, worker.sessionId, grant.id]);
+  assert.equal(f.lines('codex-host-launches.jsonl').at(-1).guard, true);
+  const { id } = await f.send(worker.addr, `RETURN DONE ${task}`, { from: leader.addr });
+  await f.waitMail(id);
+  await until(() => f.read('.project/loomd/host-grants.json').grants[0].closeReason === 'card-ended', 'host grant revocation');
 });
 
 test('new OpenCode headless Worker passes a final question denial to OAR', async t => {

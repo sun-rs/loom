@@ -14,7 +14,7 @@ const entries = [
   ['card check', '', ['worker']], ['card handoff', '--wip TEXT --passed TEXT --pending TEXT', ['worker']],
   ['card start', 'TASK --wave W [--tier sandbox|integration|host]', leader],
   ['card show', 'TASK [--evidence | --log | --diff]', everyone],
-  ['card resume', 'TASK', leader], ['card keep', 'TASK', leader], ['card release', 'TASK', leader],
+  ['card resume', 'TASK | ADDR --tier host', leader], ['card keep', 'TASK', leader], ['card release', 'TASK', leader],
   ['card reassign', 'TASK --reason REASON [--evidence FILE[:LINE]]', ['leader']],
   ['gate show', 'ID', everyone], ['gate pack', 'ID', ['leader']], ['gate escalate', 'ID --reason TEXT --evidence FILE[:LINE]', ['leader']],
   ['gate pass', 'ID [--candidate SHA]', ['auditor', 'super']], ['gate reject', 'ID --reason TEXT', auditor],
@@ -24,7 +24,7 @@ const entries = [
   ['role rotate', 'self|ROLE [--prepare]', senior], ['role mark', 'ROLE --kind KIND --evidence FILE[:LINE]', senior],
   ['rule', '', everyone], ['rule show', 'NUMBER', everyone], ['rule status', '[--role ROLE]', everyone],
   ['rule scope', '--phase PHASE | --goal GOAL', senior], ['rule add', '--kind KIND', superOnly],
-  ['grant host', 'TASK --reason TEXT [--ttl 30m]', ['leader']], ['grant tool', '--file FILE --lines START-END', auditor],
+  ['grant host', 'TASK --reason TEXT [--write PATH]...', ['leader', 'auditor']], ['grant tool', '--file FILE --lines START-END', auditor],
   ['log', '[TARGET] [--wave W] [--grep WORD] [--since TIME]', everyone],
   ['mem search', 'QUERY', senior], ['mem show', 'ID', everyone], ['mem proposals', 'list|approve|reject', superOnly],
   ['project up', '[DIR]', superOnly], ['project recover', '', superOnly],
@@ -66,6 +66,7 @@ const invalid = message => { throw new CommandError('invalid-arguments', message
 function legacyPath(command, args) {
   if (command === 'spawn' && args[0] !== 'worker') return 'role spawn';
   if (command === 'state' && roles.includes(args[0])) return 'role show';
+  if (command === 'resume' && has(args, '--tier')) return 'card resume';
   if (command === 'worker-handoff' && args[0] && !args[0].startsWith('-')) return 'card reassign';
   if (command === 'pause' && has(args, '--clear')) return 'project unpause';
   if (command === 'super' && has(args, '--terminal')) return 'up --adopt';
@@ -157,7 +158,9 @@ export function routeCommand(argv) {
   if (group === 'grant' && action === 'tool') return route('senior-tool', rest, path);
   if (group === 'log') return route('hist', roles.includes(action) ? ['--role', ...args] : args, 'log', { combinedLog: true });
   if (group === 'card' && action === 'start') return route('card-start', rest, path);
-  if (group === 'card' && action === 'resume') return route('assign', ['--resume-attempt', ...rest], path);
+  if (group === 'card' && action === 'resume') {
+    return has(rest, '--tier') ? route('resume', rest, path) : route('assign', ['--resume-attempt', ...rest], path);
+  }
   if (group === 'card' && action === 'show' && ['--evidence', '--log', '--diff'].some(flag => has(rest, flag))) {
     return route('card-evidence', rest, path);
   }

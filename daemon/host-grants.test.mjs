@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, spawnSync } from '../fixtures/test-process.mjs';
+import { execFileSync, mkdtempSync, spawnSync } from '../fixtures/test-process.mjs';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -50,13 +50,110 @@ test('invariant [persistence] grant reservations, claims and expirations survive
   assert.equal([...events.values()].filter(event => event.type === 'host-tier-used').length, 2);
 });
 
-test('host write grants resolve through ancestors and reject aliases into protected state', t => {
+test('host write grants resolve through ancestors and reject aliases into protected paths', t => {
   const project = fixture(t);
   const alias = join(project, 'alias');
-  symlinkSync(join(project, '.project'), alias);
+  mkdirSync(join(project, 'solars'));
+  symlinkSync(join(project, 'solars'), alias);
   assert.deepEqual(hostWritePaths(project, [join(project, 'output', 'new')]), [join(project, 'output', 'new')]);
   assert.throws(() => hostWritePaths(project, [join(alias, 'new')]), { code: 'invalid-arguments' });
   assert.throws(() => hostWritePaths(project, ['/']), { code: 'invalid-arguments' });
+});
+
+test('host write grants protect credentials, CCP and Solars and allow ordinary state and system paths', t => {
+  const project = fixture(t);
+  const outside = fixture(t);
+  const state = join(outside, 'other', 'solars');
+  mkdirSync(join(state, 'existing'), { recursive: true });
+  const alias = join(project, 'alias');
+  symlinkSync(join(state, 'existing'), alias);
+  const dangling = join(project, 'unresolved-alias');
+  symlinkSync(join(state, 'absent'), dangling);
+  const safe = join(outside, 'output');
+  for (const path of [state, join(state, 'new-file'), join(alias, 'new-file'), `${alias}/../new-file`, `${dangling}/`,
+    join(dangling, 'new-file'), join(outside, '.CLAUDE', 'token'), join(outside, 'Library', 'Keychains'),
+    join(outside, 'ccp'), join(outside, 'solars'), join(outside, 'solars_test')]) {
+    assert.throws(() => hostWritePaths(project, [path]), { code: 'invalid-arguments' }, path);
+  }
+  mkdirSync(safe);
+  const safeAlias = join(project, 'safe-alias');
+  symlinkSync(safe, safeAlias);
+  const open = [join(outside, '.project', 'notes'), '/etc/loom-grant-fixture'];
+  const resolved = [open[0], join(realpathSync('/etc'), 'loom-grant-fixture')];
+  assert.deepEqual(hostWritePaths(project, [safe, safeAlias, ...open]), [safe, ...resolved]);
+});
+
+test('host write grants protect the checked-out main worktree and existing release directories', t => {
+  const project = fixture(t);
+  const repo = fixture(t);
+  const home = fixture(t);
+  const main = join(repo, 'checked out main');
+  const releases = join(home, '.loom-cell', 'releases');
+  const installed = join(releases, 'installed');
+  mkdirSync(installed, { recursive: true });
+  const git = (...args) => execFileSync('/usr/bin/git', ['-C', repo, ...args], { stdio: 'ignore' });
+  git('init', '-b', 'development');
+  git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');
+  git('worktree', 'add', '-b', 'main', main);
+  const alias = join(project, 'alias');
+  symlinkSync(installed, alias);
+  const options = { source: repo, homes: [home] };
+  for (const path of [main, join(main, 'src'), repo, installed, releases, join(alias, 'src')]) {
+    assert.throws(() => hostWritePaths(project, [path], options), { code: 'invalid-arguments' }, path);
+  }
+  const safe = [join(repo, 'scratch'), join(releases, 'future')];
+  assert.deepEqual(hostWritePaths(project, safe, options), safe);
+});
+
+test('card host grants survive time, repeated launches and reload until card closure', t => {
+  const project = fixture(t);
+  let time = Date.now();
+  const events = new Map();
+  const open = () => hostGrants(project, { now: () => time, notify: (...batch) => {
+    for (const event of batch) events.set(event.id, event);
+  } });
+  const row = { project, task: 'CARD', wave: 'W', addr: 'worker' };
+  const spec = { target: row.task, reason: 'Fixture', ttlMs: 1000, uses: 1, wave: false, write: [] };
+  const grant = open().grant(project, { ...spec, selfSignedByRole: 'auditor' }, 'auditor');
+  const file = join(project, '.project', 'loomd', 'host-grants.json');
+  const legacy = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(legacy.grants[0], { expiresAt: time + spec.ttlMs, uses: spec.uses });
+  writeFileSync(file, JSON.stringify(legacy));
+  for (let i = 0; i < 6; i++) {
+    time += 86_400_000;
+    const worker = { ...row, addr: `worker-${i}` };
+    open().sweep();
+    assert.equal(open().prepare(worker, false).id, grant.id);
+    open().reserve(worker, false, grant.id);
+    open().claim(worker, false, grant.id);
+    assert.equal(open().active(worker, grant.id), true);
+    assert.equal(open().resume(worker, grant.id).expiresAt, undefined);
+  }
+  open().closeCards([{ row, at: time }]);
+  assert.equal(open().active({ ...row, addr: 'worker-0' }, grant.id), false);
+  assert.throws(() => open().prepare(row, false), { code: 'host-grant-expired' });
+  assert.ok(events.get(`${grant.id}:expired`));
+});
+
+test('host write grants protect a credential directory even when its default location is a symlink', t => {
+  const project = fixture(t);
+  const home = fixture(t);
+  const vault = fixture(t);
+  symlinkSync(vault, join(home, '.codex'));
+  assert.throws(() => hostWritePaths(project, [join(vault, 'token')], { homes: [home] }), { code: 'invalid-arguments' });
+});
+
+test('host write paths are rechecked when starting a Worker after the target changes', t => {
+  const project = fixture(t);
+  const outside = fixture(t);
+  const write = hostWritePaths(project, [join(outside, 'output')]);
+  const row = { cli: 'codex', cwd: project, hostGrant: { write } };
+  mkdirSync(join(outside, 'solars'));
+  symlinkSync(join(outside, 'solars'), write[0]);
+  assert.throws(() => hostWriteBoundary(project, row, {}, process.execPath), { code: 'invalid-arguments' });
+  rmSync(write[0]);
+  symlinkSync(outside, write[0]);
+  assert.throws(() => hostWriteBoundary(project, row, {}, process.execPath), { code: 'invalid-arguments' });
 });
 
 test('macOS Claude host boundary allows named paths and blocks ungranted writes',
@@ -68,12 +165,18 @@ test('macOS Claude host boundary allows named paths and blocks ungranted writes'
   mkdirSync(granted);
   const tmp = join(temporary, 't');
   mkdirSync(tmp);
-  const row = { cli: 'claude', addr: `oar-${randomUUID()}`, cwd: project, hostGrant: { write: [granted] } };
+  const notes = join(project, '.project', 'notes');
+  mkdirSync(notes);
+  const row = { cli: 'claude', addr: `oar-${randomUUID()}`, cwd: project, hostGrant: { write: [granted, notes] } };
   const launcher = hostWriteBoundary(project, row, { TMPDIR: tmp }, '/usr/bin/touch');
   assert.equal(spawnSync(launcher, [join(granted, 'granted')]).status, 0);
   assert.equal(spawnSync(launcher, [join(project, 'worktree')]).status, 0);
   assert.notEqual(spawnSync(launcher, [join(outside, 'ungranted')]).status, 0);
   assert.notEqual(spawnSync(launcher, [join(project, '.project', 'ungranted')]).status, 0);
+  assert.equal(spawnSync(launcher, [join(notes, 'granted')]).status, 0);
+  const otherState = join(granted, 'other', '.project');
+  mkdirSync(otherState, { recursive: true });
+  assert.equal(spawnSync(launcher, [join(otherState, 'granted')]).status, 0);
 });
 
 test('unconfined host grants bypass Loom Seatbelt for agy and claude while default grants keep it',

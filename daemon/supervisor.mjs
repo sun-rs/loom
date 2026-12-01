@@ -72,8 +72,8 @@ import { selfRotation } from './self-rotation.mjs';
 import { approvedWaves, handoffReason, idleForRelease, isReleased, releaseConditions, retainedState, retirementReason, retentionStatus,
   nativeCompaction, reuseStatus, workerCardId, workerContext, workerDetails, workerIdleSince, workerMetrics, workerResultReceiptMs,
   workerStalledSince } from './worker-retention.mjs';
-import { durationMs, hostGrantSpec, storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs';
-import { hostGrantWarning, hostGrants, hostWritePaths } from './host-grants.mjs';
+import { canGrantHost, durationMs, hostGrantSpec, storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs';
+import { hostGrantRow, hostGrantSelfSignedRole, hostGrantWarning, hostGrants, hostWritePaths } from './host-grants.mjs';
 import { skillModules } from '../lib/role-skill.mjs';
 import { createRoleRules } from './role-rules.mjs';
 import { deliverySkillEvents } from './skill-events.mjs';
@@ -1885,16 +1885,37 @@ export function createSupervisor(project, {
       ...(retired && { retired: retired.addr }), ...(retirementIssue && { retirementIssue }) };
   }
 
+  const invalidWorkerResult = done => done?.outcome?.kind === 'completed' && done.body?.includes('Leftovers & deviations:') &&
+    !/^(?:DONE|FAILED|BLOCKED) [^\r\n]+\r?\n[^\r\n]+\r?\nLeftovers & deviations: [^\r\n]+\s*$/.test(done.body);
+  const cardRow = (job, id) => id === job.firstId ? job.row : { ...job.row, task: id };
+
+  function recordHostCardEnds() {
+    const byWorker = Map.groupBy(mail.messages, message => message.target.addr);
+    const cards = [];
+    for (const [addr, messages] of byWorker) {
+      const job = sessions.jobs.get(addr);
+      if (job?.row.role !== 'worker') continue;
+      for (const message of messages) {
+        const { completion } = message;
+        if (!Number.isFinite(completion?.at)) continue;
+        const body = completion?.body ?? completion?.unconfirmedBody;
+        if (!conclusoryReply(body) || isBlockedReply(body) || invalidWorkerResult(completion)) continue;
+        const card = workerCardId(messages, job.firstId, { inputIds: [message.id] });
+        cards.push({ row: cardRow(job, card), at: completion.at });
+      }
+      if (job.closed?.reason === 'gate-approved') {
+        cards.push({ row: cardRow(job, workerCardId(messages, job.firstId)), at: job.closed.at });
+      }
+    }
+    grants.closeCards(cards);
+  }
+
   async function reconcileHostCards() {
+    recordHostCardEnds();
     for (const job of sessions.jobs.values()) {
-      if (!job.hostGrant) continue;
+      if (!job.hostGrant || job.pendingHostGrant || job.stopping) continue;
       const row = sessions.rowFor(job.row.addr);
-      const reply = deliveries(job.row.addr).find(message => {
-        const body = message.completion?.body ?? message.completion?.unconfirmedBody;
-        return body && conclusoryReply(body);
-      });
-      if (reply) grants.closeCard(job.row, job.hostGrant.id, reply.completion.at);
-      if (row?.endedAt === null && !grants.active(row, job.hostGrant.id)) {
+      if (row?.endedAt === null && !grants.active(hostGrantRow(row, job.hostGrant), job.hostGrant.id)) {
         await sessions.stop(row).catch(error => report(`${row.addr} host expiry: ${error.message}`));
       }
     }
@@ -2133,7 +2154,7 @@ export function createSupervisor(project, {
         createdAt: job.row.startedAt, kind: 'handover-verify', stage: 'first-report', text: `核对 ${job.row.role} 换班首报`,
       })),
       ...hostRenewalTodos(),
-      ...events.filter(event => event.type === 'host-tier-grant').map(event => ({
+      ...events.filter(event => event.type === 'host-tier-grant' && !hostGrantSelfSignedRole(event.grant)).map(event => ({
         id: 'host-run:' + event.grantId, kind: 'host-run', project: event.project, subject: event.grantId,
         text: event.text, owner: 'super', stage: 'execution', createdAt: event.at,
         close: closedGrants.has(event.grantId) ? { at: closedGrants.get(event.grantId), reason: 'closed' } : undefined,
@@ -2144,8 +2165,7 @@ export function createSupervisor(project, {
         const later = latestWorker.get(JSON.stringify([row.project, row.task]));
         const superseded = later?.addr !== row.addr && later?.startedAt >= row.startedAt;
         const final = reports.at(-1);
-        const invalidFormat = final?.outcome?.kind === 'completed' && final.body.includes('Leftovers & deviations:') &&
-          !/^(?:DONE|FAILED|BLOCKED) [^\r\n]+\r?\n[^\r\n]+\r?\nLeftovers & deviations: [^\r\n]+\s*$/.test(final.body);
+        const invalidFormat = invalidWorkerResult(final);
         const endedAt = sessions.jobs.get(row.addr)?.closed?.at ?? row.endedAt;
         const progressAt = activity.get(row.addr)?.lastActivityAt ?? row.startedAt;
         return { id: 'card-step:' + row.addr, kind: 'card-step', project: row.project, subject: row.task,
@@ -2599,7 +2619,8 @@ export function createSupervisor(project, {
       if (actor?.role !== 'worker' || actor.backend !== 'headless') return false;
       const job = sessions.jobs.get(actor.addr);
       const tier = storedWorkerTier(job);
-      return tier === 'integration' || tier === 'host' && job.hostGrant && grants.active(actor, job.hostGrant.id);
+      return tier === 'integration' || tier === 'host' && job.hostGrant &&
+        grants.active(hostGrantRow(actor, job.hostGrant), job.hostGrant.id);
     },
     legacySessions: sessions.legacySessions,
     legacyPeerCaller: sessions.legacyPeerCaller,
@@ -2753,7 +2774,21 @@ export function createSupervisor(project, {
       }
       if (command === 'spawn' || command === 'resume') {
         try {
-          return await (command === 'spawn' ? spawnSession(args, caller) : sessions.resumeSession(args.target, { ...args, recoveryFacts: v2.repositoryFacts }, mail));
+          if (command === 'spawn') return await spawnSession(args, caller);
+          let hostTask;
+          if (args.tier !== undefined) {
+            if (args.tier !== 'host') throw new CommandError('invalid-arguments', 'Resume only supports --tier host');
+            const row = sessions.rowFor(args.target) ?? sessions.resolve(args.target, caller);
+            const job = sessions.jobs.get(row.addr);
+            if (!external && rpcActor?.role !== 'super' &&
+                (rpcActor?.role !== 'leader' || row.project !== rpcActor.project || parentFor(row.parent) !== rpcActor.addr)) {
+              throw new CommandError('forbidden', 'Leader can only restart its own Worker with a host grant');
+            }
+            if (!job || row.role !== 'worker') throw new CommandError('not-ready', 'Host resume requires a managed Worker');
+            hostTask = cardRow(job, currentCard(row, job)).task;
+            recordHostCardEnds();
+          }
+          return await sessions.resumeSession(args.target, { ...args, hostTask, recoveryFacts: v2.repositoryFacts }, mail);
         } catch (error) {
           if (error.code === 'ccp-required') {
             const name = rpcActor?.project ?? sessions.rowFor(args.target)?.project ?? project;
@@ -2772,7 +2807,7 @@ export function createSupervisor(project, {
       if (command === 'accounts-refresh') {
         const job = rpcActor?.role === 'worker' && sessions.jobs.get(rpcActor.addr);
         if ((sessionOptions?.capabilities || caller) && !external && rpcActor?.role !== 'super' &&
-            !(job?.hostGrant && grants.active(rpcActor, job.hostGrant.id))) {
+            !(job?.hostGrant && grants.active(hostGrantRow(rpcActor, job.hostGrant), job.hostGrant.id))) {
           throw new CommandError('forbidden', 'Account refresh requires authenticated Super or a Worker with an active host grant');
         }
         const providers = parseAccountClis(args?.providers ?? args?.clis);
@@ -2792,8 +2827,13 @@ export function createSupervisor(project, {
         const { request: requestOnly, ...desired } = spec;
         const names = new Set(sessions.rows().map(row => row.project));
         const name = rpcActor?.project ?? (names.size === 1 ? names.values().next().value : project);
+        const role = external ? 'super' : rpcActor?.role;
+        if (!canGrantHost(spec, role)) throw new CommandError('forbidden', 'This role cannot issue or request the specified host grant');
+        const selfSignedByRole = role === 'super' ? undefined : role;
+        if (selfSignedByRole && liveRole(name, selfSignedByRole)?.addr !== rpcActor.addr) {
+          throw new CommandError('forbidden', `Use the live authenticated ${selfSignedByRole} session to request or self-sign a host grant`);
+        }
         if (!requestOnly && spec.kind === undefined) {
-          if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Only authenticated Super can grant host access');
           if (spec.standing) {
             const grant = grants.standing(spec, rpcActor?.addr ?? 'external-super');
             todos.sync(hostRenewalTodos());
@@ -2805,14 +2845,13 @@ export function createSupervisor(project, {
             await reconcileHostCards();
             return { revoked };
           }
-          const grant = grants.grant(name, desired, rpcActor?.addr ?? 'external-super');
-          todos.sync(todoSources());
-          return { grant, warning: hostGrantWarning(grant), handoffReminder: superHandoffReminder() };
-        }
-        if (rpcActor?.role !== 'leader' || liveRole(name, 'leader')?.addr !== rpcActor.addr) {
-          throw new CommandError('forbidden', 'Use the live authenticated Leader to request or self-sign a host grant');
+          recordHostCardEnds();
+          const grant = grants.grant(name, { ...desired, selfSignedByRole }, rpcActor?.addr ?? 'external-super');
+          if (!selfSignedByRole) todos.sync(todoSources());
+          return { grant, warning: hostGrantWarning(grant), ...(!selfSignedByRole && { handoffReminder: superHandoffReminder() }) };
         }
         if (spec.kind !== undefined) {
+          recordHostCardEnds();
           const result = grants.selfSign(name, spec, rpcActor.addr);
           todos.sync(hostRenewalTodos());
           return result.grant ? { ...result, warning: hostGrantWarning(result.grant) } : result;
@@ -3335,6 +3374,11 @@ export function createSupervisor(project, {
         if (actor?.role === 'leader' && row.addr !== actor.addr && (row.role !== 'worker' ||
             row.project !== actor.project || sessions.routeParent(row.parent)?.addr !== actor.addr)) {
           throw new CommandError('forbidden', 'Leader can only stop itself or its own Workers');
+        }
+        const job = sessions.jobs.get(row.addr);
+        if (row.role === 'worker' && job) {
+          recordHostCardEnds();
+          grants.closeCards([{ row: cardRow(job, currentCard(row, job)), at: now(), reason: 'card-abandoned' }]);
         }
         const closed = row.endedAt !== null ? row : row.role === 'worker' && retentionFor(row) ?
           await sessions.closeWorker(row, 'cancelled', now()) : await sessions.stop(row);

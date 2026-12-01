@@ -2,8 +2,9 @@ import { chmodSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { runtimeDirectory } from '../cli/project.mjs';
+import { CommandError } from '../cli/sessions.mjs';
 import { prepareJournal, writeState } from './io.mjs';
-import { hostWritePaths } from './host-grants.mjs';
+import { hostWritePaths, protectedHostWriteRoots } from './host-grants.mjs';
 import { workerExecutableLog } from './worker-executables.mjs';
 import { codexCredentialSeatbeltRules, workerProviderEnvironment, workerTemporary } from './worker-environment.mjs';
 
@@ -13,12 +14,17 @@ export function hostWorkerEnvironment(project, row) {
   return { ...provider, HOME: homedir(), TMPDIR: tmp, TMP: tmp, TEMP: tmp,
     TMPPREFIX: join(tmp, 'zsh'), GIT_OPTIONAL_LOCKS: '0',
     LOOM_HOST_GUARD: '1', LOOM_HOST_PROJECT: project, LOOM_HOST_ADDR: row.addr,
-    LOOM_HOST_EXPIRES: String(row.hostGrant.expiresAt),
+    ...(row.hostGrant.cardScoped ? { LOOM_HOST_CARD_GRANT: row.hostGrant.id } : { LOOM_HOST_EXPIRES: String(row.hostGrant.expiresAt) }),
     ...(row.hostGrant.unconfined && { LOOM_HOST_UNCONFINED: '1' }),
     ...(row.cli === 'codex' && { CODEX_SQLITE_HOME: provider.CODEX_HOME, CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' }) };
 }
 
 export function hostWriteBoundary(project, row, env, executable) {
+  const write = row.hostGrant?.write ?? [];
+  const canonical = hostWritePaths(project, write);
+  if (canonical.some((path, index) => path !== write[index])) {
+    throw new CommandError('invalid-arguments', 'A host write path changed after issuance');
+  }
   // Codex host workers need to allocate PTYs and create their own Seatbelt sandboxes.
   // Explicit --unconfined host grants also bypass Loom's outer Seatbelt for any CLI.
   if (row.cli === 'codex' || row.hostGrant?.unconfined === true || process.platform !== 'darwin' || !lstatSync('/usr/bin/sandbox-exec', { throwIfNoEntry: false })) return executable;
@@ -33,14 +39,18 @@ export function hostWriteBoundary(project, row, env, executable) {
     opencode: ['log', 'storage'].map(name => join(opencode, name)),
   }[row.cli] ?? [];
   const scopedState = state.filter(path => isAbsolute(path) && lstatSync(path, { throwIfNoEntry: false })?.isDirectory() && realpathSync(path) === path);
-  const localWrites = [row.cwd, env.TMPDIR, ...hostWritePaths(project, row.hostGrant.write), ...scopedState];
+  const localWrites = [row.cwd, env.TMPDIR];
   const fileWrites = ['/dev/null', ...logs,
     ...(row.cli === 'agy' && agy ? [join(agy, 'bin', 'agentapi')] : []),
     ...(row.cli === 'opencode' ? ['opencode.db', 'opencode.db-shm', 'opencode.db-wal'].map(name => join(opencode, name)) : [])];
   const quote = path => JSON.stringify(path);
   const policy = ['(version 1)', '(allow default)', ...codexCredentialSeatbeltRules(project, row), '(deny file-write*)',
     ...localWrites.map(path => `(allow file-write* (subpath ${quote(path)}))`),
-    `(deny file-write* (subpath ${quote(runtimeDirectory(project))}) (subpath ${quote(join(project, '.project'))}))`,
+    `(deny file-write* (subpath ${quote(runtimeDirectory(project))}) (subpath ${quote(join(project, '.project'))})
+      (regex #"/[.][pP][rR][oO][jJ][eE][cC][tT](/|$)"))`,
+    ...canonical.map(path => `(allow file-write* (subpath ${quote(path)}))`),
+    ...protectedHostWriteRoots().map(path => `(deny file-write* (subpath ${quote(path)}))`),
+    ...scopedState.map(path => `(allow file-write* (subpath ${quote(path)}))`),
     ...fileWrites.map(path => `(allow file-write-data (literal ${quote(path)}))`),
   ].join('\n');
   const shell = argument => "'" + argument.replaceAll("'", "'\\''") + "'";

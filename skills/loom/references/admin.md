@@ -7,7 +7,13 @@
 
 ## Host 授权与账号
 
-核对卡面命令、可写路径和额度。用 `loom grant host "$TASK" --reason "$WHY" --uses "$N"`，获准外写逐条加 `--write PATH`，按需加 `--ttl`。具名波可在 `roles.worker.tiers` 预授权 host。`loom admin accounts --json` 读脱敏快照。只有已认证 Super 或持有效 host 授权的 Worker 可按授权用 `loom admin accounts refresh --json` 实时核对。外部 Super 需使用 `LOOM_EXTERNAL_SUPER=1`。
+当前 Leader 或 Auditor 用 `loom grant host "$TASK" --reason "$WHY"` 给卡自签，逐条加 `--write /绝对路径` 可授权项目外写入。签发记账并知会 Super。授权无时限和次数限制，结案或放弃时自动撤销。写入按实际目标校验，保护凭据、钥匙串、CCP、Solars、Loom 主仓库检出的 main 工作树和已安装的 release 目录。
+
+进行中的卡可补签，新增路径在下次宿主机启动时生效。需要调整现有 Worker 的沙箱时，Leader 用 `loom card resume "$ADDR" --tier host` 重启并续接原生会话。复用 Worker 接新卡时，签发目标为该次投递的卡 ID。
+
+Leader 可用 `--request` 向 Super 申请，`--unconfined` 由 Super 签发或由 Leader 按常设授权兑换。具名波可在 `roles.worker.tiers` 预授权 host。
+
+`loom admin accounts --json` 读脱敏快照。只有已认证 Super 或持有效 host 授权的 Worker 可按授权用 `loom admin accounts refresh --json` 实时核对。外部 Super 需使用 `LOOM_EXTERNAL_SUPER=1`。
 
 ## 换班例外
 

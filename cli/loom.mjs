@@ -72,7 +72,7 @@ const help = {
   ],
   project: ['loom project up [DIR] [--project DIR]'],
   recover: ['loom project recover [--project DIR | --all-projects] [--all] [--json]'],
-  resume: ['loom resume <addr> [--project DIR] [--cli CLI] [--model MODEL] [--account-dir DIR] [--entry PATH] [--timeout-ms N] [--json]'],
+  resume: ['loom resume <addr> [--tier host] [--project DIR] [--cli CLI] [--model MODEL] [--account-dir DIR] [--entry PATH] [--timeout-ms N] [--json]'],
   tui: ['loom tui [--project DIR | --all] [--once]'],
   layout: [
     'loom layout get <leader|auditor|status> [--project DIR] [--json]',
@@ -97,7 +97,8 @@ const help = {
     'loom grant host --standing --kinds full-test,eval,proof --project DIR --ttl DURATION --uses N --reason REASON (Super)',
     'loom grant host --revoke ID [--project DIR] (Super)',
     'loom grant host TASK --unconfined --kind full-test|eval|proof --reason REASON [--ttl DURATION] [--project DIR] (Leader)',
-    'A Leader can use --request to ask Super for a host grant. --unconfined disables Loom outer Seatbelt for all CLIs.'],
+    'The active Leader or Auditor can self-sign standard host grants for a task until the card ends. The Leader can use --request to ask Super.',
+    '--unconfined disables Loom outer Seatbelt for all CLIs. It requires Super issuance or a standing grant.'],
   rotate: ['loom rotate --self [--prepare | --reason R] [--project DIR]',
     'loom rotate --target <leader|auditor|ADDR> [--prepare | --reason R] [--cli CLI] [--model MODEL] [--effort EFFORT] [--passive] [--project DIR] (Super)'],
   'rotation-policy': ['loom rotation-policy <scope|ruling|correction|profile|error|incident|spot-check|audit|constraint|verify-note|verify|verify-decision|abort|rule-change> [--project DIR]',
@@ -140,7 +141,7 @@ const commands = {
   up: { ...projectArgs, ...flags('resume', 'fresh', 'json'), ...strings('cli', 'model', 'effort', 'entry', 'account-dir', 'cwd', 'timeout-ms', 'cli-version') },
   project: projectArgs,
   recover: { ...projectArgs, ...flags('all-projects', 'all', 'json') },
-  resume: { ...projectArgs, ...strings('cli', 'model', 'account-dir', 'entry', 'timeout-ms', 'cli-version'), ...flags('json') },
+  resume: { ...projectArgs, ...strings('cli', 'model', 'account-dir', 'entry', 'timeout-ms', 'cli-version', 'tier'), ...flags('json') },
   tui: { ...projectArgs, ...flags('all', 'once') },
   layout: { ...projectArgs, ...strings('leader', 'auditor'), ...flags('json') },
   super: { ...projectArgs, ...strings('terminal', 'reason'), ...flags('close') },
@@ -597,7 +598,8 @@ async function runCommand(routing, argv) {
         try {
           const result = await request(project, 'resume', {
             target, cli: values.cli, model: values.model, accountDir: values['account-dir'], accountDirs,
-            entry: values.entry, cliVersion: values['cli-version'], ...(timeoutMs !== undefined && { timeoutMs }),
+            entry: values.entry, cliVersion: values['cli-version'], ...(values.tier !== undefined && { tier: values.tier }),
+            ...(timeoutMs !== undefined && { timeoutMs }),
           });
           emit({ ...result, ...projectReceipt(project) });
           return 0;
