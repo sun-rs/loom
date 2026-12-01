@@ -164,11 +164,18 @@ test('unavailable hc or a failed space creation cannot fall back to the foregrou
 });
 
 test('help lists manual launch syntax while help tokens after the CLI stay native', async t => {
-  const stdout = t.mock.method(process.stdout, 'write', () => true);
+  const write = process.stdout.write.bind(process.stdout);
+  const chunks = [];
+  t.mock.method(process.stdout, 'write', (chunk, ...args) => {
+    if (typeof chunk !== 'string') return write(chunk, ...args);
+    chunks.push(chunk);
+    return true;
+  });
   await main(['--help']);
   await main(['help', 'agy']);
-  for (const call of stdout.mock.calls) assert.match(call.arguments[0], /loom agy \[<cli-args>…\]/);
-  assert.match(stdout.mock.calls[1].arguments[0], /clears\s+HC_TERMINAL_ID/);
+  assert.equal(chunks.length, 2);
+  for (const output of chunks) assert.match(output, /loom agy \[<cli-args>…\]/);
+  assert.match(chunks[1], /clears\s+HC_TERMINAL_ID/);
 });
 
 for (const cli of ['opencode', 'kimi']) {

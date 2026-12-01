@@ -13,6 +13,18 @@ const accounts = (profiles, agy) => ({ profiles, ...(agy && { activeProfiles: { 
 const h = profile('h');
 const c = profile('c');
 const clone = path => JSON.parse(readFileSync(path, 'utf8'));
+
+function captureStdout(t) {
+  const write = process.stdout.write.bind(process.stdout);
+  const chunks = [];
+  t.mock.method(process.stdout, 'write', (chunk, ...args) => {
+    if (typeof chunk !== 'string') return write(chunk, ...args);
+    chunks.push(chunk);
+    return true;
+  });
+  return chunks;
+}
+
 function setEnv(t, name, value) {
   const old = process.env[name];
   process.env[name] = value;
@@ -82,10 +94,10 @@ test('invariant idempotency accounts switch changes global activation and explai
   f.global(accounts([h, c], 'h'));
   const local = f.policy(accounts([], 'h'));
   const previous = readFileSync(local);
-  const log = t.mock.method(process.stdout, 'write', () => true);
+  const log = captureStdout(t);
   const run = (ref, project = f.project) => main(['accounts', 'switch', 'agy', ref, '--project', project]);
   assert.equal(await run('c'), 0);
-  assert.match(log.mock.calls.at(-1).arguments[0], /project override.*h/i);
+  assert.match(log.at(-1), /project override.*h/i);
   assert.equal(clone(f.table).accounts.activeProfiles.agy, 'c');
   assert.deepEqual(readFileSync(local), previous);
   assert.equal(configuredAgyAccount(f.project).accountRef, 'h');
@@ -101,10 +113,10 @@ test('invariant persistence migration preflights both pilots, backs up original 
   const peer = join(f.root, 'peer');
   const original = f.policy(accounts([h, c], 'h'));
   const conflict = f.policy(accounts([profile('h', '/different/h')], 'h'), peer);
-  const report = t.mock.method(process.stdout, 'write', () => true);
+  const report = captureStdout(t);
   const run = (...flags) => main(['accounts', 'migrate', f.project, peer, ...flags, '--json']);
   assert.notEqual(await run('--apply'), 0);
-  assert.match(report.mock.calls.at(-1).arguments[0], /conflict/i);
+  assert.match(report.at(-1), /conflict/i);
   assert.equal(existsSync(f.table), false);
   f.policy(accounts([h, c], 'c'), peer);
   assert.equal(await run(), 0);
@@ -139,9 +151,9 @@ test('redacted pilot policies migrate to the original refs and switch new user a
     writeFileSync(path, JSON.stringify(snapshot, null, 4) + '\n');
     return project;
   });
-  const log = t.mock.method(process.stdout, 'write', () => true);
+  const log = captureStdout(t);
   assert.equal(await main(['accounts', 'migrate', ...projects, '--apply', '--json']), 0);
-  const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  const result = JSON.parse(log.at(-1));
   for (const plan of result.projects) {
     assert.deepEqual(plan.remainingAccountKeys, []);
     const { accounts: _formerAccounts, ...nonAccountPolicy } = clone(plan.backup);
@@ -184,10 +196,10 @@ test('migration rejects missing auth before writes and preserves profiles with p
   f.global(accounts([h, c], 'h'));
   const tableBefore = readFileSync(f.table);
   const policy = f.policy(accounts([h, { ...c, authAccount: undefined }], 'c'));
-  const log = t.mock.method(process.stdout, 'write', () => true);
+  const log = captureStdout(t);
   const run = () => main(['accounts', 'migrate', f.project, '--apply', '--json']);
   assert.notEqual(await run(), 0);
-  assert.match(log.mock.calls.at(-1).arguments[0], /authAccount for agy:c/);
+  assert.match(log.at(-1), /authAccount for agy:c/);
   assert.deepEqual(readFileSync(f.table), tableBefore);
   assert.deepEqual(readdirSync(join(f.project, '.project')), ['policy.json']);
   const projectC = { ...c, models: ['project-model'] };
