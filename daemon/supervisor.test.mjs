@@ -4884,9 +4884,10 @@ test('逐 CLI 水位暂停派活并提醒高级角色和 Super，到账后恢复
   const { session: auditor } = await f.spawn(d, 'auditor', 'QUOTA-AUDITOR');
   const { session: superRole } = await f.spawn(d, 'super', 'QUOTA-SUPER');
   const { collect } = await import('../lib/agent-accounts/index.mjs');
+  const reset = new Date(at + 500_000).toISOString();
   const inject = used => collect({ kind: 'observations', payload: [{
     cli: 'agy', source: 'agy-cli', account_ref: 'fixture-agy', limit_id: 'agy', bucket: 'primary',
-    used_percent: used, observed_at: new Date(++at).toISOString(), resets_at: new Date(at + 500_000).toISOString(),
+    used_percent: used, observed_at: new Date(++at).toISOString(), resets_at: reset,
   }] }, { storageDir: join(f.project, '.project/loomd'), now: () => at });
   await d.tick();
   await inject(97);
@@ -4896,8 +4897,17 @@ test('逐 CLI 水位暂停派活并提醒高级角色和 Super，到账后恢复
   const notices = (await d.handle('todo', { action: 'list' })).todos.filter(row => row.kind === 'account-low-water');
   assert.deepEqual(notices.map(row => row.owner).sort(), ['auditor', 'super']);
   for (const row of [auditor, superRole]) {
-    assert.ok(f.prompts.some(({ addr, input }) => addr === row.addr && input.includes('已暂停派活')));
+    assert.ok(f.prompts.some(({ addr, input }) => addr === row.addr && input.includes('已暂停派活') && input.includes(reset)));
   }
+  for (const [used, remaining] of [[99, '1.00%'], [100, '0.00%']]) {
+    await inject(used);
+    await d.tick();
+    await nextTurn();
+    const updated = (await d.handle('todo', { action: 'list' })).todos.filter(row => row.kind === 'account-low-water');
+    assert.deepEqual(updated.map(row => row.id), notices.map(row => row.id));
+    assert.ok(updated.every(row => row.subject.includes(remaining) && row.reminders === 1));
+  }
+  assert.equal(f.prompts.filter(({ input }) => input.includes('已暂停派活')).length, 2);
   const stillLive = (await d.handle('state', { target: leader.addr })).state;
   assert.notEqual(stillLive, 'exited');
   await inject(20);
