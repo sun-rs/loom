@@ -494,7 +494,7 @@ test('definitive Codex native refusals do not escalate as uncertain', { timeout:
     data: { codexErrorInfo: { activeTurnNotSteerable: { turnKind: 'review' } } } },
   { message: 'active turn uses a different output schema' }]) {
     f.write('codex-rpc-case.json', { method: 'turn/steer', error: { code: -32600, ...error } });
-    const queued = await f.send(session.addr, 'deliver after the guard', { mode: 'steer' });
+    const queued = await f.send(session.addr, 'deliver after the guard', { mode: 'steer', urgent: true });
     await f.waitMail(queued.id, message => message?.mode === 'queue' && message.phase === 'queued');
     downgraded.push(queued.id);
   }
@@ -506,7 +506,7 @@ test('definitive Codex native refusals do not escalate as uncertain', { timeout:
   await f.waitMail(release.id);
   for (const id of downgraded) {
     await f.waitMail(id);
-    assert.equal(f.deliveries(id).length, 1);
+    assert.equal(f.native().filter(row => deliveryId(row.text) === id || row.text.includes('--- 投递 ' + id + ' ---')).length, 1);
   }
   const todos = (await f.rpc('board')).todos;
   assert.ok(todos.every(todo => todo.subject !== refused.id || todo.resolvedAt != null && !todo.overdue));

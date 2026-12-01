@@ -18,7 +18,7 @@ const configPath = /^\/(?:Users|home)\/[^/]+\/(?:\.config|\.codex|\.claude|\.gem
 const secretPath = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.kube|keychains?|\.env[^/]*|provider-homes|id_(?:rsa|ed25519)|(?:auth|\.?credentials|oauth_creds|tokens?)\.json)(?:\/|$)|\/(?:gh\/hosts\.yml|\.docker\/config\.json)$/i;
 const fixtureProcess = 'fixtures/test-process.mjs';
 const upstreamDeliveryTest = 'lib/agent-delivery/test/delivery.test.mjs';
-const upstreamDeliveryTestSha = 'fc1928ba30290f2e4d1f5f3208471990394a37816b643351e827cb3817461476';
+const upstreamDeliveryTestSha = '6ccaaf26a0db8daa15d0f01ff5d7b158fdad7ccba02e50fd538931ac8b8970ad';
 
 function visit(node, callback) {
   if (typeof node?.type !== 'string') return;

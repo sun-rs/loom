@@ -5,5 +5,9 @@
   "type": "module",
   "exports": "./index.mjs",
   "engines": { "node": ">=24" },
-  "scripts": { "test": "node --test test/*.test.mjs" }
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "dependencies": {
+    "agent-delivery": "file:../agent-delivery",
+    "agent-state": "file:../agent-state"
+  }
 }

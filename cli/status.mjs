@@ -121,11 +121,11 @@ export async function projectStatus(project, { all = false, view, rpc = request,
   const notifications = readNotifications(project);
   const reminderView = remote ? undefined : readReminderView(project);
   let todos = remote?.todos ?? reminderView?.items;
-  if (todos === undefined && view === 'todos' && remote) {
+  if (view === 'todos' && remote) {
     try { todos = (await rpc(project, 'todo', { action: 'list', all })).todos; }
     catch (error) { if (!daemonAbsent(error) && error.code !== 'invalid-arguments') throw error; }
   }
-  todos ??= readProjectTodos(project, now, policy.todoSla)?.filter(row => row.project === project) ??
+  todos ??= readProjectTodos(project, now)?.filter(row => row.project === project) ??
     (all ? notifications.filter(row => row.type === 'needs-decision' && !row.logOnly && !row.auditor) : unresolvedDecisions(notifications))
       .filter(row => row.project === project).map(row => ({ id: row.id, kind: 'decision', owner: 'super', text: row.text,
         createdAt: row.at, resolvedAt: row.resolvedAt }));
