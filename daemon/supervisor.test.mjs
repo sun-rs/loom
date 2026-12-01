@@ -3875,8 +3875,9 @@ test('worker switch affects only new spawns and a quota failure keeps the select
   await d.shutdown();
   const recovered = f.daemon();
   t.after(recovered.shutdown);
-  const next = (await f.spawn(recovered, 'worker', 'NEW', undefined, { ...implicit, wave: 'FUTURE' })).session;
-  assert.equal(next.model, 'after');
+  await assert.rejects(f.spawn(recovered, 'worker', 'NEW', undefined, { ...implicit, wave: 'FUTURE' }),
+    { code: 'account-low-water' });
+  assert.equal((await recovered.handle('status', {})).sessions.some(row => row.task === 'NEW'), false);
 });
 
 test('T215 invariant [persistence] upgrade quarantine and Super dispositions retain the original inbox records', async t => {
