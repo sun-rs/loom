@@ -60,11 +60,10 @@ import { readLayout } from './herdr-layout.mjs';
 import { attentionBoard, contextBoard, deliveryBoard, gateBoard, notificationBoard, workerBoard } from './status-board.mjs';
 import { activeRelease, managedCliPath, releaseId, releaseRoot } from './release.mjs';
 import { rotatingRoles } from '../index/index.mjs';
-import { createProjectMemory } from './memory.mjs';
-import { createMemoryInjection, sessionMemoryBinding } from './memory-injection.mjs';
-import { codexMemoryArgs, memoryIsolationCoverage } from '../memory/launch-config.mjs';
-import { durableWriteReminder, memoryWriteReminder } from '../memory/prompts.mjs';
-import { createMemoryExtractor } from './memory-extractor.mjs';
+import { createProjectMemory } from './project-memory.mjs';
+import { createMemoryInjection, sessionMemoryBinding } from './session-memory-injection.mjs';
+import { codexMemoryArgs, memoryIsolationCoverage } from '../lib/agent-memory/memory/launch-config.mjs';
+import { durableUserMessage } from '../lib/agent-memory/memory/prompts.mjs';
 import { rotationPolicy } from './rotation-policy.mjs';
 import { selfRotation } from './self-rotation.mjs';
 import { approvedWaves, handoffReason, idleForRelease, isReleased, releaseConditions, retainedState, retirementReason, retentionStatus,
@@ -97,41 +96,6 @@ const packetDeliveryId = (project, gate, round) => batchDeliveryId('gate-packet:
 const matchesGate = (message, project, gate) => message.gatePacket &&
   (message.gateId === gate && message.gateProject === project || message.id === packetDeliveryId(project, gate));
 const terminalText = text => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
-
-const durableMessageSignals = [
-  /^(?:纠正|更正|勘误|裁决|决议|决定|偏好|长期规则|correction|ruling|decision|preference|standing rule)[*\s]*[:：]\s*\S/iu,
-  /^(?:我|我们)(?:已经|正式)?(?:决定|规定|纠正|更正|确认(?:按|采用|沿用|保留|固定)?(?:此|该|这个|这一|这套)?(?:规则|做法|流程|规范|口径|原则|标准|方式))/u,
-  /(?:^|[，,；;。])(?:(?:别|不要)再(?:这么|这样|直接)|(?:是不对的|做法不对|理解错了|弄错了)|(?:记住|注意)[，,：:]\s*(?:以后|不要|别再|必须))/u,
-  /(?:^|[，,；;。])(?:(?:我|我们)?(?:已|已经|正式)?确认(?:按|采用|沿用|保留|固定)?(?:此|该|这个|这一|这套)?(?:规则|做法|流程|规范|口径|原则|标准|方式)|就按(?:这个|这套|此|该)(?:做法|方案|流程|规范|原则|标准|方式))/u,
-  /^(?:i|we)\s+(?:(?:have|hereby)\s+)?(?:decided|ruled|confirm(?:ed)?\s+(?:this|that|the)\s+(?:rule|practice|approach|workflow|policy|standard|convention))\b/iu,
-  /^(?:confirmed|agreed)\b[,\s]+(?:let'?s|we(?:'ll| will| should))?\s*(?:stick with|keep|use|follow|adopt)\b.*\b(?:rule|practice|approach|workflow|policy|standard|convention)\b/iu,
-  /\b(?:please\s+)?(?:don'?t|do not|never)\s+(?:do that again|merge directly|run .+ in the root)\b|\b(?:always|never)\s+(?:use|put|keep|follow)\b.*\b(?:going forward|from now on|for all future)\b/iu,
-  /^(?:别|不要)\s*(?:用|使用)\s+.+/u,
-  /^我不希望(?:你)?(?:再)?\s*.+/u,
-  /^stop\s+using\b.+/iu,
-  /^(?:(?:以后|今后|从现在起)[，,\s]*)?我(?:更?喜欢|更?偏好|倾向于|习惯于)|^我希望[^。！？]*(?:以后|今后|一律|每次)/u,
-  /^(?:(?:from now on|going forward)[,\s]+)?i\s+(?:prefer|would prefer|would rather|always want)\b/iu,
-  /^(?:以后|今后|从现在起|自即日起)[，,\s]*\S/u,
-  /^(?:from now on|going forward)[,\s]+\S/iu,
-];
-
-function durableUserMessage(text) {
-  const conclusion = replyConclusion(text);
-  if (conclusion.reason === 'noreply' || /^(?:PASS(?:ED)?|APPROVE(?:D)?)$/u.test(conclusion.tag ?? '')) return false;
-  let fence;
-  for (const raw of text.split(/\r?\n/u)) {
-    const delimiter = /^\s*(`{3,}|~{3,})/u.exec(raw)?.[1];
-    if (delimiter) {
-      if (!fence) fence = delimiter;
-      else if (delimiter[0] === fence[0] && delimiter.length >= fence.length) fence = undefined;
-      continue;
-    }
-    if (fence || /^\s*>/u.test(raw)) continue;
-    const line = raw.replace(/^[#*_\s+-]+/u, '').replace(/^(?:super|user|用户)\s*[:：]\s*/iu, '').trimEnd();
-    if (!/[?？]$/u.test(line) && durableMessageSignals.some(pattern => pattern.test(line))) return true;
-  }
-  return false;
-}
 
 function codexHandoff(row) {
   if (row.cli !== 'codex' || !row.sessionId) return;
@@ -179,8 +143,10 @@ export function createSupervisor(project, {
     agentState: localAgentState,
     ...sessionOptions, hostGrants: grants, ...accounts.collectors, memoryInjection: () => injection,
   });
-  const memory = createProjectMemory(project, { sessions, now, options: memoryOptions, report });
-  injection = createMemoryInjection(project, sessionOptions?.memoryStore?.access ?? memory.access, entry => !roleRules.ownsRuling(entry));
+  const projectMemory = createProjectMemory(project, { sessions, now, report, options: memoryOptions,
+    providerOptions: memoryExtractorOptions, events: () => notifications.list(undefined, false, true), enqueueReview });
+  const { memory } = projectMemory;
+  injection = createMemoryInjection(project, memory, entry => !roleRules.ownsRuling(entry));
   const policyForTick = () => {
     try { return readPolicy(project, { optional: true }); }
     catch { return {}; }
@@ -457,19 +423,17 @@ export function createSupervisor(project, {
     todos.sync(message.gateId ? todoSources() : messageTodos(message));
     return message;
   };
-  const extractor = createMemoryExtractor(project, { memory, sessions, now, report,
-    options: memoryExtractorOptions, events: () => notifications.list(undefined, false, true),
-    enqueueReview(id, text, routedTo) {
-      const reviewer = liveRole(project, 'super');
-      if (!reviewer || reviewer.addr === routedTo) return reviewer?.addr;
-      const deliveryId = batchDeliveryId('memory-proposal:' + id, reviewer.addr);
-      if (!mail.messages.some(message => message.id === deliveryId)) {
-        saved(sessions.targetBinding(reviewer), 'User memory proposal for Super review\n' + text,
-          { id: deliveryId, memoryReview: true, superPriority: true });
-      }
-      return reviewer.addr;
-    },
-  });
+  function enqueueReview(id, text, routedTo) {
+    const reviewer = liveRole(project, 'super');
+    if (!reviewer || reviewer.addr === routedTo) return reviewer?.addr;
+    const deliveryId = batchDeliveryId('memory-proposal:' + id, reviewer.addr);
+    if (!mail.messages.some(message => message.id === deliveryId)) {
+      saved(sessions.targetBinding(reviewer), 'User memory proposal for Super review\n' + text,
+        { id: deliveryId, memoryReview: true, superPriority: true });
+    }
+    return reviewer.addr;
+  }
+  projectMemory.captureBoundaries();
   const rotation = selfRotation(project, { sessions, index, mail, notifications, now, spawn: spawnSession, failHandover, inFlight: rotationWork, report,
     v2: () => v2, cleanBoundary: name => rotationBoundary(name, sessions.rows().filter(row => row.project === name)) });
   const v2 = rotationPolicy(project, { now, sessions, mail, notifications, policy: policyForTick,
@@ -1649,7 +1613,7 @@ export function createSupervisor(project, {
           !(actor.role === 'leader' && sessions.rowFor(args['handover-from'])?.project === actor.project))) {
       throw new CommandError('invalid-arguments', 'Auditor startup requires Super or a Leader supervising succession');
     }
-    await memory.prepareLibrary();
+    await projectMemory.prepareLibrary();
     const old = sessions.rowFor(args['handover-from']);
     // A recorded exit permits a supervised fresh start without an active
     // predecessor to schedule a note review. The same first-work barrier applies.
@@ -2100,7 +2064,7 @@ export function createSupervisor(project, {
 
   async function tick() {
     policy = policyForTick();
-    await memory.prepareLibrary();
+    await projectMemory.prepareLibrary();
     await reconcileHostCards();
     grants.sweep();
     await sessions.refresh(mail);
@@ -2244,8 +2208,9 @@ export function createSupervisor(project, {
           const fromUser = !message.replyKey && (message.from ?
             message.from.external && message.from.addr === 'super' || sessions.rowFor(message.from.addr)?.role === 'super' :
             message.userDelivery === true);
-          const reminder = fromUser && durableUserMessage(message.text) ? durableWriteReminder :
-            gateRejection ? memoryWriteReminder : '';
+          const reminder = job ? await memory.recall(sessionMemoryBinding(row, job), {
+            mode: 'reminder', text: message.text, fromUser, gateRejection,
+          }) : '';
           if (reminder) {
             deliveryAppendix = [deliveryAppendix, reminder].filter(Boolean).join('\n\n');
           }
@@ -2347,15 +2312,14 @@ export function createSupervisor(project, {
     const awaitingReceipts = new Set(mail.messages.filter(message =>
       message.expectReply && message.phase === 'sending' && !message.received).map(message => message.target.addr));
     if (awaitingReceipts.size) await mail.observe(awaitingReceipts, now(), policy.delivery?.stallMs ?? uncertainWindow ?? defaultStallMs);
-    await memory.recordExplicit();
+    const extraction = projectMemory.tick(policy, mail.messages);
+    if (memoryExtractorOptions || !policy.memory?.extractor) await extraction;
     for (const row of sessions.rows()) {
       const job = sessions.jobs.get(row.addr);
       if (job && row.endedAt === null && row.cli === 'claude') {
         await injection.refreshCompactIndex(job, sessionMemoryBinding(row, job));
       }
     }
-    const extraction = extractor.tick(policy, mail.messages);
-    if (memoryExtractorOptions) await extraction;
     await reconcileHostCards();
     await checkStartupBlockers();
     await observeSessions(policy.delivery?.stallMs ?? uncertainWindow ?? defaultStallMs);
@@ -2429,7 +2393,7 @@ export function createSupervisor(project, {
       await delivery.close();
       stopLocalAgentState?.();
       await scheduleQueue.close();
-      await extractor.shutdown();
+      await projectMemory.shutdown();
       await accounts.close();
       await sessions.shutdown();
     },
@@ -2616,9 +2580,8 @@ export function createSupervisor(project, {
         syncObligations();
         return { pause };
       }
-      if (command === 'mem') return memory.handle(args, rpcActor?.addr);
-      if (['memory-proposals', 'memory-review', 'memory-index', 'memory-show'].includes(command)) {
-        return extractor.handle(command, args, rpcActor?.addr);
+      if (['mem', 'memory-proposals', 'memory-review', 'memory-index', 'memory-show'].includes(command)) {
+        return projectMemory.handle(command, args, rpcActor?.addr);
       }
       if (command === 'spawn' || command === 'resume') {
         try {
@@ -2973,7 +2936,7 @@ export function createSupervisor(project, {
             question: priorReview.gateQuestion } : {};
           const { path, fullPath, candidate, base } = saveGatePacket(project, { ...args, ...prepared, id, round }, { members,
             decisions, signalSummary: noticeLines(signals), signalCount: signals.length, red,
-            memoryProposals: name === project ? extractor.gateText() : '' });
+            memoryProposals: name === project ? await projectMemory.gateText(auditor) : '' });
           const gateReview = (assignment || conflicts.length) && { conflicts,
             ...(args.reviewer && { assignment: { by: rpcActor.addr, to: auditor.addr, project: name, gate, round, candidate,
               rulingsVersion: version, evidence: args.evidence } }) };

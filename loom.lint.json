@@ -1,6 +1,6 @@
 {
   "egress": [
     "daemon/account-refresh/api-key.mjs",
-    "daemon/memory-extractor.mjs"
+    "daemon/memory-provider.mjs"
   ]
 }

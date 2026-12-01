@@ -28,8 +28,7 @@ import { controlHello, requestControl } from '../tui/pty-control.mjs';
 import { attachHost } from './host-client.mjs';
 import { attachCodexHolder, pipeTransport, useCodexHolder } from './codex-holder.mjs';
 import { managedCliPath, releaseId, releaseRoot, upgradeState } from './release.mjs';
-import { projectMemoryPrompt, workerMemoryPrompt } from '../memory/project.mjs';
-import { sessionMemoryBinding } from './memory-injection.mjs';
+import { sessionMemoryBinding } from './session-memory-injection.mjs';
 import { closeOarSession, closeTerminal, sessionDeadline } from '../lib/agent-session/lib/lifecycle.mjs';
 import { resumeDeliveryEvidence } from '../lib/agent-session/lib/resume-deliveries.mjs';
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
@@ -850,7 +849,7 @@ export function ownedSessions(project, index, report, {
       const card = `${row.task}\n${input.prompt}`;
       checkpoint = await workerCheckpoint(project, row, card);
       let memory;
-      try { memory = workerMemoryPrompt(project, card); }
+      try { memory = await memoryInjection?.()?.legacyWorkerPrompt(row, card); }
       catch (error) { report(`Worker memory unavailable: ${error.message}`); }
       const conventions = `## Loom task conventions\n任务 ${row.task}，工作目录 ${row.cwd}。低频参考文件相对于 $LOOM_SKILL_ROOT。`;
       prompt = [prompt, conventions, roleCore(row.role),
@@ -859,7 +858,7 @@ export function ownedSessions(project, index, report, {
     } else if (!resumeSession) {
       prompt = `${heading}\n${roleCore(row.role)}\n\n## Startup request\n${prompt}`;
       if (rotatingRoles.includes(row.role)) {
-        try { prompt = await projectMemoryPrompt(project) + prompt; }
+        try { prompt = (await memoryInjection?.()?.legacySeniorPrompt(row) ?? '') + prompt; }
         catch (error) { report(`Project memory unavailable: ${error.message}`); }
       }
     }

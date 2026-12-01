@@ -17,7 +17,7 @@ import { inspectProcess, processLiveness, processTable } from './processes.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
 import { accountEnvironment, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
-import { codexDeveloperArgs } from '../memory/launch-config.mjs';
+import { codexDeveloperArgs } from '../lib/agent-memory/memory/launch-config.mjs';
 
 export const pipeTransport = 'holder-pipes';
 export const useCodexHolder = (row, job) => row.cli === 'codex' &&

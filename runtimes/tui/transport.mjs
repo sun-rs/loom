@@ -15,7 +15,7 @@ import { requestControl } from '../../tui/pty-control.mjs';
 import { providers } from '../../tui/providers.mjs';
 import { startPane } from './hc.mjs';
 import { claudeApiEnvKeys, claudeNetworkEnvKeys } from '../../adapters/claude/launch.mjs';
-import { codexDeveloperArgs, memoryLaunch } from '../../memory/launch-config.mjs';
+import { codexDeveloperArgs, memoryLaunch } from '../../lib/agent-memory/memory/launch-config.mjs';
 
 export async function absoluteCommand(command, provider = basename(command)) {
   if (provider === 'claude') {

@@ -15,7 +15,7 @@ import { openIndex } from '../index/index.mjs';
 import { readPolicy, spawnProfile } from './policy.mjs';
 import { projectIndex, socketPath } from './project.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
-import { writeMemory } from '../memory/project.mjs';
+import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
 import { deliveryDecision } from '../inbox/admin.mjs';
 import { wireText } from '../inbox/message.mjs';
 
@@ -85,7 +85,7 @@ test('memory search limits count and serialized tokens across title and keyword 
   mkdirSync(project);
   writeFileSync(join(project, 'proof.txt'), 'proof');
   for (let n = 0; n < 12; n++) {
-    writeMemory(project, { id: `fact-${n}`, scope: 'project', owner: 'leader',
+    legacyMemoryLibrary(project).writeMemory({ id: `fact-${n}`, scope: 'project', owner: 'leader',
       source: 'proof.txt', verified: '2025-01-01', keywords: n < 6 ? 'short' : 'long',
       title: n < 6 ? `Fact ${n}` : '限'.repeat(115) + n, body: 'Confirmed.' });
   }

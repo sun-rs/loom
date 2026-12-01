@@ -20,7 +20,7 @@ import { publish } from '../inbox/store.mjs';
 import { roleCore, skillRoot } from '../lib/role-skill.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
 import { hostToolDenial } from '../lib/host-tool-guard.mjs';
-import { writeMemory } from '../memory/project.mjs';
+import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
 import { printStatusSummary } from '../cli/status-summary.mjs';
 import { createAgentState } from '../lib/agent-state/index.mjs';
 import { agentStateDirectory } from './agent-status.mjs';
@@ -248,7 +248,7 @@ test('only Leader and Auditor get a bounded project memory block on spawn', asyn
   writeFileSync(join(f.project, '.project/charter.md'), '## 红线\n- Require approval\n');
   writeFileSync(join(f.project, '.project/rulings.md'), '## 1\n> Record decisions\n');
   for (let n = 0; n < 6; n++) {
-    writeMemory(f.project, { id: `fact-${n}`, scope: 'project', owner: 'leader', source: 'proof.txt',
+    legacyMemoryLibrary(f.project).writeMemory({ id: `fact-${n}`, scope: 'project', owner: 'leader', source: 'proof.txt',
       verified: '2025-01-01', title: '记'.repeat(125) + n, body: 'Confirmed.' });
   }
   const daemon = f.daemon();
@@ -3493,7 +3493,7 @@ test('new Worker verifies checkout, WIP and rulings and a mismatch blocks its fi
   f.git('add', 'parser.txt');
   f.git('-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid', 'commit', '-qm', 'fixture');
   writeFileSync(join(f.project, '.project/rulings.md'), 'R1. Keep parser fixtures.\n');
-  writeMemory(f.project, { id: 'parser', owner: 'leader', scope: 'project', title: 'Parser fixtures',
+  legacyMemoryLibrary(f.project).writeMemory({ id: 'parser', owner: 'leader', scope: 'project', title: 'Parser fixtures',
     keywords: 'parser', source: 'parser.txt', verified: '2025-01-01', body: 'Check the parser fixtures first.' });
   f.policy({ delivery: { coalesceMs: 0 } });
   const d = f.daemon();

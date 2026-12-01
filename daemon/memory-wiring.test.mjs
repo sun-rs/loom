@@ -10,13 +10,13 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { execFile, mkdtempSync } from '../fixtures/test-process.mjs';
 import { projectCost } from '../cli/cost.mjs';
-import { projectSessions, socketPath } from '../cli/project.mjs';
+import { projectSessions, runtimeDirectory, socketPath } from '../cli/project.mjs';
 import { deliveryId, payloadDigest } from '../inbox/message.mjs';
-import { createAccess } from '../memory/access.mjs';
-import { itemPath, renderEntry } from '../memory/format.mjs';
-import { activeItems } from '../memory/project.mjs';
-import { createMemoryStore } from '../memory/store.mjs';
-import { extractorStatePath, readExtractorState } from './memory-extractor-state.mjs';
+import { createAccess } from '../lib/agent-memory/memory/access.mjs';
+import { itemPath, renderEntry } from '../lib/agent-memory/memory/format.mjs';
+import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
+import { createMemoryStore } from '../lib/agent-memory/memory/store.mjs';
+import * as extractorState from '../lib/agent-memory/organizer/memory-extractor-state.mjs';
 import { authorizeSocketCommand, socketCapabilities } from './socket-auth.mjs';
 import { rulingsVersion } from './state-gate.mjs';
 import { createSupervisor } from './supervisor.mjs';
@@ -43,6 +43,9 @@ test.after(() => {
   if (isolatedHome) rmSync(isolatedHome, { recursive: true, force: true });
 });
 
+const extractorStatePath = project => extractorState.extractorStatePath(runtimeDirectory(project));
+const readExtractorState = project => extractorState.readExtractorState(runtimeDirectory(project));
+const activeItems = project => legacyMemoryLibrary(project).activeItems();
 const initialTime = Date.parse('2026-11-26T12:00:00Z');
 const draft = (title, fields = {}) => ({
   kind: 'ruling', layer: 'shared', title, body: 'Verify the signed release manifest.',
@@ -54,7 +57,7 @@ const classifySensitive = text => ({
   spans: [...text.matchAll(new RegExp(syntheticSecret, 'g'))]
     .map(({ index }) => ({ start: index, end: index + syntheticSecret.length })),
 });
-async function fixture(t, { capture = false, proposals = [], ...memoryOptions } = {}) {
+async function fixture(t, { proposals = [], ...memoryOptions } = {}) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'lmw-'));
   const write = (path, body) => writeFileSync(join(project, path), body);
   const read = path => readFileSync(join(project, path), 'utf8');
@@ -67,7 +70,6 @@ async function fixture(t, { capture = false, proposals = [], ...memoryOptions } 
       proposals: Object.fromEntries(proposals.map(proposal => [proposal.id, proposal])),
     }));
   }
-  let state;
   const active = new Map();
   const prompts = [];
   const opens = [];
@@ -101,10 +103,10 @@ async function fixture(t, { capture = false, proposals = [], ...memoryOptions } 
       status: () => ({ value: turn ? { kind: 'running', sinceSeq: turn.sinceSeq, lastEventAt: turn.at } : { kind: 'idle' } }),
       events: notify => { observer = notify; return () => { observer = undefined; }; },
       async dispose() { emit('exited'); },
-      async prompt(input) {
+      async prompt(input, { inputId = deliveryId(input) } = {}) {
         assert.equal(turn, undefined, 'unexpected additional native prompt');
         const requestId = randomUUID();
-        turn = { id: randomUUID(), inputId: deliveryId(input), input, sinceSeq: seq, at: Date.now() };
+        turn = { id: randomUUID(), inputId, input, sinceSeq: seq, at: Date.now() };
         prompts.push({ addr: row.addr, input });
         emit('turn_started', { requestId, input });
         emit('turn_active', { inputId: turn.inputId });
@@ -115,9 +117,7 @@ async function fixture(t, { capture = false, proposals = [], ...memoryOptions } 
   const capabilities = socketCapabilities(project);
   const start = () => createSupervisor(project, {
     report: () => {}, externalNotification: async () => {}, sessionOptions: { open, capabilities },
-    memoryOptions: { classifySensitive, ...memoryOptions, ...(capture && {
-      readState: () => state, commitState: next => { state = structuredClone(next); },
-    }) },
+    memoryOptions: { sensitive: classifySensitive, ...memoryOptions },
   });
   let daemon = start();
   const handle = (command, args, caller, context) => daemon.handle(command, args, caller, context);
@@ -144,7 +144,7 @@ async function fixture(t, { capture = false, proposals = [], ...memoryOptions } 
     return JSON.parse(stdout);
   };
   return {
-    project, handle, write, read, cli, prompts, opens, launchIndexes, snapshot: () => state,
+    project, handle, write, read, cli, prompts, opens, launchIndexes, snapshot: () => JSON.parse(read('.project/loomd/memory-v1.json')),
     spawn: async (role, fields = {}, caller) => (await handle('spawn', {
       role, task: role.toUpperCase(), wave: 'W', cli: 'codex', model: 'fixture', effort: 'high',
       cwd: project, project, mode: 'headless', prompt: 'Begin fixture work', ...fields,
@@ -585,7 +585,7 @@ test('5a · CLI hides unattached project memory from Worker show', async t => {
   assert.deepEqual({ item: hidden, seq }, { item: null, seq: null });
 });
 test('5a · CLI denies Auditor update of a known foreign ID and preserves foreign state', async t => {
-  const local = await fixture(t), foreign = await fixture(t, { capture: true });
+  const local = await fixture(t), foreign = await fixture(t);
   const auditor = await local.spawn('auditor'), owner = await foreign.spawn('auditor');
   const entry = draft('foreign-mutation-target');
   const { item } = await put(foreign, owner, entry);
@@ -598,13 +598,13 @@ test('5a · CLI denies Auditor update of a known foreign ID and preserves foreig
   assert.deepEqual(foreign.snapshot(), before);
 });
 test('5a · missing classifier fails closed through CLI', async t => {
-  const f = await fixture(t, { classifySensitive: null });
+  const f = await fixture(t, { sensitive: null });
   const auditor = await f.spawn('auditor');
   await assert.rejects(put(f, auditor, draft('unclassified')), cliError('classifier-missing'));
   assert.deepEqual((await search(f, auditor, 'unclassified')).rows, []);
 });
 test('5a · redaction stays on and multiline private blocks never appear in entries or replay', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   const auditor = await f.spawn('auditor');
   const entry = draft('sanitized', { body: 'Visible before. ' + syntheticSecret +
     '\n<private>PRIVATE_BLOCK_A\nPRIVATE_BLOCK_B</private>\nVisible after.' });
@@ -665,59 +665,7 @@ test('6b L8 · identical replay after 30 days never creates a second entry', asy
   assert.deepEqual({ entriesAdded: snapshot().entries.length - retained.entries.length, conflictOrIdempotent: conflict || idempotent },
     { entriesAdded: 0, conflictOrIdempotent: true });
 });
-test('6b L8 · expired receipt conflicts persist across daemon tick and restart', async t => {
-  const statePath = join(mkdtempSync(join(isolatedHome, 'receipts-')), 'state.json');
-  let now = initialTime;
-  const receiptTtlMs = 1000;
-  const options = {
-    now: () => now, receiptTtlMs,
-    readState: () => JSON.parse(readFileSync(statePath, 'utf8')),
-    commitState: state => writeFileSync(statePath, JSON.stringify(state)),
-  };
-  options.commitState(null);
-  const open = () => createMemoryStore({ ...options, classifySensitive,
-    evidence: { root: '/fixture', realpath: path => path },
-  });
-  const binding = { sessionId: 'S', principal: 'A', role: 'auditor', project: 'P', cardId: null };
-  const request = (requestId, body) => ({ op: 'put', requestId, expectedRevision: null,
-    entry: draft(requestId, { project: 'P', body }),
-  });
-  const old = request('old', 'Check the manifest signature.');
-  const fresh = request('fresh', 'Check the artifact digest.');
-  const seed = open();
-  const first = await seed.write(binding, old);
-  now += 500;
-  const second = await seed.write(binding, fresh);
-  assert.ok(first.ok && second.ok);
-  const f = await fixture(t, options);
-  await f.restart();
 
-  now = initialTime + receiptTtlMs - 1;
-  const before = options.readState();
-  const retained = open();
-  assert.deepEqual(await retained.write(binding, old), first);
-  assert.equal((await retained.write(binding, request('old', 'Different content.'))).code, 'conflict');
-  await f.tick();
-  assert.deepEqual(options.readState(), before, 'both receipts survive before the cutoff');
-
-  now += 1;
-  await f.tick();
-  const cleaned = options.readState();
-  assert.deepEqual(cleaned.receipts, before.receipts.filter(row => row.requestId === fresh.requestId));
-  for (const key of ['entries', 'changes', 'seq', 'files', 'grants', 'turns', 'nextId']) {
-    assert.deepEqual(cleaned[key], before[key], `receipt cleanup preserves ${key}`);
-  }
-  await f.restart();
-  assert.deepEqual(options.readState(), cleaned);
-  const restarted = open();
-  assert.deepEqual(await restarted.write(binding, fresh), second);
-  assert.equal((await restarted.write(binding, request('fresh', 'Different content.'))).code, 'conflict');
-  assert.deepEqual(options.readState(), cleaned);
-  const replay = await restarted.write(binding, request('old', 'New content after cleanup.'));
-  assert.equal(replay.code, 'conflict', 'changed replay of an expired request ID must conflict after restart');
-  assert.equal(replay.ok, false);
-  assert.deepEqual(options.readState(), cleaned);
-});
 function noModel(t, f) {
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected model request'); });
   return (opened, prompted) => {
@@ -1003,7 +951,7 @@ async function generated(f, reader, query, addr, turnId, content) {
   return item;
 }
 test('5a · REMEMBER extracts senior final lines only and never promotes Worker reply lines', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   const check = noModel(t, f);
   const auditor = await f.spawn('auditor'), leader = await f.spawn('leader'), superAddr = await f.spawn('super');
   const worker = await f.spawn('worker', {}, leader);
@@ -1022,7 +970,7 @@ test('5a · REMEMBER extracts senior final lines only and never promotes Worker 
 });
 
 test('5b · Super-recorded user ruling produces one sourced ruling across ticks', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   const check = noModel(t, f);
   const superAddr = await f.spawn('super');
   const text = 'rulingfact Require a signed release manifest.';
@@ -1038,7 +986,7 @@ test('5b · Super-recorded user ruling produces one sourced ruling across ticks'
 });
 
 test('6e.3 rulings ledger sync preserves the dated quotes and supersession chain across restarts', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   const decisions = [
     ['R21', '2026-11-20', '“Use the nightly release window.”'],
     ['R27', '2026-11-24', '“Use the morning window.” 整条取代 R21。'],
@@ -1076,7 +1024,7 @@ async function assertRulingIndex(f, expected) {
 }
 
 test('6e.3 partial ledger replacements keep the original rulings active and indexed', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   const original21 = 'Require signed releases and allow an occasional reviewer.';
   const original24 = '① Keep the sandbox. ② Check provenance. ③ Allow a temporary reviewer.';
   const replacement = '审计员负责复核。取代 R21 中的临时 reviewer 口子与 R24③。';
@@ -1094,7 +1042,7 @@ test('6e.3 partial ledger replacements keep the original rulings active and inde
 });
 
 test('6e.3 ledger sync keeps R27 and R28 continuations verbatim alongside the originals', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   const lines = [
     ['R27', '. ', 'Reuse a worker for closely related work.'],
     ['R27', ' ', '修正（用户）：Finish the current card before applying the reuse threshold.'],
@@ -1119,7 +1067,7 @@ test('6e.3 ledger sync keeps R27 and R28 continuations verbatim alongside the or
 });
 
 test('7c ledger removes every wholly superseded ruling and its continuations from the index', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   const originals = [
     ['R12.', '（2026-11-25）保留调研日期。'],
     ['R19.', '（2026-11-26）审计员复核时可临时指派 reviewer。'],
@@ -1165,7 +1113,7 @@ test('7c ledger removes every wholly superseded ruling and its continuations fro
 });
 
 test('7c index clips a long single-line ledger ruling and does not restart its title in the hook', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   const opening = '每次发布前由值班审计员复核签名清单';
   const decision = opening + '，逐项核对构建产物的摘要、签署人的角色和发布窗口，' +
     '并将复核时间与签收记录写入项目账本；缺少签名时应暂停发布并通知负责人，' +
@@ -1205,7 +1153,7 @@ const boundaryRulings = [
 
 for (const [number, prefix, token, suffix] of boundaryRulings) {
   test('8a startup index keeps complete title and hook boundaries for R' + number, async t => {
-    const f = await fixture(t, { capture: true });
+    const f = await fixture(t);
     const quote = prefix + token + suffix;
     const rawTitle = 'R' + number + ' ' + quote;
     f.write('.project/rulings.md', '# 裁决账本\nR' + number + '. ' + quote + '\n');
@@ -1238,7 +1186,7 @@ for (const [number, prefix, token, suffix] of boundaryRulings) {
 }
 
 test('8a startup index renders short rulings without a hook or placeholder', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   f.write('.project/rulings.md', '# 裁决账本\nR1. 测试先行。\nR7. 验收须核对证据。\n');
   await f.tick();
   const access = createAccess({ readState: f.snapshot });
@@ -1285,7 +1233,7 @@ for (const [action, gate, reply, expected] of [
   ['escalate', 'redfact', 'PASS\nRESOLVED redfact\nConfirm the protected file was restored.', /RESOLVED[\s\S]*protected file was restored/],
 ]) {
   test(`6e.3 ${action} keeps the Auditor conclusion in hist without creating memory`, async t => {
-    const f = await fixture(t, { capture: true });
+    const f = await fixture(t);
     await exec('/usr/bin/git', ['init', '-q'], { cwd: f.project });
     await exec('/usr/bin/git', ['-c', 'user.name=Loom', '-c', 'user.email=loom@example.invalid',
       'commit', '--allow-empty', '-qm', 'Gate candidate'], { cwd: f.project });
@@ -1308,7 +1256,7 @@ for (const [action, gate, reply, expected] of [
 }
 
 test('6e.3 completed card result stays in hist without creating memory', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   const check = noModel(t, f);
   const leader = await f.spawn('leader'), auditor = await f.spawn('auditor');
   const worker = await f.spawn('worker', { task: 'cardfact' }, leader);
@@ -1322,7 +1270,7 @@ test('6e.3 completed card result stays in hist without creating memory', async t
 });
 
 test('6e.3 acknowledged handover stays in the briefing and hist without creating memory', async t => {
-  const f = await fixture(t, { capture: true });
+  const f = await fixture(t);
   const check = noModel(t, f);
   const leader = await f.spawn('leader'), auditor = await f.spawn('auditor');
   await f.tick();

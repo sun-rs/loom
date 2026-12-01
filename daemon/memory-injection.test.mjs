@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { mkdtempSync, spawnSync } from '../fixtures/test-process.mjs';
 import { deliveryId } from '../inbox/message.mjs';
-import { createAccess } from '../memory/access.mjs';
-import { createIndexQuery } from '../memory/index-query.mjs';
-import { buildOarLaunch, buildResumeLaunch, buildSwitchLaunch, buildTuiLaunch } from '../memory/launch-config.mjs';
+import { runtimeDirectory } from '../cli/project.mjs';
+import { createAccess } from '../lib/agent-memory/memory/access.mjs';
+import { createIndexQuery } from '../lib/agent-memory/memory/index-query.mjs';
+import { buildOarLaunch, buildResumeLaunch, buildSwitchLaunch, buildTuiLaunch } from '../lib/agent-memory/memory/launch-config.mjs';
 import { codexConfiguration } from './codex-launch.mjs';
 import { openOar } from './oar.mjs';
 import { createSupervisor } from './supervisor.mjs';
@@ -58,15 +59,20 @@ const rows = result => result.rows.map(row => row.id);
 function fixture(t, nativeOpen) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-memory-injection-'));
   mkdirSync(join(project, '.project'));
-  writeFileSync(join(project, '.project/policy.json'), JSON.stringify({ preferred: [], deny: [] }));
+  const configDir = join(project, 'agy-profile');
+  mkdirSync(configDir);
+  writeFileSync(join(project, '.project/policy.json'), JSON.stringify({ preferred: [], deny: [], accounts: {
+    profiles: [{ cli: 'agy', accountRef: 'fixture-agy', configDir, models: ['fixture'], authAccount: 'fixture@example.test' }],
+  } }));
   const state = { entries: [], changes: [], seq: 0 };
-  const access = createAccess({ now, readState: () => state });
+  const storage = runtimeDirectory(project);
+  mkdirSync(storage);
+  const saveMemory = () => writeFileSync(join(storage, 'memory-v1.json'), JSON.stringify(state));
   const prompts = [];
   const native = new Map();
   const daemon = () => createSupervisor(project, {
     now, report: () => {}, externalNotification: async () => {},
-    // The home store seam keeps seeding separate from the loomd behavior under test.
-    sessionOptions: { memoryStore: { access }, open: nativeOpen ?? open },
+    sessionOptions: { open: nativeOpen ?? open },
   });
   let d = daemon();
   t.after(async () => {
@@ -85,9 +91,8 @@ function fixture(t, nativeOpen) {
       id, records: () => [], status: () => ({ value: { kind: 'idle' } }),
       events: notify => { observer = notify; return () => { observer = undefined; }; },
       async dispose() {},
-      async prompt(input) {
+      async prompt(input, { inputId = deliveryId(input) } = {}) {
         prompts.push({ addr: row.addr, input });
-        const inputId = deliveryId(input);
         const requestId = randomUUID();
         emit('turn_started', { requestId, input });
         emit('turn_active', { inputId });
@@ -99,11 +104,12 @@ function fixture(t, nativeOpen) {
   }
   function publish(entry, operation = 'add') {
     state.entries = state.entries.filter(previous => previous.id !== entry.id).concat(entry);
-    if (operation === null) return;
+    if (operation === null) return saveMemory();
     const { id, revision } = entry;
     const { body, ...metadata } = entry;
     if (operation === 'withdraw') delete metadata.title;
     state.changes.push({ seq: ++state.seq, id, revision, operation, entry: metadata });
+    saveMemory();
   }
   const spawn = (role, cli, prompt, caller, task = 'FIXTURE') => d.handle('spawn', {
     role, cli, mode: 'headless', model: 'fixture', effort: 'high', cwd: project, task, wave: 'MEM', prompt,

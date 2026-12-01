@@ -19,7 +19,8 @@ import { readNotifications } from '../daemon/notifications.mjs';
 import { displayTodo } from './status-health.mjs';
 import { readProjectTodos } from '../daemon/todos.mjs';
 import { readPolicy } from './policy.mjs';
-import { indexLine, searchMemory } from '../memory/project.mjs';
+import { indexLine } from '../lib/agent-memory/memory/project.mjs';
+import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
 import { join } from 'node:path';
 import { runSeniorTool, seniorToolUsage } from './senior-tool.mjs';
 
@@ -748,7 +749,7 @@ async function runCommand(routing, argv) {
     } else if (command === 'memory') {
       const [action, query] = positionals;
       if (positionals.length !== 2 || action !== 'search' || !query.trim()) invalid(help.memory[0]);
-      const matches = searchMemory(directory, query);
+      const matches = legacyMemoryLibrary(directory).searchMemory(query);
       if (values.json) emit(matches);
       else if (matches.length) console.log(matches.map(indexLine).join('\n'));
       return 0;

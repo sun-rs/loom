@@ -6,7 +6,7 @@ import { numberedRulings } from '../handover/organization.mjs';
 import { deliveryFailed, payloadDigest } from '../inbox/message.mjs';
 import { roleCore, roleSkillVersion } from '../lib/role-skill.mjs';
 import { clipTokens } from '../lib/token-budget.mjs';
-import { ledgerRulings } from '../memory/ledger.mjs';
+import { ledgerRulings } from '../lib/agent-memory/memory/ledger.mjs';
 import { readText } from './io.mjs';
 import { nativeCompaction } from './worker-retention.mjs';
 

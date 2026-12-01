@@ -5,7 +5,7 @@ import { codexHookArgs } from '../adapters/codex/launch.mjs';
 import { codexEnvironmentArgs } from '../cli/project.mjs';
 import { codexFastArgs } from './executables.mjs';
 import { codexNoApproval, codexNoQuestions, workerCodexArgs } from './worker-environment.mjs';
-import { codexMemoryArgs } from '../memory/launch-config.mjs';
+import { codexMemoryArgs } from '../lib/agent-memory/memory/launch-config.mjs';
 
 export function codexHomeEnvironment(row, job) {
   const codexHome = job?.codexHome ?? row?.codexHome;

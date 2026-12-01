@@ -81,7 +81,8 @@ export function releaseDigest(root, { legacy = false, managedSkills = true } = {
   for (const name of source) {
     const path = join(root, name);
     if (name.endsWith('.json')) file(path);
-    else visit(path);
+    // Built releases carry this directory for verifiers that still enumerate the former source tree.
+    else if (name !== 'memory' || existsSync(path)) visit(path);
   }
   const skill = join(root, 'skills', 'loom');
   // Releases from before managed role cores have no role assets.

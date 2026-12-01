@@ -24,7 +24,7 @@ import { hostWorkerEnvironment, hostWriteBoundary } from './host-worker.mjs';
 import { captureOarTurnEnd, headAt } from './turn-heads.mjs';
 import { codexConfiguration } from './codex-launch.mjs';
 import { codexRefusal } from './codex-pipe-errors.mjs';
-import { claudeMemoryArgs, codexDeveloperArgs, memoryLaunch } from '../memory/launch-config.mjs';
+import { claudeMemoryArgs, codexDeveloperArgs, memoryLaunch } from '../lib/agent-memory/memory/launch-config.mjs';
 import { claudeApiEnvKeys, claudeNetworkEnvKeys } from '../adapters/claude/launch.mjs';
 import { allowNativeQuestions, claudeAuthMode } from '../cli/policy.mjs';
 import { managedEnvironment } from './release.mjs';
