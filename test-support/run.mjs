@@ -55,6 +55,7 @@ async function main() {
       PATH: [bin, ...(integrationBin ? [integrationBin] : []), '/usr/bin', '/bin'].join(':'),
       GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
       LOOM_DESKTOP_NOTIFY: '0', LOOM_HERDR_LAYOUT: '0', LOOM_TEST_FIXTURE_ROOT: root,
+      LOOM_ACCOUNTS_FILE: join(home, 'accounts.json'),
       LOOM_WORKER_TMP: root, LOOM_NODE_ROOT: nodeRuntimeRoot(),
       ...(fixture && { LOOM_TEST_FIXTURE_CONTROL: fixture.control }),
       NODE_OPTIONS: `--import=${JSON.stringify(guard)}`,
