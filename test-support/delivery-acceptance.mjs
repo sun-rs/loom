@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { findNativeInput } from '../lib/agent-delivery/channel.mjs';
 import { createAgentDelivery } from '../lib/agent-delivery/index.mjs';
+import { createAgentReminders } from '../lib/agent-reminders/index.mjs';
 import { readReply } from '../lib/agent-state/transcript.mjs';
 
 async function until(predicate, ms = 2_500) {
@@ -22,20 +23,20 @@ async function until(predicate, ms = 2_500) {
 function stateForFixture() {
   const row = { address: 't1', state: 'done', cli: 'codex', source: 'hc', sessionId: 'fixture-session',
     seq: 1, turn: 5, observedAt: Date.now() };
-  let callback;
+  const listeners = new Set();
   return {
     snapshot: () => [row],
     subscribe(listener) {
-      callback = listener;
+      listeners.add(listener);
       listener({ type: 'status', row });
       listener({ type: 'connected', source: 'hc' });
-      return () => { callback = undefined; };
+      return () => listeners.delete(listener);
     },
     advance() {
       row.seq++;
       row.turn++;
       row.observedAt = Date.now();
-      callback?.({ type: 'status', row });
+      for (const listener of listeners) listener({ type: 'status', row });
     },
     readReply(_address, { path, ...criteria }) {
       return readReply('codex', path, criteria);
@@ -180,4 +181,41 @@ test('关停投递写入者后用同一目录接续待确认和排队记录', as
     ['queued', 'delivered', 1],
   ]);
   assert.deepEqual(f.writes(), [attempt.prompt, next.prompt]);
+});
+
+test('投递和提醒 SQLite 在关闭旧写入者后接续，旧期限只生成一次提醒', async t => {
+  let reminders;
+  t.after(() => reminders?.close());
+  const f = fixture(t);
+  const directory = join(f.directory, 'reminders');
+  let delivery = f.start();
+  const startReminders = () => createAgentReminders({
+    directory, state: f.state, delivery, repeatMs: [],
+  });
+  reminders = startReminders();
+  assert.throws(() => startReminders(), /database is locked/);
+  assert.throws(() => createAgentDelivery({ ...f.options, state: f.state }), /database is locked/);
+
+  const todo = reminders.add({ owner: 't1', subject: '热交接期间到期', delayMs: 100 });
+  reminders.close();
+  await delivery.close();
+  delivery = f.start();
+  reminders = startReminders();
+  assert.equal(reminders.show(todo.id).dueAt, todo.dueAt);
+  const sent = await until(() => delivery.query()[0]?.attempts[0]?.transport === 'returned' && delivery.query()[0]);
+  assert.ok(sent?.id.startsWith('agent-reminders:'));
+  assert.equal(sent.sender, 'loom');
+  assert.match(sent.text, /热交接期间到期/);
+  f.state.advance();
+  await until(() => delivery.query({ id: sent.id })[0].status === 'delivered');
+  assert.equal(delivery.query({ id: sent.id })[0].status, 'delivered');
+  reminders.done(todo.id, '已办理');
+  reminders.close();
+  await delivery.close();
+  delivery = f.start();
+  reminders = startReminders();
+  assert.equal(reminders.list().count, 0);
+  assert.equal(reminders.show(todo.id).status, 'done');
+  assert.deepEqual(f.writes(), [sent.attempts[0].prompt]);
+  assert.equal(delivery.query().length, 1);
 });
