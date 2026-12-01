@@ -2192,14 +2192,14 @@ test('the active Leader can self-sign an external host write and Super receives 
   assert.equal(grant.expiresAt - grant.issuedAt, 8 * 3_600_000);
   assert.equal(grant.remaining, 2);
   assert.deepEqual(f.read('loomd/host-grants.json').grants.map(({ id }) => id), [grant.id]);
-  const hostRun = (await todoRows(d)).find(row => row.subject === grant.id && row.owner === 'super');
-  assert.equal(hostRun, undefined);
   await d.tick();
   await d.tick();
+  assert.ok(!(await todoRows(d)).some(row => row.subject === grant.id && row.owner === 'super'));
   const { notifications } = await d.handle('notifications', { history: true });
   const [notice, ...duplicates] = notifications.filter(event => event.grantId === grant.id);
   assert.equal(notice.type, 'host-tier-grant');
   assert.equal(notice.pushRoute, superRow.addr);
+  assert.ok(notice.text.includes(write));
   assert.equal(duplicates.length, 0);
   assert.ok(!notifications.some(event => event.type === 'needs-decision' && event.text.includes(target)));
   const notices = f.read('inbox/state.json').messages.filter(message => message.projectEvents?.includes(notice.id));
@@ -2231,6 +2231,8 @@ test('default Leader host grants enforce TTL, quota, roles and protected writes 
   assert.equal(grant.uses, 5);
   assert.equal(grant.expiresAt - grant.issuedAt, 30 * 60_000);
   assert.deepEqual(f.read('loomd/host-grants.json').grants.map(({ id }) => id), [grant.id]);
+  f.policy({ roles: { leader: { hostGrantMaxUses: 0 } } });
+  await assert.rejects(cli(...args), errorCode('invalid-policy'));
 });
 
 test('host grants debit before launch, expire on conclusion, and save all observed shell commands', async t => {

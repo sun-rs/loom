@@ -297,6 +297,10 @@ export function readPolicy(project, { optional = false, warn = console.error } =
             !Number.isInteger(entry.maxActiveWorkers) || entry.maxActiveWorkers < 1 || entry.maxActiveWorkers > hardMaxActiveWorkers)) {
           throw new Error(`Expected roles.leader.maxActiveWorkers to be an integer from 1 to ${hardMaxActiveWorkers}`);
         }
+        if (entry.hostGrantMaxUses !== undefined && (role !== 'leader' ||
+            !Number.isSafeInteger(entry.hostGrantMaxUses) || entry.hostGrantMaxUses < 1)) {
+          throw new Error('Expected roles.leader.hostGrantMaxUses to be a positive safe integer');
+        }
       }
     }
     return policy;

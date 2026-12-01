@@ -16,7 +16,7 @@
 - 回执缺失时以原 ID 核 `.project/` 结论、`"$LOOM_BIN" log "$ADDR" --evidence` 和 `"$LOOM_BIN" todo --all`。仍无确认时保留未决事项并报告投递异常。登记和签收分别核实，重投沿原业务 ID。
 - 用 `"$LOOM_BIN" card start "$TASK" --cwd "$TREE" --parent "$LOOM_ADDR" --wave "$WAVE" "$PROMPT"` 开隔离工作树的卡。RED 卡按需加 `--expect-red`，固定候选集成加 `--tier integration`。开卡中断核已收成员，余项另开波。用 `"$LOOM_BIN" log --wave "$WAVE"` 查波次，`"$LOOM_BIN" status` 查滞留，定点定位用 `"$LOOM_BIN" log "$ADDR" --turn "$TURN" --level L2 --diff`。
 - 同卡返工回原 Worker，用 `"$LOOM_BIN" send "$WORKER" "$TEXT"`，需要结论时加 `--expect-reply`。按 Worker 续作条件选 `"$LOOM_BIN" card resume "$TASK"`、`"$LOOM_BIN" card keep "$TASK"`、`"$LOOM_BIN" card release "$TASK"` 或 `"$LOOM_BIN" card reassign "$TASK" --reason "$WHY"`。相邻卡可用 `--next-card` 配 `--reason`，资格以 loomd 回执为准。超时先核活动和工作树，`rotation-retry-exhausted` 报 Super。
-- 宿主全量在隔离工作树单路验证，项目根保持干净。集成等级无需宿主权限即可执行其获准步骤。确需 host 时用 `"$LOOM_BIN" grant host "$TASK" --request --reason "$WHY"` 申请，或核对已有授权回执。v2 保护分支移动前，Leader 或 Super 用 `"$LOOM_BIN" gate pass "$GATE" --candidate "$CANDIDATE"` 登记已收到的独立 Auditor 批准。
+- 宿主全量在隔离工作树单路验证，项目根保持干净。集成等级无需宿主权限即可执行其获准步骤。确需 host 时按 `references/admin.md` 自签或核对已有回执。v2 保护分支移动前，Leader 或 Super 用 `"$LOOM_BIN" gate pass "$GATE" --candidate "$CANDIDATE"` 登记已收到的独立 Auditor 批准。
 - 按记忆格式落盘后用 `"$LOOM_BIN" mem search "$QUERY" --project "$PROJECT"` 核对。批量续作用 `"$LOOM_BIN" send --help-advanced` 核参数。
 
 ## Auditor

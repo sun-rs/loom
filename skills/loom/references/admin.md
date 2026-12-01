@@ -7,7 +7,11 @@
 
 ## Host 授权与账号
 
-核对卡面命令、可写路径和额度。用 `loom grant host "$TASK" --reason "$WHY" --uses "$N"`，获准外写逐条加 `--write PATH`，按需加 `--ttl`。具名波可在 `roles.worker.tiers` 预授权 host。`loom admin accounts --json` 读脱敏快照。只有已认证 Super 或持有效 host 授权的 Worker 可按授权用 `loom admin accounts refresh --json` 实时核对。外部 Super 需使用 `LOOM_EXTERNAL_SUPER=1`。
+当前 Leader 用 `loom grant host "$TASK" --reason "$WHY" --uses "$N"` 自签，逐条加 `--write /绝对路径` 可授权项目外写入。默认 30 分钟、1 次，每张最长 8 小时、默认最多 3 次（`roles.leader.hostGrantMaxUses` 可配）。签发自动记账并知会 Super。凭据、钥匙串、CCP、Solars、`.project` 和系统目录受保护，路径按实际目标校验。
+
+`--request` 可向 Super 申请，`--unconfined` 由 Super 签发或按常设授权兑换。具名波可在 `roles.worker.tiers` 预授权 host。
+
+`loom admin accounts --json` 读脱敏快照。只有已认证 Super 或持有效 host 授权的 Worker 可按授权用 `loom admin accounts refresh --json` 实时核对。外部 Super 需使用 `LOOM_EXTERNAL_SUPER=1`。
 
 ## 换班例外
 

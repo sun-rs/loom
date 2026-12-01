@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { inDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
-import { leaderHostGrant } from '../lib/worker-tiers.mjs';
+import { canGrantHost } from '../lib/worker-tiers.mjs';
 import { writeState } from './io.mjs';
 import { manualCodexAction } from '../lib/accounts/codex-manual.mjs';
 
@@ -165,7 +165,7 @@ export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan
     allowed = role === 'auditor' || role === 'super';
   } else if (command === 'memory-index' || command === 'memory-show') allowed = role === 'super';
   else if (command === 'accounts-refresh') allowed = role === 'super' || role === 'worker';
-  else if (command === 'grant') allowed = role === (leaderHostGrant(args) ? 'leader' : 'super');
+  else if (command === 'grant') allowed = canGrantHost(args, role);
   else if (command === 'spawn') {
     allowed = ['super', 'leader', 'auditor', 'worker'].includes(args.role) && (role === 'super' ||
       args['resume-session'] === undefined && role === 'leader' &&

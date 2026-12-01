@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { inDirectory, runtimeDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
@@ -11,20 +11,48 @@ const renewalWindow = 24 * 60 * 60_000;
 export const hostTrustWarning = 'Trusted host tier. Codex runs without a kernel write boundary. Best-effort hooks are not fail-closed for Codex tool paths.';
 export const hostUnconfinedWarning = 'Trusted host tier (unconfined). Loom outer Seatbelt write boundary is disabled for all CLIs. Best-effort hooks are not fail-closed.';
 export const hostGrantWarning = grant => grant?.unconfined ? hostUnconfinedWarning : hostTrustWarning;
-const restrictedPath = /(?:^|[/\\])(?:ccp|solars|rah_os|\.?loom-next|\.ssh|\.aws|\.codex|\.claude|\.gemini)(?:[/\\]|$)|claude-protected/i;
+const protectedComponents = new Set([
+  'ccp', 'solars', 'solars_test', 'rah_os', 'loom-next', '.loom-next', '.project', '.ssh', '.aws', '.codex', '.claude', '.gemini',
+  'keychains', 'auth.json', 'credentials.json', '.credentials.json', 'oauth_creds.json', 'antigravity-oauth-token',
+]);
+const protectedTrees = [
+  '/System', '/usr', '/bin', '/sbin', '/etc', '/Library', '/Applications', '/opt', '/boot', '/dev', '/proc', '/sys', '/root',
+  '/private/etc', '/private/var/db', '/private/var/root', '/private/var/log', '/private/var/run', '/var/lib', '/var/log', '/var/run',
+  '/Users/sun/Code/ccp', '/Users/sun/Code/solars', '/Volumes/Data/solars_test',
+];
+
+function canonicalWritePath(path) {
+  try { return realpathSync.native(path); }
+  catch (error) {
+    // A missing leaf is allowed. A dangling link or an unresolved traversal is not.
+    const leaf = basename(path);
+    if (error.code !== 'ENOENT' || lstatSync(path, { throwIfNoEntry: false }) || leaf === '.' || leaf === '..') throw error;
+    return join(canonicalWritePath(dirname(path)), leaf);
+  }
+}
 
 export function hostWritePaths(project, paths) {
-  const protectedRoots = [homedir(), join(project, '.project'), join(homedir(), 'Library', 'Keychains')];
-  function canonical(path) {
-    if (lstatSync(path, { throwIfNoEntry: false })) return realpathSync(path);
-    return join(canonical(dirname(path)), basename(path));
-  }
+  if (!paths.length) return [];
+  const homes = new Set([homedir(), userInfo().homedir]);
+  const localRoots = [join(project, '.project'), ...[...homes].flatMap(home =>
+    ['.codex', '.claude', '.gemini', '.ssh', '.aws', 'Library/Keychains', '.loom/accounts', '.local/state/loom/socket-auth']
+      .map(entry => join(home, entry)))];
+  const realLocalRoots = localRoots.flatMap(root => {
+    try { return [canonicalWritePath(root)]; }
+    catch { return []; }
+  });
+  const protectedRoots = [...protectedTrees, ...localRoots, ...realLocalRoots].map(root => root.toLowerCase());
+  const protectedWrite = path => {
+    const lower = path.toLowerCase();
+    return lower.includes('claude-protected') ||
+      lower.split(/[/\\]/).some(part => protectedComponents.has(part) || /\.keychain(?:-db)?$/.test(part)) ||
+      protectedRoots.some(root => inDirectory(root, lower) || inDirectory(lower, root));
+  };
   return [...new Set(paths.map(path => {
-    const normalized = resolve(path);
-    if (restrictedPath.test(normalized)) throw new CommandError('invalid-arguments', 'Host write paths cannot cover protected locations');
-    const target = canonical(normalized);
-    if (restrictedPath.test(target) ||
-        protectedRoots.some(root => inDirectory(target, root)) || protectedRoots.slice(1).some(root => inDirectory(root, target))) {
+    let target;
+    try { target = canonicalWritePath(path.replace(/\/+$/, '') || '/'); }
+    catch { throw new CommandError('invalid-arguments', 'Host write paths must resolve without dangling links or inaccessible components'); }
+    if (protectedWrite(target) || protectedWrite(resolve(path))) {
       throw new CommandError('invalid-arguments', 'Host write paths cannot cover protected locations');
     }
     return target;
@@ -70,7 +98,7 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
     return expiresAt;
   }
 
-  function issue(state, name, { target, wave, reason, ttlMs, uses, write, unconfined, standingGrantId, kind }, issuedBy, issuedAt = now()) {
+  function issue(state, name, { target, wave, reason, ttlMs, uses, write, unconfined, standingGrantId, kind, leaderSelfSigned }, issuedBy, issuedAt = now()) {
     const expiresAt = expiry(issuedAt, ttlMs ?? defaultTtl);
     const previous = state.grants.findLast(grant => grant.project === name && grant.wave === wave && grant.target === target);
     if (previous && isOpen(previous, issuedAt)) {
@@ -78,7 +106,7 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
       previous.closeReason = 'replaced';
     }
     const grant = { id: randomUUID(), project: name, target, wave, reason, tier: 'host', issuedBy, issuedAt, expiresAt,
-      ...(standingGrantId && { standingGrantId, kind }),
+      ...(standingGrantId && { standingGrantId, kind }), ...(leaderSelfSigned && { leaderSelfSigned: true }),
       uses, write: hostWritePaths(project, write), ...(unconfined && { unconfined: true }), claims: [], closedTasks: {} };
     state.grants.push(grant);
     return grant;
@@ -119,11 +147,13 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
     const scope = `${grant.wave ? 'wave' : 'task'} ${grant.target}`;
     const label = grant.unconfined ? 'Host (unconfined)' : 'Host';
     const warning = hostGrantWarning(grant);
+    const issuer = grant.leaderSelfSigned ? ` · self-signed by Leader ${grant.issuedBy}` : '';
+    const writes = grant.leaderSelfSigned && grant.write.length ? ` · write ${grant.write.join(', ')}` : '';
     const event = (suffix, type, at, text, fields = {}) => ({ id: `${grant.id}:${suffix}`, type, grantId: grant.id,
       project: grant.project, at, text, ...(grant.unconfined && { unconfined: true }),
       ...(grant.standingGrantId && { standingGrantId: grant.standingGrantId, logOnly: true }), ...fields });
     notify(event('granted', 'host-tier-grant', grant.issuedAt,
-      `${label} grant for ${scope} · ${grant.uses} use(s) · expires ${new Date(grant.expiresAt).toISOString()} · ${grant.reason}. ${warning}`,
+      `${label} grant for ${scope}${issuer}${writes} · ${grant.uses} use(s) · expires ${new Date(grant.expiresAt).toISOString()} · ${grant.reason}. ${warning}`,
       { grant: { ...publicGrant(grant), remaining: grant.uses } }), ...grant.claims.map(({ addr, at, task }, i) => event(addr, 'host-tier-used', at,
       `${label} use for ${task} · ${grant.uses - i - 1} of ${grant.uses} remaining`, { addr })),
     ...(grant.wave ? Object.entries(grant.closedTasks) : []).map(([task, at]) => event(`closed-${task}`, 'host-tier-expired', at,

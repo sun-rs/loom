@@ -69,12 +69,38 @@ test('host write grants protect project state, credentials and system paths thro
   const dangling = join(project, 'unresolved-alias');
   symlinkSync(join(state, 'absent'), dangling);
   const safe = join(outside, 'output');
-  for (const path of [state, join(state, 'new-file'), join(alias, 'new-file'), `${alias}/../new-file`, dangling,
+  for (const path of [state, join(state, 'new-file'), join(alias, 'new-file'), `${alias}/../new-file`, `${dangling}/`,
     join(dangling, 'new-file'), join(outside, '.CLAUDE', 'token'), join(outside, 'Library', 'Keychains'),
     join(outside, 'ccp'), join(outside, 'solars'), join(outside, 'solars_test'), '/etc', '/usr/local/new-file', '/Library']) {
     assert.throws(() => hostWritePaths(project, [path]), { code: 'invalid-arguments' }, path);
   }
-  assert.deepEqual(hostWritePaths(project, [safe, safe]), [safe]);
+  mkdirSync(safe);
+  const safeAlias = join(project, 'safe-alias');
+  symlinkSync(safe, safeAlias);
+  assert.deepEqual(hostWritePaths(project, [safe, safeAlias]), [safe]);
+});
+
+test('host write grants protect a credential directory even when its default location is a symlink', t => {
+  const project = fixture(t);
+  const home = fixture(t);
+  const vault = fixture(t);
+  symlinkSync(vault, join(home, '.codex'));
+  const oldHome = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => { if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome; });
+  assert.throws(() => hostWritePaths(project, [join(vault, 'token')]), { code: 'invalid-arguments' });
+});
+
+test('host write paths are rechecked when starting a Worker after the target changes', t => {
+  const project = fixture(t);
+  const outside = fixture(t);
+  const write = hostWritePaths(project, [join(outside, 'output')]);
+  const row = { cli: 'codex', cwd: project, hostGrant: { write } };
+  symlinkSync(join(outside, '.project'), write[0]);
+  assert.throws(() => hostWriteBoundary(project, row, {}, process.execPath), { code: 'invalid-arguments' });
+  rmSync(write[0]);
+  symlinkSync(outside, write[0]);
+  assert.throws(() => hostWriteBoundary(project, row, {}, process.execPath), { code: 'invalid-arguments' });
 });
 
 test('macOS Claude host boundary allows named paths and blocks ungranted writes',
