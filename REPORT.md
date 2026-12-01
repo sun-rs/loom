@@ -1,69 +1,87 @@
-组装验收阻塞。两个原件已入库并通过自测，投递原件仍有两项关键验收失败，生产入口尚未切换。
+投递与 OA 主链路已切换并通过隔离真机演示，整体验收仍缺现场台账副本复跑、部分旧兼容路径移除和额外角色现场覆盖。
 
-## 提交
+## 提交与构建
 
-分支 `assemble/delivery-reminders`，基线 `29c0ff92`。
+分支 `assemble/delivery-reminders`，基线 `29c0ff92`。下列提交覆盖本轮修复、接线和验证。
 
 | 提交 | 内容 |
 | --- | --- |
-| `70a00248` | RED，复现原生回复先到和原生写入前崩溃 |
-| `456da97c` | 投递原件、根目录测试入口及原件自测兼容 |
-| `cdb5ce38` | OA 提醒原件及根目录测试入口 |
-| `ebcd404d` | 验证投递模块在正常关闭后的 FIFO 交接 |
-| `ff68fc5d` | 验证两个 SQLite 写入者的交接与提醒去重 |
+| `ca57dbe7` | RED，仓外原件先补回复先到及写入前崩溃两条夹具 |
+| `2f287045` | GREEN，修正原件并同步仓内副本 |
+| `ac52353a` | 投递接入，接线点包括 send、角色投递和 worker 结果聚合 |
+| `e45960b4` | OA 接入，独立投递、待办命令与紧凑状态 |
+| `e7fd561e` | 在途投递及旧逾期待办迁移夹具、原生回执核对 |
+| `5221dd45` | 保留未知写入，按新证据规则验证宿主 |
+| `70fd9be3` | 删除独立旧投递 CLI |
+| `65081199` | 受管无头 steer 通过完整会话绑定及原生转录核对 |
+| `35a41bd6` | 无头 steer 转录回归夹具 |
 
-`TASK-ASSEMBLE.md` 保持未跟踪，`main` 仍为 `29c0ff92`，本分支没有推送。
+候选 release 为 `/Users/sun/.loom-cell/releases/65081199`，从独立 git worktree 使用 `bin/build-release` 构建。首次冒烟有一个队列恢复时序失败，隔离复跑和随后完整重建均通过 4 项冒烟。重建后用 `0e426d65` 的 `releaseDigest` 实算并逐字比较 `loomd --self-check`。
 
-## 设计与实现状态
-
-[设计说明](.project/notes/delivery-assemble-1-plan.md)包含调用点清单、热升级交接、在途迁移、转录绑定、删除与续接保留清单，以及冻结 T215 断言映射。现有路径仍由基线测试覆盖。T215 映射是后续接线的验收清单。
-
-投递原件的 `channel.mjs`、`journal.mjs` 和自测逐字节一致，`index.mjs` 只改了一个 agent-state 相对导入。提醒原件的三个源码和自测均逐字节一致。两份清单只调整了宿主已提供的依赖。每份原件的 README 与原实证报告一并保留。为了保留投递自测的字节，测试启动器只为该原件自测解析裸模块名。lint 只对该路径与固定 SHA-256 一致的原件放行 `child_process` 导入，运行仍走夹具进程守卫。已验证改动任意字节后，lint 恢复检查。
-
-待完成的范围包括 `loom send`、角色间投递、Leader 和 Auditor 的 worker 结果回报，旧投递与旧 OA 实现删除，R59 改读新 journal、OA 命令与 status 接线，以及现场台账副本迁移。仓内 T215 和 TODO-SLA-2 回放可以作为既有回归，完整现场台账副本暂缺。两份模块历史真机报告独立于本分支。
-
-## 测试与构建
-
-| 项目 | 结果 |
+| 摘要 | 实算及自检 |
 | --- | --- |
-| `npm run test:agent-delivery` | 12 通过 |
-| `npm run test:agent-reminders` | 9 通过 |
-| `lint/project.test.mjs`、`test-support/spawn-guard.test.mjs` | 10 通过 |
-| `npm run lint` | 447 个文件，0 错 |
-| `bin/loom-node test-support/run.mjs test-support/delivery-acceptance.mjs` | 3 通过，2 失败 |
-| `bin/build-release` | `456da97c` 和 `cdb5ce38` 各 4 项冒烟通过 |
+| full | `cc44b8453124d40002ad533932f6923320dfaaeef87beac12c0f5015ee6b72c6` |
+| legacy | `db9aa34b218372766831b8c24c51d2bc2b69eba995e686c9f8cfd0962c62a80b` |
 
-受影响回归只运行 `inbox/inbox.test.mjs`、`inbox/agent-delivery.test.mjs`、`daemon/agent-status.test.mjs`、`daemon/supervisor.test.mjs`、`daemon/upgrade.test.mjs`、`daemon/node-runtime.test.mjs`、`cli/loom.test.mjs`、`daemon/hardening.test.mjs` 和 `relay/relay.test.mjs`。
+投递原件与仓内副本的源码、自测、清单、锁文件、README 和 REPORT 逐文件字节一致。仓外原件的 REPORT 已补本轮说明。提醒源码与自测逐字一致，依赖清单按仓内宿主适配。原件的测试进程仍受隔离启动守卫约束。
 
-- 基线 `29c0ff92` 共 411 项，405 通过、6 失败。
-- 既有 6 项都是 `daemon/hardening.test.mjs` 的 SIGKILL 组。失败项为 `watch-stuck before`、`watch-stuck after`、`watch-stuck torn`、`notification before`、`notification after` 及父用例 `watch and handover recover published records across daemon SIGKILL`。
-- 入库构建 `456da97c` 用相同命令共跑 411 项，404 通过、7 失败。基线 6 项重现，另有已存在的 status 耗时用例在并发运行时一次超阈值，中位值从 4.81 毫秒变为 20.04 毫秒。基线和双原件构建 `cdb5ce38` 各隔离复跑 3 次均通过，输出均为 401 B 人读和 584 B JSON。此次并发失败保留在结果里。
+## 设计、迁移和保留
 
-双原件构建样本在 `/Users/sun/.loom-cell/releases/cdb5ce38`，其源码构建和冒烟已通过，待守护进程接线后才能提交上线候选。用 `0e426d65` 版本的 `releaseDigest` 对此构建实算，结果逐字匹配 `loomd --self-check`。
+完整调用点、会话绑定、热升级交接、旧路径删除范围、续接保留清单和 T215 映射见 [接线设计](.project/notes/delivery-assemble-1-plan.md)。
 
-| 摘要 | 实算 |
+- `daemon/main.mjs` 在旧进程退出、候选挂接和交接提交后，让 `supervisor` 创建投递和提醒实例。关闭时先停提醒，等待投递 `close()`，最后交还项目锁。两个模块共享 agent-state。SQLite 双写件被夹具拒绝。
+- `loom send` 和角色间投递都通过宿主记录调用 agent-delivery，业务 ID 沿用。wave/continuation 以稳定收件 ID 发送，worker wave 给 Leader，也在有 Auditor 时保留独立收件 ID。HC 发送前复核窗格身份，原生转录按确切会话绑定。未知写入留待核对。明确拒绝 steer 时等可写后按普通队列处理，处于 working 时追加最多一次。
+- 旧消息账本同时承担现有业务字段、CLI 等待投影、门禁和续接。排队无尝试者保留原 ID 和载荷入新 journal。旧已发记录有原生证据时补原回执。无法证明的旧尝试放进升级隔离，T215 队尾也需逐项明确处置。保存的证据使用原 ID，零自动重投。迁移夹具使用四条旧形态记录，结果为两条按原 ID 入新队列、一条补原回执、一条隔离后人工撤销。队尾仅在独立 release 后入队。
+- 待办 add/done/list/show、status 与 TUI 待办接到 reminders。自动来源为投递放弃、长排队、阻塞及结果滞留。通过 agent-delivery 发送独立消息。历史提醒只显示待办 ID、种类、时长和安全摘要。开放旧待办用原公开 ID 和截止时间映射，历史关闭记录及治理通知保留在旧账本。旧待办夹具的逾期数为 1→1，重启后原 ID 仍可结案，提醒只入一次。
+- 已删除 `inbox/cli.mjs`，正常守护进程已停止使用旧发送、旧 SLA 定时和消息附文提醒。旧 `inbox/engine.mjs` 中的遗留确认、调度、重试兼容，以及 `daemon/todos.mjs` 中供旧行为夹具和历史账本使用的 SLA 路径仍留在源码中，尚未达到整块物理删除条件。原有续接保留项继续使用原实现。
+- 生产投递和提醒目录权限均为 0700，两个 SQLite 正文账本均为 0600。账本正文未加入默认 status。两轮现场 status 分别为 453 B / 795 B 和 420 B / 750 B。
+
+## 受影响验证
+
+| 范围 | 结果 |
 | --- | --- |
-| full | `8f6d3ca068d5e77ef76b474f5648cbd6b4b13fff510f4d5deabbb1e15f18f6ed` |
-| legacy | `670ebead0bfd2b06031590d02527c2244944b51f56aa3d52f22e86625ac1d75f` |
+| 仓外投递原件及仓内投递自测 | 14 项 |
+| OA 原件自测 | 9 项 |
+| 组装、交接、迁移和 steer 夹具 | 8 项 |
+| 扫描 lint | 449 文件，0 错 |
+| `5221dd45` 的受影响集合 | 436 项，430 通过、6 个基线已有失败 |
+| 候选时间线的 hardening 和 upgrade 复跑 | 88 项，82 通过、相同 6 个基线失败 |
+| CLI 删除旧入口后单独复跑 | 40 项全过 |
+| 候选冒烟 | 隔离复跑 4 项全过 |
+| T215 冻结不变量 | 升级隔离与 Super 处置、R59 窗口只读、保护队首与跟随项均通过，现场 R59 为 ok |
 
-## 送达夹具与现场
+基线 `29c0ff92` 的原始选定集合为 411 项，405 通过，6 项失败。失败都在 `daemon/hardening.test.mjs` 的 SIGKILL 组，具体是 `watch-stuck before`、`watch-stuck after`、`watch-stuck torn`、`notification before`、`notification after` 及其父用例 `watch and handover recover published records across daemon SIGKILL`。另一次早期入库构建的并发 status 耗时用例有一次超阈值，基线与当时入库构建均以 3 次各自隔离复跑通过，后续完整选定集合也通过。只跑受影响测试及 lint。
 
-| 用例 | 投递终态与外发次数 |
-| --- | --- |
-| 原生最终回复先于 HC 回合帧 | 原生转录已有匹配输入和最终回复，等待 1 秒时为 `pending`，原生写入一次。原件在确认窗口结束前没有查询普通投递的原生记录。 |
-| HC 回合帧先到 | `delivered`，有同输入 ID 的回复，原生写入一次。 |
-| 原生写入前 SIGKILL | journal 中尝试停在 `transport: started`。已绑定的完整转录可证明缺失，重启后仍只有一次尝试，原生写入零次，后继仍排队。 |
-| 正常关闭交接时同时有待确认和排队项 | 两项都 `delivered`，每项一次原生写入。 |
-| 双 SQLite 同目录交接 | 两个模块分别拒绝并发写入者。提醒保留原期限，`loom` 独立提醒终态 `delivered`，原生写入一次，结案重启后开放待办为 0。 |
+恢复夹具覆盖回复先于/晚于 HC 回合帧，原生写入前 SIGKILL 后有证据的有界重试，已发送后带原生证据的持久化恢复，非空队列正常关停交接与两个 SQLite 单写入。宿主 hardening 的投递、注册、聚合和历史事务 SIGKILL 组整体通过。
 
-守护进程接线被上述 RED 阻塞，因此没有启动候选真机演示。Leader idle、working、offline 的收件回执，预定提醒和投递放弃提醒的候选原生记录均待验收。两个阶段仍未到完成状态，无阶段完成通知。
+## 隔离现场
 
-## 已知缺口
+使用独立临时项目，Leader 和全部 Worker 均为 Codex `gpt-6.2-sol` low。起初隔离的 HC core 与 Herdr App 的 Status tab 地址不一致，改用无头 Codex 完成场景。各行从关停后的 SQLite 和绑定到测试 Leader 的原生会话转录核对，统计采用原生 user input，支持 Codex 的 `response_item` 格式。
 
-- 原件的公开接口是 `send/query/close`。当前无法通过公开接口把先到的原生回复写成终态，也无法把崩溃后已经证实未写入的尝试恢复入队。需要修正仓外投递原件的原生证据检查及重启对账，然后按修正后的原件继续组装。对尚有在途写入可能的记录应继续隔离。
-- 原件还缺少导入旧尝试、保留隔离和人工处置字段的接口。迁移需在旧队列排空或可靠导入后以现场台账副本验证。
-- 结果滞留按状态与回合推断。提醒观察回调仅用于界面刷新，宿主重启从表重建。已知 HC 缺口包括 agy 定时器、OpenCode 完整界面要求、done 无条件发送竞态。
+| 场景 | 投递 ID | journal 终态 | 原生写入及回执 |
+| --- | --- | --- | --- |
+| 可写 done，idle 等价 | `3e3975b9-5440-7fca-ba0b-8fc4f824905f` | delivered，状态证据 | 1 次，Leader 原生最终回执 NOREPLY |
+| working 排队 | `a4f0969e-ac55-39ca-dd7d-b72143f0865f` | delivered，状态证据 | busy 时入队，18,455 ms 后发出，1 次，Leader NOREPLY |
+| offline 后恢复 | `1004b5e4-56c9-f423-942c-b9af04bf3def` | delivered，状态证据 | 暂断独立 Leader holder socket，status 见 offline，结果先排队。恢复后 1 次，Leader NOREPLY |
+| 两分钟预定 | `agent-reminders:00996646-51ab-440f-bcd2-af241dedfe51` | delivered，状态证据 | 到期后 4 ms 入队，8 ms 写回提醒进度。等 Leader 可写后独立发送 1 次，待办 `a706e18702b041ef` 已 done |
+| 人工注入已知拒绝 | `9e44e492-9946-4221-9b1b-c6643c808ea3` | abandoned | 独立 holder 代理拒绝三次，原生写入 0 |
+| 放弃产生的提醒 | `agent-reminders:988a7700-620d-48ae-8fc2-2df7f4ea48bd` | delivered，状态证据 | 负责人 Leader，第一条单独写入 1 次。保持待办开放以验证退避，15 分钟后的独立再次提醒 `agent-reminders:c6317eb4-df6c-4ad0-9524-c37ffe6df5a5` 也 delivered，单条 1 次 |
+| 结果滞留 | `agent-reminders:9ad42b13-dd0b-40ef-8b61-787a73de24bc` | delivered，状态证据 | 隔离项目把阈值调到 3.5 秒。提醒原生写入 1 次，Leader 活动后待办 `452ff2c64da2cd4f` 自动 done |
+| 非空队列热升级 | `4acd97f4-c4e8-48d4-976b-62ea00395fd2` | delivered，状态证据 | `e45960b4 → e7fd561e` 交接提交后命中等待可写的 T215 隔离，检查报告保护 1。Super release 后写入 1 次，原生回执 DONE UPGRADE，R59 ok |
+| steer 短窗口对照 | `653f3a00-9079-4cf7-a137-192bdbe76d1f` | pending | 窗口设为 500 ms，原生输入迟于窗口，实际写入 1 次，无第二次追加 |
+| steer | `0d26c282-07ee-4599-90ed-b31037dfab6b` | delivered，转录证据 | 最终候选使用 15 秒窗口，working 时原文与标记匹配，1 次 |
+| interrupt | `2d3a6f90-f6a0-475f-b939-dd0fbabfdd18` | delivered，状态证据 | 有回合保护的中断后写入 1 次，回执 DONE ASSEMBLE-INTERRUPT-7721 |
+| 最终候选回执 | `e365229d-3208-4fad-a778-e6267434066c` | delivered，状态证据 | `e7fd561e → 65081199` 交接提交，`loom send --wait` 得到 DONE RELEASE-65081199，原生写入 1 次 |
+
+## 验收缺口
+
+- Auditor 要求用现场旧投递与待办台账副本实跑并核对条数。现有证据为仓内旧格式回放及新增迁移夹具。尚未拿到独立的脱敏现场副本。两个 pilot 的会话、终端和状态文件一直按红线隔离。
+- 旧 inbox 和旧 OA/SLA 的兼容代码仍有源码留存，不能宣称完成整块删除。待删除范围、续接保留位置及现有验证映射均在设计说明。
+- 角色间及 Auditor 收件的生产入口已接线，尚缺独立的 Auditor 真机往返和 blocked→Leader/Super 的真机记录。三个 blocked 类型及自动结案在模块夹具覆盖。现场没有启动真实 agy、CCP 或 Solars。
+- 结果滞留仍依据状态和回合推断。观察回调用于刷新界面，重启从表重建。HC 的 agy 定时器、OpenCode 完整界面以及 done 无条件发送竞态仍在上游。
 
 ## 回收
 
-这次执行使用隔离测试目录和夹具可执行文件。`hc ls --all --json` 按任务工作区及测试路径核对，唯一匹配项是原任务终端，测试终端 0。测试进程路径复核本任务残留 0。机器另有两个 `lw-*` 进程属于 pilot-cell 已有任务，依据进程的工作目录核实归属，保留运行。本任务临时目录、日志和中间构建 worktree 已清理，双原件构建样本保留在上列 release 路径。
+隔离项目的 Codex 会话和守护进程已关闭。测试空间、状态终端、隔离 HC core、6 份测试转录、临时目录和中间构建 worktree 已回收。最终 `hc ls --all --json` 中测试终端为 0，进程检查中任务夹具及 `lw-*` 残留均为 0。最终 release 和本报告保留。
+
+`main` 仍为 `29c0ff92`，未推送，`TASK-ASSEMBLE.md` 未提交。两阶段暂无完成回执，避免将主链路演示表述为整体验收。
