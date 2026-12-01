@@ -297,10 +297,17 @@ export function ownedSessions(project, index, report, {
       ...(callHc !== hc && { submit: text => terminalCall(job, 'send', row.pane, text) }) };
   }
 
-  function deliveryTranscript(address, attempt) {
+  async function deliveryTranscript(address, attempt) {
     const row = deliveryRow(address);
     const sessionId = attempt.baseline?.sessionId ?? attempt.sessionId;
     if (!row || !sessionId || row.sessionId !== sessionId) return;
+    if (row.backend === 'headless') {
+      const runtime = running.get(row.addr);
+      if (runtime?.session.id !== sessionId || runtime.streamId !== attempt.baseline?.streamId) return;
+      const path = await getOarTranscript(runtime, row);
+      if (path) return { path, sessionId, complete: false };
+      return;
+    }
     const path = row.cli === 'opencode' && row.transcriptPath === eventPath(project, row.addr) ?
       row.transcriptPath + '.native.json' : checkedTranscript(row.transcriptPath, row);
     if (!path) return;
