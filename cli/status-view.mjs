@@ -4,6 +4,7 @@ import { auditorCallsPerTurnTarget, pyramidSampleReady } from './cost.mjs';
 import { accountSummaryLines } from './accounts.mjs';
 import { readAccountAliases } from './policy.mjs';
 import { accountRows, duration } from './status-accounts.mjs';
+import { chatText } from './status-chat.mjs';
 import { auditorCallsPerTurnLabel, memoryLabel, scheduleQueueLines, workerMetricsLabel } from './status.mjs';
 import { box, columns, inside, meter, pad, row, safe, table, theme, truncate, widthOf, wrap } from './status-layout.mjs';
 import { healthAlertRows, healthDecisionRows, healthRoleRows, liveHealthAlerts, openTodos, scopeSummary, todoSummary } from './status-health.mjs';
@@ -103,7 +104,8 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
   const accounts = () => panel(width, 'Accounts', accountRows(offlineAccounts ?? board?.accounts, width, now, paint, { timeZone, aliases: resolvedAliases }));
   const queue = scheduleQueueLines(offlineQueue ?? board?.scheduleQueue);
   const schedule = queue.length ? panel(width, 'Schedule queue', queue.flatMap(line => wrap(line, inside(width))).map(row)) : [];
-  if (!board) return frame(pages[page] === 'Cost' ? [...accounts(), ...schedule] : schedule);
+  if (!board) return frame(pages[page] === 'Cost' ? [...accounts(), ...schedule] :
+    interactive && page === 0 ? [...schedule, ...accounts()] : schedule);
 
   const { roles = [], workers = [], delivery, gates = [], notifications, pyramids = [], layout, memory, workerMetrics = [] } = board;
   const samplesReady = pyramids.some(pyramidSampleReady);
@@ -138,7 +140,7 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
         `Calls/turn ${role.callsPerTurn.toFixed(1)} (target ≤ ${auditorCallsPerTurnTarget})`))] : [];
       return [row(marker(item, [show(role.cli), role.model && show(role.model)].filter(Boolean).join('·')) +
         '  ' + badge(role.offline ? `${role.state}/offline` : role.state, paint), item), context,
-        ...(role.limitation ? [row(truncate(role.limitation, inside(w)), item)] : []), ...callsLine,
+        ...(role.limitation ? [row(truncate(safe(role.limitation), inside(w)), item)] : []), ...callsLine,
       ...(role.rotationDue ? [row(paint('warn', 'Rotate at card boundary'))] : []),
       ...(role.awaitingHandover ? [row(paint('warn', 'Awaiting handover'))] : [])];
     });
@@ -159,6 +161,23 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
   const attention = (board.attention ?? attentionBoard({ counts: delivery?.counts ?? {}, allTime: deliveryTotals ?? { counts: {} } },
     roles, liveWorkers, openGates, notices, () => undefined)).filter(issue => !board.health ||
     !['stalled', 'awaiting-user', 'quota-wait', 'auth-expired', 'needs-decision'].includes(issue.kind));
+
+  function workerChats() {
+    const live = new Set(liveWorkers);
+    const recent = workers.filter(worker => !live.has(worker)).sort((a, b) =>
+      (b.endedAt ?? b.releasedAt ?? b.startedAt ?? 0) - (a.endedAt ?? a.releasedAt ?? a.startedAt ?? 0)).slice(0, 5);
+    const lines = [...liveWorkers, ...recent].filter(worker => typeof worker.addr === 'string').map(worker => {
+      const title = safe(chatText(worker.task || worker.addr, 90));
+      const state = safe(chatText(worker.state, 30)) || '—';
+      const elapsed = age(worker.startedAt, worker.endedAt ?? worker.releasedAt ?? now);
+      const context = Number.isFinite(worker.contextPercent) ? Math.round(worker.contextPercent) + '%' : '—';
+      const item = { id: 'chat:' + worker.addr, chatWorker: worker };
+      const suffix = ` · ${state} · ${elapsed} · ${context}`;
+      const name = truncate(title || 'Worker', Math.max(8, inside(width) - widthOf(suffix) - 2));
+      return row(marker(item, name + suffix), item);
+    });
+    return panel(width, 'Workers · Live and recent', lines);
+  }
 
   function boardSummary() {
     const snapshot = board.health;
@@ -195,7 +214,8 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
     });
     const otherRoles = new Map([...roles, ...workers].map(role => [role.addr, role]));
     const progress = snapshot ? snapshot.projects.flatMap(scope => wrap(scopeSummary(scope), inside(width)).map(line => row(line))) : [];
-    const roleRows = snapshot ? healthRoleRows(snapshot.roles.map(role => ({ ...otherRoles.get(role.addr), ...role })),
+    const roleRows = snapshot ? healthRoleRows(snapshot.roles.filter(role => !interactive || role.role !== 'worker')
+      .map(role => ({ ...otherRoles.get(role.addr), ...role })),
       inside(width), paint, selected) : [];
     const attentionPanel = snapshot && !attention.length ? [] : panel(width, 'Needs attention', issues);
     const todos = openTodos(board.todos);
@@ -224,8 +244,9 @@ export function boardView(project, { board: liveBoard, error, offlineAccounts, o
     ] : [...attentionPanel, ...columns(width, w => roleCard(w, 'leader'), w => roleCard(w, 'auditor'))]),
       ...(ruleRows.length ? panel(width, 'Rule receipts', ruleRows) : []),
       ...panel(width, 'Areas', links),
+      ...(interactive ? workerChats() : []),
       ...panel(width, 'Delivery · last hour', labels.length ? [row(marker(deliveryItem, labels.join(' · ')), deliveryItem)] : []),
-      ...releaseLine()];
+      ...releaseLine(), ...(interactive ? accounts() : [])];
   }
 
   function workerTable(w) {

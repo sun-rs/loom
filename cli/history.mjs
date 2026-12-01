@@ -17,7 +17,7 @@ const duration = (start, end) => at(start) !== null && at(end) !== null ? Math.m
 const sameId = (a, b) => a != null && b != null && String(a) === String(b);
 const declared = turn => /^\**(DONE|FAILED|BLOCKED|UNCONFIRMED)\b/i.exec(firstLine(turn.reply))?.[1]?.toLowerCase();
 
-function journalTurns(source) {
+export function journalTurns(source) {
   const grouped = new Map();
   if (!source) return grouped;
   for (const entry of transcriptRows(source.text)) {
@@ -44,12 +44,7 @@ function cardsFor(cards, turn, observation, completion) {
   });
 }
 
-function matchingCards(session, turns, artifacts) {
-  const journal = artifacts?.journalSource(session.addr);
-  const observations = [...journalTurns(journal).values()];
-  const hooks = artifacts?.turnHeads(session.addr) ?? [];
-  const messages = artifacts?.messages().filter(message => message.target?.addr === session.addr) ?? [];
-  const firstId = session.role === 'worker' ? artifacts?.job(session.addr)?.firstId : undefined;
+export function correlateHistoryTurns(turns, observations, messages, hooks = []) {
   const completions = messages.flatMap(message => message.completion ? [message.completion] : []);
   const interrupts = messages.filter(message => message.requestedMode === 'interrupt' && message.stoppedAt != null);
   const used = new Set();
@@ -96,7 +91,16 @@ function matchingCards(session, turns, artifacts) {
     observation: item, journalOnly: true });
   }
 
-  return entries.map(entry => {
+  return entries;
+}
+
+function matchingCards(session, turns, artifacts) {
+  const journal = artifacts?.journalSource(session.addr);
+  const observations = [...journalTurns(journal).values()];
+  const hooks = artifacts?.turnHeads(session.addr) ?? [];
+  const messages = artifacts?.messages().filter(message => message.target?.addr === session.addr) ?? [];
+  const firstId = session.role === 'worker' ? artifacts?.job(session.addr)?.firstId : undefined;
+  return correlateHistoryTurns(turns, observations, messages, hooks).map(entry => {
     const { turn, observation, completion, hook } = entry;
     const cards = artifacts ? cardsFor(artifacts.cards(session.addr), turn, observation, completion) : [];
     const nextCard = observation?.end && firstId && workerCardId(messages, firstId, observation.end) !== firstId;

@@ -12,6 +12,8 @@ import { request } from '../daemon/rpc.mjs';
 import { roles } from '../index/index.mjs';
 import { managedProject } from './project.mjs';
 import { duration } from './status-accounts.mjs';
+import { chatRows, chatTabBar, chatTitle } from './status-chat.mjs';
+import { workerViewSource } from './status-chat-source.mjs';
 import { splitInput } from './status-input.mjs';
 import { changedLines, hitRegions, row, safe, terminalColors, theme, truncate } from './status-layout.mjs';
 import { boardLines, boardView, overlayRows, pages } from './status-view.mjs';
@@ -79,8 +81,10 @@ export function pagerArgs(mode, query, project) {
 }
 
 export async function statusTui({ project, once }, { input = process.stdin, output = process.stdout, rpc = request,
-  discover = herdrProjects, interval = refreshMs, now = Date.now, env = process.env } = {}) {
+  discover = herdrProjects, interval = refreshMs, now = Date.now, env = process.env, workerSource = workerViewSource } = {}) {
   const snapshots = new Map();
+  const tabs = [null];
+  let chat = null;
   let projects = [];
   let current = project;
   let page = 0;
@@ -115,25 +119,39 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
       return;
     }
 
-    const view = () => current ? boardView(current, snapshots.get(current), { ...options, selected }) :
-      globalView(projects, snapshots, selected, discoveryError, paint, width);
-    let frame = view();
-    items = frame.body.flatMap((line, index) => line.items.map(item => ({ ...item, index })));
-    if (items.length && !items.some(item => item.id === selected)) {
-      selected = (items.find(item => !item.toggle) ?? items[0]).id;
+    let frame;
+    if (chat) {
+      if (chat.layout?.width !== width || chat.layout?.depth !== depth || chat.layout?.snapshot !== chat.snapshot) {
+        chat.layout = { width, depth, snapshot: chat.snapshot, rows: chatRows(chat.snapshot, width, paint) };
+      }
+      frame = { header: [chatTitle(chat, width, paint)], body: chat.layout.rows,
+        footer: (chat.follow ? 'Following' : 'Paused') + ' · G follow  ↑↓ scroll  PgUp/PgDn  Tab switch  w close  q quit' };
+    } else {
+      const view = () => current ? boardView(current, snapshots.get(current), { ...options, selected }) :
+        globalView(projects, snapshots, selected, discoveryError, paint, width);
       frame = view();
+      items = frame.body.flatMap((line, index) => line.items.map(item => ({ ...item, index })));
+      if (items.length && !items.some(item => item.id === selected)) {
+        selected = (items.find(item => !item.toggle) ?? items[0]).id;
+        frame = view();
+      }
+      if (current) frame.header = frame.header.slice(0, -1);
+      if (items.find(item => item.id === selected)?.chatWorker) frame.footer = '↑↓ select  Enter chat  Tab switch  ←→ sections  q quit  ? help';
     }
-    const height = output.rows || 24;
-    const header = frame.header.slice(0, Math.max(0, height - 2));
+    const height = Math.max(2, output.rows || 24);
+    const header = [chatTabBar(tabs, chat, width, paint), ...frame.header].slice(0, Math.max(1, height - 2));
     bodyRows = Math.max(1, height - header.length - 1);
-    if (reveal) {
+    if (!chat && reveal) {
       const index = items.find(item => item.id === selected)?.index;
       if (index != null) offset = Math.max(index - bodyRows + 1, Math.min(offset, index));
     }
-    offset = Math.min(Math.max(0, offset), Math.max(0, frame.body.length - bodyRows));
+    const bottom = Math.max(0, frame.body.length - bodyRows);
+    const start = chat?.follow ? bottom : Math.min(Math.max(0, chat?.offset ?? offset), bottom);
+    if (chat) chat.offset = start;
+    else offset = start;
 
-    let body = frame.body.slice(offset, offset + bodyRows);
-    let hints = frame.footer + (current && !project ? '  Esc projects' : '');
+    let body = frame.body.slice(start, start + bodyRows);
+    let hints = frame.footer + (!chat && current && !project ? '  Esc projects' : '');
     if (overlay) {
       const layer = overlayRows(overlay, width, bodyRows, paint);
       body = layer.rows.slice(0, bodyRows);
@@ -151,6 +169,18 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
     if (changes) output.write(changes);
   }
 
+  async function readChat(tab) {
+    if (!tab || tab.request || closed) return;
+    const controller = tab.request = new AbortController();
+    try {
+      const result = await workerSource.readTurns(tab.project, tab.addr, { worker: tab.worker, signal: controller.signal });
+      if (!controller.signal.aborted) tab.snapshot = Array.isArray(result?.turns) ? result : { turns: [], unavailable: true };
+    } catch {
+      if (!controller.signal.aborted) tab.snapshot = { turns: [], unavailable: true };
+    } finally { tab.request = undefined; }
+    if (!controller.signal.aborted && chat === tab) render();
+  }
+
   async function refresh() {
     if (refreshing || closed) return;
     refreshing = true;
@@ -163,6 +193,14 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
       try {
         const board = await rpc(directory, 'board', {}, { timeout: 3_000 });
         snapshots.set(directory, { board, ...(!board.accounts && { offlineAccounts: readProjectAccounts(directory, { now }) }) });
+        for (const tab of tabs) {
+          if (tab?.project !== directory) continue;
+          const worker = board.workers?.find(worker => worker.addr === tab.addr);
+          if (worker) {
+            tab.worker = worker;
+            tab.title = worker.task || worker.addr;
+          }
+        }
       } catch (error) {
         const offlineRelease = snapshots.get(directory)?.board?.release ?? snapshots.get(directory)?.offlineRelease;
         let offlineHealth, offlineTodos;
@@ -175,6 +213,7 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
     }));
     refreshing = false;
     render();
+    if (chat?.follow) void readChat(chat);
     if (interactive && !closed) timer = setTimeout(refresh, interval);
   }
 
@@ -212,6 +251,7 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
       closed = true;
       clearTimeout(timer);
       pagerRequest?.abort();
+      for (const tab of tabs) tab?.request?.abort();
       for (const signal of signals) process.off(signal, exit);
       process.off('exit', emergencyRestore);
       process.off('uncaughtExceptionMonitor', emergencyRestore);
@@ -262,8 +302,25 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
       resetPage(page);
     }
 
+    function switchTab(index) {
+      chat = tabs[index];
+      if (chat?.follow || (chat && !chat.snapshot)) void readChat(chat);
+    }
+
+    function openChat(worker) {
+      let index = tabs.findIndex(tab => tab && tab.project === current && tab.addr === worker.addr);
+      if (index < 0) {
+        index = tabs.length;
+        tabs.push({ project: current, projectName: basename(current) || current, addr: worker.addr, title: worker.task || worker.addr,
+          worker, follow: true, offset: 0 });
+      } else tabs[index].worker = worker;
+      switchTab(index);
+    }
+
     function openItem(item) {
-      if (item.toggle) toggleWorkers();
+      if (item.chatTabIndex != null) switchTab(item.chatTabIndex);
+      else if (item.chatWorker) openChat(item.chatWorker);
+      else if (item.toggle) toggleWorkers();
       else if (item.page != null) resetPage(item.page);
       else if (item.project) {
         current = item.project;
@@ -274,6 +331,11 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
     function scroll(delta) {
       if (overlay) {
         overlay.offset = Math.max(0, (overlay.offset ?? 0) + delta);
+        return;
+      }
+      if (chat) {
+        chat.follow = false;
+        chat.offset = Math.max(0, chat.offset + delta);
         return;
       }
       offset = Math.max(0, offset + delta);
@@ -298,8 +360,8 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
         return;
       }
       const { item } = hit;
-      if (item.page != null || item.toggle || item.singleClick) openItem(item);
-      else {
+      if (item.chatTabIndex != null || item.page != null || item.toggle || item.singleClick) openItem(item);
+      else if (!chat) {
         const time = performance.now();
         if (lastClick?.id === item.id && time - lastClick.time <= 400) {
           lastClick = undefined;
@@ -317,6 +379,7 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
       lastClick = undefined;
       const direction = scrollKeys[name];
       const pageScroll = name === 'pageup' ? -bodyRows : name === 'pagedown' ? bodyRows : 0;
+      const number = !key.ctrl && !key.meta && /^[1-9]$/.test(text ?? '') ? Number(text) : 0;
       let reveal = false;
       if (key.ctrl && name === 'c') return exit();
       if (prompt) {
@@ -332,16 +395,29 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
         } else if (pageScroll || direction) scroll(pageScroll || direction);
       } else if (text === '?') {
         overlay = { title: 'Keys', modal: true, lines: [
-          '1–5 / ←→ or click  Switch tabs', '↑↓ / j k / click  Select a row', 'Enter / double-click  Open details',
-          'Wheel / Page Up/Down  Scroll', 'a  Toggle inactive workers', 'h  History · g  Grep · m  Memory',
+          '1–5 / ←→ or click  Switch sections when no chat tabs are open', '↑↓ / j k / click  Select a row',
+          'Enter / double-click  Open chat from the Board or view details', 'Tab / Shift+Tab / 1–9  Switch open tabs',
+          'Wheel / Page Up/Down  Scroll · G  Toggle following', 'w / Esc  Close chat', 'a  Toggle inactive workers', 'h  History · g  Grep · m  Memory',
           'r / R  Refresh snapshots', 'Esc  Back · q  Quit',
         ] };
+      } else if (name === 'tab') switchTab((tabs.indexOf(chat) + (key.shift ? -1 : 1) + tabs.length) % tabs.length);
+      else if (tabs.length > 1 && number && number <= tabs.length) switchTab(number - 1);
+      else if (chat) {
+        if (name === 'escape' || name === 'w') {
+          chat.request?.abort();
+          tabs.splice(tabs.indexOf(chat), 1);
+          switchTab(0);
+        } else if (text === 'G') {
+          chat.follow = !chat.follow;
+          if (chat.follow) void readChat(chat);
+        } else if (name === 'r') void readChat(chat);
+        else if (pageScroll || direction) scroll(pageScroll || direction);
       } else if (name === 'r') void refresh();
       else if (name === 'escape' && !project) {
         current = undefined;
         resetPage();
         reveal = true;
-      } else if (current && /^[1-5]$/.test(text ?? '') && !key.ctrl && !key.meta) resetPage(Number(text) - 1);
+      } else if (current && tabs.length === 1 && number && number <= pages.length) resetPage(number - 1);
       else if (current && ['left', 'right'].includes(name)) resetPage((page + (name === 'right' ? 1 : -1) + pages.length) % pages.length);
       else if (current && pages[page] === 'Workers' && name === 'a') toggleWorkers();
       else if (name === 'return') {

@@ -40,9 +40,9 @@ function terminal(t, options) {
 
 test('invariant [egress] Worker tabs use read-only snapshots and sanitize chat, including on refresh', { timeout: 2000 }, async t => {
   const reads = [];
-  const turns = [{ id: 'first', prompt: 'Which case failed?\x1b]0;INJECT\x07',
+  const turns = [{ id: 'first', prompt: 'Which case failed?\x1b]0;INJECT\x07\x1bPSECRET-CONTROL\x1b\\',
     reply: 'The narrow case.\x1b[31m\x00\nDEPLOY_TOKEN=fixture-private-value\nHOME=/fixture-only',
-    tools: [{ name: 'exec_command', status: 'completed', output: 'do not display\n秘密', exitCode: 0 }], receipt: 'DONE' },
+    tools: [{ name: 'exec_command', status: 'completed', output: 'do not display\n'.repeat(60) + '秘密', exitCode: 0 }], receipt: 'DONE' },
   ...Array.from({ length: 18 }, (_, i) => ({ id: String(i), prompt: `Question ${i + 2}`, reply: `Answer ${i + 2}`, tools: [], receipt: 'completed' }))];
   const term = terminal(t, { workerSource: { async readTurns(project, addr) {
     reads.push([project, addr]);
@@ -59,8 +59,8 @@ test('invariant [egress] Worker tabs use read-only snapshots and sanitize chat, 
   assert.match(term.screen(), /Paused/);
   assert.doesNotMatch(term.screen(), /Answer 19/);
   for (let i = 0; i < 4; i++) await key('\x1b[5~');
-  assert.match(term.screen(), /Dispatch[\s\S]*Which case failed\?[\s\S]*Reply[\s\S]*The narrow case\.[\s\S]*exec_command.*2 lines.*21 bytes[\s\S]*Receipt · DONE/);
-  assert.doesNotMatch(term.wire(), /INJECT|fixture-private-value|fixture-only|do not display|\x1b\[31m|\x00/);
+  assert.match(term.screen(), /Dispatch[\s\S]*Which case failed\?[\s\S]*Reply[\s\S]*The narrow case\.[\s\S]*exec_command.*61 lines.*906 bytes[\s\S]*Receipt · DONE/);
+  assert.doesNotMatch(term.wire(), /INJECT|SECRET-CONTROL|fixture-private-value|fixture-only|do not display|\x1b\[31m|\x00/);
   term.output.columns = 31;
   term.output.emit('resize');
   assert.match(term.screen(), /Which case failed\?/);
@@ -121,4 +121,25 @@ test('default source joins relay turns and delivery receipts with bounded read-o
   assert.deepEqual((await workerViewSource.readTurns(root, recent.addr)).turns, []);
   assert.deepEqual((await workerViewSource.readTurns(root, '../worker-current')).turns, []);
   assert.equal(readFileSync(path, 'utf8'), text);
+});
+
+test('native history stays within the Worker lifetime and joins an existing delivery completion once', async t => {
+  const { workerViewSource } = await import('./status-chat-source.mjs');
+  const root = mkdtempSync(join(process.cwd(), '.status-chat-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const inbox = join(root, '.project', 'inbox');
+  mkdirSync(inbox, { recursive: true });
+  const transcriptPath = join(root, 'worker.jsonl');
+  const row = (time, payload) => JSON.stringify({ type: 'event_msg', timestamp: new Date(time).toISOString(), payload });
+  writeFileSync(transcriptPath, [row(1000, { type: 'task_started', turn_id: 'old' }),
+    row(1100, { type: 'task_complete', turn_id: 'old', last_agent_message: 'Earlier session' }),
+    row(3000, { type: 'task_started', turn_id: 'current' }),
+    row(3500, { type: 'user_message', message: 'Native question' }),
+    row(4000, { type: 'task_complete', turn_id: 'current', last_agent_message: 'DONE native answer' })].join('\n') + '\n');
+  writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [{ id: 'fixture', target: { addr: worker.addr },
+    text: 'Delivery question', createdAt: 2990, completion: { at: 4000, nativeTurnId: 'current', body: 'DONE delivered answer' } }] }));
+  const result = await workerViewSource.readTurns(root, worker.addr, { worker: { ...worker, startedAt: 2000,
+    cli: 'codex', transcriptPath } });
+  assert.deepEqual(result.turns.map(({ prompt, reply, receipt }) => [prompt, reply, receipt]),
+    [['Delivery question', 'DONE delivered answer', 'DONE']]);
 });
