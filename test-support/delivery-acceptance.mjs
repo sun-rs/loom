@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+import { findNativeInput } from '../lib/agent-delivery/channel.mjs';
+import { createAgentDelivery } from '../lib/agent-delivery/index.mjs';
+import { readReply } from '../lib/agent-state/transcript.mjs';
+
+async function until(predicate, ms = 2_500) {
+  const deadline = Date.now() + ms;
+  do {
+    const result = predicate();
+    if (result) return result;
+    await delay(10);
+  } while (Date.now() < deadline);
+}
+
+function stateForFixture() {
+  const row = { address: 't1', state: 'done', cli: 'codex', source: 'hc', sessionId: 'fixture-session',
+    seq: 1, turn: 5, observedAt: Date.now() };
+  let callback;
+  return {
+    snapshot: () => [row],
+    subscribe(listener) {
+      callback = listener;
+      listener({ type: 'status', row });
+      listener({ type: 'connected', source: 'hc' });
+      return () => { callback = undefined; };
+    },
+    advance() {
+      row.seq++;
+      row.turn++;
+      row.observedAt = Date.now();
+      callback?.({ type: 'status', row });
+    },
+    readReply(_address, { path, ...criteria }) {
+      return readReply('codex', path, criteria);
+    },
+  };
+}
+
+function fixture(t, { crash = false, confirmMs = 10_000 } = {}) {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'loom-delivery-accept-')));
+  const hcBinary = join(directory, 'hc');
+  const path = join(directory, 'rollout-delivery-accept.jsonl');
+  const wire = join(directory, 'writes.ndjson');
+  const crashFlag = join(directory, 'kill-before-native-input');
+  const binding = { path, sessionId: 'fixture-session', complete: true };
+  writeFileSync(wire, '');
+  writeFileSync(path, '{"type":"session_meta"}\n');
+  if (crash) writeFileSync(crashFlag, '');
+  writeFileSync(hcBinary, `#!${process.execPath}
+const { appendFileSync, existsSync, unlinkSync } = require('node:fs');
+if (existsSync(${JSON.stringify(crashFlag)})) {
+  unlinkSync(${JSON.stringify(crashFlag)});
+  process.kill(process.ppid, 'SIGKILL');
+  process.exit(0);
+}
+appendFileSync(${JSON.stringify(wire)}, JSON.stringify(process.argv.at(-1)) + '\\n');
+console.log(JSON.stringify({ turn: 1234 }));
+`, { mode: 0o700 });
+  const options = { directory, hcBinary, confirmMs, transportTimeoutMs: 1_000, retryMs: 15,
+    transcriptCheckMs: 15 };
+  const events = [];
+  const state = stateForFixture();
+  let delivery;
+  t.after(async () => {
+    await delivery?.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return {
+    options, directory, binding, state, events,
+    start() {
+      delivery = createAgentDelivery({ ...options, state,
+        resolveTranscript: () => binding, onEvent: event => { events.push(event); } });
+      return delivery;
+    },
+    nativeReply(attempt, body) {
+      const nativeTurn = 'turn-for-' + attempt.inputId;
+      const write = payload => appendFileSync(path, JSON.stringify({ type: 'event_msg',
+        timestamp: new Date().toISOString(), payload: { ...payload, turn_id: nativeTurn } }) + '\n');
+      write({ type: 'task_started' });
+      write({ type: 'user_message', message: attempt.prompt });
+      write({ type: 'task_complete', last_agent_message: body });
+      assert.equal(readReply('codex', path, {
+        prompt: attempt.prompt, nativeTurn, sentAt: attempt.sentAt, doneAt: Date.now(),
+      })?.text, body, 'fixture contains a complete native reply bound to this input');
+    },
+    writes: () => readFileSync(wire, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse),
+  };
+}
+
+const message = (id, text) => ({ id, sender: 'worker', target: 't1', text });
+
+for (const early of [true, false]) {
+  test(early ? '原生回复早于 HC 回合帧时立即确认' : '原生回复晚于 HC 回合帧时保留相同输入绑定', async t => {
+    const f = fixture(t);
+    const delivery = f.start();
+    const get = () => delivery.query({ id: 'result' })[0];
+    delivery.send(message('result', '请回执本次结果'));
+    const attempt = await until(() => {
+      const current = get().attempts[0];
+      return current?.transport === 'returned' && current;
+    });
+    assert.ok(attempt, '回执已返回，且没有被当作状态帧');
+    assert.equal(get().status, 'pending');
+    if (!early) f.state.advance();
+    f.nativeReply(attempt, 'DONE fixture\n已接收本次结果。\nLeftovers & deviations: none');
+    await until(() => get().reply, 1_000);
+    assert.equal(get().status, 'delivered');
+    assert.equal(get().reply?.inputId, attempt.inputId);
+    if (early) f.state.advance();
+    assert.equal(f.writes().length, 1);
+    assert.ok(f.events.every(event => event.type !== 'undelivered'));
+  });
+}
+
+test('SIGKILL 发生在原生写入前时先对账，然后恢复同一 ID 和后继队首', async t => {
+  const f = fixture(t, { crash: true, confirmMs: 120 });
+  const path = join(f.directory, 'pre-write-kill.mjs');
+  writeFileSync(path, `
+import { createAgentDelivery } from ${JSON.stringify(new URL('../lib/agent-delivery/index.mjs', import.meta.url).href)};
+const state = (${stateForFixture.toString()})();
+const delivery = createAgentDelivery({ ...${JSON.stringify(f.options)}, state });
+delivery.send(${JSON.stringify(message('head', '尚未写入的结果'))});
+delivery.send(${JSON.stringify(message('follower', '队首之后的结果'))});
+`);
+  const child = spawn(process.execPath, [path], { stdio: 'inherit' });
+  assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
+  assert.deepEqual(f.writes(), []);
+  const delivery = f.start();
+  const get = id => delivery.query({ id })[0];
+  const [attempt] = get('head').attempts;
+  assert.equal(attempt.transport, 'started');
+  assert.equal(findNativeInput('codex', f.binding, attempt).kind, 'absent');
+  await until(() => get('head').attempts.length === 2);
+  assert.equal(get('head').attempts.length, 2, '可信原生记录已证明缺失，应保留原 ID 重试一次');
+  const sent = await until(() => f.writes()[0]);
+  assert.ok(sent?.startsWith('尚未写入的结果'));
+  f.state.advance();
+  const follower = await until(() => f.writes()[1]);
+  assert.ok(follower?.startsWith('队首之后的结果'));
+  assert.equal(get('head').status, 'delivered');
+  assert.equal(f.writes().length, 2);
+});
