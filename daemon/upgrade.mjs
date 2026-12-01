@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { hostProtocol, hostProtocols } from './host-control.mjs';
-import { activeRelease, activeReleaseFile, installManagedCli, releaseDigest, releaseRoot, upgradeFile, upgradeState } from './release.mjs';
+import { activeRelease, activeReleaseFile, installManagedCli, publishHostRelease, releaseDigest, releaseRoot, upgradeFile, upgradeState } from './release.mjs';
 import { nodeVersion, releaseNode, runningNode } from '../lib/node-runtime.mjs';
 import { readText, writeState } from './io.mjs';
 import { daemonAbsent, request } from './rpc.mjs';
@@ -23,7 +23,7 @@ import { preparePeerAuth } from './peer-auth.mjs';
 
 const exec = promisify(execFile);
 export const daemonProtocol = 1;
-export const storageVersions = [0, 1, 2];
+const storageVersions = [0, 1, 2];
 
 export async function selfCheck(legacyNode) {
   const { roleCore, skillModuleNames, skillModules, skillRoles } = await import('../lib/role-skill.mjs');
@@ -275,8 +275,10 @@ export async function validateHandoff(project, id, recovery) {
     if (state?.phase === 'switching') {
       if (await liveHandoff(project, state.id)) throw new Error('An upgrade is switching the project release');
       const installed = active?.upgradeId === state.id && active.current.root === state.target.root;
-      writeState(upgradeFile(project), JSON.stringify({ ...state, phase: installed ? 'committed' : 'failed',
-        finishedAt: Date.now(), error: installed ? undefined : 'Interrupted upgrade launcher. Resumed the active release.' }));
+      const completed = { ...state, phase: installed ? 'committed' : 'failed',
+        finishedAt: Date.now(), error: installed ? undefined : 'Interrupted upgrade launcher. Resumed the active release.' };
+      writeState(upgradeFile(project), JSON.stringify(completed));
+      await publishHostRelease(project, completed).catch(error => console.error(`Host Loom launcher: ${error.message}`));
     }
     return;
   }
@@ -404,9 +406,12 @@ async function handoff(project, id) {
     }
   }
   const completed = upgradeState(project);
-  if (!state.restart && completed?.id === id && completed.phase === 'committed' && !nodeVersion(state.target.root)) {
-    // Legacy rollback targets do not update their pre-existing launcher.
-    installManagedCli(project, { node: state.target.nodeRuntime.path, root: state.target.root });
+  if (!state.restart && completed?.id === id && completed.phase === 'committed') {
+    await publishHostRelease(project, completed).catch(error => console.error(`Host Loom launcher: ${error.message}`));
+    if (!nodeVersion(state.target.root)) {
+      // Legacy rollback targets do not update their pre-existing launcher.
+      installManagedCli(project, { node: state.target.nodeRuntime.path, root: state.target.root });
+    }
   }
 }
 

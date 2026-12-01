@@ -15,7 +15,7 @@ const versions = {
   opencode: /^(?:opencode v)?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)$/m,
 };
 
-export function parseTuiVersion(provider, stdout) {
+function parseTuiVersion(provider, stdout) {
   return Object.hasOwn(versions, provider) ? versions[provider].exec(stdout.trim())?.[1] : undefined;
 }
 

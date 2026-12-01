@@ -52,8 +52,8 @@ export const rotationReasonText = code => ({
   'first-turn-missing-acknowledgement': '继任首轮未返回正确的交接确认码', 'successor-exited': '继任会话提前退出',
 }[code] ?? code);
 const open = message => !deliveryFailed(message) && !message.completion;
-export const rotationStatePath = project => join(runtimeDirectory(project), 'rotation-v2.json');
-export const handoverFields = ['Status', 'Case ledger', 'Rejected options and reasons', 'Unresolved items', 'User preferences and trust', 'Next action', 'Rerouted messages'];
+const rotationStatePath = project => join(runtimeDirectory(project), 'rotation-v2.json');
+const handoverFields = ['Status', 'Case ledger', 'Rejected options and reasons', 'Unresolved items', 'User preferences and trust', 'Next action', 'Rerouted messages'];
 export const missingHandoverFields = note => {
   const fields = new Map(note.split(/^#{1,3}\s+/m).slice(1).map(section => {
     const [label, ...body] = section.trim().split(/\r?\n/);

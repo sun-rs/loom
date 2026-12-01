@@ -1,5 +1,5 @@
 import { decode } from '../lib/turn-tools.mjs';
-export { decode, turnTools } from '../lib/turn-tools.mjs';
+export { turnTools } from '../lib/turn-tools.mjs';
 
 export const timestamp = value => typeof value === 'number' ? value : Date.parse(value ?? '');
 

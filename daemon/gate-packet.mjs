@@ -3,7 +3,7 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { readArtifacts } from '../cli/artifacts.mjs';
 import { CommandError } from '../cli/sessions.mjs';
-import { clip } from '../evidence/checks.mjs';
+import { clip } from '../lib/agent-memory/lib/check-evidence.mjs';
 import { writeState } from './io.mjs';
 import { workerRedFacts } from './routing.mjs';
 

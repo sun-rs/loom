@@ -6,7 +6,7 @@ import { readArtifacts } from '../cli/artifacts.mjs';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { collectGit } from '../evidence/git.mjs';
 import { projectDocument, rulingLines } from '../handover/organization.mjs';
-import { clipTokens } from '../lib/token-budget.mjs';
+import { clipTokens } from '../lib/agent-memory/lib/token-budget.mjs';
 import { payloadDigest } from '../inbox/message.mjs';
 import { writeState } from './io.mjs';
 

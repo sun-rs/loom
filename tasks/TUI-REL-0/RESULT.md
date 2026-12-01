@@ -45,7 +45,7 @@ macOS、hc 0.1.22、Claude Code 2.1.331、Codex CLI 0.171.0、agy 1.5.16。合�
 
 中断后样本已恢复输入框，分类为 `idle` 符合预期。空闲漏判来自 Claude 2.1.331 首轮的 `Try "…"` 占位和绕过权限页脚。该页脚在实采草稿中也存在。保守地保留 `UNKNOWN`。实采含 Claude 的工具授权、Codex 的权限设置和真实 429、Claude 与 agy 的压缩中。Codex 只截到压缩完成，agy 工具授权及 Claude、agy 的原生限流尚无当前版本样本。
 
-适配器的错误放行数是 **0/67**。三种 CLI 的测试窗格留有草稿时，hc 实测仍返回 `idle`。用这些状态和 4 个对应草稿帧通过当前 `inbox` 回放，得到 **4/4** 模拟发键尝试。替身记录了调用，没有对真实草稿发键。 [端到端缺陷复现](replay-inbox.mjs) · [模拟发送日志](/Users/sun/Code/exp-relay/tui-rel-0/replay-inbox.log)
+适配器的错误放行数是 **0/67**。三种 CLI 的测试窗格留有草稿时，hc 实测仍返回 `idle`。用这些状态和 4 个对应草稿帧通过当前 `inbox` 回放，得到 **4/4** 模拟发键尝试。替身记录了调用，没有对真实草稿发键。 端到端缺陷复现归档于 `386d06b3:tasks/TUI-REL-0/replay-inbox.mjs` · [模拟发送日志](/Users/sun/Code/exp-relay/tui-rel-0/replay-inbox.log)
 
 ## 版本漂移
 

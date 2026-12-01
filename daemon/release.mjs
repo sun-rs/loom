@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, unlinkSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { nodeRuntimeRoot } from '../lib/node-runtime.mjs';
-import { readText, writeState } from './io.mjs';
+import { withFileLock } from '../lib/agent-accounts/lib/accounts/file-lock.mjs';
+import { readText, syncDirectory, writeState } from './io.mjs';
 import { skillRoot } from '../lib/role-skill.mjs';
 
 export const releaseRoot = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
@@ -40,6 +42,32 @@ export const releaseId = () => process.env.LOOM_RELEASE_ID ?? releaseRoot;
 export const upgradeFile = project => join(runtimeDirectory(project), 'upgrade.json');
 export const upgradeState = project => JSON.parse(readText(upgradeFile(project), 'null'));
 export const controllerFile = project => join(runtimeDirectory(project), 'generation.json');
+
+export async function publishHostRelease(project, { id, current, target, phase, restart }) {
+  if (phase !== 'committed' || restart || !current?.root || !target?.root) return;
+  const cell = join(realpathSync(homedir()), '.loom-cell');
+  const releases = join(cell, 'releases');
+  // Only installed releases can replace the user-wide launcher. Other projects
+  // may be running an older release and can upgrade independently.
+  if (dirname(current.root) !== releases || dirname(target.root) !== releases) return;
+  const active = join(cell, 'active');
+  if (!lstatSync(active, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+  await withFileLock('host-release', { lockDir: cell, deadline: performance.now() + 5000 }, () => {
+    const state = upgradeState(project);
+    const pointer = activeRelease(project);
+    if (state?.id !== id || state.phase !== 'committed' || pointer?.upgradeId !== id ||
+        pointer.current.root !== target.root || !lstatSync(active, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    if (realpathSync(active) !== current.root) return;
+    const temporary = join(cell, '.active-' + randomUUID());
+    symlinkSync(target.root, temporary);
+    try {
+      renameSync(temporary, active);
+      syncDirectory(cell);
+    } finally {
+      if (lstatSync(temporary, { throwIfNoEntry: false })) unlinkSync(temporary);
+    }
+  });
+}
 
 export function nextController(project) {
   const path = controllerFile(project);

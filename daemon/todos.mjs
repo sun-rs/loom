@@ -4,20 +4,12 @@ import { readText, writeState } from './io.mjs';
 
 const archivePath = project => join(runtimeDirectory(project), 'todos.json');
 const tablePath = project => join(runtimeDirectory(project), 'obligations.json');
-const defaults = {
-  decision: [30, null, 120],
-  delivery: [2, 10, 60],
-  gate: [30, 120, 240],
-  'card-step': [30, 120, 240],
-  'host-run': [15, null, 60],
-  'expect-reply': [30, 120, 240],
-  'handover-verify': [10, null, 60],
-};
+const legacyTodoKinds = new Set(['decision', 'delivery', 'gate', 'card-step', 'host-run', 'expect-reply', 'handover-verify']);
 export const retiredTodoNotices = new Set(['decision-reminder', 'project-idle-warning', 'project-idle-urgent', 'delivery-stalled']);
 
 export function validTodoPolicy(value) {
   return value && typeof value === 'object' && !Array.isArray(value) && Object.entries(value).every(([kind, times]) =>
-    Object.hasOwn(defaults, kind) && Array.isArray(times) && times.length === 3 &&
+    legacyTodoKinds.has(kind) && Array.isArray(times) && times.length === 3 &&
     times.every(time => time === null || Number.isSafeInteger(time) && time > 0) &&
     times.filter(time => time !== null).every((time, index, active) => index === 0 || time >= active[index - 1]));
 }

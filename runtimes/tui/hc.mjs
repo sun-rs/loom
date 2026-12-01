@@ -6,7 +6,7 @@ import { claudeApiEnvKeys, claudeNetworkEnvKeys } from '../../adapters/claude/la
 
 import { closeTerminal, launchTerminal } from '../../lib/agent-session/lib/lifecycle.mjs';
 
-export const exec = promisify(execFile);
+const exec = promisify(execFile);
 
 export async function startPane(command, cwd, argv, {
   name = `loom-tui-${randomUUID().replaceAll('-', '').slice(0, 20)}`, env = {}, unset = [], provider = argv[0],

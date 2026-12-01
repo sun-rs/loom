@@ -3,7 +3,7 @@ import { isClaudeToolResultContent, toolExitCode } from '../adapters/claude/tool
 import { codex } from '../adapters/codex/index.mjs';
 import { turnActivity } from '../adapters/codex/activity.mjs';
 import { parseAgy } from '../adapters/agy/lib/parse-agy.mjs';
-import { checkEvidence, checkKind, sandboxDenialCounts, shellBody } from './checks.mjs';
+import { checkEvidence, checkKind, sandboxDenialCounts, shellBody } from '../lib/agent-memory/lib/check-evidence.mjs';
 
 function json(text) {
   if (typeof text !== 'string') return text;

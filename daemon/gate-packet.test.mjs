@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { checkEvidence } from '../evidence/checks.mjs';
+import { checkEvidence } from '../lib/agent-memory/lib/check-evidence.mjs';
 import { saveGatePacket } from './gate-packet.mjs';
 
 function fixture(t) {

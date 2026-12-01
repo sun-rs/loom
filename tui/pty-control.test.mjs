@@ -9,7 +9,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import xterm from '@xterm/headless';
 import { encodeClaudeProjectPath } from '../adapters/claude/locate.mjs';
 import { wireText } from '../inbox/message.mjs';
-import { tui } from '../inbox/tui.mjs';
 import { bindTuiSession } from './index.mjs';
 import { controlHello, listenControl, requestControl } from './pty-control.mjs';
 import { readGrid } from './pty-grid.mjs';
@@ -127,14 +126,7 @@ async function setup(t, { afterPaste, firstEnter, announce, hidePart, collapsedS
 
 test('agy welcome without shortcuts delivers the queued compact handover exactly once', async t => {
   const f = await setup(t, { agyWelcome: true });
-  const pane = { address: 't1', cwd: f.cwd, state: 'live', pid: 101, created_ms: Date.now(), status: { state: 'idle' } };
-  const transport = tui(f.cwd, async command => {
-    assert.equal(command, 'get');
-    return pane;
-  }, undefined, (_binding, method, params) => f.account(method, params));
   const id = randomUUID();
-  const target = { addr: pane.address, cwd: f.cwd, pid: pane.pid, createdAt: pane.created_ms,
-    provider: 'agy', tui: { transport: 'holder-v3', bookPath: f.bookPath } };
   const prompt = 'Read .project/replies/fixture.txt. Reply with its exact HANDOVER-ACK.';
   // agy 1.5.18 startup paint: bright-black placeholder at the caret, a
   // rule wider than the viewport, and no shortcut or model footer.
@@ -143,14 +135,13 @@ test('agy welcome without shortcuts delivers the queued compact handover exactly
   const hint = 'Accept-edits mode: file edits auto-approved (shift+tab to cycle)';
   f.data(welcome(hint));
   await sleep(150);
-  const draft = await transport.inspect(target);
-  assert.notEqual(draft.state, 'idle');
+  assert.equal((await f.account('state')).ready, false);
   assert.deepEqual(f.writes, []);
   f.data(welcome(hint, '\x1b[90m'));
   await sleep(150);
-  const frame = await transport.inspect(target);
-  assert.equal(frame.state, 'idle');
-  const result = await f.account('submit', { id, text: prompt, generation: frame.generation, timeoutMs: 900 });
+  const frame = await f.account('state');
+  assert.equal(frame.ready, true);
+  const result = await f.account('submit', { id, text: prompt, generation: frame.host.generation, timeoutMs: 900 });
   assert.equal(result.kind, 'confirmed', JSON.stringify(result));
   assert.equal(f.writes.filter(bytes => bytes === '\r').length, 1);
 });
@@ -204,12 +195,9 @@ test('agy 1.5.18 with empty statusLine footer delivers first handover without dr
 
   events.emit('data', Buffer.from('\x1b[2J\x1b[H' + gi.welcomeBytes));
   await sleep(150);
-  const pane = { address: 't-rot2', cwd, state: 'live', pid: 102, created_ms: Date.now(), status: { state: 'idle' } };
-  const transport = tui(cwd, async () => pane, undefined, (_binding, method, params) => account(method, params));
-  const frame = await transport.inspect({ addr: pane.address, cwd, pid: pane.pid, createdAt: pane.created_ms,
-    provider: 'agy', tui: { transport: 'holder-v3', bookPath } });
-  assert.equal(frame.state, 'idle');
-  const result = await account('submit', { id: gi.deliveryId, text: gi.prompt, generation: frame.generation, timeoutMs: 900 });
+  const frame = await account('state');
+  assert.equal(frame.ready, true);
+  const result = await account('submit', { id: gi.deliveryId, text: gi.prompt, generation: frame.host.generation, timeoutMs: 900 });
   assert.equal(result.kind, 'confirmed', JSON.stringify(result));
   assert.equal(writes.filter(bytes => bytes === '\r').length, 1);
 });

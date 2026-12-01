@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { projectIndex } from '../../cli/project.mjs';
 import { rotationReason } from '../../daemon/role-budget.mjs';
 import { agyToolOutput } from '../../lib/senior-tool-output.mjs';
-import { estimateTokens } from '../../lib/token-budget.mjs';
+import { estimateTokens } from '../../lib/agent-memory/lib/token-budget.mjs';
 import { seniorShellCategory, shellCommands } from '../../lib/senior-tool-guard.mjs';
 
 const project = resolve(process.argv[2] ?? '/Users/sun/Code/loom-pilot2');

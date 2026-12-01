@@ -5,7 +5,7 @@ import { request } from '../daemon/rpc.mjs';
 import { projectDirectory } from './project.mjs';
 import { CommandError } from './sessions.mjs';
 
-export const seniorToolUsage = [
+const seniorToolUsage = [
   'loom senior-tool --retry DENY-ID --file PATH --lines START-END --reason REASON [--project DIR]',
   'loom senior-tool --file PATH --lines START-END [--project DIR] [--reason REASON] -- "command"',
 ].join('\n');

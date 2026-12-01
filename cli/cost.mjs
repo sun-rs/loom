@@ -1,4 +1,4 @@
-import { checkEvidence } from '../evidence/checks.mjs';
+import { checkEvidence } from '../lib/agent-memory/lib/check-evidence.mjs';
 import { codexCommands } from '../evidence/transcript.mjs';
 import { roles } from '../index/index.mjs';
 import { historyReader } from './history.mjs';

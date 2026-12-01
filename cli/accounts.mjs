@@ -5,19 +5,8 @@ import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
 import { readAccountAliases } from './policy.mjs';
 import { CommandError } from './sessions.mjs';
-import { formatResetCreditsWords } from '../lib/accounts/codex-direct-usage.mjs';
 
 const validAccountClis = Object.keys(refreshAccountSources);
-
-// Ported from magpie internal/cli/quota_cli.go@3b7a657:resetsCell.
-export function formatResetCardsCell(resetCards = {}) {
-  const count = Number(resetCards.availableCount ?? resetCards.count ?? 0);
-  if (!Number.isFinite(count) || count <= 0) return '重置卡 0 张';
-  const until = resetCards.until ?? resetCards.expiresAt ?? null;
-  const expiry = until ? new Date(until) : null;
-  const suffix = expiry && Number.isFinite(expiry.getTime()) ? `，最早到期 ${expiry.toISOString()}` : '';
-  return `重置卡 ${formatResetCreditsWords({ count })}${suffix}`;
-}
 
 function formatCardDetail(card) {
   return label(card.id, card.expiresAt ?? card.until ?? '到期时间未知');

@@ -3,7 +3,7 @@ import { reportedContext } from '../cli/state.mjs';
 import { writableAgent } from '../lib/agent-state/state.mjs';
 
 const delivered = message => Boolean(message?.received && !deliveryFailed(message));
-export const workerStallMs = 10 * 60_000;
+const workerStallMs = 10 * 60_000;
 export const workerResultReceiptMs = workerStallMs;
 export const isReleased = job => job?.retention?.releasedAt != null;
 export const isThresholdRetirement = reason => reason === 'context-limit' || reason === 'compaction-limit';

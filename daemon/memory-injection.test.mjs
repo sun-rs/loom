@@ -7,8 +7,6 @@ import { after, before, test } from 'node:test';
 import { mkdtempSync, spawnSync } from '../fixtures/test-process.mjs';
 import { deliveryId } from '../inbox/message.mjs';
 import { runtimeDirectory } from '../cli/project.mjs';
-import { createAccess } from '../lib/agent-memory/memory/access.mjs';
-import { createIndexQuery } from '../lib/agent-memory/memory/index-query.mjs';
 import { buildOarLaunch, buildResumeLaunch, buildSwitchLaunch, buildTuiLaunch } from '../lib/agent-memory/memory/launch-config.mjs';
 import { codexConfiguration } from './codex-launch.mjs';
 import { openOar } from './oar.mjs';
@@ -54,7 +52,6 @@ const item = (id, project, fields = {}) => ({
   id, project, revision: 1, layer: 'shared', kind: 'lesson', status: 'active',
   title: 'Fixture ' + id, body: 'Synthetic memory body', keywords: [], ...fields,
 });
-const rows = result => result.rows.map(row => row.id);
 
 function fixture(t, nativeOpen) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-memory-injection-'));
@@ -133,7 +130,6 @@ function fixture(t, nativeOpen) {
 
 const shared = 'MEM-SHARED';
 const ruling = 'MEM-USER-RULING';
-const preference = 'MEM-USER-PREFERENCE';
 const indexText = '背景笔记，仅供参考，使用前核验\n- ' + shared;
 function flag(argv, name) {
   const index = argv.findLastIndex(arg => arg === name || arg.startsWith(name + '='));
@@ -379,62 +375,6 @@ test('5c agy: the first existing briefing contains the authorized startup index'
   assert.match(inputs[0], /MEM-SHARED/);
   assert.match(inputs[0], /MEM-USER-RULING/);
   assert.doesNotMatch(inputs[0], /MEM-HIDDEN/);
-});
-
-test('5c R18 and R22: startup visibility and user-layer write authorization', async () => {
-  const entries = [
-    item(shared, 'A'), item(ruling, null, { layer: 'user', kind: 'ruling' }),
-    item(preference, null, { layer: 'user', kind: 'preference' }),
-    item('MEM-USER-LESSON', null, { layer: 'user' }),
-    item('MEM-SUPER-PRIVATE', null, { layer: 'private', owner: 'super' }),
-    item('MEM-AUDITOR-PRIVATE', 'A', { layer: 'private', owner: 'auditor' }),
-    item('MEM-OTHER-PROJECT', 'B'),
-  ];
-  const access = createAccess({ entries, now });
-  const query = createIndexQuery({ access });
-  for (const role of ['super', 'auditor', 'leader', 'worker']) {
-    const actor = binding(role, 'A', { attachments: [shared] });
-    const expected = {
-      super: entries.map(entry => entry.id), auditor: [ruling, preference, shared, 'MEM-AUDITOR-PRIVATE'],
-      leader: [ruling, preference, shared], worker: [],
-    }[role];
-    assert.deepEqual(rows(await query.index(actor)).sort(), expected.sort(), role);
-    if (role === 'auditor' || role === 'leader') {
-      for (const entry of entries.slice(1, 3)) {
-        assert.equal((await access.show(actor, entry.id)).item.id, entry.id);
-        assert.equal(access.canWrite(actor, entry), false);
-        assert.equal(access.canRevise(actor, entry), false);
-      }
-    }
-  }
-});
-
-for (const [name, count, title] of [['line', 203, 'Short title'], ['UTF-8 byte', 90, '界'.repeat(145)]]) {
-  test(`5c startup: ${name} budget counts the entire index and reports the exact omission count`, async () => {
-    const visible = Array.from({ length: count }, (_, i) => item('MEM-' + i, 'A', { title }));
-    const hidden = item('MEM-HIDDEN', 'B', { importance: 99 });
-    // Isolate these hard ceilings from any pre-existing token estimator.
-    const query = createIndexQuery({ access: createAccess({ entries: [...visible, hidden], now }), countTokens: () => 0 });
-    const index = await query.index(binding('leader', 'A'));
-    const lines = index.text.trimEnd().split('\n');
-    assert.ok(lines.length <= 200, `got ${lines.length} lines`);
-    assert.ok(Buffer.byteLength(index.text, 'utf8') <= 25_000, 'index exceeds 25 KB');
-    assert.ok(index.rows.length > 0 && index.rows.length < count);
-    assert.equal(lines.at(-1), `另有 ${count - index.rows.length} 条未加载`);
-    assert.doesNotMatch(index.text, /MEM-HIDDEN/);
-    for (const row of index.rows) assert.ok(lines.includes(row.line), 'truncation keeps a whole row');
-  });
-}
-
-test('5c startup: reference-note guidance is scoped to non-rulings', async () => {
-  const decision = item(ruling, null, { layer: 'user', kind: 'ruling' });
-  const note = item(shared, 'A');
-  const query = createIndexQuery({ access: createAccess({ entries: [decision, note], now }) });
-  const { text, rows: [decisionRow, noteRow] } = await query.index(binding('leader', 'A'));
-  const notice = text.indexOf('参考笔记') >= 0 ? text.indexOf('参考笔记') : text.indexOf('仅供参考');
-  assert.ok(notice >= 0 && text.includes(decisionRow.line) && text.includes(noteRow.line));
-  assert.ok((text.indexOf(decisionRow.line) < notice && notice < text.indexOf(noteRow.line)) ||
-    /(?:裁决|rulings?).{0,30}(?:除外|例外|except)/iu.test(text), 'reference notice also qualifies the ruling');
 });
 
 for (const [budget, title] of [['30 entries', 'Fixture'], ['3,000 characters', '界'.repeat(145)]]) {
@@ -741,18 +681,6 @@ for (const [name, title, body, check] of [
     check(row[1], row[2]);
   });
 }
-
-test('5c R22: a worker can show an attachment and cannot search or directly maintain entries', async () => {
-  const attached = item('MEM-ATTACHED', 'A', { keywords: ['takeover'] });
-  const detached = item('MEM-DETACHED', 'A', { keywords: ['takeover'] });
-  const worker = binding('worker', 'A', { cardId: 'CARD-A', attachments: [attached.id] });
-  const access = createAccess({ now, entries: [attached, detached] });
-  assert.deepEqual(rows(await access.search(worker, { query: 'takeover' })), []);
-  assert.equal((await access.show(worker, attached.id)).item.id, attached.id);
-  assert.deepEqual(await access.show(worker, detached.id), await access.show(worker, 'unknown'));
-  assert.equal(access.canWrite(worker, attached), false);
-  assert.equal(access.canRevise(worker, attached), false);
-});
 
 const codexKeys = ['features.memories', 'memories.generate_memories', 'memories.use_memories'];
 test('5d MEM-ISO-1: daemon Codex launch carries all three overrides', t => {

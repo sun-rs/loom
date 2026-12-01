@@ -55,44 +55,9 @@ export function oarTurnEndHead(project, row, start, end, { nextCard = false } = 
 }
 
 export const turnHeadsPath = (project, addr) => join(runtimeDirectory(project), 'sessions', `${addr}.turn-heads.json`);
-const isStart = event => event.hook_event_name === 'UserPromptSubmit' ||
-  event.hook_event_name === 'PreInvocation' && Number(event.invocationNum ?? 0) === 0;
-const isEnd = event => !event.paused && (event.fullyIdle === true && event.executionNum != null ||
-  ['Stop', 'StopFailure', 'Interrupt'].includes(event.hook_event_name) && event.fullyIdle !== false);
 const idOf = event => event.turn_id ?? event.turnId ?? event.turnStep;
 const sameId = (a, b) => a != null && b != null && String(a) === String(b);
-const compatible = (a, b) => a == null || b == null || sameId(a, b);
-const fresh = event => Math.abs(Date.now() - event.receivedAt) <= 5000;
 const save = (path, records) => writeState(path, JSON.stringify(records) + '\n');
-
-export function observeTuiHeads(project, row, events) {
-  const startIndex = events.findLastIndex(isStart);
-  if (startIndex < 0) return;
-  const start = events[startIndex];
-  if (!Number.isFinite(start.receivedAt)) return;
-  const end = events.slice(startIndex + 1).findLast(event => isEnd(event) && compatible(idOf(start), idOf(event)));
-  const path = turnHeadsPath(project, row.addr);
-  const records = JSON.parse(readText(path, '[]'));
-  const previous = records.find(item => start.deliveryId != null && item.deliveryId === start.deliveryId ||
-    item.startedAt === start.receivedAt && compatible(item.turnId, idOf(start)));
-  if (previous?.end || previous?.endSnapshot) return;
-  const record = previous ?? {};
-  if (!end && !record.start && fresh(start)) record.start = headAt(row.cwd);
-  if (end && fresh(end)) {
-    record.endedAt = end.receivedAt;
-    // Delivery linking can supply the pre-send boundary if both hooks arrived at once.
-    const snapshot = headAt(row.cwd);
-    if (record.start) record.end = finishHead(project, row, record.start, snapshot);
-    if (record.deliveryId == null) record.endSnapshot = snapshot;
-    if (end.hook_event_name === 'Interrupt' || end.is_interrupt) record.interruptedBy = 'user';
-    if (end.hook_event_name === 'StopFailure') record.failure = { kind: 'failed', message: end.error ?? end.error_message };
-  }
-  if (!record.start && !record.endSnapshot) return;
-  record.startedAt = start.receivedAt;
-  record.turnId ??= idOf(start) ?? null;
-  if (!previous) records.push(record);
-  save(path, records);
-}
 
 export function saveTuiInputHead(project, row, message) {
   if (!row || message.mode === 'steer') return;

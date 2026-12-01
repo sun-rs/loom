@@ -39,7 +39,7 @@ import { jsonRows, prepareJournal, readText } from './io.mjs';
 import { archiveNotifications, desktopEnabled, notifyExternal, projectNotifications } from './notifications.mjs';
 import { projectTodos, retiredTodoNotices } from './todos.mjs';
 import { organization } from './org.mjs';
-import { clip } from '../evidence/checks.mjs';
+import { clip } from '../lib/agent-memory/lib/check-evidence.mjs';
 import { checkFacts, plannedCardPaths } from '../evidence/facts.mjs';
 import { defaultCoalesceMs, readPolicy, setWorkerProfile, workerHandoffLimits,
   workerLimit, workerReuseLimits, workerWarmMs } from '../cli/policy.mjs';
@@ -143,8 +143,8 @@ export function createSupervisor(project, {
     createAgentState({ directory: agentStateDirectory(project), hc: false });
   const stopLocalAgentState = localAgentState?.subscribe(() => {});
   const sessions = ownedSessions(project, index, report, {
-    agentState: localAgentState,
-    ...sessionOptions, hostGrants: grants, ...accounts.collectors, memoryInjection: () => injection,
+    ...sessionOptions, agentState: sessionOptions?.agentState ?? localAgentState, hostGrants: grants,
+    ...accounts.collectors, memoryInjection: () => injection,
   });
   const projectMemory = createProjectMemory(project, { sessions, now, report, options: memoryOptions,
     providerOptions: memoryExtractorOptions, events: () => notifications.list(undefined, false, true), enqueueReview });
@@ -592,7 +592,7 @@ export function createSupervisor(project, {
 
   const watcher = createWatcher({
     listSessions: () => sessions.rows().filter(row => (row.backend === 'headless' || row.pane) && !isReleased(sessions.jobs.get(row.addr))),
-    ...(sessions.agentState && { inspectAgent: agentView }),
+    inspectAgent: agentView,
     readHooks(row) {
       const events = sessions.events(row.addr);
       return row.cli === 'claude' && row.backend === 'tui' ? withClaudeTranscriptStops(row, events, row.sessionId) : events;
@@ -938,7 +938,6 @@ export function createSupervisor(project, {
   }
 
   function agentView(row, pending) {
-    if (!sessions.agentState) return;
     const agent = agentStatus(row, sessions.agentState.lookup, {
       offline: !sessions.observationOnline(row), job: sessions.jobs.get(row.addr),
     });
@@ -2930,7 +2929,7 @@ export function createSupervisor(project, {
           const job = sessions.jobs.get(entry.addr);
           const worker = { ...entry, rules: ruleStatus(sessions.rowFor(entry.addr)), workerTier: storedWorkerTier(job), ...(storedHostUnconfined(job) && { unconfined: true }) };
           const details = workerStatus(sessions.rowFor(worker.addr));
-          return details ? { ...worker, ...details, ...(sessions.agentState && { state: worker.state }),
+          return details ? { ...worker, ...details, state: worker.state,
             releasedAt: details.retention.releasedAt ?? worker.releasedAt } : worker;
         });
         const gates = gateBoard(mail.messages, events, roleFor, packet => packet.gateBlockReason ??

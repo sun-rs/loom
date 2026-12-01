@@ -7,7 +7,7 @@ import { addressPattern } from '../inbox/tui.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { managedProject, projectDirectory, projectReceipt } from './project.mjs';
 
-export const sendUsage = 'loom send <target> [--mode queue|interrupt] [--from ADDR] [--project DIR] [--expect-reply|--wait] "<message>"';
+const sendUsage = 'loom send <target> [--mode queue|interrupt] [--from ADDR] [--project DIR] [--expect-reply|--wait] "<message>"';
 async function waitForReply(project, response) {
   const deadline = Date.now() + 300_000;
   let current;

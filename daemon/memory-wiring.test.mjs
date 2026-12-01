@@ -15,7 +15,6 @@ import { deliveryId, payloadDigest } from '../inbox/message.mjs';
 import { createAccess } from '../lib/agent-memory/memory/access.mjs';
 import { itemPath, renderEntry } from '../lib/agent-memory/memory/format.mjs';
 import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
-import { createMemoryStore } from '../lib/agent-memory/memory/store.mjs';
 import * as extractorState from '../lib/agent-memory/organizer/memory-extractor-state.mjs';
 import { readText } from './io.mjs';
 import { authorizeSocketCommand, socketCapabilities } from './socket-auth.mjs';
@@ -622,52 +621,6 @@ test('5a · redaction stays on and multiline private blocks never appear in entr
   assert.doesNotMatch(JSON.stringify([first, bypass, replay, await show(f, auditor, first.item.id), f.snapshot()]),
     /SYNTHETIC_MEMORY_SECRET|PRIVATE_BLOCK_[AB]|<\/?private>/);
 });
-async function expiredReceiptReplay() {
-  let state, now = initialTime;
-  const binding = { sessionId: 'S', principal: 'A', role: 'auditor', project: 'P', cardId: null };
-  const open = () => createMemoryStore({
-    now: () => now, readState: () => state, commitState: next => { state = structuredClone(next); },
-    evidence: { root: '/fixture', realpath: path => path }, classifySensitive,
-  });
-  let store = open();
-  const request = title => ({
-    op: 'put', requestId: title, expectedRevision: null, entry: draft(title, { project: 'P' }),
-  });
-  const old = request('old'), fresh = request('fresh');
-  const first = await store.write(binding, old);
-  now += 750;
-  const second = await store.write(binding, fresh);
-  assert.ok(first.ok && second.ok);
-  now = initialTime + 30 * 86_400_000 + 1;
-  store = open();
-  await store.maintain();
-  assert.deepEqual(state.receipts.map(row => row.requestId), [fresh.requestId]);
-  const retained = structuredClone(state);
-  assert.deepEqual(await store.write(binding, fresh), second);
-  assert.equal((await store.write(binding, { ...fresh, entry: { ...fresh.entry, body: 'Changed.' } })).code, 'conflict');
-  assert.deepEqual(state, retained);
-  assert.equal((await store.access.show(binding, first.item.id)).item.revision, 1);
-  return { store, binding, request, old, first, retained, snapshot: () => state };
-}
-
-test('6b L8 · store maintenance prunes full receipts and rejects changed expired replay', async () => {
-  const { store, binding, request, old, retained, snapshot } = await expiredReceiptReplay();
-  const replay = await store.write(binding, { ...request('new'), requestId: old.requestId });
-  assert.equal(replay.code, 'conflict', 'changed replay of an expired request ID must conflict');
-  assert.equal(replay.ok, false);
-  assert.deepEqual(snapshot(), retained);
-});
-
-test('6b L8 · identical replay after 30 days never creates a second entry', async () => {
-  const { store, binding, old, first, retained, snapshot } = await expiredReceiptReplay();
-  const replay = await store.write(binding, old);
-  const conflict = replay.ok === false && replay.code === 'conflict';
-  const idempotent = replay.ok === true && replay.item?.id === first.item.id &&
-    replay.receipt?.requestId === old.requestId;
-  assert.deepEqual({ entriesAdded: snapshot().entries.length - retained.entries.length, conflictOrIdempotent: conflict || idempotent },
-    { entriesAdded: 0, conflictOrIdempotent: true });
-});
-
 function noModel(t, f) {
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected model request'); });
   return (opened, prompted) => {
@@ -1199,27 +1152,6 @@ test('8a startup index renders short rulings without a hook or placeholder', asy
   for (const [title, pattern] of expected) {
     assert.ok(rows.some(({ line }) => pattern.test(line)), title + '\n' + rows.map(({ line }) => line).join('\n'));
   }
-});
-
-test('7c index puts rulings first, then higher importance and newer rulings', async () => {
-  const ruling = (hash, number, date, importance = 4, kind = 'ruling') => ({
-    id: `memory-event-${hash.repeat(64)}`, project: 'A', layer: 'shared', status: 'active', revision: 1,
-    title: kind === 'ruling' ? `R${number} Release policy ${number}` : 'Release checklist',
-    body: 'Verify the signed manifest.', kind, importance,
-    checkedAt: date, effectiveAt: date, updatedAt: date,
-  });
-  const old = ruling('0', 12, '2026-11-25T00:00:00Z');
-  const newest = ruling('f', 33, '2026-11-27T12:00:00Z');
-  const recent = ['e', 'd', 'c', 'b'].map((hash, i) => ruling(hash, 29 + i, '2026-11-27T00:00:00Z'));
-  const lessImportant = ruling('1', 11, '2026-11-27T12:00:00Z', 1);
-  const lesson = ruling('2', null, '2026-11-27T12:00:00Z', 99, 'lesson');
-  const access = createAccess({ entries: [lesson, ...recent, old, lessImportant, newest] });
-  const { rows } = await access.index({ role: 'leader', principal: 'leader', project: 'A' });
-  const ids = rows.map(row => row.id);
-  assert.equal(ids.length, 8);
-  assert.deepEqual(ids.slice(-3), [old.id, lessImportant.id, lesson.id], 'importance and ruling precedence hold');
-  assert.equal(ids[0], newest.id, 'newest ruling wins at equal importance');
-  assert.deepEqual(new Set(ids.slice(1, 5)), new Set(recent.map(row => row.id)), 'R29–R32 precede older rulings');
 });
 
 async function staysInHistory(f, reader, addr, turnId, reply, before) {

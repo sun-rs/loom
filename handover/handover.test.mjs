@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { publish } from '../inbox/store.mjs';
 import { main } from './cli.mjs';
 import { generateBrief, maxBriefTokens, recordLifecycle, retainedRecords } from './index.mjs';
-import { estimateTokens } from '../lib/token-budget.mjs';
+import { estimateTokens } from '../lib/agent-memory/lib/token-budget.mjs';
 
 const newIndex = (...rows) => ({ query: filter => rows.filter(row => row.project === filter.project) });
 const session = (addr, fields = {}) => ({ project: 'P', role: 'leader', addr, cli: 'claude', sessionId: addr, ...fields });

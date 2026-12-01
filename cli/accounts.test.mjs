@@ -28,21 +28,18 @@ test('Codex account info explains missing evidence', async () => {
 test('invariant [persistence] Codex card IDs and expiry survive a fresh read of the quota cache', async t => {
   const project = makeProject();
   t.after(() => rmSync(project, { recursive: true, force: true }));
-  const { refreshCodexDirectUsage } = await import('../lib/accounts/codex-direct-usage.mjs');
+  const { parseCodexDirectUsage } = await import('../lib/agent-accounts/lib/accounts/codex-direct-usage.mjs');
   const { createAccountStore: storeAt } = await import('../lib/agent-accounts/daemon/accounts.mjs');
-    const createAccountStore = (project, options) => storeAt(join(project, '.project/loomd'), options);
+  const createAccountStore = (project, options) => storeAt(join(project, '.project/loomd'), options);
   const { formatAccountsText, runAccounts } = await import('./accounts.mjs');
   const expiresAt = '2026-12-05T00:00:00.000Z';
   const weeklyReset = '2026-12-03T15:00:00.000Z';
-  const { observations } = await refreshCodexDirectUsage({
-    now, auth: { tokens: { access_token: 'fixture-token' } }, accountRef: 'fixture', active: true,
-    fetchImpl: async url => new Response(JSON.stringify(url.endsWith('/usage') ? {
-      plan_type: 'pro', rate_limit_reset_credits: { available_count: 1 }, rate_limit: {
-        primary_window: { used_percent: 12, limit_window_seconds: 18000 },
-        secondary_window: { used_percent: 34, limit_window_seconds: 604800, reset_at: Date.parse(weeklyReset) / 1000 },
-      },
-    } : { credits: [{ id: 'selected-card', status: 'available', expires_at: expiresAt }] })),
-  });
+  const observations = parseCodexDirectUsage({
+    plan_type: 'pro', rate_limit_reset_credits: { available_count: 1 }, rate_limit: {
+      primary_window: { used_percent: 12, limit_window_seconds: 18000 },
+      secondary_window: { used_percent: 34, limit_window_seconds: 604800, reset_at: Date.parse(weeklyReset) / 1000 },
+    },
+  }, { nowMs: now(), details: { credits: [{ id: 'selected-card', status: 'available', expires_at: expiresAt }] } });
   createAccountStore(project, { now }).observe(observations);
   const result = await runAccounts({ project, cli: 'codex' }, { now, codexVault: { listAccounts: async () => [] } });
   const [account] = result.accounts;

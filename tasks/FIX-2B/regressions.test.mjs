@@ -8,7 +8,7 @@ import { history, historyReader } from '../../cli/history.mjs';
 import { worktreeAt, worktreeDelta } from '../../evidence/worktree.mjs';
 import { forTurn } from '../../evidence/index.mjs';
 import { collectVerification } from '../../evidence/transcript.mjs';
-import { linkTuiInputHead, oarTurnEndHead, observeTuiHeads, saveTuiInputHead, turnHeadsPath } from '../../daemon/turn-heads.mjs';
+import { linkTuiInputHead, oarTurnEndHead, saveTuiInputHead, turnHeadsPath } from '../../daemon/turn-heads.mjs';
 import { eventPath } from '../../daemon/io.mjs';
 import { trackOar } from '../../daemon/oar.mjs';
 
@@ -195,11 +195,7 @@ test('TUI managed delivery and OAR journal persist independent Git facts at the 
   saveTuiInputHead(cwd, tui, message);
   put(cwd, 'tracked.txt', 'before\nfrom TUI\n');
   saveTuiInputHead(cwd, tui, message);
-  observeTuiHeads(cwd, tui, [
-    { hook_event_name: 'UserPromptSubmit', receivedAt: now },
-    { hook_event_name: 'Stop', receivedAt: now + 1 },
-  ]);
-  linkTuiInputHead(cwd, tui, message, { at: now + 1, completion: { at: now + 1 } });
+  linkTuiInputHead(cwd, tui, message, { at: now, completion: { at: now + 1 } });
   const [turn] = JSON.parse(readFileSync(turnHeadsPath(cwd, tui.addr)));
   assert.equal(turn.startedAt, now);
   assert.deepEqual(turn.end.git.files.map(file => file.path), ['tracked.txt']);

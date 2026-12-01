@@ -1,4 +1,4 @@
-import { shellBody } from './checks.mjs';
+import { shellBody } from '../lib/agent-memory/lib/check-evidence.mjs';
 
 const claimRules = [
   ['done', /^(?:[#>*\-\s]*)(?:(?:status\s*:\s*)?DONE)(?=[\s:*]|$)/gi],

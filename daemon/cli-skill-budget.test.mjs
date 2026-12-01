@@ -8,7 +8,7 @@ import { mkdtempSync } from '../fixtures/test-process.mjs';
 import { legacySpelling } from '../cli/surface.mjs';
 import { deliveryId } from '../inbox/message.mjs';
 import { coreByteLimits, coreTokenLimits, roleCore, skillRoot } from '../lib/role-skill.mjs';
-import { estimateTokens } from '../lib/token-budget.mjs';
+import { estimateTokens } from '../lib/agent-memory/lib/token-budget.mjs';
 import { createSupervisor } from './supervisor.mjs';
 
 for (const [role, bytes] of Object.entries(coreByteLimits)) {

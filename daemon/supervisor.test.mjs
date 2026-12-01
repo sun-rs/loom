@@ -18,7 +18,7 @@ import { deliveryId, payloadDigest, wireText } from '../inbox/message.mjs';
 import { inbox } from '../inbox/engine.mjs';
 import { publish } from '../inbox/store.mjs';
 import { roleCore, skillRoot } from '../lib/role-skill.mjs';
-import { estimateTokens } from '../lib/token-budget.mjs';
+import { estimateTokens } from '../lib/agent-memory/lib/token-budget.mjs';
 import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
 import { printStatusSummary } from '../cli/status-summary.mjs';
@@ -1376,7 +1376,7 @@ test('uses native agy activity to interrupt an in-flight queue delivery and cont
 });
 
 test('counts Chinese per character and clips English by the approximate token budget', async () => {
-  const { clipTokens } = await import('../lib/token-budget.mjs');
+  const { clipTokens } = await import('../lib/agent-memory/lib/token-budget.mjs');
   assert.equal(estimateTokens('甲乙abcd'), 3);
   for (const budget of [300, 1500]) {
     const chinese = clipTokens('字'.repeat(budget + 1), budget);

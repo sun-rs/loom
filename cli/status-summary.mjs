@@ -1,5 +1,5 @@
 import { basename } from 'node:path';
-import { clip } from '../evidence/checks.mjs';
+import { clip } from '../lib/agent-memory/lib/check-evidence.mjs';
 import { defaultStallMs, receipt } from '../inbox/engine.mjs';
 import { heldDelivery } from '../inbox/admin.mjs';
 import { deliveryFailed } from '../inbox/message.mjs';

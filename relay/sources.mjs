@@ -92,7 +92,7 @@ function transcriptPath(provider, cwd, terminal, stop) {
   }
 }
 
-export function terminalEvents(project, addr, terminal, sessionId) {
+function terminalEvents(project, addr, terminal, sessionId) {
   const cwd = existingPath(terminal.cwd);
   if (!within(project, cwd)) return [];
   const path = join(project, '.project/relay/events', `${addr}.jsonl`);
@@ -104,7 +104,7 @@ export function terminalEvents(project, addr, terminal, sessionId) {
     Number.isFinite(row.receivedAt) && row.receivedAt >= terminal.created_ms);
 }
 
-export function boundTranscript(provider, terminal, stop) {
+function boundTranscript(provider, terminal, stop) {
   return jsonl(transcriptPath(provider, realpathSync(terminal.cwd), terminal, stop));
 }
 
@@ -174,7 +174,7 @@ export function withClaudeTranscriptStops(terminal, events, sessionId, { hcDoneA
   });
 }
 
-export function finalFromStop(provider, stop, rows) {
+function finalFromStop(provider, stop, rows) {
   if (stop.paused || stop.fullyIdle === false) return;
   const direct = provider === 'codex' && nonempty(stop.last_assistant_message) ||
     provider === 'agy' && nonempty(stop.finalReply) || provider === 'claude' && nonempty(stop.backgroundReply);

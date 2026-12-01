@@ -19,7 +19,7 @@ import { hostGrantSpec, requestedWorkerTier } from '../lib/worker-tiers.mjs';
 const executable = fileURLToPath(new URL('../bin/loomd', import.meta.url));
 const invalid = message => new CommandError('invalid-arguments', message);
 const named = entries => Object.fromEntries(entries.map(key => [key, { type: 'string' }]));
-export const spawnUsage = 'loom spawn <role> --cwd DIR [--project DIR] [--task T --wave W] [--keep-warm] [--reason TEXT] [--expect-red] [--tier sandbox|integration|host | --integration] [--deliver stream | --deliver barrier --barrier SET] [--cli CLI] [--mode tui|headless] [--model MODEL] [--effort EFFORT] [--parent ADDR] [--handover-from OLD_ADDR] [--resume-session UUID] [--trust-workspace] ["<prompt>"]';
+const spawnUsage = 'loom spawn <role> --cwd DIR [--project DIR] [--task T --wave W] [--keep-warm] [--reason TEXT] [--expect-red] [--tier sandbox|integration|host | --integration] [--deliver stream | --deliver barrier --barrier SET] [--cli CLI] [--mode tui|headless] [--model MODEL] [--effort EFFORT] [--parent ADDR] [--handover-from OLD_ADDR] [--resume-session UUID] [--trust-workspace] ["<prompt>"]';
 export const grantUsage = 'loom grant host <task|wave> --reason REASON [--ttl 30m] [--uses N] [--write PATH]... [--wave] [--request] [--unconfined] [--project DIR]';
 export const daemonUsage = 'loom admin daemon start|stop|restart|status [--project DIR] [--foreground]';
 

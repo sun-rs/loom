@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { matchesPastePlaceholder } from '../adapters/claude/screen.mjs';
 import { claudeNativeDigest, payloadDigest, wireText } from '../inbox/message.mjs';
-import { nativeDelivery } from '../inbox/tui.mjs';
 import { agyPasteSegments } from './agent-input.mjs';
 import { adoptionWriteId, provePaste, utf8PasteChunk, writeGuardedInput } from './holder-paste.mjs';
 import { bindTuiSession } from './index.mjs';
@@ -158,19 +157,13 @@ test('the captured short receipt and matching Claude +15 chip are insufficient t
   assert.notEqual(adoptionWriteId(id, id, 'enter'), adoptionWriteId('other-holder', id, 'enter'));
 });
 
-test('Claude digest unwraps the native paste notation and treats a truncated marker as corrupt', () => {
+test('Claude digest unwraps the native paste notation and detects a truncated payload', () => {
   const wrapped = text => '\n\n<pasted_content id="abcd">\n' + text + '\n</pasted_content id="abcd">\n';
   assert.equal(claudeNativeDigest(wrapped(input), id), payloadDigest(body));
   assert.equal(claudeNativeDigest(input, id), payloadDigest(body));
   const truncated = wrapped(raw.subarray(6, written).toString()) + '\n\ufffd';
   assert.notEqual(claudeNativeDigest(truncated, id), payloadDigest(body));
-  const message = { id, attemptAt: 1000, text: body, mode: 'queue' };
-  const observation = { provider: 'claude', tui: { transport: 'holder-v3' },
-    events: [{ hook_event_name: 'UserPromptSubmit', session_id: 'native', receivedAt: 2000, prompt: truncated }] };
-  const corrupt = nativeDelivery(message, observation);
-  assert.equal(corrupt.corrupted.expected, payloadDigest(body));
-  assert.equal(corrupt.completion, undefined);
-  assert.equal(nativeDelivery(message, { ...observation, events: [{ ...observation.events[0], prompt: wrapped(input) }] }).payloadVerified, true);
+
 });
 
 test('agy proof recovers the exact suffix after completed bracketed segments and rejects a later Escape', async () => {

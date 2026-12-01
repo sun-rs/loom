@@ -14,7 +14,7 @@ import { agentStateDirectory } from '../daemon/agent-status.mjs';
 import { openIndex } from '../index/index.mjs';
 import { readPolicy, spawnProfile } from './policy.mjs';
 import { projectIndex, socketPath } from './project.mjs';
-import { estimateTokens } from '../lib/token-budget.mjs';
+import { estimateTokens } from '../lib/agent-memory/lib/token-budget.mjs';
 import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
 import { deliveryDecision } from '../inbox/admin.mjs';
 import { wireText } from '../inbox/message.mjs';

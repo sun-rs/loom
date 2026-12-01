@@ -5,10 +5,10 @@ import { isAbsolute, join, relative } from 'node:path';
 import { collectVerification } from './transcript.mjs';
 import { collectGit, isCredentialPath } from './git.mjs';
 import { compareClaims } from './claims.mjs';
-import { checkEvidence, sandboxDenialCounts } from './checks.mjs';
+import { checkEvidence, sandboxDenialCounts } from '../lib/agent-memory/lib/check-evidence.mjs';
 import { checkFacts } from './facts.mjs';
 import { verificationDetails, verificationSummary } from './verification.mjs';
-import { clipTokens } from '../lib/token-budget.mjs';
+import { clipTokens } from '../lib/agent-memory/lib/token-budget.mjs';
 
 const safeKey = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const stores = { codex: '/.codex/sessions/', claude: '/.claude/projects/', agy: '/.gemini/antigravity-cli/brain/' };

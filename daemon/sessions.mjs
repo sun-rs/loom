@@ -24,7 +24,7 @@ import { tuiHolders } from './tui-holder.mjs';
 import { verifyTuiHolderAttachment } from './tui-holder-attachment.mjs';
 import { recoverNativeDelivery } from './recovery.mjs';
 import { claudeAuthMode, spawnProfile, enforceDeny, readPolicy } from '../cli/policy.mjs';
-import { headAt, linkTuiInputHead, observeTuiHeads, saveTuiInputHead } from './turn-heads.mjs';
+import { headAt, linkTuiInputHead, saveTuiInputHead } from './turn-heads.mjs';
 import { controlTui, wrapperFailedStart } from '../runtimes/tui/transport.mjs';
 import { controlHello, requestControl } from '../tui/pty-control.mjs';
 import { attachHost } from './host-client.mjs';
@@ -55,7 +55,7 @@ import { roleCore, roleSkillVersion, skillModules } from '../lib/role-skill.mjs'
 const runtimeIds = { codex: 'codex', agy: 'antigravity', claude: 'claude', opencode: 'opencode' };
 const modes = new Set(['tui', 'headless']);
 const guardedAbort = new Set(['codex', 'agy', 'opencode']);
-export const opencodeExportFailureLimit = 3;
+const opencodeExportFailureLimit = 3;
 const pipeRecoveryLimit = 4;
 const pipeRecoveryWindow = 120_000;
 const hasText = value => typeof value === 'string' && value.trim().length > 0;
@@ -136,7 +136,7 @@ export function ownedSessions(project, index, report, {
     jobs.set(job.row.addr, job);
   }
   function observeAgyAuth(row, job, terminal) {
-    if (!agentState || row.cli !== 'agy' || row.endedAt != null) return;
+    if (row.cli !== 'agy' || row.endedAt != null) return;
     recordObservation(row.addr, () => {
       const accountDir = !job.account && !job.accountDir && legacyAgyLaunchDirectory(terminal, job.agyAuthLog);
       const expected = expectedAgyAccount(project, accountDir ? { ...job, accountDir } : job);
@@ -155,7 +155,7 @@ export function ownedSessions(project, index, report, {
     catch (error) { report(`agent-state ${addr}: ${error.code ?? error.name}`); }
   }
   function observeHost(row, runtime) {
-    if (!agentState || !runtime?.session?.id) return;
+    if (!runtime?.session?.id) return;
     const observation = runtime.agentObservation?.();
     const records = runtime.rows ?? [];
     const offset = relayPositions.get(runtime) ?? 0;
@@ -170,7 +170,6 @@ export function ownedSessions(project, index, report, {
     }
   }
   function retireObservation(row, at) {
-    if (!agentState) return;
     recordObservation(row.addr, () => {
       if (row.backend === 'headless') agentState.retire(`oar:${row.addr}`, at);
       else if (row.pane) {
@@ -288,7 +287,7 @@ export function ownedSessions(project, index, report, {
   async function deliveryHcTarget(observed) {
     const row = deliveryRow(observed.address);
     const job = row && jobs.get(row.addr);
-    if (!job || row.endedAt != null || !row.pane || !agentState?.hcOnline()) return;
+    if (!job || row.endedAt != null || !row.pane || !agentState.hcOnline()) return;
     const current = agentState.lookup(row.pane);
     const bound = current && deliveryStatus(current);
     if (!bound || bound.streamId !== observed.streamId || bound.sessionId !== observed.sessionId ||
@@ -316,7 +315,7 @@ export function ownedSessions(project, index, report, {
       }
       return;
     }
-    const raw = row.pane && agentState?.lookup(row.pane);
+    const raw = row.pane && agentState.lookup(row.pane);
     const observed = raw && deliveryStatus(raw);
     // Some TUIs first publish their native ID on the opening turn. That
     // transcript can prove this attempt only on the same owned HC pane.
@@ -408,7 +407,7 @@ export function ownedSessions(project, index, report, {
     return terminalCall(job, command, row.pane, ...args);
   }
 
-  const local = tui(project, managedHc, callHc !== hc, async (binding, method, params, addr) => {
+  const local = tui(managedHc, async (binding, method, params, addr) => {
     if (binding.transport !== 'holder-v3') return controlTui(binding, method, params);
     const row = rowFor(addr);
     const job = jobs.get(addr);
@@ -419,7 +418,7 @@ export function ownedSessions(project, index, report, {
     if (method === 'confirmations') return session.confirmations(params.id);
     if (['submit', 'interrupt', 'dialog'].includes(method)) return session[method](params);
     throw new Error('Unknown holder controller method');
-  }, agentState && {
+  }, {
     lookup(target) {
       const row = rowFor(target.addr);
       const job = jobs.get(target.addr);
@@ -439,7 +438,6 @@ export function ownedSessions(project, index, report, {
             await runtime?.pull?.();
             if (runtime) unavailableObservations.delete(runtime);
           } catch (error) {
-            if (!agentState) throw error;
             if (runtime) unavailableObservations.add(runtime);
             return { state: 'unknown', agent: null, events: [], row };
           }
@@ -449,9 +447,9 @@ export function ownedSessions(project, index, report, {
         const retention = job?.retention;
         const hotswap = job?.hotswap;
         if (row && job) observeAgyAuth(row, job);
-        const observed = agentState && row && runtime && boundAgentRow(row, agentState.lookup, job);
-        const agent = agentState ? !observed || hotswap || runtime?.stuck ||
-          job?.stopping || isReleased(job) || observed.streamId !== runtime.streamId ? null : observed : undefined;
+        const observed = row && runtime && boundAgentRow(row, agentState.lookup, job);
+        const agent = !observed || hotswap || runtime?.stuck || job?.stopping || isReleased(job) ||
+          observed.streamId !== runtime.streamId ? null : observed;
         const snapshot = oarSnapshot(runtime, events(target.addr), row?.endedAt != null || runtime?.endedAt != null, agent);
         return { ...snapshot,
           ...(row?.endedAt === null && hotswap &&
@@ -467,13 +465,12 @@ export function ownedSessions(project, index, report, {
         events: events(target.addr).filter(event => !event.agent_id &&
           (!row.sessionId || (event.session_id ?? event.conversationId) === row.sessionId)) };
       const job = jobs.get(target.addr);
-      const transcriptPath = agentState && (row?.cli === 'opencode' && row.transcriptPath === eventPath(project, row.addr) ?
-        row.transcriptPath + '.native.json' : checkedTranscript(row?.transcriptPath, row));
+      const transcriptPath = row?.cli === 'opencode' && row.transcriptPath === eventPath(project, row.addr) ?
+        row.transcriptPath + '.native.json' : checkedTranscript(row?.transcriptPath, row);
       let snapshot;
       try {
         snapshot = await local.inspect({ ...target, tui: job?.tui, sessionId: row?.sessionId, transcriptPath });
-      } catch (error) {
-        if (!agentState) throw error;
+      } catch {
         return { state: 'unknown', agent: null, events: [], row };
       }
       return snapshot;
@@ -494,8 +491,7 @@ export function ownedSessions(project, index, report, {
         catch (error) { report(error.message); }
         return native;
       }
-      const recorded = oarDelivery(message, observation, { boundOnly: Boolean(agentState) });
-      const runtime = running.get(message.target.addr);
+      const recorded = oarDelivery(message, observation, { boundOnly: true });
       const completion = recorded?.completion;
       const row = rowFor(message.target.addr);
       if (completion?.outcome?.kind === 'completed' && !completion.body) {
@@ -518,11 +514,7 @@ export function ownedSessions(project, index, report, {
           return { ...recorded, completion: { ...verified, body, replySource } };
         }
       }
-      if (recorded?.completion || recorded?.dropped || recorded?.failed || runtime?.streamId &&
-          runtime.streamId === message.nativeAttempt?.streamId && !message.issue) return recorded;
-      if (agentState) return recorded;
-      const native = recoverNativeDelivery(row, message);
-      return native?.completion ? native : recorded ?? native;
+      return recorded;
     },
     plan: (provider, mode) => local.plan(provider, mode),
     async interrupt(message, _keys, observation) {
@@ -1101,7 +1093,7 @@ export function ownedSessions(project, index, report, {
         }
         const launch = await memoryInjection?.()?.launch(job, sessionMemoryBinding(row, job));
         reserveStatusline(job, row);
-        if (agentState && row.cli === 'agy') {
+        if (row.cli === 'agy') {
           job.agyAuthLog = join(path, `${row.addr}.${randomUUID()}.agy.log`);
           delete job.agyAuth;
           save(job);
@@ -1131,7 +1123,7 @@ export function ownedSessions(project, index, report, {
         await verifyTuiHolderAttachment(job.tui, row, terminal, { controller, save: () => save(job) });
       }
       bindings.set(row.addr, bound(row, { ...job.paneBinding, tui: transportReceipt(job.tui) }));
-      if (agentState && !job.herdr) {
+      if (!job.herdr) {
         await layout?.labelForObservation?.(row, terminal).catch(error => report(`agent-state pane ${row.addr}: ${error.message}`));
       }
       if (job.herdr && !job.herdrPlaced && layout) {
@@ -1194,7 +1186,7 @@ export function ownedSessions(project, index, report, {
   async function refreshTui(job, row) {
     const terminal = await getPane(job, row);
     if (terminal) activity.set(row.addr, terminal.status_ms);
-    if (terminal?.state === 'live' && agentState && !job.stopping && !job.resumingExplicit &&
+    if (terminal?.state === 'live' && !job.stopping && !job.resumingExplicit &&
         job.autoTrustWorkspace && job.tui?.socket) {
       const observed = boundAgentRow(row, agentState.lookup, job);
       if (observed?.state === 'blocked' && observed.kind === 'unknown') {
@@ -1246,13 +1238,6 @@ export function ownedSessions(project, index, report, {
         catch { /* Transcript file may be transient or outside allowed path. */ }
         if (canonical && row.transcriptPath !== canonical) row = index.update(row.addr, { transcriptPath: canonical });
       }
-    }
-    if (row.sessionId && !agentState) {
-      try {
-        const bound = hooks.filter(event => !event.agent_id && (event.session_id ?? event.conversationId) === row.sessionId);
-        observeTuiHeads(project, row, row.cli === 'claude' ? withClaudeTranscriptStops(row, bound, row.sessionId) : bound);
-      }
-      catch (error) { report(error.message); }
     }
     await refreshAccounts(job, row, { transcript: row.transcriptPath, hooks });
     if (terminal && !completedPane(terminal)) observeAgyAuth(row, job, terminal);

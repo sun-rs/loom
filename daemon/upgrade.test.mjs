@@ -3,7 +3,7 @@ import { execFile, mkdtempSync, spawn } from '../fixtures/test-process.mjs';
 import { anchorUpgradeProcesses } from '../fixtures/upgrade-spawn.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
@@ -25,7 +25,7 @@ const exec = promisify(execFile);
 const root = resolve(import.meta.dirname, '..');
 const supported = platforms.includes(`${process.platform}-${process.arch}`);
 const read = path => JSON.parse(readFileSync(path, 'utf8'));
-const cliTimeout = args => (args[0] === 'upgrade' && args.includes('--to') ||
+const cliTimeout = args => (args[0] === 'upgrade' && (args.includes('--to') || args.includes('--rollback')) ||
   args.slice(0, 3).join(' ') === 'admin daemon restart') ? 160_000 : 25_000;
 
 async function retryPreflight(probe, pause = delay) {
@@ -183,8 +183,12 @@ test('failed verification restores the old writer and a successful upgrade prese
   const project = join(dir, 'project');
   const metadata = join(project, '.project');
   const runtime = join(metadata, 'loomd');
-  const candidate = join(dir, 'candidate');
-  const cli = join(root, 'bin', 'loom');
+  const cell = join(dir, '.loom-cell');
+  const releases = join(cell, 'releases');
+  const firstRelease = join(releases, 'first');
+  const candidate = join(releases, 'candidate');
+  const active = join(cell, 'active');
+  const cli = join(dir, '.local', 'bin', 'loom');
   const codex = join(dir, 'codex');
   const ps = join(dir, 'ps');
   const denyLookup = join(dir, 'deny-holder-lookup');
@@ -214,7 +218,12 @@ test('failed verification restores the old writer and a successful upgrade prese
     }
     process.exit(found ? 0 : 1);
   `, { mode: 0o700 });
-  const anchor = scopedPs ? await anchorUpgradeProcesses(t, dir, project, root, candidate) : {};
+  copyRelease(firstRelease);
+  copyRelease(candidate);
+  symlinkSync(firstRelease, active);
+  mkdirSync(join(dir, '.local', 'bin'), { recursive: true });
+  symlinkSync(join(active, 'bin', 'loom'), cli);
+  const anchor = scopedPs ? await anchorUpgradeProcesses(t, dir, project, firstRelease, candidate) : {};
   const env = { ...anchor, HOME: dir, TMPDIR: dir, CODEX_HOME: dir, XDG_STATE_HOME: join(dir, 'state'), PATH: process.env.PATH, LOOM_CODEX_BIN: codex,
     OAR_CODEX_BIN: codex, LOOM_CLAUDE_BIN: codex, LOOM_AGY_BIN: codex, LOOM_OPENCODE_BIN: codex,
     LOOM_DESKTOP_NOTIFY: '0', LOOM_TEST_PS: ps, LOOM_TEST_CODEX_PIPES: '1', LOOM_EXTERNAL_SUPER: '1',
@@ -242,7 +251,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   });
 
   mkdirSync(runtime, { recursive: true });
-  const initial = { current: { root, id: root, digest: releaseDigest(root) } };
+  const initial = { current: { root: firstRelease, id: firstRelease, digest: releaseDigest(firstRelease) } };
   writeFileSync(join(runtime, 'release.json'), JSON.stringify(initial));
   writeFileSync(join(runtime, 'prompt-smoke.json'),
     JSON.stringify({ codex: { cli: 'codex', version: '0.171.0', binary: codex, status: 'passed' } }));
@@ -252,7 +261,6 @@ test('failed verification restores the old writer and a successful upgrade prese
   for (const transient of ['.test-aKYwiY', '.evidence-test-scratch', '.build-staging']) {
     assert.equal(includeReleaseEntry(transient), false);
   }
-  copyRelease(candidate);
   const main = join(candidate, 'daemon', 'main.mjs');
   const candidateCode = readFileSync(main, 'utf8');
   const verify = '      validateReattachment(handoff, { sessions: attached });';
@@ -311,6 +319,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   assert.equal(original.protocol, 3);
   assert.deepEqual(read(join(runtime, 'generation.json')), generation);
   assert.equal((await run('daemon', 'status')).pid, previous.pid);
+  assert.equal(readlinkSync(active), firstRelease);
 
   const failed = await retryPreflight(() => run('upgrade', '--to', candidate));
   assert.equal(failed.phase, 'failed', JSON.stringify(failed));
@@ -319,7 +328,8 @@ test('failed verification restores the old writer and a successful upgrade prese
   assert.notEqual(failed.pid, previous.pid);
   const restored = await run('daemon', 'status');
   assert.equal(restored.pid, failed.pid);
-  assert.equal(restored.release.root, root);
+  assert.equal(restored.release.root, firstRelease);
+  assert.equal(readlinkSync(active), firstRelease);
   assert.deepEqual(read(join(runtime, 'release.json')), initial);
   assert.equal(read(join(runtime, 'upgrade.json')).error, failed.error);
   assert.equal(read(join(runtime, 'generation.json')).generation, generation.generation + 2);
@@ -338,6 +348,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   writeFileSync(main, candidateCode);
   const committed = await retryPreflight(() => run('upgrade', '--to', candidate));
   assert.equal(committed.phase, 'committed', JSON.stringify(committed));
+  assert.equal(realpathSync(cli), join(candidate, 'bin', 'loom'));
   const published = await run('daemon', 'status');
   assert.notEqual(published.pid, failed.pid);
   assert.deepEqual(published.release.nodeRuntime, { path: process.execPath, version: process.versions.node, abi: process.versions.modules });
@@ -362,6 +373,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   assert.deepEqual((await run('daemon', 'status')).release, published.release);
   assert.deepEqual(restarted.sessions, current.sessions);
   assert.equal(readFileSync(join(runtime, 'release.json'), 'utf8'), pointer);
+  assert.equal(realpathSync(cli), join(candidate, 'bin', 'loom'));
   await answered(after);
   await delivery(queued.id, 'accepted');
   const released = await run('send', addr, '--json', '--mode', 'interrupt', 'Release the fixture turn');
@@ -369,6 +381,12 @@ test('failed verification restores the old writer and a successful upgrade prese
   await answered(queued.id);
   const attempts = readFileSync(join(project, 'native-deliveries.jsonl'), 'utf8');
   for (const id of [after, held.id, queued.id, released.id]) assert.equal(attempts.split(`[loom:${id}]`).length, 2);
+  await checkCapabilities();
+
+  const rollback = await retryPreflight(() => run('upgrade', '--rollback'));
+  assert.equal(rollback.phase, 'committed', JSON.stringify(rollback));
+  assert.equal(realpathSync(cli), join(firstRelease, 'bin', 'loom'));
+  assert.deepEqual((await run('upgrade', '--status')).sessions, current.sessions);
   await checkCapabilities();
 });
 

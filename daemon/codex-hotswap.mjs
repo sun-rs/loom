@@ -3,27 +3,17 @@ import { join, resolve } from 'node:path';
 import { CODEX_DAEMON_RESTART_CMD, keepCodexDaemonCurrent } from '../lib/accounts/codex-vault/codex-daemon.mjs';
 import { assertNotSharedCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 
-export const DEFAULT_LOOM_CODEX_HOME = join(homedir(), '.loom', 'codex-home');
+const DEFAULT_LOOM_CODEX_HOME = join(homedir(), '.loom', 'codex-home');
 // Ported from magpie internal/agent/codex_daemon.go@3b7a657:codexDaemonEvery
 export const CODEX_DAEMON_POLL_EVERY_MS = 15_000;
 const DEFAULT_OTHERS_EVERY_MS = 300_000;
-export const HOTSWAP_PHASES = Object.freeze([
-  'checking',
-  'draining',
-  'stopping-daemon',
-  'swapping',
-  'restarting-daemon',
-  'reconnecting',
-  'completed',
-  'aborted',
-]);
 
-export function normalizeCodexHome(codexHome) {
+function normalizeCodexHome(codexHome) {
   const target = typeof codexHome === 'string' && codexHome.trim() ? codexHome.trim() : DEFAULT_LOOM_CODEX_HOME;
   return resolve(target);
 }
 
-export function isGlobalCodexHome(codexHome) {
+function isGlobalCodexHome(codexHome) {
   return normalizeCodexHome(codexHome) === resolve(join(homedir(), '.codex'));
 }
 

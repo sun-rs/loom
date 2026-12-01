@@ -7,19 +7,7 @@ import { test } from 'node:test';
 import { inbox } from './engine.mjs';
 import { conclusoryReply, deliveryId, wireText } from './message.mjs';
 import { lookup } from './store.mjs';
-import { inputPlan, nativeDelivery } from './tui.mjs';
-
-test('a native submission still reconciles when the wrapper withheld Enter', () => {
-  const id = randomUUID();
-  const sessionId = randomUUID();
-  const observation = {
-    provider: 'claude', book: new Map([[id, { hostReceipt: { accepted: false } }]]),
-    tui: { bookPath: 'fixture' },
-    events: [{ hook_event_name: 'UserPromptSubmit', session_id: sessionId, receivedAt: 2000,
-      prompt: wireText(id, 'manually submitted draft') }],
-  };
-  assert.equal(nativeDelivery({ id, attemptAt: 1000 }, observation).sessionId, sessionId);
-});
+import { inputPlan } from './tui.mjs';
 
 test('automatic replies require a conclusion and honour an explicit NOREPLY', () => {
   for (const text of ['收到，继续等待', '核对一致，无需回复本条', '报到内容一致，我不另发消息', 'NOREPLY\nPASS']) {

@@ -1,20 +1,9 @@
-import { constants, chmodSync, closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, renameSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { readText, syncDirectory } from '../lib/agent-accounts/daemon/io.mjs';
 
-export function readText(path, fallback = '') {
-  let fd;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (!fstatSync(fd).isFile()) throw new Error('Expected a regular file');
-    return readFileSync(fd, 'utf8');
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return fallback;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
+export { readText, syncDirectory };
 
 export const jsonRows = text => text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean).map(line => JSON.parse(line));
 export const eventPath = (project, addr) => join(project, '.project', 'relay', 'events', `${addr}.jsonl`);
@@ -32,11 +21,6 @@ export function prepareJournal(path) {
   const complete = text.slice(0, last);
   truncateSync(path, Buffer.byteLength(complete));
   return complete;
-}
-
-export function syncDirectory(path) {
-  const dir = openSync(path, 'r');
-  try { fsyncSync(dir); } finally { closeSync(dir); }
 }
 
 export function writeState(path, text, { mode } = {}) {

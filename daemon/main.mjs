@@ -11,7 +11,7 @@ import { createAgentState } from '../lib/agent-state/index.mjs';
 import { agentStateDirectory } from './agent-status.mjs';
 import { projectLayout } from './herdr-layout.mjs';
 import { readText, syncDirectory } from './io.mjs';
-import { activeRelease, installManagedCli, nextController, releaseDigest, releaseId, releaseRoot, upgradeState } from './release.mjs';
+import { activeRelease, installManagedCli, nextController, publishHostRelease, releaseDigest, releaseId, releaseRoot, upgradeState } from './release.mjs';
 import { runningNode } from '../lib/node-runtime.mjs';
 import { beginUpgrade, checkUpgradeAttachments, daemonProtocol, liveHandoff, planUpgrade, selfCheck, upgradePreflight,
   validateHandoff, validateReattachment } from './upgrade.mjs';
@@ -153,7 +153,13 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
       installManagedCli(project);
     }
     supervisor.activateDelivery();
-    if (currentUpgrade) supervisor.prepareUpgradeQueue(state);
+    if (currentUpgrade) {
+      supervisor.prepareUpgradeQueue(state);
+      // A retained predecessor may have committed without updating the host launcher.
+      if (handoff && !recovering) {
+        void publishHostRelease(project, state).catch(error => console.error(`Host Loom launcher: ${error.message}`));
+      }
+    }
     return activated = true;
   }
   function serial(task) {

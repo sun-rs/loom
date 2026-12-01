@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { readRetained } from './retention.mjs';
 import { clip, evidenceLines, gitLines, inboxLines, oneLine, time, unavailable, watchLines, waveLines, workerLines } from './sources.mjs';
 import { adapterFor, openNative, roles } from './transcript.mjs';
-import { clipTokens, estimateTokens as size } from '../lib/token-budget.mjs';
+import { clipTokens, estimateTokens as size } from '../lib/agent-memory/lib/token-budget.mjs';
 import { charterLines, projectDocument, rulingLines } from './organization.mjs';
 import { isBlockedReply, replyConclusion } from '../inbox/message.mjs';
 import { replyForDelivery } from '../inbox/reply-file.mjs';

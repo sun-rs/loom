@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { deliverySkillEvents } from '../../daemon/skill-events.mjs';
 import { assembleRoleCore, roleCore, roleSkillVersion, skillModules, stripSkillComments } from '../../lib/role-skill.mjs';
-import { estimateTokens } from '../../lib/token-budget.mjs';
+import { estimateTokens } from '../../lib/agent-memory/lib/token-budget.mjs';
 
 // Read-only replay. The fixture actor tests instruction availability, including an
 // on-demand quickref read for preflight. Native CLI behavior requires host evidence.

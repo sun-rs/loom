@@ -1,8 +1,8 @@
 import { approval, choice } from './prompt-state.mjs';
 
 const apps = new Map([['antigravity', 'agy'], ['claude-code', 'claude'], ['opencode-mini', 'opencode']]);
-export const hcWritable = state => state === 'idle' || state === 'done';
-export const hcBusy = state => ['working', 'busy', 'running'].includes(state);
+const hcWritable = state => state === 'idle' || state === 'done';
+const hcBusy = state => ['working', 'busy', 'running'].includes(state);
 export const hcDoneAfter = (since, status) => Number.isFinite(since) && status?.state === 'done' && status.at >= since;
 const kinds = new Set(['permission', 'question', 'auth']);
 

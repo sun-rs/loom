@@ -22,7 +22,7 @@ import { formatRecoverText, recoverAllProjects, recoverProject, requireSuperCall
 import { eventPath } from './io.mjs';
 import { superUp } from './super-up.mjs';
 import { roleCore, skillModules } from '../lib/role-skill.mjs';
-import { estimateTokens } from '../lib/token-budget.mjs';
+import { estimateTokens } from '../lib/agent-memory/lib/token-budget.mjs';
 
 const containsPrompt = (item, id) => item.id === id || item.input.includes(`--- 投递 ${id} ---`);
 

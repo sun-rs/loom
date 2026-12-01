@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { legacySpelling } from '../cli/surface.mjs';
 import { assembleRoleCore, coreByteLimits, coreTokenLimits, roleCore, roleSkillVersion, skillRoot } from '../lib/role-skill.mjs';
-import { estimateTokens } from '../lib/token-budget.mjs';
+import { estimateTokens } from '../lib/agent-memory/lib/token-budget.mjs';
 import { lintSkill } from '../lint/skill.mjs';
 
 const project = fileURLToPath(new URL('..', import.meta.url));

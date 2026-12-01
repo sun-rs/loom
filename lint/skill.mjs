@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { estimateTokens } from '../lib/token-budget.mjs';
+import { estimateTokens } from '../lib/agent-memory/lib/token-budget.mjs';
 import { coreByteLimits, coreTokenLimits, maxCoreLines, maxModuleTokens, roleCore, skillModuleNames, skillRoles } from '../lib/role-skill.mjs';
 
 const rootPath = 'skills/loom';

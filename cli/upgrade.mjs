@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
-import { activeRelease, upgradeState } from '../daemon/release.mjs';
+import { activeRelease, publishHostRelease, upgradeState } from '../daemon/release.mjs';
 import { checkUpgradeAttachments, checkWorkerUpgrade, liveHandoff } from '../daemon/upgrade.mjs';
 import { crossProjectUpgradeProof } from '../daemon/socket-auth.mjs';
 import { projectDirectory, projectIndex, projectReceipt } from './project.mjs';
@@ -71,7 +71,9 @@ export async function upgrade(args, { warn = message => console.error(`Warning: 
     if (values.check) return { ok: true, ...verified, ...context, eligible, ...await smoke() };
     if (!eligible) throw new CommandError('not-ready', 'Some sessions could not be verified. Run loom upgrade --check for details.');
   }
-  return applyUpgrade(project, plan, context);
+  const completed = await applyUpgrade(project, plan, context);
+  await publishHostRelease(project, completed).catch(error => warn(`Host Loom launcher: ${error.message}`));
+  return completed;
 }
 
 export async function restartDaemon(project) {
