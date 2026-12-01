@@ -130,7 +130,8 @@ test('agy launch settings pass statusline data through loomd into the project ac
   const profile = { cli: 'agy', accountRef: 'test-agy', configDir, models: ['model'] };
   mkdirSync(configDir, { recursive: true });
   writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({ accounts: { profiles: [profile] } }));
-  const expectedEnv = { ANTIGRAVITY_APP_DATA_DIR: configDir, GEMINI_HOME: join(configDir, '..'), AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', HOME: accountHome };
+  const expectedEnv = { ANTIGRAVITY_APP_DATA_DIR: configDir, GEMINI_HOME: join(configDir, '..'),
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true', HOME: accountHome };
   const substitute = join(project, 'agy-fixture');
   const hc = join(project, 'hc-fixture.cjs');
   writeFileSync(substitute, `#!${process.execPath}

@@ -1,0 +1,150 @@
+{
+  "todos": [
+    {
+      "pausedFor": [],
+      "escalations": [
+        {
+          "to": "auditor",
+          "at": 1796001964537
+        },
+        {
+          "to": "super",
+          "at": 1796007364611
+        },
+        {
+          "to": "user",
+          "at": 1796014564181
+        }
+      ],
+      "project": "/Users/sun/Code/loom-pilot-cell",
+      "subject": "gate-acct-switch-r2",
+      "owner": "auditor",
+      "createdAt": 1796000163984,
+      "id": "gate:77e49f2b-e562-24b5-98b9-20d1961b799d",
+      "kind": "gate",
+      "stage": "state-gate",
+      "text": "missing or stale rulingsVersion receipt",
+      "stageEnteredAt": 1796000163984
+    }
+  ],
+  "reminders": [
+    {
+      "owner": "auditor",
+      "subject": "历史待办 · gate · gate:77e49f2b-e562-24b5-98b9-20d1961b799d",
+      "type": "migrated",
+      "stage": "历史待办 gate:77e49f2b-e562-24b5-98b9-20d1961b799d",
+      "stageStartedAt": 1796000163984,
+      "dueAt": 1796001963984,
+      "key": "[\"explicit\",\"auditor\",\"migrated\",\"gate:77e49f2b-e562-24b5-98b9-20d1961b799d\"]",
+      "id": "377d6dd82b11526f",
+      "status": "open",
+      "createdAt": 1796104292021,
+      "count": 1,
+      "reminders": 4,
+      "nextReminderAt": 1796114192565,
+      "reachedDueAt": 1796104292090,
+      "lastRemindedAt": 1796110592565
+    }
+  ],
+  "inbox": {
+    "messages": [
+      {
+        "id": "77e49f2b-e562-24b5-98b9-20d1961b799d",
+        "phase": "received",
+        "mode": "queue",
+        "target": {
+          "addr": "loom-ce42453b-0ab8-484d-a74d-8e0fab4d70b3",
+          "cwd": "/Users/sun/Code/loom-pilot-cell",
+          "provider": "claude",
+          "createdAt": 1795969651042,
+          "backend": "tui",
+          "pid": 82704,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "from": {
+          "addr": "loom-f1f61a04-4a73-4300-8a41-5b5105034a40",
+          "cwd": "/Users/sun/Code/loom-pilot-cell",
+          "provider": "agy",
+          "createdAt": 1795815245711,
+          "backend": "tui",
+          "pid": 13301,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "createdAt": 1796000163984,
+        "received": {
+          "at": 1796014645145,
+          "sessionId": "2899a35c-e934-4746-8c8b-750bc48e9350"
+        },
+        "gateId": "gate-acct-switch-r2",
+        "gateProject": "/Users/sun/Code/loom-pilot-cell",
+        "gateRound": 1,
+        "gatePacket": "/Users/sun/Code/loom-pilot-cell/.project/gates/gate-acct-switch-r2.r1.77e49f2b-e562-24b5-98b9-20d1961b799d.md",
+        "gateBase": "f7a7caff767c1813da5aa4a5a92cde76c6ae84d6",
+        "gateCandidate": "43592ca63b96f09cd2ddaca66943a33632c9db71",
+        "rulingsVersion": "4d359b7a6b5513d219cdb416dc0704e2a5e2c35ba634fa61f3af4fe86b0c4366",
+        "gateBlockReason": "rulings",
+        "completion": {
+          "at": 1796014677314,
+          "sessionId": "2899a35c-e934-4746-8c8b-750bc48e9350",
+          "outcome": {
+            "kind": "completed"
+          },
+          "source": "claude transcript turn_duration",
+          "body": "PASS\n\n`gate-acct-switch-r2` r1 通过，固定候选 `43592ca63b96f09cd2ddaca66943a33632c9db71`。结论已写入 `.project/notes/verdict-gate-acct-switch-r2-r1.md`，已发 Leader（投递 `263bf07b`）。我是在补发的门禁包送达后才裁决的。\n\n**已核**\n- 候选完整 SHA 与我之前查阅的 `43592ca6` 一致，基线是候选的祖先。\n- 相对基线只新增 `docs/research/2026-11-30-account-switch-magpie-ccbaga.md`，90 行，零 `.project/` 引用，零代码。\n- 候选里的文件与工作树文件逐字节相同。\n- 三个问题（agy 换号、Claude 换号与 CCP 共存、Magpie Codex 存储与取号接口及风险）均已覆盖，凭据形态检索 0 命中。\n\n**未核**\n- 文稿里对 Magpie、CCBaga、CCP 的事实陈述，我没有读这些来源。\n- 证据卡记录了 4 次沙箱拒绝，我没拿到明细。文稿自述 `card check` 因 `loomd.sock` 报 EPERM 后改走离线核验，两者相容。\n- 文中取证用的 `main` 快照 `9ff30554` 已过期。\n\n**限度**：这份调研只能作研究输入，不是实现依据。\n- 推荐方案要搬运两个真实账号凭据，须 Super 和用户批准，并先停掉 Magpie 的旧续期者。用重置卡须用户当场指定哪一张。\n- agy 和 Claude 部分没有实测，接口提案只是设计。\n- 同一用户下未进沙箱的会话仍能读盘上凭据，交接窗口里要确认没有其他会话在跑。",
+          "bodyDigest": "77295eeebc401f56330f9980ab935ed18b88739e2831a41c9a63d5db4f24cd01",
+          "relay": {
+            "status": "queued",
+            "deliveryId": "6e2dbf9d-e064-425f-b676-ee197c9737b7"
+          }
+        }
+      },
+      {
+        "id": "6e2dbf9d-e064-425f-b676-ee197c9737b7",
+        "phase": "received",
+        "mode": "queue",
+        "target": {
+          "addr": "loom-f1f61a04-4a73-4300-8a41-5b5105034a40",
+          "cwd": "/Users/sun/Code/loom-pilot-cell",
+          "provider": "agy",
+          "createdAt": 1795815245711,
+          "backend": "tui",
+          "pid": 13301,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "from": {
+          "addr": "loom-ce42453b-0ab8-484d-a74d-8e0fab4d70b3",
+          "cwd": "/Users/sun/Code/loom-pilot-cell",
+          "provider": "claude",
+          "createdAt": 1795969651042,
+          "backend": "tui",
+          "pid": 82704,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "createdAt": 1796014678051,
+        "received": {
+          "at": 1796015196723,
+          "sessionId": "9116a425-3741-47a4-935f-d06910f9ac35"
+        },
+        "completion": {
+          "at": 1796015220735,
+          "sessionId": "9116a425-3741-47a4-935f-d06910f9ac35",
+          "body": "NOREPLY",
+          "source": "agy Stop"
+        },
+        "replyTo": "77e49f2b-e562-24b5-98b9-20d1961b799d",
+        "replyKey": "[\"loom-ce42453b-0ab8-484d-a74d-8e0fab4d70b3\",1795969651042,\"2899a35c-e934-4746-8c8b-750bc48e9350\",1796014677314,\"loom-f1f61a04-4a73-4300-8a41-5b5105034a40\",1795815245711]"
+      }
+    ]
+  },
+  "packets": [
+    "gate-acct-switch-r2.r1.77e49f2b-e562-24b5-98b9-20d1961b799d.md"
+  ]
+}

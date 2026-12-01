@@ -515,10 +515,12 @@ for (const [pilot, closedTodos, closedWorkers, backlog, idleWorkers] of [
     writeFileSync(join(runtime, 'layout.json'), JSON.stringify({ space: { name: project, id: 'herdr-space-' + id(8, 1) },
       tabs: { leader: { name: 'Leader', id: 'herdr-tab-' + id(8, 2) } } }));
     writeFileSync(join(runtime, 'release.json'), JSON.stringify({ current: { id: 'fixture-release' } }));
-    writeFileSync(join(runtime, 'accounts.json'), JSON.stringify({ version: 1, pending_warnings: [], snapshots:
-      [42, 95, 61].map((used_percent, i) => ({ cli: 'codex', source: 'codex-wham-direct',
-        observed_at: new Date(now).toISOString(), masked_account: `fixture-${i}@example.test`, limit_id: 'codex', bucket: 'primary',
-        resets_at: new Date(now + 30 * 60_000).toISOString(), window_minutes: 300, used_percent, active: i === 0 })) }));
+    const account = { cli: 'codex', source: 'codex-rollout', masked_account: 'fixture@example.test', limit_id: 'codex',
+      observed_at: new Date(now - 3 * 60 * 60_000).toISOString() };
+    writeFileSync(join(runtime, 'accounts.json'), JSON.stringify({ version: 1, pending_warnings: [], snapshots: [
+      { ...account, bucket: 'primary', resets_at: new Date(now + 30 * 60_000).toISOString(), window_minutes: 10080, used_percent: 43 },
+      { ...account, bucket: 'secondary', resets_at: new Date(now - 60_000).toISOString(), window_minutes: 300, used_percent: 99 },
+    ] }));
     const deliveries = Array.from({ length: backlog }, (_, i) => ({
       id: id(1, i), phase: i === 0 ? 'upgrade-held' : 'queued', mode: 'queue', target: { addr: active[0].addr },
       createdAt: now - (93 - i) * 60_000, stalledAt: i > 1 ? now - 140_000 : undefined, pendingReason: 'waiting-writable',
@@ -568,7 +570,7 @@ for (const [pilot, closedTodos, closedWorkers, backlog, idleWorkers] of [
       assert.equal(human.match(/^Needs attention · /gm)?.length, 1);
       assert.match(human, /^Running cards · SHIP-THIS \(16m\)/m);
       assert.match(human, /^Roles · .*leader.*auditor.*worker/m);
-      assert.match(human, /^Accounts · codex .*% left.*reset/m);
+      assert.match(human, /^Accounts · codex 57% left .*reset.* · claude — · agy — · opencode —$/m);
       assert.equal(human.match(/\bcodex\b/g)?.length, 1, human);
       assert.doesNotMatch(human, /无快照|snapshot unavailable|unknown/);
       assert.match(human, new RegExp(`^Hygiene · 0 orphan processes · ${idleWorkers} idle workers · 4 open todos`, 'm'));
@@ -592,7 +594,9 @@ for (const [pilot, closedTodos, closedWorkers, backlog, idleWorkers] of [
       assert.ok(!view.attention.some(row => row.kind === 'role-down'));
       assert.ok(view.attention.find(row => row.kind === 'stale-rules').ids.includes(active[0].addr));
       assert.deepEqual(view.cards.map(row => row.task), ['SHIP-THIS']);
-      assert.equal(view.accounts.filter(row => row.cli === 'codex').length, 1);
+      const [codex, ...others] = view.accounts;
+      assert.deepEqual(codex, { cli: 'codex', remainingPercent: 57, resetsAt: now + 30 * 60_000, stale: true });
+      assert.deepEqual(others, [{ cli: 'claude' }, { cli: 'agy' }, { cli: 'opencode' }]);
       assert.doesNotMatch(json, new RegExp(`${fresh.id}|Review item|KEEP-WARM|stale-rules-version`));
     });
 

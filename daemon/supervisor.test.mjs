@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import fs, { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFile, execFileSync, mkdtempSync } from '../fixtures/test-process.mjs';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
@@ -34,6 +34,7 @@ import { seniorToolEvents, seniorToolLog } from './senior-tools.mjs';
 import { authorizeSocketCommand, socketCapabilities } from './socket-auth.mjs';
 import { projectNotifications } from './notifications.mjs';
 import { withClaudeTranscriptStops } from '../relay/sources.mjs';
+import { openStore as openReminderStore } from '../lib/agent-reminders/store.mjs';
 
 function fixture(t, options) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loomd-test-'));
@@ -4628,6 +4629,36 @@ test('loomd 定时通过账号模块刷新，并合并并发的手动刷新', as
   assert.equal(calls.length, 2);
 });
 
+test('loomd 重启后默认 15 分钟刷新并更新项目账号快照', async t => {
+  let time = Date.now();
+  let calls = 0;
+  const f = fixture(t, { now: () => time, accountOptions: {
+    autoRefresh: { providers: ['agy'] },
+    runner: async ({ args }) => args[0] === '--version'
+      ? { code: 0, stdout: '1.5.18' }
+      : { code: 0, stdout: JSON.stringify({ status: 'SUCCESS', num_turns: 0, usage: { total_tokens: 0 },
+        command: { name: 'usage', data: { groups: [{ name: 'Gemini Models',
+          buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: ++calls / 10 }] }] } } }) },
+  } });
+  const prior = f.daemon();
+  await prior.handle('accounts-refresh', {});
+  await prior.shutdown();
+  const file = join(f.project, '.project/loomd/accounts.json');
+  utimesSync(file, new Date(time - 60_000), new Date(time - 60_000));
+  const before = statSync(file).mtimeMs;
+  const restarted = f.daemon();
+  await restarted.tick();
+  time += 15 * 60_000 - 1;
+  await restarted.tick();
+  assert.equal(calls, 1);
+  assert.equal(statSync(file).mtimeMs, before);
+  time++;
+  await restarted.tick();
+  await t.waitFor(() => { assert.ok(statSync(file).mtimeMs > before); });
+  assert.equal(calls, 2);
+  assert.equal(f.read('loomd/accounts.json').snapshots[0].observed_at, new Date(time).toISOString());
+});
+
 test('逐 CLI 水位暂停派活并提醒高级角色和 Super，到账后恢复', async t => {
   let at = Date.now();
   const f = fixture(t, { now: () => at });
@@ -5127,6 +5158,41 @@ test('only Super can close an orphaned migrated state gate and the closure survi
   assert.equal(restarted.get(activeId).resolvedAt ?? null, null);
   assert.ok(!(await d.handle('todo', { action: 'list' })).todos.some(row => row.id === id));
   assert.ok(!(await d.handle('todo', { action: 'list', overdue: true })).todos.some(row => row.id === id));
+});
+
+test('外部 Super 能结案两个 pilot 中已迁移且裁决已过时的门禁待办', async t => {
+  const fixtures = new URL('./fixtures/migrated-pilot-gates/', import.meta.url);
+  for (const pilot of ['loom-pilot2', 'loom-pilot-cell']) await t.test(pilot, async t => {
+    const f = fixture(t);
+    const { todos, reminders, inbox, packets } = JSON.parse(readFileSync(new URL(pilot + '.json', fixtures)));
+    const original = todos[0].project;
+    const root = join(f.project, '.project');
+    const store = openReminderStore(join(root, 'loomd', 'agent-reminders'));
+    try { for (const item of reminders) store.save(item); }
+    finally { store.close(); }
+    writeFileSync(join(root, 'loomd', 'todos.json'), JSON.stringify(todos.map(row => ({ ...row, project: f.project }))));
+    mkdirSync(join(root, 'inbox'));
+    mkdirSync(join(root, 'gates'));
+    for (const packet of packets) writeFileSync(join(root, 'gates', packet), readFileSync(new URL(packet, fixtures)));
+    for (const message of inbox.messages) if (message.gateProject === original) {
+      message.gateProject = f.project;
+      message.gatePacket = f.project + message.gatePacket.slice(original.length);
+    }
+    writeFileSync(join(root, 'inbox', 'state.json'), JSON.stringify(inbox));
+
+    const d = f.daemon();
+    const reason = '结案已失效的历史门禁';
+    for (const { id, subject } of todos) {
+      const { todo: before } = await d.handle('todo', { action: 'show', subject: id });
+      assert.deepEqual([before.subject, before.stage, before.resolvedAt ?? null], [subject, 'state-gate', null]);
+      const { todo } = await d.handle('todo', { action: 'done', subject: id, reason });
+      assert.deepEqual([todo.resolvedBy, todo.resolution], ['external-super', reason]);
+    }
+    await d.shutdown();
+    const restarted = f.daemon();
+    const open = (await restarted.handle('todo', { action: 'list' })).todos;
+    assert.ok(todos.every(({ id }) => !open.some(row => row.id === id)));
+  });
 });
 
 test('a delivered reply settles only the matching expect-reply during runtime', async t => {

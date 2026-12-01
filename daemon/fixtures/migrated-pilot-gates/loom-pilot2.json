@@ -1,0 +1,338 @@
+{
+  "todos": [
+    {
+      "pausedFor": [],
+      "escalations": [
+        {
+          "to": "auditor",
+          "at": 1795996367301
+        },
+        {
+          "to": "super",
+          "at": 1796001769886
+        },
+        {
+          "to": "user",
+          "at": 1796008965013
+        }
+      ],
+      "project": "/Users/sun/Code/loom-pilot2",
+      "subject": "G10-BATCH-B2",
+      "owner": "auditor",
+      "createdAt": 1795994563197,
+      "id": "gate:aac532b6-3a2d-593f-4d36-bed12c1af606",
+      "kind": "gate",
+      "stage": "state-gate",
+      "text": "missing or stale rulingsVersion receipt",
+      "stageEnteredAt": 1795994563197
+    },
+    {
+      "pausedFor": [],
+      "escalations": [
+        {
+          "to": "auditor",
+          "at": 1796054466613
+        },
+        {
+          "to": "super",
+          "at": 1796059860909
+        },
+        {
+          "to": "user",
+          "at": 1796067067540
+        }
+      ],
+      "project": "/Users/sun/Code/loom-pilot2",
+      "subject": "G10-STABLE-RELEASE-1",
+      "owner": "auditor",
+      "createdAt": 1796044530736,
+      "id": "gate:11561f59-b6d9-6188-d1f3-a9b8e84cfebd",
+      "kind": "gate",
+      "stage": "state-gate",
+      "text": "missing or stale rulingsVersion receipt",
+      "stageEnteredAt": 1796052655208
+    }
+  ],
+  "reminders": [
+    {
+      "owner": "auditor",
+      "subject": "历史待办 · gate · gate:aac532b6-3a2d-593f-4d36-bed12c1af606",
+      "type": "migrated",
+      "stage": "历史待办 gate:aac532b6-3a2d-593f-4d36-bed12c1af606",
+      "stageStartedAt": 1795994563197,
+      "dueAt": 1795996363197,
+      "key": "[\"explicit\",\"auditor\",\"migrated\",\"gate:aac532b6-3a2d-593f-4d36-bed12c1af606\"]",
+      "id": "bff83784ebbda40b",
+      "status": "open",
+      "createdAt": 1796104326739,
+      "count": 1,
+      "reminders": 4,
+      "nextReminderAt": 1796114244151,
+      "reachedDueAt": 1796104326794,
+      "lastRemindedAt": 1796110644151
+    },
+    {
+      "owner": "auditor",
+      "subject": "历史待办 · gate · gate:11561f59-b6d9-6188-d1f3-a9b8e84cfebd",
+      "type": "migrated",
+      "stage": "历史待办 gate:11561f59-b6d9-6188-d1f3-a9b8e84cfebd",
+      "stageStartedAt": 1796052655208,
+      "dueAt": 1796054455208,
+      "key": "[\"explicit\",\"auditor\",\"migrated\",\"gate:11561f59-b6d9-6188-d1f3-a9b8e84cfebd\"]",
+      "id": "c321c62806d13dc4",
+      "status": "open",
+      "createdAt": 1796104326740,
+      "count": 1,
+      "reminders": 4,
+      "nextReminderAt": 1796114244151,
+      "reachedDueAt": 1796104326794,
+      "lastRemindedAt": 1796110644151
+    }
+  ],
+  "inbox": {
+    "messages": [
+      {
+        "id": "aac532b6-3a2d-593f-4d36-bed12c1af606",
+        "phase": "received",
+        "mode": "queue",
+        "target": {
+          "addr": "loom-c6898e5e-e235-4584-95d3-7cb79e6bad11",
+          "cwd": "/Users/sun/Code/loom-pilot2",
+          "provider": "claude",
+          "createdAt": 1795969641125,
+          "backend": "tui",
+          "pid": 78757,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "from": {
+          "addr": "loom-43233343-d238-43e6-9f70-b2a69f9f575c",
+          "cwd": "/Users/sun/Code/loom-pilot2",
+          "provider": "agy",
+          "createdAt": 1795814761796,
+          "backend": "tui",
+          "pid": 61593,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "createdAt": 1795994563197,
+        "received": {
+          "at": 1795994580014,
+          "sessionId": "296091e4-ad89-4b92-80d9-d7968f4e4a31"
+        },
+        "gateId": "G10-BATCH-B2",
+        "gateProject": "/Users/sun/Code/loom-pilot2",
+        "gateRound": 1,
+        "gatePacket": "/Users/sun/Code/loom-pilot2/.project/gates/G10-BATCH-B2.r1.aac532b6-3a2d-593f-4d36-bed12c1af606.md",
+        "gateBase": "85857ae296547bc262b0f8e11e979bbd34b87316",
+        "gateCandidate": "0e426d652c105b49150eca8848e7b5047646bb7e",
+        "rulingsVersion": "b64bd0888eaa2ede91f1354eda1c880e667df2db60c091bb48cb8db5458138df",
+        "gateBlockReason": "rulings",
+        "completion": {
+          "at": 1795994602518,
+          "sessionId": "296091e4-ad89-4b92-80d9-d7968f4e4a31",
+          "outcome": {
+            "kind": "completed"
+          },
+          "source": "claude transcript turn_duration",
+          "body": "PASS\n\nEvidence: .project/audit-g10-batch-b2-r1.md、.project/notes/evidence-batch-b2.md\nrulingsVersion: b64bd0888eaa2ede91f1354eda1c880e667df2db60c091bb48cb8db5458138df（和 `.project/rulings.md` 的 sha256 一致）\n\n**G10-BATCH-B2 第 1 轮。** 候选 `0e426d65` 的基线是最新 `main` `85857ae2`（`merge-base` 核对），可快进合入。\n\n- **全量测试：** `.project/notes/host-npm-test-batch-b2.log` 末行是 `CAND=0e426d65… EXIT=0`。1751 项通过，0 失败，0 取消，0 跳过。我没有自己跑测试。\n- **其余 R59 项：** lint、密钥扫描、构建、smoke、自检和双 pilot 的 `upgrade --check`，我只按门禁包和证据卡记载采信，原件没读。R54 的注入预算同样按卡记载：启动注入 0 B 增量，模型请求 +0。\n- **点读结果：**\n  - `lifecycle-resume`、`supervisor`、`upgrade` 三个测试文件相对基线只增不删，合计 +69 行，没有改既有断言。\n  - `daemon/recover.mjs` 的 `--all` 和“过滤正常停止会话”逻辑与说明一致，有新增测试覆盖。\n\n**没核的：** `self-rotation.mjs`、`prompt-doctor.mjs`、`tui-version.mjs` 的改动只看了行数，没读原文。\n\n记录在 `.project/audit-g10-batch-b2-r1.md`。",
+          "bodyDigest": "b2d8601c249a6a80167f760b210c13c186550c8c3a416db0c8efa29e67c59f09",
+          "evidence": ".project/audit-g10-batch-b2-r1.md、.project/notes/evidence-batch-b2.md",
+          "relay": {
+            "status": "queued",
+            "deliveryId": "c67a8b3c-b90c-45c9-9560-50423e00a80f"
+          }
+        }
+      },
+      {
+        "id": "c67a8b3c-b90c-45c9-9560-50423e00a80f",
+        "phase": "received",
+        "mode": "queue",
+        "target": {
+          "addr": "loom-43233343-d238-43e6-9f70-b2a69f9f575c",
+          "cwd": "/Users/sun/Code/loom-pilot2",
+          "provider": "agy",
+          "createdAt": 1795814761796,
+          "backend": "tui",
+          "pid": 61593,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "from": {
+          "addr": "loom-c6898e5e-e235-4584-95d3-7cb79e6bad11",
+          "cwd": "/Users/sun/Code/loom-pilot2",
+          "provider": "claude",
+          "createdAt": 1795969641125,
+          "backend": "tui",
+          "pid": 78757,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "createdAt": 1795994614120,
+        "received": {
+          "at": 1795994620111,
+          "sessionId": "b8fbbe15-3ffb-4529-851a-951032518b2f"
+        },
+        "completion": {
+          "at": 1795994674962,
+          "sessionId": "b8fbbe15-3ffb-4529-851a-951032518b2f",
+          "body": "NOREPLY",
+          "source": "agy Stop"
+        },
+        "replyTo": "aac532b6-3a2d-593f-4d36-bed12c1af606",
+        "replyKey": "[\"loom-c6898e5e-e235-4584-95d3-7cb79e6bad11\",1795969641125,\"296091e4-ad89-4b92-80d9-d7968f4e4a31\",1795994602518,\"loom-43233343-d238-43e6-9f70-b2a69f9f575c\",1795814761796]"
+      },
+      {
+        "id": "db0e3155-00bc-d37e-327a-68dd1075eb50",
+        "phase": "received",
+        "mode": "queue",
+        "target": {
+          "addr": "loom-c6898e5e-e235-4584-95d3-7cb79e6bad11",
+          "cwd": "/Users/sun/Code/loom-pilot2",
+          "provider": "claude",
+          "createdAt": 1795969641125,
+          "backend": "tui",
+          "pid": 78757,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "from": {
+          "addr": "loom-43233343-d238-43e6-9f70-b2a69f9f575c",
+          "cwd": "/Users/sun/Code/loom-pilot2",
+          "provider": "agy",
+          "createdAt": 1795814761796,
+          "backend": "tui",
+          "pid": 61593,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "createdAt": 1796043226453,
+        "received": {
+          "at": 1796043230694,
+          "sessionId": "296091e4-ad89-4b92-80d9-d7968f4e4a31"
+        },
+        "gateId": "G10-STABLE-RELEASE-1",
+        "gateProject": "/Users/sun/Code/loom-pilot2",
+        "gateRound": 1,
+        "gatePacket": "/Users/sun/Code/loom-pilot2/.project/gates/G10-STABLE-RELEASE-1.r1.db0e3155-00bc-d37e-327a-68dd1075eb50.md",
+        "gateBase": "0e426d652c105b49150eca8848e7b5047646bb7e",
+        "gateCandidate": "dd2536af6bdca7874ab4dbd08d9e547a114e21da",
+        "rulingsVersion": "b616a247d7054f98712ae31a6049d4285ed3fbb0c848146ba7102d0a4e306f35",
+        "completion": {
+          "at": 1796043309851,
+          "sessionId": "296091e4-ad89-4b92-80d9-d7968f4e4a31",
+          "outcome": {
+            "kind": "completed"
+          },
+          "source": "claude transcript turn_duration",
+          "body": "REJECT\n\nEvidence: .project/notes/evidence-stable-release-final.md\nrulingsVersion: b616a247d7054f98712ae31a6049d4285ed3fbb0c848146ba7102d0a4e306f35\n\n**G10-STABLE-RELEASE-1 第 1 轮（A 级）。** 候选 `dd2536af` 的内容我接受，只缺两项证据，补上我直接 PASS，不需要改代码。\n\n**缺的两项：**\n1. **最终候选没有一次干净的全量。**\n   - 现有全量跑在 `3984d93f` 上，结果 1779 通过、3 失败、`EXIT=1`，证据文件标题就是 `FAILED`。\n   - 之后 `3984d93f..dd2536af` 修了这 3 个账号旧用例，还动了 `daemon/supervisor.mjs`（+4/−3）和两个 status 文件。最终 SHA 只跑了 107 项定向回归。\n   - 这批含投递和升级核心路径。R70 要求对最终合批 SHA 跑一次全量，请 Leader 派一次宿主机单路全量，固定 `dd2536af`，要 0 失败。\n2. **门禁说明漏报了双 pilot 预检的阻断。**\n   - pilot-2：`upgrade --check` 退出 4，`eligible=false`，原因是 Leader 的 holder 附件有缺口（`Holder journal has a gap`）。\n   - pilot-cell：`forbidden`，Worker 身份不能跨项目预检，需要 Super 身份。\n   - R60 选 A 把实时预检留给 Super 升级时，所以这不拦合入。但说明里写“证据齐全”，没交代它，要补上，并给 pilot-2 的 holder 缺口一个处置。\n\n**已核通过：**\n- **基线：** `merge-base` 等于 `main`（`0e426d65`），可快进。\n- **t17w 复核：**\n  - T215 第二轮 APPROVE。\n  - T217 R2 的唯一必改（被隔离的投递在 `held deliveries` 和 `needs decision` 里重复计数）就是 `dd2536af` 的一行修复，带断言。\n- **R69：** 默认视图只含要处理、在跑的事项。JSON 有自适应 4096 B 兜底，超限时 ids 变成 `omitted` 计数。实测 pilot-2 人读 615 B，JSON 4042 B。\n- **R54：** 四角色启动注入 0 B，模型请求 +0。\n- **冻结测试：** T215、T217 的冻结测试在 RED 到 IMPL 之间零差异。\n\n**顺带：**\n- B3（STATUS-TRIM-1）被本批的 STATUS-TRIM-2 取代，不用再返工。\n- pilot-2 JSON 4060 B 距上限只有 36 B，是兜底生效的正常结果。\n- 升级后两项运维：25 条被隔离消息由 Super 逐条处置，`admin delivery check` 要在升级后 30 分钟内登记通过。\n\n**没核的：** 我没自跑测试，`status-summary.mjs` 只读了兜底段和 ids 截断，12 张证据卡只读了汇总。\n\n**送达：**\n- Leader 的投递仍卡着（我前面发的几条都显示 waiting-writable）。\n- 我用 `hc send` 把同样内容直接发给了 Leader（`t3rn`）和 Super（`t3yy`），请 Super 留意 Leader 是否真的收到。\n- 完整结论在 `.project/audit-g10-stable-release-1-r1.md`。",
+          "bodyDigest": "e06a3ca58bedffeef002665e1f6b06a9f19a066f32dbfbd933acc564f9e6bc3d",
+          "rulingsVersion": "b616a247d7054f98712ae31a6049d4285ed3fbb0c848146ba7102d0a4e306f35",
+          "evidence": ".project/notes/evidence-stable-release-final.md",
+          "relay": {
+            "status": "queued",
+            "deliveryId": "06539b03-b482-47e6-88ce-097a81367c7e"
+          }
+        }
+      },
+      {
+        "id": "11561f59-b6d9-6188-d1f3-a9b8e84cfebd",
+        "phase": "received",
+        "mode": "queue",
+        "target": {
+          "addr": "loom-c6898e5e-e235-4584-95d3-7cb79e6bad11",
+          "cwd": "/Users/sun/Code/loom-pilot2",
+          "provider": "claude",
+          "createdAt": 1795969641125,
+          "backend": "tui",
+          "pid": 78757,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "from": {
+          "addr": "loom-43233343-d238-43e6-9f70-b2a69f9f575c",
+          "cwd": "/Users/sun/Code/loom-pilot2",
+          "provider": "agy",
+          "createdAt": 1795814761796,
+          "backend": "tui",
+          "pid": 61593,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "createdAt": 1796044530736,
+        "received": {
+          "at": 1796044532516,
+          "sessionId": "296091e4-ad89-4b92-80d9-d7968f4e4a31"
+        },
+        "gateId": "G10-STABLE-RELEASE-1",
+        "gateProject": "/Users/sun/Code/loom-pilot2",
+        "gateRound": 2,
+        "gatePacket": "/Users/sun/Code/loom-pilot2/.project/gates/G10-STABLE-RELEASE-1.r2.11561f59-b6d9-6188-d1f3-a9b8e84cfebd.md",
+        "gateBase": "0e426d652c105b49150eca8848e7b5047646bb7e",
+        "gateCandidate": "dd2536af6bdca7874ab4dbd08d9e547a114e21da",
+        "rulingsVersion": "b616a247d7054f98712ae31a6049d4285ed3fbb0c848146ba7102d0a4e306f35",
+        "completion": {
+          "at": 1796044559242,
+          "sessionId": "296091e4-ad89-4b92-80d9-d7968f4e4a31",
+          "outcome": {
+            "kind": "completed"
+          },
+          "source": "claude transcript turn_duration",
+          "body": "PASS\n\nEvidence: .project/notes/evidence-stable-release-r2-final.md\nrulingsVersion: b616a247d7054f98712ae31a6049d4285ed3fbb0c848146ba7102d0a4e306f35\n\n**G10-STABLE-RELEASE-1 第 2 轮。** 候选 `dd2536af` 的基线仍是最新 `main`（`0e426d65`，`merge-base` 核对），可快进合入。r1 要求补的两项都齐了：\n\n- **最终候选全量：** `.project/notes/host-npm-test-stable-release-r2.log` 末行是 `NODE=v26.13.1 CAND=dd2536af… EXIT=0`。1785 项通过，0 失败，0 取消，0 跳过，lint 428 文件 0 错。我没有自己跑测试。\n- **预检阻断披露：** 证据里写明了 pilot-2 `upgrade --check` 的 `eligible=false`，原因是在任 Leader 的 holder journal 有缺口。pilot-cell 返回 `forbidden`，需要 Super 身份。升级前的处置也列了。B3 的旧门禁待办 `gate:646972cc` 已结案，`resolution=replied`。\n\n**升级前由 Super 办，不拦合入：**\n- 以 Super 身份，用最终候选的归档对两个 pilot 各跑一次 `upgrade --check`。\n- pilot-2 的 holder 缺口要先处置，不然 `eligible=false` 会拦住升级。\n- 升级后：25 条被隔离的消息逐条处置，`admin delivery check` 在 30 分钟内登记通过，再按 R68 做上线现场验收。\n- pilot-2 的 `--json` 实测 4060 B，距 4096 B 上限只有 36 B。超限时兜底会把 ids 换成 `omitted` 计数，升级后现场要再测一次。\n\n**没核的：** T221、T219 的构建、自检和秘密扫描只按证据记载，原件没读。r2 全量日志只核了汇总和末行。\n\n结论已追加到 `.project/audit-g10-stable-release-1-r1.md`（第 2 轮节）。Leader 的投递还卡着，我已用 `hc send` 把 PASS 和升级前事项报给 Super（`t3yy`），请他转达 Leader。\n\nSTATE-HC-PROTO-1 这边，我上次催 Leader 之后还没看到两个 Worker 复工的确认，下一步先查这个。",
+          "bodyDigest": "03920965ae3729d26b7fc7490a16114a3d928ebe4897e5ae60c57a45d8e31ac1",
+          "rulingsVersion": "b616a247d7054f98712ae31a6049d4285ed3fbb0c848146ba7102d0a4e306f35",
+          "evidence": ".project/notes/evidence-stable-release-r2-final.md",
+          "relay": {
+            "status": "queued",
+            "deliveryId": "bb192cba-3776-43ee-87f3-4060d0d9356f"
+          }
+        }
+      },
+      {
+        "id": "bb192cba-3776-43ee-87f3-4060d0d9356f",
+        "phase": "cancelled",
+        "mode": "queue",
+        "target": {
+          "addr": "loom-43233343-d238-43e6-9f70-b2a69f9f575c",
+          "cwd": "/Users/sun/Code/loom-pilot2",
+          "provider": "agy",
+          "createdAt": 1796098438558,
+          "backend": "tui",
+          "pid": 55267,
+          "tui": {
+            "transport": "holder-v3"
+          },
+          "sessionId": "b8fbbe15-3ffb-4529-851a-951032518b2f"
+        },
+        "from": {
+          "addr": "loom-c6898e5e-e235-4584-95d3-7cb79e6bad11",
+          "cwd": "/Users/sun/Code/loom-pilot2",
+          "provider": "claude",
+          "createdAt": 1795969641125,
+          "backend": "tui",
+          "pid": 78757,
+          "tui": {
+            "transport": "holder-v3"
+          }
+        },
+        "createdAt": 1796044560026,
+        "replyTo": "11561f59-b6d9-6188-d1f3-a9b8e84cfebd",
+        "replyKey": "[\"loom-c6898e5e-e235-4584-95d3-7cb79e6bad11\",1795969641125,\"296091e4-ad89-4b92-80d9-d7968f4e4a31\",1796044559242,\"loom-43233343-d238-43e6-9f70-b2a69f9f575c\",1795814761796]",
+        "issue": "cancelled-by-super"
+      }
+    ]
+  },
+  "packets": [
+    "G10-BATCH-B2.r1.aac532b6-3a2d-593f-4d36-bed12c1af606.md",
+    "G10-STABLE-RELEASE-1.r1.db0e3155-00bc-d37e-327a-68dd1075eb50.md",
+    "G10-STABLE-RELEASE-1.r2.11561f59-b6d9-6188-d1f3-a9b8e84cfebd.md"
+  ]
+}
