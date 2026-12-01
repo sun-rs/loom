@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { inDirectory } from '../cli/project.mjs';
 import { readPolicy } from '../cli/policy.mjs';
+import { CommandError } from '../cli/sessions.mjs';
 import { codexUserHomes } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { readText, writeState } from './io.mjs';
 import { projectHcScope } from './herdr-layout.mjs';
@@ -69,17 +70,44 @@ export function workerEnvironment(row) {
 
 export function workerProviderEnvironment(row) {
   if (row.role !== 'worker') return {};
+  if (row.cli === 'agy') return agyLoginEnvironment(row.accountDir);
   const nativeHome = {
     codex: ['CODEX_HOME', '.codex'],
     claude: ['CLAUDE_CONFIG_DIR', '.claude'],
-    agy: ['ANTIGRAVITY_APP_DATA_DIR', '.gemini/antigravity-cli'],
   }[row.cli];
   return nativeHome ? { [nativeHome[0]]: process.env[nativeHome[0]] || join(homedir(), nativeHome[1]) } : {};
 }
 
 export const claudeSecureStorageConfigDir = 'CLAUDE_SECURESTORAGE_CONFIG_DIR';
 
+export function agyLoginEnvironment(accountDir) {
+  if (typeof accountDir !== 'string' || !isAbsolute(accountDir) || /[\x00-\x1f\x7f]/.test(accountDir)) {
+    throw new CommandError('invalid-account-directory', 'agy 账号目录必须是显式配置的绝对路径');
+  }
+  const dir = resolve(accountDir);
+  const geminiHome = dirname(dir);
+  // agy 1.5.20's TUI also checks HOME for credentials in the native layout.
+  const home = basename(dir) === 'antigravity-cli' && basename(geminiHome) === '.gemini' ? dirname(geminiHome) : dir;
+  return { ANTIGRAVITY_APP_DATA_DIR: dir, GEMINI_HOME: geminiHome, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', HOME: home };
+}
+
+export function configuredAgyAccount(project, ...boundDirs) {
+  const { accounts } = readPolicy(project, { optional: true });
+  const profiles = (accounts?.profiles ?? []).filter(profile => profile.cli === 'agy');
+  if (profiles.length !== 1) {
+    throw new CommandError('invalid-account-directory', '请在 accounts.profiles 为 agy 配置唯一的绝对账号目录（configDir）');
+  }
+  const { ANTIGRAVITY_APP_DATA_DIR: configDir } = agyLoginEnvironment(profiles[0].configDir);
+  for (const dir of boundDirs.filter(dir => dir != null)) {
+    if (agyLoginEnvironment(dir).ANTIGRAVITY_APP_DATA_DIR !== configDir) {
+      throw new CommandError('invalid-account-directory', 'agy 会话账号目录与项目配置冲突');
+    }
+  }
+  return { ...profiles[0], configDir };
+}
+
 export function accountEnvironment(cli, account) {
+  if (cli === 'agy') return agyLoginEnvironment(account?.configDir);
   if (!account) return {};
   const configDir = account.configDir ?? (cli === 'codex' ? account.codexHome : undefined);
   if (!configDir) return {};
@@ -88,8 +116,7 @@ export function accountEnvironment(cli, account) {
     XDG_CONFIG_HOME: join(configDir, 'config'), XDG_DATA_HOME: join(configDir, 'data'),
     XDG_CACHE_HOME: join(configDir, 'cache'), XDG_STATE_HOME: join(configDir, 'state'),
   };
-  const key = { codex: 'CODEX_HOME', agy: 'ANTIGRAVITY_APP_DATA_DIR' }[cli];
-  return key ? { [key]: configDir } : {};
+  return cli === 'codex' ? { CODEX_HOME: configDir } : {};
 }
 
 export function workerNativeLogin(row) {
@@ -99,10 +126,7 @@ export function workerNativeLogin(row) {
   if (row.cli === 'claude') return {
     HOME: homedir(), CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR || null,
   };
-  if (row.cli === 'agy') return {
-    HOME: homedir(), GEMINI_HOME: process.env.GEMINI_HOME || null,
-    ANTIGRAVITY_APP_DATA_DIR: process.env.ANTIGRAVITY_APP_DATA_DIR || null,
-  };
+  if (row.cli === 'agy') return agyLoginEnvironment(row.accountDir);
 }
 
 const shellWord = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -147,7 +171,7 @@ export function codexCredentialSeatbeltRules(project, row) {
 export function sandboxNativeWorker(project, row, login, isolated, command) {
   const agy = row.cli === 'agy';
   const configured = agy
-    ? login.ANTIGRAVITY_APP_DATA_DIR ?? join(login.GEMINI_HOME ?? join(login.HOME, '.gemini'), 'antigravity-cli')
+    ? agyLoginEnvironment(login.ANTIGRAVITY_APP_DATA_DIR).ANTIGRAVITY_APP_DATA_DIR
     : login.CLAUDE_CONFIG_DIR ?? join(login.HOME, '.claude');
   if (![command, login.HOME, configured].every(isAbsolute)) throw new Error('Worker login paths must be absolute');
   let data = configured;

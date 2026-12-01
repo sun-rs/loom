@@ -33,13 +33,14 @@ function restartFixture(t, extraOptions = {}) {
   const project = join(root, 'proj-1');
   const worktree = join(project, 'wt-card');
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  const agyDir = join(home, '.gemini', 'antigravity-cli');
+  mkdirSync(agyDir, { recursive: true, mode: 0o700 });
   mkdirSync(join(project, '.project'), { recursive: true, mode: 0o700 });
   mkdirSync(worktree, { recursive: true, mode: 0o700 });
   const env = {
     HOME: home,
     LOOM_GLOBAL_DIR: globalDir,
     CODEX_HOME: join(home, '.codex'),
-    ANTIGRAVITY_APP_DATA_DIR: join(home, '.gemini', 'antigravity-cli'),
     CLAUDE_CONFIG_DIR: join(home, '.claude'),
     XDG_DATA_HOME: join(home, '.local', 'share'),
     XDG_STATE_HOME: join(root, 'state'),
@@ -55,6 +56,7 @@ function restartFixture(t, extraOptions = {}) {
   });
 
   writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({
+    accounts: { profiles: [{ cli: 'agy', accountRef: 'fixture-agy', configDir: agyDir, models: ['gemini-4-neon'] }] },
     delivery: { coalesceMs: 0 },
     roles: {
       auditor: { preferred: [{ cli: 'codex', model: 'gpt-6.2-sol', effort: 'high', mode: 'headless' }] },
@@ -272,6 +274,7 @@ test('full restart flow: loom up -> Super -> loom recover --all-projects -> proj
 test('loom resume enforces CLI/model/accountDir verification, 120s timeout abort, unsupported CLI hint, and native Claude rejection', async t => {
   const f = restartFixture(t);
   writeFileSync(join(f.project, '.project', 'policy.json'), JSON.stringify({
+    accounts: f.read('policy.json').accounts,
     preferred: [
       { cli: 'codex', model: 'gpt-6.2-sol', effort: 'high', mode: 'headless' },
       { cli: 'agy', model: 'gemini-4-neon', effort: 'high', mode: 'headless' },

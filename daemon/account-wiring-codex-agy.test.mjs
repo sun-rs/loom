@@ -8,6 +8,8 @@ import test from 'node:test';
 import { events } from '../holder/protocol.mjs';
 import { codexPipeSession } from './codex-pipe-session.mjs';
 import { createSupervisor } from './supervisor.mjs';
+import { refreshAccounts } from './account-refresh.mjs';
+import { openOar } from './oar.mjs';
 import { openTui } from './tui.mjs';
 import { eventPath } from './io.mjs';
 
@@ -44,6 +46,7 @@ test('loomd reads only a bound Codex rollout and persists the recorded windows',
       events: observer => { onEvent = observer; return () => {}; }, records: () => [], nativeSessionFile: async () => transcript,
     }) },
   });
+  t.after(() => daemon.shutdown());
   const { session } = await spawn(daemon, project, 'codex', 'headless');
   const timestamp = new Date(Math.max(Date.now(), session.startedAt)).toISOString();
   appendFileSync(transcript, [
@@ -120,10 +123,31 @@ test('agy launch settings pass statusline data through loomd into the project ac
   const nativeId = agy.session_id;
   const terminalPath = join(project, 'pane.json');
   const argvPath = join(project, 'argv.json');
+  const envPath = join(project, 'agy-env.jsonl');
+  const accountHome = join(project, 'account');
+  const configDir = join(accountHome, '.gemini', 'antigravity-cli');
+  const profile = { cli: 'agy', accountRef: 'test-agy', configDir, models: ['model'] };
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({ accounts: { profiles: [profile] } }));
+  const expectedEnv = { ANTIGRAVITY_APP_DATA_DIR: configDir, GEMINI_HOME: join(configDir, '..'), AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', HOME: accountHome };
   const substitute = join(project, 'agy-fixture');
   const hc = join(project, 'hc-fixture.cjs');
-  // The normal TUI version probe runs against this explicitly bound fake executable.
-  writeFileSync(substitute, `#!${process.execPath}\nif (process.argv.slice(2).join(' ') !== '--version') process.exit(19);\nconsole.log('1.5.17');\n`, { mode: 0o700 });
+  writeFileSync(substitute, `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === '--version') console.log('1.5.17');
+else if (args[0] === '--help') console.log('Usage of antigravity-cli');
+else if (args.includes('--help')) console.log(${JSON.stringify('  --dangerously-skip-permissions\n  --process-per-session\n  --gemini-dir\n  --sandbox\n  --log-file\n  --add-dir')});
+else {
+  const env = Object.fromEntries(${JSON.stringify(Object.keys(expectedEnv))}.map(key => [key, process.env[key] ?? null]));
+  require('node:fs').appendFileSync(${JSON.stringify(envPath)}, JSON.stringify({ command: args[0], env }) + '\\n');
+  if (args[0] === '-p') console.log(JSON.stringify({ status: 'SUCCESS', num_turns: 0, usage: { total_tokens: 0 }, command: { name: 'usage', data: { groups: [] } } }));
+  else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const { id, method } = JSON.parse(line);
+    if (id !== undefined) console.log(JSON.stringify({ jsonrpc: '2.0', id,
+      result: method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} } : { sessionId: ${JSON.stringify(nativeId)} } }));
+  });
+}
+`, { mode: 0o700 });
   writeFileSync(hc, `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -140,12 +164,12 @@ if (args[0] === 'run') {
 console.log(fs.readFileSync(path, 'utf8'));
 `, { mode: 0o700 });
 
-  const previousAgy = process.env.LOOM_AGY_BIN;
-  process.env.LOOM_AGY_BIN = substitute;
-  t.after(() => {
-    if (previousAgy === undefined) delete process.env.LOOM_AGY_BIN;
-    else process.env.LOOM_AGY_BIN = previousAgy;
-  });
+  for (const [key, value] of Object.entries({ LOOM_AGY_BIN: substitute, OAR_ANTIGRAVITY_BIN: substitute,
+    ANTIGRAVITY_APP_DATA_DIR: '/wrong-agy', GEMINI_HOME: '/wrong-gemini', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '0' })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
   const userCommand = '/bin/cat';
   const daemon = createSupervisor(project, {
     report: () => {}, externalNotification: async () => {},
@@ -165,8 +189,18 @@ console.log(fs.readFileSync(path, 'utf8'));
           row, project, recordTemporary, recordBinding, controller, capabilityPath, statusline),
     },
   });
+  t.after(() => daemon.shutdown());
   const { session } = await spawn(daemon, project, 'agy', 'tui');
   const argv = JSON.parse(readFileSync(argvPath, 'utf8'));
+  const tuiEnv = Object.fromEntries(Object.keys(expectedEnv).map(key => [key, argv.find(arg => arg.startsWith(`${key}=`))?.slice(key.length + 1)]));
+  const oar = await openOar({ addr: `oar-${randomUUID()}`, role: 'leader', cli: 'agy', runtimeId: 'antigravity', cwd: project, accountDir: configDir }, project);
+  await oar.dispose();
+  const refresh = await refreshAccounts({ executables: { agy: substitute }, accounts: [profile], env: { ...process.env, HOME: project } });
+  assert.equal(refresh.outcomes.agy.status, 'ok');
+  assert.deepEqual(tuiEnv, expectedEnv);
+  assert.deepEqual(readFileSync(envPath, 'utf8').trim().split('\n').map(JSON.parse), [
+    { command: 'acp', env: expectedEnv }, { command: '-p', env: expectedEnv },
+  ]);
   const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]);
   const input = JSON.stringify(agy) + '\n';
   const run = payload => execFileSync('/bin/sh', ['-c', settings.statusLine.command], {
@@ -185,4 +219,26 @@ console.log(fs.readFileSync(path, 'utf8'));
   assert.deepEqual(snapshots.map(({ model, window_minutes, used_percent }) => [model, window_minutes, used_percent]), [
     ['Gemini Models', 300, 25.6], ['Gemini Models', 10080, 13.6],
   ]);
+});
+
+test('all agy launch paths reject missing, relative and conflicting account directories before starting agy', async t => {
+  const { project } = projectFixture(t);
+  const policy = join(project, '.project', 'policy.json');
+  const configDir = join(project, 'agy');
+  const otherDir = join(project, 'other-agy');
+  for (const dir of [configDir, otherDir]) mkdirSync(dir);
+  const profile = { cli: 'agy', accountRef: 'test-agy', configDir, models: ['model'] };
+  const row = { addr: `oar-${randomUUID()}`, role: 'leader', cli: 'agy', runtimeId: 'antigravity', cwd: project };
+  for (const profiles of [[], [{ ...profile, configDir: 'relative' }], [profile, { ...profile, configDir: otherDir, accountRef: 'other-agy' }]]) {
+    writeFileSync(policy, JSON.stringify({ accounts: { profiles } }));
+    const badDirectory = /agy.*(?:目录|directory|configDir)|accounts\.profiles.*configDir/i;
+    await assert.rejects(openTui({}, row, project), badDirectory);
+    await assert.rejects(openOar(row, project), badDirectory);
+    const { outcomes } = await refreshAccounts({ providers: ['agy'], accounts: profiles, env: { HOME: project, ANTIGRAVITY_APP_DATA_DIR: configDir } });
+    assert.ok(Object.keys(outcomes).length > 0);
+    assert.ok(Object.values(outcomes).every(outcome => outcome.reason === 'invalid-account-directory'));
+  }
+  writeFileSync(policy, JSON.stringify({ accounts: { profiles: [profile] } }));
+  await assert.rejects(openTui({ accountDir: otherDir }, row, project), { code: 'invalid-account-directory' });
+  await assert.rejects(openOar({ ...row, accountDir: otherDir }, project), { code: 'invalid-account-directory' });
 });

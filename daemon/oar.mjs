@@ -28,7 +28,7 @@ import { allowNativeQuestions, claudeAuthMode } from '../cli/policy.mjs';
 import { managedEnvironment } from './release.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { integrationPs } from './integration-processes.mjs';
-import { accountEnvironment, claudeSecureStorageConfigDir, sandboxNativeWorker, workerEnvironment, workerNativeLogin,
+import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, sandboxNativeWorker, workerEnvironment, workerNativeLogin,
   workerHcEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 
 const registry = createRuntimeRegistry([codexRuntime, antigravityRuntime, opencodeRuntime, claudeRuntime]);
@@ -55,6 +55,11 @@ export function checkedTranscript(path, row) {
 }
 
 export async function openOar(row, project, resume, { account, beforeLaunch, codexHome } = {}) {
+  if (row.cli === 'agy') {
+    account = configuredAgyAccount(project, row.accountDir, account?.configDir);
+    row = { ...row, accountDir: account.configDir };
+  }
+  const providerEnv = accountEnvironment(row.cli, account);
   const runtime = registry.require(row.runtimeId);
   const executable = row.cli === 'claude' ? nativeClaude() : row.role === 'worker' ? nativeWorkerExecutable(row.cli) : undefined;
   const managed = managedEnvironment(project, row.addr, row.role);
@@ -64,10 +69,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
   if (host) Object.assign(isolated, await workerHcEnvironment(project));
   const login = host ? undefined : workerNativeLogin(row);
   const guard = seniorToolEnvironment(project, row);
-  const accountEnv = row.accountDir ? (
-    row.cli === 'codex' ? { CODEX_HOME: row.accountDir } :
-    row.cli === 'agy' ? { ANTIGRAVITY_APP_DATA_DIR: row.accountDir } : {}
-  ) : {};
+  const accountEnv = row.cli === 'codex' && row.accountDir ? { CODEX_HOME: row.accountDir } : {};
   const env = { HC_TERMINAL_ID: null, LOOM_SENIOR_TOOL_LOG: null, LOOM_SENIOR_TOOL_PROJECT: null,
     ...managed, ...isolated, ...workerProviderEnvironment(row), ...accountEnv, ...login, ...guard,
     ...(executable && { [workerBinaryKeys[row.cli]]: executable }) };
@@ -89,7 +91,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     if (effectiveCodexHome) env.CODEX_HOME = effectiveCodexHome;
     launchArgs = codexConfiguration(project, { ...row, ...(effectiveCodexHome && { codexHome: effectiveCodexHome }) }, managed, isolated, { freshHeadlessWorker });
   } else if (row.cli === 'agy') {
-    Object.assign(env, { AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_HOME: host ? process.env.GEMINI_HOME ?? null : login?.GEMINI_HOME ?? null });
+    Object.assign(env, providerEnv, { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' });
     // The macOS worker already inherits Seatbelt. agy's inner sandbox tries
     // to generate profiles in the real login home before running a command.
     agyLog = host || login ? join(isolated.TMPDIR, `agy-${randomUUID()}.log`) :
@@ -113,7 +115,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     launchArgs = [...claudeMemoryArgs(), ...(Object.keys(claudeSettings).length ? ['--settings', JSON.stringify(claudeSettings)] : [])];
     if (freshHeadlessWorker) launchArgs.push('--permission-prompts=none');
   }
-  const probe = login ? { ...env, ...isolated, CLAUDE_CONFIG_DIR: null, GEMINI_HOME: null, ANTIGRAVITY_APP_DATA_DIR: null } : env;
+  const probe = login && row.cli === 'claude' ? { ...env, ...isolated, CLAUDE_CONFIG_DIR: null, GEMINI_HOME: null, ANTIGRAVITY_APP_DATA_DIR: null } : env;
   try {
     if (row.cli === 'agy' && (host || guard.LOOM_SENIOR_TOOL_LOG)) {
       agyWorkspace = stageAgyHooks({ cwd: row.cwd, hookSink: host ? join(isolated.TMPDIR, 'agy-hooks.jsonl') : eventPath(project, row.addr),
@@ -135,10 +137,10 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
       if (resolveNativeExecutable(installation.command) !== executable) throw new Error('Worker installation changed during probe');
       installation = { ...installation, command: executable };
     }
-    if (row.cli === 'agy') await preflightAgyAcp(installation.command, row.cwd, { ...probe, GEMINI_HOME: env.GEMINI_HOME }, launchArgs);
+    if (row.cli === 'agy') await preflightAgyAcp(installation.command, row.cwd, probe, launchArgs);
     if (host) installation = { ...installation, command: hostWriteBoundary(project, row,
-      account ? { ...isolated, ...accountEnvironment(row.cli, account) } : isolated, installation.command) };
-    if (login) installation = { ...installation, command: sandboxNativeWorker(project, row, { ...login, ...accountEnvironment(row.cli, account) }, isolated, installation.command) };
+      { ...isolated, ...providerEnv }, installation.command) };
+    if (login) installation = { ...installation, command: sandboxNativeWorker(project, row, { ...isolated, ...login, ...providerEnv }, isolated, installation.command) };
     integration = await integrationPs(row, isolated, managed.PATH);
     if (integration) {
       Object.assign(env, integration.env);
@@ -149,7 +151,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     if (row.cli === 'codex') launchArgs.push(...codexDeveloperArgs(row.memory?.indexText));
     await beforeLaunch?.();
     if (row.role === 'worker' && executable) recordWorkerExecutable(project, row, executable, 'launch');
-    const session = await runtime.session(installation, { cwd, model, effort, env: { ...env, ...accountEnvironment(row.cli, account) }, launchArgs,
+    const session = await runtime.session(installation, { cwd, model, effort, env: { ...env, ...providerEnv }, launchArgs,
       ...(row.cli === 'claude' && row.memory?.indexText && { appendSystemPrompt: row.memory.indexText }),
       ...(row.cli === 'claude' && !questions && { disallowedTools: ['AskUserQuestion'] }),
       ...(row.cli === 'codex' && { endTurnProcessesOnAbort: true }), ...(resume ? { resume } : {}) });
@@ -176,8 +178,9 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
 export async function bindOarTranscript(session, row, account) {
   const reported = checkedTranscript(await session.nativeSessionFile?.(), row);
   if (reported) return reported;
+  const configDir = account?.configDir ?? (row.cli === 'agy' ? row.accountDir : undefined);
   return checkedTranscript(await adapters[row.cli]?.transcript.locate({ cwd: row.cwd, sessionId: session.id,
-    ...(account && { codexHome: account.configDir, configDir: account.configDir }) }), row);
+    codexHome: account?.configDir, configDir }), row);
 }
 
 export function trackOar(project, row, session, onError, incarnation, onExit, accounts = {}) {

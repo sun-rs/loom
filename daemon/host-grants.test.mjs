@@ -60,6 +60,29 @@ test('host write grants resolve through ancestors and reject aliases into protec
   assert.throws(() => hostWritePaths(project, ['/']), { code: 'invalid-arguments' });
 });
 
+test('host write grants cannot cover their own project daemon state', t => {
+  const project = fixture(t);
+  const other = fixture(t);
+  const state = join(project, '.project', 'loomd');
+  const alias = join(project, 'runtime-alias');
+  symlinkSync(state, alias);
+  const paths = [state, join(project, '.project'), project, join(state, 'host-grants.json'),
+    join(state, 'agent-delivery', 'delivery.sqlite'), join(state, 'agent-reminders', 'reminders.sqlite'),
+    join(alias, 'host-grants.json')];
+  const grant = hostGrants(project, { notify: () => {} });
+  for (const path of paths) {
+    assert.throws(() => hostWritePaths(project, [path]), { code: 'invalid-arguments' }, path);
+    for (const unconfined of [false, true]) {
+      const spec = { target: 'PROBE', wave: false, reason: 'Fixture', uses: 1, write: [path], unconfined };
+      assert.throws(() => grant.grant(project, spec, 'super'), { code: 'invalid-arguments' });
+      const row = { cli: 'codex', cwd: project, hostGrant: spec };
+      assert.throws(() => hostWriteBoundary(project, row, {}, process.execPath), { code: 'invalid-arguments' });
+    }
+  }
+  const safe = [join(project, '.project', 'notes'), join(project, '.project', 'loomd-backup'), join(other, '.project', 'loomd')];
+  assert.deepEqual(hostWritePaths(project, safe), safe);
+});
+
 test('host write grants protect credentials, CCP and Solars and allow ordinary state and system paths', t => {
   const project = fixture(t);
   const outside = fixture(t);

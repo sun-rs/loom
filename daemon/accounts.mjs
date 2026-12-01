@@ -240,6 +240,8 @@ function observation(row, secret) {
     model: field(row.model), used_percent: percent(row.used_percent), window_minutes: integer(row.window_minutes) || null,
     resets_at: resetsAt === '1970-01-01T00:00:00.000Z' ? null : resetsAt,
     source: row.source, observed_at: iso(row.observed_at),
+    ...(cli === 'agy' && row.source === 'agy-cli' && typeof row.storage_ref === 'string' && /^[a-f0-9]{64}$/.test(row.storage_ref) &&
+      { storage_ref: row.storage_ref }),
     ...(row.version_status === 'unverified' && { version_status: row.version_status, cli_version: accountVersion(row.cli_version) }),
     active: typeof row.active === 'boolean' ? row.active : null,
     reset_credits: row.cli === 'codex' ? integer(row.reset_credits) : null, expires_at: iso(row.expires_at),
@@ -350,7 +352,7 @@ function displayWindow(row, at, staleMs, quota, auth) {
 }
 
 const publicDiagnostic = ({ accountRef, sessionId, generation, ...row }) => row;
-const publicSnapshot = ({ account_ref, session_id, generation, sequence, replayed, ...row }) => row;
+const publicSnapshot = ({ account_ref, storage_ref, session_id, generation, sequence, replayed, ...row }) => row;
 const activeIncident = (row, at) => row.status !== 'recovered' && !row.cleared_at &&
   !(row.status === 'quota-wait' && time(row.resets_at) <= at);
 const matchesQuota = (row, quota) => (!quota.limit_id || quota.limit_id === row.limit_id) && (!quota.bucket || quota.bucket === row.bucket);

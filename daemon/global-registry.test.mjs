@@ -87,7 +87,7 @@ test('invariant [persistence] global.json stores metadata only and rejects crede
 
   assert.equal(resolveAccountDir('codex', { HOME: env.HOME, CODEX_HOME: '/tmp/custom-codex' }), '/tmp/custom-codex');
   assert.equal(resolveAccountDir('codex', { HOME: env.HOME }), join(env.HOME, '.codex'));
-  assert.equal(resolveAccountDir('agy', { HOME: env.HOME }), join(env.HOME, '.gemini', 'antigravity-cli'));
+  assert.equal(resolveAccountDir('agy', { HOME: env.HOME, ANTIGRAVITY_APP_DATA_DIR: '/tmp/custom-agy' }), null);
   assert.equal(resolveAccountDir('claude', { HOME: env.HOME }), join(env.HOME, '.claude'));
   assert.equal(resolveAccountDir('opencode', { HOME: env.HOME }), join(env.HOME, '.local', 'share', 'opencode'));
 });

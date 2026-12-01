@@ -36,10 +36,6 @@ export function superHandoffReminder(env = process.env) {
 export function resolveAccountDir(cli, env = process.env) {
   const home = userHome(env);
   if (cli === 'codex') return resolve(env.CODEX_HOME || join(home, '.codex'));
-  if (cli === 'agy') {
-    const base = env.ANTIGRAVITY_APP_DATA_DIR || join(env.GEMINI_HOME || join(home, '.gemini'), 'antigravity-cli');
-    return resolve(base);
-  }
   if (cli === 'claude') return resolve(env.CLAUDE_CONFIG_DIR || join(home, '.claude'));
   if (cli === 'opencode') return resolve(join(env.XDG_DATA_HOME || join(home, '.local', 'share'), 'opencode'));
   return null;

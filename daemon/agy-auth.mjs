@@ -2,8 +2,9 @@ import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { readPolicy } from '../cli/policy.mjs';
 
 const account = '[a-z0-9][a-z0-9_.+-]{0,127}(?:@[a-z0-9][a-z0-9.-]{0,127})?';
+const oauthPrefix = '[IWEF]\\d{4} \\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?[ \\t]+\\d+[ \\t]+[^\\]\\r\\n]+\\][ \\t]+OAuth:[ \\t]+';
 const verifiedLogin = new RegExp(
-  `^(?:\\[[^\\]\\r\\n]+\\][ \t]*)*(?:authenticated|logged in|signed in)(?: successfully)? (?:as|with account)\\s*[:=]?\\s*(${account})(?![\\w.@+-])`, 'gim');
+  `^(?:(?:\\[[^\\]\\r\\n]+\\][ \t]*)*|${oauthPrefix})(?:authenticated|logged in|signed in)(?: successfully)? (?:as|with account)[ \t]*[:=]?[ \t]*(${account})(?![\\w.@+-])`, 'gim');
 const localPart = value => value.toLowerCase().split('@')[0];
 
 export function expectedAgyAccount(project, job) {
@@ -11,7 +12,7 @@ export function expectedAgyAccount(project, job) {
   const profiles = (accounts?.profiles ?? []).filter(profile => profile.cli === 'agy');
   const profile = profiles.find(profile => job.account?.accountRef ?
     profile.accountRef === job.account.accountRef : profile.configDir === job.accountDir);
-  return profile || job.account ? profile?.authAccount : accounts?.agyAuthAccount;
+  return profile?.authAccount ?? (!job.account || profile ? accounts?.agyAuthAccount : undefined);
 }
 
 export function agyAuthEvidence(path, expected) {

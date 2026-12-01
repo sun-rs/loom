@@ -11,6 +11,7 @@ import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/code
 import { FileVaultStorage } from '../lib/accounts/codex-vault/storage.mjs';
 import { claudeNetworkEnvKeys } from '../adapters/claude/launch.mjs';
 import { apiKeySources } from '../lib/accounts/api-key.mjs';
+import { agyLoginEnvironment, configuredAgyAccount } from './worker-environment.mjs';
 
 const sources = {
   codex: 'codex-app-server', claude: 'claude-cli', agy: 'agy-cli', opencode: 'opencode-api',
@@ -18,7 +19,7 @@ const sources = {
 const configKeys = {
   codex: ['CODEX_HOME'],
   claude: ['CLAUDE_CONFIG_DIR'],
-  agy: ['ANTIGRAVITY_APP_DATA_DIR', 'GEMINI_HOME'],
+  agy: [],
   opencode: [],
 };
 const baseEnvKeys = [
@@ -42,15 +43,28 @@ function loginDirectory(path) {
   return null;
 }
 
-function selectAccounts(clis, accounts) {
-  if (accounts == null) return clis.map(cli => ({ cli }));
-  const profileRows = accounts.filter(row => clis.includes(row?.cli)).map(row => ({
+function selectAgyAccount(accounts, project) {
+  const invalid = { cli: 'agy', invalid: true };
+  const profiles = accounts?.filter(row => row?.cli === 'agy');
+  try {
+    const profile = profiles ? profiles.length === 1 && profiles[0] : project && configuredAgyAccount(project);
+    if (!profile || !safeRef(profile.accountRef) || !loginDirectory(profile.configDir)) return invalid;
+    return { cli: 'agy', accountRef: profile.accountRef, configDir: agyLoginEnvironment(profile.configDir).ANTIGRAVITY_APP_DATA_DIR,
+      active: typeof profile.active === 'boolean' ? profile.active : null };
+  } catch {
+    return invalid;
+  }
+}
+
+function selectAccounts(clis, accounts, project) {
+  if (accounts == null) return clis.map(cli => cli === 'agy' ? selectAgyAccount(accounts, project) : { cli });
+  const profileRows = accounts.filter(row => row?.cli !== 'agy' && clis.includes(row?.cli)).map(row => ({
     cli: row.cli, accountRef: safeRef(row.accountRef) ? row.accountRef : null,
     configDir: loginDirectory(row.configDir), active: typeof row.active === 'boolean' ? row.active : null,
   }));
   const byRef = Map.groupBy(profileRows, row => JSON.stringify([row.cli, row.accountRef]));
   const byDir = Map.groupBy(profileRows, row => JSON.stringify([row.cli, row.configDir]));
-  return [...byRef.values()].map(rows => {
+  const selected = [...byRef.values()].map(rows => {
     const row = rows[0];
     const otherBindings = byDir.get(JSON.stringify([row.cli, row.configDir]));
     const valid = row.accountRef && row.configDir &&
@@ -58,6 +72,8 @@ function selectAccounts(clis, accounts) {
       otherBindings.every(other => other.accountRef === row.accountRef);
     return { ...row, invalid: !valid };
   });
+  if (clis.includes('agy')) selected.push(selectAgyAccount(accounts, project));
+  return selected;
 }
 
 function commandEnv(cli, env, profile) {
@@ -65,6 +81,7 @@ function commandEnv(cli, env, profile) {
   // its own authentication inside the selected login directory.
   const keys = [...baseEnvKeys, ...configKeys[cli]];
   const childEnv = Object.fromEntries(keys.filter(key => typeof env[key] === 'string').map(key => [key, env[key]]));
+  if (cli === 'agy') return { ...childEnv, ...agyLoginEnvironment(profile.configDir) };
   for (const key of configKeys[cli]) {
     if (profile.configDir) childEnv[key] = profile.configDir;
     else if (childEnv[key] != null && !absolute(childEnv[key])) {
@@ -104,6 +121,9 @@ function makeObservations(data, profile, observedAt, secret, unverified) {
   const accountRef = profile.accountRef ?? (identity && createHmac('sha256', secret).update(identity).digest('hex'));
   const evidence = {
     cli, source: sources[cli], observed_at: observedAt,
+    ...(cli === 'agy' && profile.configDir && {
+      storage_ref: createHmac('sha256', secret).update('agy:' + profile.configDir).digest('hex'),
+    }),
     ...(unverified && { cli_version: unverified.version, version_status: 'unverified' }),
     ...(accountRef && { account_ref: accountRef }),
     ...(!profile.accountRef && { generation: 'refresh:' + cli }),
@@ -156,7 +176,7 @@ function executableResolutionFailure(resolution) {
 }
 
 export async function refreshAccounts({
-  executables, env = process.env, timeoutMs = defaultRefreshTimeoutMs, now = Date.now, providers, accounts,
+  project, executables, env = process.env, timeoutMs = defaultRefreshTimeoutMs, now = Date.now, providers, accounts,
   lastAttempts = new Map(), minRefreshIntervalMs = 60_000, secret, signal,
   lockDir, lockStaleMs, lockPollMs, readLatestObservedAt, force = false,
   fetchImpl, resolveApiKey, codexDirectUsage, previousCodexSnapshot,
@@ -168,7 +188,7 @@ export async function refreshAccounts({
   const requested = [...new Set(providers ?? [...Object.keys(executables ?? sources), ...configuredApiKeyProviders(env)])];
   const clis = requested.filter(cli => Object.hasOwn(sources, cli));
   const selected = [
-    ...selectAccounts(clis, accounts),
+    ...selectAccounts(clis, accounts, project),
     ...requested.filter(cli => Object.hasOwn(apiKeySources, cli)).map(cli => ({ cli })),
   ];
   const manualCodexHome = codexDirectUsage === true && clis.includes('codex')
@@ -190,6 +210,10 @@ export async function refreshAccounts({
     const { cli, accountRef } = profile;
     const apiKeyProvider = Object.hasOwn(apiKeySources, cli);
     const info = { cli, ...(accountRef && { accountRef }) };
+    if (cli === 'agy' && profile.invalid) {
+      return { outcome: { ...info, status: 'error', reason: 'invalid-account-directory',
+        message: '请为 agy 配置唯一且可访问的绝对账号目录（accounts.profiles.configDir）' }, observations: [] };
+    }
     // C33 D2=A: Never run B-class refresh on inactive/archived Codex accounts
     // to avoid burning single-use rotating refresh_tokens.
     if (cli === 'codex' && (profile.active === false ||

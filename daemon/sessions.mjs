@@ -35,7 +35,7 @@ import { disposeSession, withDeadline } from './session-close.mjs';
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { markSuperCleanExit, resolveAccountDir } from './global-registry.mjs';
 import { freshHandoffCommand, nativeResumeCapability } from './resume-capabilities.mjs';
-import { accountEnvironment, workerEnvironment } from './worker-environment.mjs';
+import { accountEnvironment, configuredAgyAccount, workerEnvironment } from './worker-environment.mjs';
 import { claudeCompactionEvents, withClaudeTranscriptStops } from '../relay/sources.mjs';
 import { rotationReasonText } from './rotation-policy.mjs';
 import { visibleRoles } from './herdr-layout.mjs';
@@ -875,7 +875,7 @@ export function ownedSessions(project, index, report, {
     const requestedFast = selfHandoff?.inheritFast ? jobs.get(predecessor.addr)?.fastRequested : fastRequested;
     const job = { row, ...(prompt !== undefined && { firstId: randomUUID(), prompt }),
       ...(resumeSession === undefined && { roleSkillVersion }), gate, requested, deny, release: releaseId(),
-      accountDir: resolveAccountDir(cli),
+      accountDir: cli === 'agy' ? configuredAgyAccount(project).configDir : resolveAccountDir(cli),
       ...(requiresClaudeRecoveryProof(row) && { claudeRecoveryProfile: claudeRecoveryProfile(cwd) }),
       ...(resumeSession && { resumeNativeId: resumeSession }),
       ...(actor && jobs.has(actor.addr) && { sender: targetBinding(actor) }),
@@ -1559,7 +1559,8 @@ export function ownedSessions(project, index, report, {
     }
     const recordedAccount = job.accountDir ?? resolveAccountDir(row.cli);
     const requestedAccount = options.accountDir ?? options.accountDirs?.[row.cli];
-    const currentAccount = requestedAccount ? resolvePath(requestedAccount) : resolveAccountDir(row.cli);
+    const currentAccount = row.cli === 'agy' ? configuredAgyAccount(project, requestedAccount, job.account?.configDir).configDir :
+      requestedAccount ? resolvePath(requestedAccount) : resolveAccountDir(row.cli);
     if (recordedAccount && currentAccount && resolvePath(recordedAccount) !== resolvePath(currentAccount)) {
       throw new ErrorCode('resume-mismatch', `Account directory mismatch for ${row.addr}: recorded ${recordedAccount}, got ${currentAccount}`);
     }

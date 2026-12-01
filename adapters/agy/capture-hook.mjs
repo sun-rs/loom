@@ -21,7 +21,7 @@ function readRegularFile(path) {
 function captureReply(event, payload) {
   if (event.finalReply) return event.finalReply;
   try {
-    const path = locateHookTranscript({ ...event, cwd });
+    const path = locateHookTranscript({ ...event, cwd, configDir: process.env.ANTIGRAVITY_APP_DATA_DIR });
     if (!path) return;
     const rows = readRegularFile(sink)?.trimEnd().split('\n') ?? [];
     for (let index = rows.length - 1; index >= 0; index -= 1) {

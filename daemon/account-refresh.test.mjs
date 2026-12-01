@@ -27,6 +27,13 @@ function isolatedEnv(dir) {
   return { HOME: dir, XDG_CONFIG_HOME: dir, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 }
 
+function agyProject(directory) {
+  mkdirSync(join(directory, '.project'), { recursive: true });
+  const profile = { cli: 'agy', accountRef: 'fixture-agy', configDir: directory, models: ['fixture-model'] };
+  writeFileSync(join(directory, '.project', 'policy.json'), JSON.stringify({ accounts: { profiles: [profile] } }));
+  return directory;
+}
+
 function makeClaudeCcpStub(home, jsBody) {
   const ccpDir = join(home, 'ccp/bin');
   const binDir = join(home, '.local/bin');
@@ -147,7 +154,7 @@ test('non-Claude refresh providers reject protected CCP realpaths while Claude r
         const env = isolatedEnv(home);
         const override = { ...env, ['LOOM_' + cli.toUpperCase() + '_BIN']: link };
         for (const options of [{ env }, { env: override }, { env, executables: { [cli]: link } }]) {
-          const result = await refreshAccounts({ providers: [cli], ...options });
+          const result = await refreshAccounts({ project: cli === 'agy' ? agyProject(home) : undefined, providers: [cli], ...options });
           assert.equal(existsSync(sentinel), false);
           assert.equal(result.outcomes[cli].reason, 'invalid-cli-executable');
           assert.equal(result.resolvedExecutables?.[cli], 'rejected');
@@ -190,7 +197,7 @@ test('refreshAccounts gives a provider at least 45 seconds by default', async t 
   const read = t.mock.method(readProvider, 'agy', async () => ({ windows: [] }));
 
   const before = performance.now();
-  const result = await refreshAccounts({ executables: { agy }, env: isolatedEnv(home) });
+  const result = await refreshAccounts({ project: agyProject(home), executables: { agy }, env: isolatedEnv(home) });
   assert.equal(result.outcomes.agy.status, 'ok');
   assert.equal(read.mock.callCount(), 1);
   const { deadline } = read.mock.calls[0].arguments[1];
@@ -345,6 +352,7 @@ test('refreshAccounts calls each B-class CLI once with absolute paths, zero poll
     `);
 
     const res = await refreshAccounts({
+      project: agyProject(dir),
       executables: { codex: codexStub, claude: claudeStub, agy: agyStub, opencode: opencodeStub },
       env: isolatedEnv(dir),
       now: () => Date.parse('2026-11-26T14:30:19Z'),
@@ -463,6 +471,7 @@ test('refreshAccounts isolates partial provider failures and rejects non-zero mo
     `);
 
     const res = await refreshAccounts({
+      project: agyProject(dir),
       executables: { codex: badCodex, agy: goodAgy, claude: badTurnClaude },
       env: isolatedEnv(dir),
       now: () => Date.parse('2026-11-26T14:30:19Z'),
@@ -547,7 +556,7 @@ test('refreshAccounts tags structurally valid newer versions and omits incompati
       else if (process.argv.includes('/usage')) process.stdout.write(${JSON.stringify(JSON.stringify(payload))});
       else process.exit(2);
     `);
-    const result = await refreshAccounts({ executables: { agy }, env: isolatedEnv(dir), timeoutMs: 10_000 });
+    const result = await refreshAccounts({ project: agyProject(dir), executables: { agy }, env: isolatedEnv(dir), timeoutMs: 10_000 });
     assert.equal(result.outcomes.agy.version, version);
     if (payload === fixtures.agy.usageJson_1_5_18) {
       assert.equal(result.outcomes.agy.status, 'ok');
@@ -572,6 +581,7 @@ test('refreshAccounts accepts agy 1.5.18 recorded fixture alongside 1.5.17', asy
     else process.exit(2);
   `);
   const result = await refreshAccounts({
+    project: agyProject(dir),
     executables: { agy },
     env: isolatedEnv(dir),
     now: () => Date.parse('2026-11-26T16:33:32Z'),
@@ -688,6 +698,7 @@ test('refreshAccounts reports not-signed-in for Codex, agy, and OpenCode', async
   `);
   const { refreshAccounts } = await import('./account-refresh.mjs');
   const result = await refreshAccounts({
+    project: agyProject(dir),
     executables: { codex, agy, opencode },
     env: isolatedEnv(dir),
     now: () => Date.parse(fixtures.recordedAt),
@@ -752,6 +763,7 @@ test('refreshAccounts enforces zero-token model guard on Claude and agy and pars
   `);
   const { refreshAccounts } = await import('./account-refresh.mjs');
   const leaked = await refreshAccounts({
+    project: agyProject(dir),
     executables: { claude: claudeTokenLeak, agy: agyTokenLeak },
     env: isolatedEnv(dir),
     now: () => Date.parse(fixtures.recordedAt),
@@ -763,12 +775,14 @@ test('refreshAccounts enforces zero-token model guard on Claude and agy and pars
   assert.deepEqual(leaked.observations, []);
 
   const enriched = await refreshAccounts({
+    project: agyProject(dir),
     executables: { agy: agyWithAccount },
     env: isolatedEnv(dir),
     now: () => Date.parse(fixtures.recordedAt),
   });
   assert.equal(enriched.outcomes.agy.status, 'ok');
   assert.equal(enriched.observations.length, 1);
+  assert.match(enriched.observations[0].storage_ref, /^[a-f0-9]{64}$/);
   assert.equal(enriched.observations[0].masked_account, 'd***@example.com');
   assert.equal(enriched.observations[0].plan, 'google_ai_ultra');
   assert.equal(enriched.observations[0].used_percent, 25);
@@ -858,6 +872,7 @@ test('refreshAccounts serializes concurrent cross-process refreshes and skips du
   const workerScript = `
     import { refreshAccounts } from ${JSON.stringify(refreshUrl)};
     const res = await refreshAccounts({
+      project: ${JSON.stringify(agyProject(dir))},
       executables: { agy: ${JSON.stringify(agy)} },
       env: ${JSON.stringify(isolatedEnv(dir))},
       lockDir: ${JSON.stringify(join(dir, 'locks'))},
@@ -897,6 +912,7 @@ test('refreshAccounts returns structured Chinese diagnostics and executable path
 
   // 1. Missing executables across all 4 CLIs (explicit nonexistent absolute paths to avoid host binaries)
   const missing = await refreshAccounts({
+    project: agyProject(dir),
     providers: ['codex', 'claude', 'agy', 'opencode'],
     executables: {
       codex: join(dir, 'missing-codex'),
@@ -918,6 +934,7 @@ test('refreshAccounts returns structured Chinese diagnostics and executable path
   const slowAgy = makeStub(dir, 'agy-slow', 'setTimeout(() => {}, 5000);');
   const failOpencode = makeStub(dir, 'opencode-fail', 'process.exit(42);');
   const timed = await refreshAccounts({
+    project: agyProject(dir),
     executables: { agy: slowAgy },
     env: isolatedEnv(dir),
     timeoutMs: 120,
@@ -961,6 +978,7 @@ test('refreshAccounts returns structured Chinese diagnostics and executable path
     console.log(JSON.stringify({ ...fx, usage: { ...fx.usage, total_tokens: 3 } }));
   `);
   const leakRes = await refreshAccounts({
+    project: agyProject(dir),
     executables: { claude: claudeLeak, agy: agyLeak },
     env: isolatedEnv(dir),
   });
@@ -995,6 +1013,7 @@ test('refreshAccounts returns structured Chinese diagnostics and executable path
     process.exit(1);
   `);
   const unsignedRes = await refreshAccounts({
+    project: agyProject(dir),
     executables: { codex: codexUnsigned, claude: claudeUnsigned, agy: agyUnsigned, opencode: opencodeUnsigned },
     env: isolatedEnv(dir),
   });
@@ -1014,6 +1033,7 @@ test('refreshAccounts returns structured Chinese diagnostics and executable path
     console.log(JSON.stringify({ status: 'SUCCESS', num_turns: 0, usage: { total_tokens: 0 }, command: { name: 'usage', data: {} } }));
   `);
   const shapeRes = await refreshAccounts({
+    project: agyProject(dir),
     executables: { opencode: opencodeEmpty, agy: agyBadShape },
     env: isolatedEnv(dir),
   });
@@ -1037,7 +1057,7 @@ test('C44 billing evidence is a distinct durable halt reason for Claude and agy'
       else process.stdout.write(JSON.stringify({ ...${JSON.stringify(fixtures.claude.usageJson)}, num_turns: 1, duration_api_ms: 4, total_cost_usd: 0.01 }) + '\\n');
     `);
     const agy = makeStub(dir, 'agy', `process.stdout.write(JSON.stringify({ status: 'SUCCESS', num_turns: 1, usage: { total_tokens: 9, input_tokens: 4, output_tokens: 5 }, command: { name: 'usage', data: { groups: [] } } }) + '\\n');`);
-    const result = await refreshAccounts({ executables: { claude, agy }, providers: ['claude', 'agy'], env: isolatedEnv(dir), timeoutMs: 10_000 });
+    const result = await refreshAccounts({ project: agyProject(dir), executables: { claude, agy }, providers: ['claude', 'agy'], env: isolatedEnv(dir), timeoutMs: 10_000 });
     assert.equal(result.outcomes.claude.reason, 'billed-usage-detected');
     assert.equal(result.outcomes.agy.reason, 'billed-usage-detected');
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1066,7 +1086,7 @@ for (const [cli, sample, stream = 'stdout', code = 0] of [
     `;
     const executable = cli === 'claude' ? makeClaudeCcpStub(dir, body) : makeStub(dir, cli, body);
     const { refreshAccounts } = await import('./account-refresh.mjs');
-    const result = await refreshAccounts({ executables: { [cli]: executable }, env: isolatedEnv(dir) });
+    const result = await refreshAccounts({ project: cli === 'agy' ? agyProject(dir) : undefined, executables: { [cli]: executable }, env: isolatedEnv(dir) });
     assert.equal(result.outcomes[cli].reason, 'billed-usage-detected');
     assert.equal(result.outcomes[cli].status, 'unsupported');
     assert.deepEqual(result.observations, []);

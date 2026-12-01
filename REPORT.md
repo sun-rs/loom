@@ -1,3 +1,37 @@
+已找到 hevroncandler434 的 Magpie 文件账号目录，补丁的受影响测试及 lint 通过，实机 TUI 与额度刷新日志确认账号，无头 OAR 回复 OK 但日志未给出账号名。
+
+## 账号槽
+
+`hevroncandler434` 对应 Magpie 私有槽 `f0a2a46746ddca34`，可配置的应用数据目录为 `/Users/sun/.local/state/magpie-agy-bridge/accounts/f0a2a46746ddca34/.gemini/antigravity-cli`。
+
+只读探测使用 agy 1.5.20、临时工作目录、槽自己的 `HOME` 和文件存储环境。账号以 agy 原生 `OAuth: Authenticated successfully as` 日志为准。凭据文件只检查了存在性和修改时间，各槽在自己的探测前后修改时间一致。
+
+| Magpie 槽 | agy 日志账号 | 结果 |
+| --- | --- | --- |
+| `574c5da5af432b32` | `letoffelamba` | 其他账号 |
+| `f0a2a46746ddca34` | `hevroncandler434` | 目标账号 |
+| `own466ecc99eb1245716664ece8` | `conquer9799` | 旧账号 |
+| `agy-home` 桥接目录 | 无文件登录证据 | 对应应用数据目录缺少 `antigravity-oauth-token` |
+
+本机 Magpie agy 插件 0.1.181 的 `account.mjs` 和 `platform.mjs` 把这个槽的私有 `HOME` 交给 agy 子进程。`index.mjs` 还处理 ACP 进程每小时 OAuth 续期附近的认证失败重试。Magpie 使用此槽时会由原生 agy 续期，和 Loom 共用时可能互相覆盖同一个凭据文件。建议由 Super 决定停用 Magpie 对此槽的使用和续期，或由 Loom 独占。核验期间保留了 Magpie 的原配置。
+
+## 补丁和验证
+
+- 项目配置在 `.project/policy.json` 的 `accounts.profiles` 中指定一条 `cli: "agy"` 的账号记录，以 `configDir` 填上面的绝对目录，以 `authAccount` 填 `hevroncandler434`，并设置 `accountRef` 和适用的 `models`。TUI、OAR 和额度刷新共用 `agyLoginEnvironment`。缺失目录、相对目录和冲突目录会收到明确错误。
+- agy 1.5.20 在隔离 `HOME` 下只收到调研约定的三个变量时回报未登录，额外设置 `ANTIGRAVITY_GEMINI_DIR` 也未改变结果。注入函数因此统一设置账号的 `HOME`。标准 `.gemini/antigravity-cli` 布局使用该布局的私有主目录，其他绝对布局使用显式目录作为 `HOME`。`GEMINI_HOME` 取 `configDir` 父目录，`AGY_CLI_FORCE_FILE_TOKEN_STORAGE` 固定为 `1`。
+- 原生 TUI 由补丁后的 `openTui` 在独立项目中启动，日志明确认证为 `hevroncandler434`。原生额度刷新经过补丁后的 `refreshAccounts`，日志也确认该账号，并返回四个符合 `/usage` 零模型调用检查的额度观测。
+- macOS 受限无头 worker 由补丁后的 `openOar` 启动，实测 OAR 启动的 agy ACP 进程收到同一槽的四项变量和 `--gemini-dir`。唯一模型输入为「只回复 OK」，原生会话正常结束并恰好回复 `OK`。ACP 主进程日志只有启动、worker 及运行诊断，子进程诊断也没有可提取的账号名，因此此入口的独立日志账号核验欠缺。
+- 本项目的 `.project/loomd/` 已加入 host 写授权保护清单。授权申请、签发及启动复核拒绝覆盖该目录、父目录、正下方文件和符号链接别名，包含 `host-grants.json`、投递 SQLite 和提醒 SQLite。受限运行的 Seatbelt 也使用同一清单。显式 `--unconfined` 在外层 Seatbelt 之外执行，适用的是授权路径检查。
+- 环境回归和授权回归都先在基线上触发失败。最终受影响测试两批分别为 121 项和 22 项通过，`npm run lint` 检查 449 个文件通过，`git diff --check` 通过。
+
+## 清理
+
+关闭并移除了测试 TUI 窗格，释放了 OAR 原生会话并清理对应的会话工件，探测和验证临时项目均已删除。本任务拥有的 agy 进程、测试窗格、会话文件和临时目录残留均为 0。验收未涉及 pilot 的会话、登录状态或项目配置。
+
+---
+
+# 基线投递与提醒组装报告（bee41987）
+
 旧投递兼容和 SLA 路径已物理移除，pilot-2 脱敏迁移与 Claude Haiku 现场已复跑，等待授权分支合并后的验证和构建。
 
 ## 提交与构建

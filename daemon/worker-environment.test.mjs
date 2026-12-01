@@ -16,7 +16,7 @@ for (const profile of ['Codex tools', 'native Seatbelt', 'host Seatbelt']) {
     const root = mkdtempSync(join(realpathSync(tmpdir()), 'loom-credential-boundary-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const cwd = join(root, 'work');
-    const login = { HOME: join(root, 'login') };
+    const login = { HOME: join(root, 'login'), ANTIGRAVITY_APP_DATA_DIR: join(root, 'agy') };
     const env = { HOME: join(root, 'isolated'), TMPDIR: join(root, 'tmp') };
     const custom = { LOOM_CODEX_VAULT_DIR: join(root, 'vault'), LOOM_CODEX_HOME: join(root, 'managed'),
       CODEX_HOME: join(root, 'native-codex'), XDG_STATE_HOME: join(root, 'privileged-state') };
@@ -143,8 +143,9 @@ test('macOS native workers can write their worktree and state without making the
     const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-native-worker-'));
     t.after(() => rmSync(project, { recursive: true, force: true }));
     const cwd = join(project, 'work');
-    const login = { HOME: join(project, 'login') };
-    const data = join(login.HOME, '.gemini', 'antigravity-cli');
+    const loginHome = join(project, 'login');
+    const data = join(loginHome, '.gemini', 'antigravity-cli');
+    const login = { HOME: loginHome, ANTIGRAVITY_APP_DATA_DIR: data };
     for (const path of [cwd, join(data, 'brain'), join(data, 'bin')]) mkdirSync(path, { recursive: true });
     const row = { role: 'worker', cli: 'agy', addr: `oar-${randomUUID()}`, cwd };
     const env = fixtureWorkerEnvironment(row, project);

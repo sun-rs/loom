@@ -9,15 +9,15 @@ import { codexRuntime } from '@botiverse/oar/runtimes/codex';
 import { antigravityRuntime } from '@botiverse/oar/runtimes/antigravity';
 import { locate as locateAgy, parse as parseAgy } from '../../adapters/agy/transcript.mjs';
 import { locate as locateCodex, parse as parseCodex } from '../../adapters/codex/transcript.mjs';
-import { codexNoApproval, codexNoQuestions } from '../../daemon/worker-environment.mjs';
+import { agyLoginEnvironment, codexNoApproval, codexNoQuestions, configuredAgyAccount } from '../../daemon/worker-environment.mjs';
 import { protocolEvents } from './events.mjs';
 
 const runtimes = new Map([['codex', codexRuntime], ['agy', antigravityRuntime]]);
 const unsafePath = /(?:^|\/)(?:provider-homes|memories[^/]*|\.env[^/]*)(?:\/|$)/;
 const nonempty = value => typeof value === 'string' && value.trim() !== '';
 
-function nativeHome(cli) {
-  const path = cli === 'codex' ? process.env.CODEX_HOME || join(homedir(), '.codex') : join(homedir(), '.gemini');
+function nativeCodexHome() {
+  const path = process.env.CODEX_HOME || join(homedir(), '.codex');
   const absolute = isAbsolute(path) ? path : join(process.cwd(), path);
   let resolved;
   try { resolved = realpathSync(absolute); } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -36,11 +36,12 @@ export async function spawnHeadless({ cli, model, effort, cwd, prompt, project, 
   if (!runtime || ![cwd, prompt, project, task, wave].every(nonempty)) {
     throw new TypeError('Expected codex or agy, cwd, prompt, project, task and wave');
   }
-  const home = nativeHome(cli);
   cwd = realpathSync(cwd);
   const projectDir = realpathSync(options.projectDir ?? (isAbsolute(project) ? project : cwd));
   const child = relative(projectDir, cwd);
   if (isAbsolute(child) || child === '..' || child.startsWith('../')) throw new Error('cwd must be inside the relay project');
+  const home = cli === 'codex' ? nativeCodexHome() : undefined;
+  const configDir = cli === 'agy' ? configuredAgyAccount(projectDir).configDir : undefined;
   const address = `oar-${randomUUID()}`;
   const dir = join(projectDir, '.project/relay');
   const indexDir = join(dir, 'oar');
@@ -65,7 +66,7 @@ export async function spawnHeadless({ cli, model, effort, cwd, prompt, project, 
   // These probes run the executable's version/help. Auth and account operations are outside the Session API we use.
   const env = {
     HC_TERMINAL_ID: null,
-    ...(cli === 'agy' ? { AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_HOME: null } : { CODEX_HOME: home }),
+    ...(cli === 'agy' ? { ...agyLoginEnvironment(configDir), AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } : { CODEX_HOME: home }),
   };
   const launchArgs = cli === 'codex' ? [
     '-c', 'features.memories=false', '-c', 'sandbox_mode="workspace-write"',
@@ -87,7 +88,7 @@ export async function spawnHeadless({ cli, model, effort, cwd, prompt, project, 
     throw error;
   }
 
-  const locate = () => cli === 'agy' ? locateAgy({ sessionId: session.id }) :
+  const locate = () => cli === 'agy' ? locateAgy({ sessionId: session.id, configDir }) :
     locateCodex({ sessionId: session.id, cwd, codexHome: home });
   function bindTranscript(candidate) {
     if (!candidate || unsafePath.test(candidate) || candidate === index.transcriptPath) return;

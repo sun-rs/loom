@@ -1,7 +1,6 @@
 import { chmodSync, lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { runtimeDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { prepareJournal, writeState } from './io.mjs';
 import { hostWritePaths, protectedHostWriteRoots } from './host-grants.mjs';
@@ -11,7 +10,7 @@ import { codexCredentialSeatbeltRules, workerProviderEnvironment, workerTemporar
 export function hostWorkerEnvironment(project, row) {
   const { tmp } = workerTemporary(row);
   const provider = workerProviderEnvironment(row);
-  return { ...provider, HOME: homedir(), TMPDIR: tmp, TMP: tmp, TEMP: tmp,
+  return { HOME: homedir(), ...provider, TMPDIR: tmp, TMP: tmp, TEMP: tmp,
     TMPPREFIX: join(tmp, 'zsh'), GIT_OPTIONAL_LOCKS: '0',
     LOOM_HOST_GUARD: '1', LOOM_HOST_PROJECT: project, LOOM_HOST_ADDR: row.addr,
     ...(row.hostGrant.cardScoped ? { LOOM_HOST_CARD_GRANT: row.hostGrant.id } : { LOOM_HOST_EXPIRES: String(row.hostGrant.expiresAt) }),
@@ -46,10 +45,10 @@ export function hostWriteBoundary(project, row, env, executable) {
   const quote = path => JSON.stringify(path);
   const policy = ['(version 1)', '(allow default)', ...codexCredentialSeatbeltRules(project, row), '(deny file-write*)',
     ...localWrites.map(path => `(allow file-write* (subpath ${quote(path)}))`),
-    `(deny file-write* (subpath ${quote(runtimeDirectory(project))}) (subpath ${quote(join(project, '.project'))})
+    `(deny file-write* (subpath ${quote(join(project, '.project'))})
       (regex #"/[.][pP][rR][oO][jJ][eE][cC][tT](/|$)"))`,
     ...canonical.map(path => `(allow file-write* (subpath ${quote(path)}))`),
-    ...protectedHostWriteRoots().map(path => `(deny file-write* (subpath ${quote(path)}))`),
+    ...protectedHostWriteRoots(project).map(path => `(deny file-write* (subpath ${quote(path)}))`),
     ...scopedState.map(path => `(allow file-write* (subpath ${quote(path)}))`),
     ...fileWrites.map(path => `(allow file-write-data (literal ${quote(path)}))`),
   ].join('\n');

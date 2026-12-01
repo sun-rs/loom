@@ -13,7 +13,7 @@ import { codexEnvironmentArgs, runtimeDirectory } from '../cli/project.mjs';
 import { codexHomeEnvironment } from './codex-launch.mjs';
 import { allowNativeQuestions } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
-import { accountEnvironment, claudeSecureStorageConfigDir, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
+import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { statuslinePath } from './account-collection.mjs';
 
@@ -51,6 +51,7 @@ export function hookRunner(project, cli) {
 }
 
 export async function openTui(job, row, project, recordTemporary, recordBinding, controller, capabilityPath, statusline = {}, memory) {
+  const account = row.cli === 'agy' ? configuredAgyAccount(project, job.accountDir, job.account?.configDir) : job.account;
   const worker = row.role === 'worker';
   const command = worker ? nativeWorkerExecutable(row.cli) : row.cli === 'claude' ? nativeClaude() : undefined;
   const hookSink = eventPath(project, row.addr);
@@ -58,16 +59,15 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
   const defaultClaudeAccountDir = resolve(process.env.HOME || homedir(), '.claude');
   const accountEnv = job.accountDir ? (
     row.cli === 'codex' ? { CODEX_HOME: job.accountDir } :
-    row.cli === 'agy' ? { ANTIGRAVITY_APP_DATA_DIR: job.accountDir } :
     row.cli === 'claude' && (process.env.CLAUDE_CONFIG_DIR || resolve(job.accountDir) !== defaultClaudeAccountDir)
       ? { CLAUDE_CONFIG_DIR: job.accountDir } : {}
   ) : {};
-  const { [claudeSecureStorageConfigDir]: secureStorage, ...providerEnv } = accountEnvironment(row.cli, job.account);
+  const { [claudeSecureStorageConfigDir]: secureStorage, ...providerEnv } = accountEnvironment(row.cli, account);
   const env = { ...managedEnvironment(project, row.addr, row.role),
     ...(runner && { LOOM_HOOK_RELEASE: releaseRoot }),
     ...seniorToolEnvironment(project, row),
     ...accountEnv,
-    ...(job.isolatedWorkerHome && { ...workerEnvironment(row), ...workerProviderEnvironment(row) }),
+    ...(job.isolatedWorkerHome && { ...workerEnvironment(row), ...workerProviderEnvironment({ ...row, accountDir: account?.configDir }) }),
     ...codexHomeEnvironment(row, job),
     ...providerEnv };
   const codexToolsEnv = job.account && job.isolatedWorkerHome ? { ...env, CODEX_HOME: join(env.HOME, '.codex') } : env;

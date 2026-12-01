@@ -1,6 +1,6 @@
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { parseAgy } from './lib/parse-agy.mjs';
 
 // Orca b7fd7caa3: src/main/antigravity/antigravity-transcript-import.ts:13-17,54-61.
@@ -9,11 +9,13 @@ const FULL_TRANSCRIPT = 'transcript_full.jsonl';
 const COMPACT_TRANSCRIPT = 'transcript.jsonl';
 const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
 
-function candidates(sessionId, cwd) {
+function candidates(sessionId, cwd, configDir) {
   if (typeof sessionId !== 'string' || !CONVERSATION_ID.test(sessionId)) return [];
   const homes = new Set(cwd ? [resolve(cwd), homedir()] : [homedir()]);
-  return [...homes].map(home => {
-    const logs = join(home, '.gemini', AGY_CONVERSATION_FOLDER, 'brain', sessionId, '.system_generated', 'logs');
+  const dirs = configDir === undefined ? [...homes].map(home => join(home, '.gemini', AGY_CONVERSATION_FOLDER)) :
+    typeof configDir === 'string' && isAbsolute(configDir) ? [configDir] : [];
+  return dirs.map(dir => {
+    const logs = join(dir, 'brain', sessionId, '.system_generated', 'logs');
     return [join(logs, FULL_TRANSCRIPT), join(logs, COMPACT_TRANSCRIPT)];
   });
 }
@@ -27,13 +29,13 @@ function isFile(path) {
   }
 }
 
-export function locate({ sessionId, cwd }) {
-  return candidates(sessionId, cwd).flat().find(isFile) ?? null;
+export function locate({ sessionId, cwd, configDir }) {
+  return candidates(sessionId, cwd, configDir).flat().find(isFile) ?? null;
 }
 
-export function locateHookTranscript({ sessionId, cwd, transcriptPath }) {
+export function locateHookTranscript({ sessionId, cwd, transcriptPath, configDir }) {
   // Match the path advertised by this hook and only consider the native sibling files.
-  const pair = candidates(sessionId, cwd).find(paths => paths.includes(transcriptPath));
+  const pair = candidates(sessionId, cwd, configDir).find(paths => paths.includes(transcriptPath));
   return pair?.find(isFile) ?? null;
 }
 

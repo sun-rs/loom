@@ -43,7 +43,11 @@ function fixture(t, options) {
     finally { rmSync(project, { recursive: true, force: true }); }
   });
   mkdirSync(join(project, '.project'));
-  const policy = settings => writeFileSync(join(project, '.project/policy.json'), JSON.stringify(settings));
+  const agyDir = join(project, '.project', 'agy');
+  mkdirSync(agyDir);
+  const agyProfile = { cli: 'agy', accountRef: 'fixture-agy', configDir: agyDir, models: ['model'] };
+  const policy = settings => writeFileSync(join(project, '.project/policy.json'), JSON.stringify({ ...settings,
+    accounts: { profiles: [agyProfile], ...settings.accounts } }));
   policy({ preferred: [], deny: [] });
   const sessions = new Map();
   const prompts = [];
@@ -901,7 +905,7 @@ for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy wit
     const { notifications } = await d.handle('notifications', { history: true });
     assert.equal(notifications.some(event => event.addr === leader.addr && event.reason === 'needs-you'), false);
     if (expected === 'mismatch') {
-      writeFileSync(log, 'Authenticated as target@example.test\n');
+      writeFileSync(log, 'I1201 12:17:42.123456   12345 oauth.go:100] OAuth: Authenticated successfully as target@example.test\n');
       await d.tick();
       assert.equal((await status()).agyAuth, 'verified');
       assert.deepEqual(sent.map(deliveryId), [id]);

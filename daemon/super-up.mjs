@@ -11,6 +11,7 @@ import {
 } from './global-registry.mjs';
 import { ensureSuperSpace, herdrCommands, superLayout } from './herdr-layout.mjs';
 import { nativeResumeCapability } from './resume-capabilities.mjs';
+import { agyLoginEnvironment } from './worker-environment.mjs';
 import { buildSuperOpeningMessage, generateSuperLive, readSuperHandoff } from './super-live.mjs';
 
 export const defaultSuperReadyTimeoutMs = 120_000;
@@ -53,10 +54,10 @@ function superLaunchEnv(profile, env) {
     LOOM_EXTERNAL_SUPER: '1',
     ...(env.LOOM_GLOBAL_DIR && { LOOM_GLOBAL_DIR: env.LOOM_GLOBAL_DIR }),
     ...(env.XDG_STATE_HOME && { XDG_STATE_HOME: env.XDG_STATE_HOME }),
+    ...(profile.cli === 'agy' && agyLoginEnvironment(profile.accountDir)),
   };
   if (profile.accountDir) {
     if (profile.cli === 'codex') next.CODEX_HOME = profile.accountDir;
-    else if (profile.cli === 'agy') next.ANTIGRAVITY_APP_DATA_DIR = profile.accountDir;
     else if (profile.cli === 'claude') next.CLAUDE_CONFIG_DIR = profile.accountDir;
   }
   return next;
@@ -220,7 +221,8 @@ export async function superUp(options = {}, deps = {}) {
     if (!providers.includes(cli)) throw new CommandError('invalid-arguments', `Unknown CLI: ${cli}`);
     const model = options.model ?? config.model ?? previous?.model ?? null;
     const effort = options.effort ?? config.effort ?? previous?.effort ?? null;
-    const accountDir = options.accountDir ? resolve(options.accountDir) : config.accountDir ?? resolveAccountDir(cli, env);
+    const accountDir = cli === 'agy' ? agyLoginEnvironment(options.accountDir ?? config.accountDir).ANTIGRAVITY_APP_DATA_DIR :
+      options.accountDir ? resolve(options.accountDir) : config.accountDir ?? resolveAccountDir(cli, env);
     const entry = await resolveSuperEntry(cli, options.entry ?? config.entry, env);
     const live = await generateSuperLive({ env, checkDaemon: deps.checkDaemon });
     const handoff = readSuperHandoff(env);
@@ -261,7 +263,8 @@ export async function superUp(options = {}, deps = {}) {
     const cli = options.cli ?? previous.cli;
     const model = options.model ?? previous.model;
     const effort = options.effort ?? previous.effort;
-    const accountDir = options.accountDir ? resolve(options.accountDir) : resolveAccountDir(cli, env);
+    const accountDir = cli === 'agy' ? agyLoginEnvironment(options.accountDir ?? config.accountDir).ANTIGRAVITY_APP_DATA_DIR :
+      options.accountDir ? resolve(options.accountDir) : resolveAccountDir(cli, env);
     const entry = await resolveSuperEntry(cli, options.entry ?? previous.entry, env);
     if (cli !== previous.cli) {
       throw new CommandError('resume-mismatch', `Super CLI mismatch: recorded ${previous.cli}, got ${cli}`);

@@ -62,8 +62,8 @@ function releaseDirectories(root) {
   }
 }
 
-export function protectedHostWriteRoots({ source = releaseRoot, homes = new Set([homedir(), userInfo().homedir]) } = {}) {
-  const roots = [...protectedTrees, ...mainWorktrees(source)];
+export function protectedHostWriteRoots(project, { source = releaseRoot, homes = new Set([homedir(), userInfo().homedir]) } = {}) {
+  const roots = [runtimeDirectory(project), ...protectedTrees, ...mainWorktrees(source)];
   for (const home of homes) {
     roots.push(...['.codex', '.claude', '.gemini', '.ssh', '.aws', 'Library/Keychains', '.loom/accounts', '.local/state/loom/socket-auth']
       .map(entry => join(home, entry)));
@@ -79,9 +79,9 @@ export function protectedHostWriteRoots({ source = releaseRoot, homes = new Set(
   return [...new Set([...roots, ...canonical])];
 }
 
-export function hostWritePaths(_project, paths, options) {
+export function hostWritePaths(project, paths, options) {
   if (!paths.length) return [];
-  const protectedRoots = protectedHostWriteRoots(options).map(root => root.toLowerCase());
+  const protectedRoots = protectedHostWriteRoots(project, options).map(root => root.toLowerCase());
   const protectedWrite = path => {
     const lower = path.toLowerCase();
     return lower.split(/[/\\]/).some(part => protectedComponents.has(part) || /^\.env(?:\.[\w-]+)?$|\.keychain(?:-db)?$/.test(part)) ||
