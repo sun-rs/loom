@@ -542,7 +542,8 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     if (canDispatch && !canDispatch(target)) return;
     const cutoff = streams[0]?.streamAt + coalesceMs;
     const overdue = streams.some(message => message.streamWaited);
-    const cohort = overdue ? streams : at >= cutoff ? streams.filter(message => message.streamAt <= cutoff) : [];
+    const cohort = overdue ? streams : streams.filter(message =>
+      message.streamCohortReady || at >= cutoff && message.streamAt <= cutoff);
     const stream = cohort[0];
     const pending = queued.filter(message => message.streamAt != null && !releasedDelivery(message) ?
       message === stream : !known || known.has(message.id));
@@ -562,6 +563,9 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       return;
     }
     const combined = (next.combinedWaves ?? []).map(id => byId.get(id)).filter(Boolean);
+    if (next === stream) {
+      for (const peer of cohort.slice(1)) peer.streamCohortReady = true;
+    }
     await admit(next, observation, combined, decorate);
     return true;
   }

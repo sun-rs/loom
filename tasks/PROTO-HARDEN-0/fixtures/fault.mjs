@@ -50,7 +50,7 @@ function selected(path, temporary) {
     if (message?.completion) return 'completion';
     if (message?.received) return 'receipt';
     if (message?.typedAt) return 'native-ack';
-    if (message?.phase === 'sending') return 'attempt';
+    if (message?.phase === 'sending' || message?.phase === 'queued' && message.deliveryModule) return 'attempt';
     if (message?.phase === 'queued') return 'accepted';
     if (messages.some(message => message.phase === 'stopped')) return 'stopped';
     if (messages.some(message => message.phase === 'stopping' && message.stopKeySent)) return 'abort-ack';

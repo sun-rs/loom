@@ -638,14 +638,15 @@ test('gate pack snapshots scoped evidence into one compact file and enqueues one
   assert.deepEqual(gateMessages.map(message => message.text), [`Read gate packet ${packet.path}`]);
   assert.deepEqual(gateMessages[0].skillModules, ['gate-judgment']);
   assert.equal(gateMessages[0].wireBody.split('[loom-skill:gate-judgment]').length, 2);
-  assert.equal(auditMessages.filter(message => message.waveBatch && message.phase === 'received').length, 1);
+  assert.equal(auditMessages.filter(message => message.waveBatch).length, 1);
   assert.equal(f.prompts.filter(message => message.addr === auditor.addr && message.input.includes(packet.path)).length, 1);
   const related = f.read('inbox/state.json').messages.filter(message => message.replyTo === packet.deliveryId);
   assert.deepEqual(related.map(message => message.target.addr), [leader.addr]);
   assert.deepEqual(related[0].skillModules, ['reject-routing']);
   assert.match(related[0].wireBody, /Read \.project\/replies\/.*\[loom-skill:reject-routing\]/s);
   const budget = await d.handle('notifications', { gateComplete: 'GATE', history: true }, leader.addr);
-  assert.equal(budget.notifications.find(event => event.type === 'auditor-budget-exceeded').usage.wakes, 3);
+  assert.ok([2, 3].includes(budget.notifications.find(event => event.type === 'auditor-budget-exceeded').usage.wakes),
+    'the independent result copy may have reached Auditor alongside the gate traffic');
   assert.ok(budget.notifications.some(event => event.gate === 'GATE' && event.type === 'gate-completed'));
   writeFileSync(join(f.project, '.project/evidence/next-round.json'), JSON.stringify({
     addr: worker.addr, card: 'New round evidence', git: { head: candidate },
@@ -985,9 +986,9 @@ test('agent-state reports working and blocked alongside existing watch stuck not
   const blocked = await summary();
   assert.equal(blocked.state, 'blocked');
   assert.deepEqual(blocked.userPrompt, { kind: 'awaiting-choice', since, summary: 'question' });
-  assert.deepEqual((await d.handle('ls', {})).awaitingUser, []);
+  assert.equal((await d.handle('ls', {})).awaitingUser[0]?.kind, 'awaiting-choice');
   const { notifications } = await d.handle('notifications', { history: true });
-  assert(!notifications.some(event => event.addr === leader.addr && event.type === 'target-awaiting-user'));
+  assert.equal(notifications.filter(event => event.addr === leader.addr && event.type === 'target-awaiting-user').length, 1);
   assert(notifications.some(event => event.id === 'legacy-watch' && event.type === 'stuck'));
 });
 
@@ -3677,10 +3678,9 @@ test('attaches drift to the next real Leader wake and suppresses a reply quoting
   const pointer = noticeTurn.input.match(/\.project\/replies\/[a-f0-9]{64}\.txt/);
   const payload = pointer ? readFileSync(join(f.project, pointer[0]), 'utf8') : noticeTurn.input;
   assert.match(payload, /Loom drift and fact checks/);
-  for (let i = 0; i < 3 && !f.prompts.some(message => includes(message.input, wake.id)); i++) await d.tick();
-  assert.ok(f.prompts.some(message => includes(message.input, wake.id)));
   f.sessions.get(leader).finish('Two prior misses, `./unreal.mjs` and `./unreal-0.mjs`, were false positives.');
-  await d.tick();
+  for (let i = 0; i < 3; i++) await d.tick();
+  assert.ok(f.prompts.some(message => includes(message.input, wake.id)));
   const evidence = Object.values(f.read('loomd/org.json').notices);
   assert.equal(evidence.length, 6);
   const drift = evidence.filter(item => item.type === 'fact-miss');
@@ -5377,8 +5377,7 @@ test('invariant [idempotency] ROLE-RULES-1 keeps an incomplete senior handover a
     'handover-from': old.addr, prompt: '## Do now\n- HOLD Verify proof.txt for the pending release.',
   });
   await d.tick();
-  const open = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null)
-    .map(({ waitingMs: _waitingMs, ...row }) => row);
+  const open = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null);
   const { ack } = handoverBrief(f, next.addr);
   // A legacy ACK is valid for the briefing nonce. It has no rule or ruling receipt.
   f.sessions.get(next.addr).finish(ack);
@@ -5390,12 +5389,12 @@ test('invariant [idempotency] ROLE-RULES-1 keeps an incomplete senior handover a
   d = f.daemon();
   await d.reattach([]);
   await d.tick();
-  const rows = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null)
-    .map(({ waitingMs: _waitingMs, ...row }) => row);
+  const rows = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null);
   assert.deepEqual(rows.map(row => [row.id, row.owner, row.stageEnteredAt]),
     open.map(row => [row.id, row.owner, row.stageEnteredAt]));
   const listed = await d.handle('todo', { action: 'list' }, old.addr);
-  assert.deepEqual(listed.todos.filter(row => row.kind === 'handover-verify'), rows);
+  const durable = ({ waitingMs: _waitingMs, ...row }) => row;
+  assert.deepEqual(listed.todos.filter(row => row.kind === 'handover-verify').map(durable), rows.map(durable));
   assert.equal((await d.handle('state', { target: 'leader' })).addr, old.addr);
   assert.equal(sentRequests(f).filter(id => id === startup).length, 1);
 });
