@@ -305,7 +305,11 @@ export function ownedSessions(project, index, report, {
       const runtime = running.get(row.addr);
       if (runtime?.session.id !== sessionId || runtime.streamId !== attempt.baseline?.streamId) return;
       const path = await getOarTranscript(runtime, row);
-      if (path) return { path, sessionId, complete: false };
+      if (path) {
+        const observed = agentState.lookup(deliveryAddress(row));
+        return { path, sessionId, complete: Boolean(!unavailableObservations.has(runtime) && observed?.streamId === attempt.baseline?.streamId &&
+          writableAgent(observed) && Date.now() >= attempt.until) };
+      }
       return;
     }
     const path = row.cli === 'opencode' && row.transcriptPath === eventPath(project, row.addr) ?
@@ -373,9 +377,13 @@ export function ownedSessions(project, index, report, {
     const observation = { events: events(row.addr), row };
     const first = { id: criteria.inputId, target: targetBinding(row), attemptAt: criteria.sentAt,
       received: { sessionId: criteria.sessionId, streamId: criteria.streamId } };
-    const native = transport.nativeDelivery(first, observation) ??
-      transport.nativeDelivery({ ...first, id: criteria.deliveryId }, observation);
-    if (native?.completion?.body) return { text: native.completion.body, ...native.completion };
+    const bound = transport.nativeDelivery(first, observation);
+    if (bound?.completion?.body) return { text: bound.completion.body, ...bound.completion };
+    if (criteria.deliveryId === first.id) return;
+    const original = transport.nativeDelivery({ ...first, id: criteria.deliveryId }, observation);
+    if (original?.completion?.body && (!bound || original.turnId === bound.turnId && original.streamId === bound.streamId)) {
+      return { text: original.completion.body, ...original.completion };
+    }
   }
   const transportReceipt = metadata => metadata && { transport: metadata.transport, reason: metadata.reason };
   const bound = (row, extra = {}) => ({ addr: row.addr, cwd: row.cwd, provider: row.cli,

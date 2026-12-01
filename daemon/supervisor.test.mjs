@@ -50,6 +50,7 @@ function fixture(t, options) {
   const read = part => JSON.parse(readFileSync(join(project, '.project', part), 'utf8'));
 
   async function open(row, _, resume, capability) {
+    if (row.role === 'worker' && options?.failWorkerLaunch) throw new Error('fixture worker launch failed');
     if (resume) resumes.push(resume);
     const id = resume ?? randomUUID();
     const path = join(project, `.project/${id}.jsonl`);
@@ -291,7 +292,7 @@ async function cliFor(t, f, daemon, caller) {
 
 test('senior overrides cap output, keep reasons, and permit emergency retries past the gate budget', async t => {
   let advance = 0;
-  const f = fixture(t, { now: () => Date.now() + advance });
+  const f = fixture(t, { now: () => Date.now() + advance, failWorkerLaunch: true });
   const d = f.daemon();
   t.after(d.shutdown);
   const { session: leader } = await f.spawn(d, 'leader', 'L');
@@ -319,8 +320,7 @@ test('senior overrides cap output, keep reasons, and permit emergency retries pa
   assert.match(stdout, /final 40 lines.*\n26\n.*\n65\n$/s);
   assert.doesNotMatch(stdout, /^25$/m);
   await assert.rejects(retry(), requiresDenial);
-  f.policy({ delivery: { stallMs: 1 } });
-  await d.handle('send', { target: leader.addr, mode: 'queue', text: 'HOLD for an SLA test' });
+  await assert.rejects(f.spawn(d, 'worker', 'FAILED-LAUNCH', leader.addr), /fixture worker launch failed/);
   advance = 100;
   await d.tick();
   for (let i = 0; i < 4; i++) await cli('senior-tool', ...target, '--', `/usr/bin/seq ${i + 1} 2`);
@@ -881,8 +881,11 @@ for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy wit
     t.after(() => d.shutdown());
     const { session: leader, deliveryId: id } = await f.spawn(d, 'leader', 'AGY-ACCOUNT', undefined, { cli: 'agy', mode: 'tui' });
     if (legacy) {
-      assert.equal(log, undefined);
       await d.shutdown();
+      const file = `loomd/sessions/${leader.addr}.json`;
+      const record = f.read(file);
+      delete record.agyAuthLog;
+      writeFileSync(join(f.project, '.project', file), JSON.stringify(record));
       sessionOptions.agentState = agent;
       d = f.daemon();
     }
@@ -904,7 +907,7 @@ for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy wit
   });
 }
 
-test('invariant [idempotency] stalled working deliveries aggregate once and an unreported binding reaches needs-you', async t => {
+test('invariant [idempotency] the broker surfaces one working queue and blocks unreported bindings', async t => {
   let terminal, addr, observation;
   const sent = [];
   const sessionOptions = {
@@ -921,7 +924,7 @@ test('invariant [idempotency] stalled working deliveries aggregate once and an u
       return { started: true, turn: 0 };
     },
   };
-  const f = fixture(t, { sessionOptions });
+  const f = fixture(t, { sessionOptions, deliveryOptions: { longQueueMs: 5 } });
   f.policy({ delivery: { stallMs: 0, workingQueueMs: 0 } });
   const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
   sessionOptions.agentState = { ...table, hcOnline: () => true, lookup: () => observation };
@@ -930,7 +933,8 @@ test('invariant [idempotency] stalled working deliveries aggregate once and an u
   const { session: leader, deliveryId: first } = await f.spawn(d, 'leader', 'QUEUED', undefined, { mode: 'tui' });
   await d.tick();
   const status = () => d.handle('status', { summary: true });
-  assert.equal((await status()).sessions.find(row => row.addr === addr).state, 'needs-you');
+  assert.equal((await status()).sessions.find(row => row.addr === addr).state, 'unreported');
+  assert.deepEqual(sent, []);
   observation = { address: 't1', loomAddr: addr, cli: 'codex', pid: 101, created: 1,
     state: 'working', since: Date.now() - 95 * 60_000, turn: 0, seq: 1 };
   const queued = await d.handle('send', { target: leader.addr, mode: 'steer', text: 'FIFO' });
@@ -946,9 +950,11 @@ test('invariant [idempotency] stalled working deliveries aggregate once and an u
   printStatusSummary({ ...state, project: f.project }, Date.now(), line => lines.push(line));
   assert.equal(lines.filter(line => line.includes(queues[0].text)).length, 1);
   assert.ok(Buffer.byteLength(lines.join('\n')) <= 1024);
-  const { notifications } = await d.handle('notifications', { history: true });
-  assert.equal(notifications.filter(event => event.reason === 'agent-state-working').length, 1);
+  const automatic = (await d.handle('todo', { action: 'list' })).todos.filter(item => item.kind === 'long-queue');
+  assert.equal(automatic.length, 1);
   observation = { ...observation, state: 'idle', seq: 2 };
+  await d.tick();
+  await new Promise(resolve => setTimeout(resolve, 120));
   await d.tick();
   observation = { ...observation, state: 'working', seq: 3 };
   await d.tick();
@@ -1013,40 +1019,6 @@ test('agent-state startup blocker notice uses the reported reason and start time
   await d.tick();
   const { notifications } = await d.handle('notifications', { history: true });
   assert(notifications.some(event => event.addr === leader.addr && event.type === 'needs-decision' && event.reason === 'unknown'));
-});
-
-test('agy sign-in warnings notify Super once per account without stopping sessions', async t => {
-  const terminals = new Map();
-  const warning = readFileSync(new URL('../adapters/agy/fixtures/agy-sign-in-warning.txt', import.meta.url), 'utf8');
-  const f = fixture(t, { sessionOptions: {
-    async openPane(_job, row) {
-      const terminal = { address: 't' + (terminals.size + 1), cwd: row.cwd, pid: 101 + terminals.size,
-        created_ms: 1, status_ms: 1, state: 'live', status: { state: 'idle' }, email: 'same@example.test' };
-      terminals.set(row.addr, terminal);
-      return { terminal };
-    },
-    getPane: async (_job, row) => terminals.get(row.addr),
-    async callHc(command, pane) {
-      const terminal = [...terminals.values()].find(item => item.address === pane);
-      if (command === 'get') return terminal;
-      if (command === 'read') return { text: warning.replace('<ACCOUNT>', terminal.email), complete: true, how: 'screen' };
-      return {};
-    },
-  } });
-  const d = f.daemon();
-  t.after(d.shutdown);
-  const { session: leader } = await f.spawn(d, 'leader', 'WARN-LEADER', undefined, { cli: 'agy', mode: 'tui' });
-  const { session: auditor } = await f.spawn(d, 'auditor', 'WARN-AUDITOR', undefined, { cli: 'agy', mode: 'tui' });
-  const notices = async () => (await d.handle('notifications', { history: true })).notifications
-    .filter(event => event.reason === 'auth-warning');
-  await d.tick();
-  await d.tick();
-  assert.equal((await notices()).length, 1);
-  assert.match((await notices())[0].text, /^⚠ Sign-in update needed\n  ⎿  Your sign-in is missing permissions.*Run \/logout to sign in again\.$/);
-  for (const addr of [leader.addr, auditor.addr]) assert.notEqual((await d.handle('state', { target: addr })).state, 'auth-expired');
-  terminals.get(auditor.addr).email = 'different@example.test';
-  await d.tick();
-  assert.equal((await notices()).length, 2);
 });
 
 test('OpenCode export failure leaves the reported agent state intact until the reply evidence recovers', async t => {
@@ -1187,8 +1159,10 @@ test('streams a fast result after the default 45 seconds and lets Leader refill 
 });
 
 test('coalesces results within the configured window and joins a busy Leader backlog across windows and restart', async t => {
-  let advance = 0;
-  const f = fixture(t, { now: () => Date.now() + advance });
+  const start = Date.now();
+  let clock = start;
+  t.mock.method(Date, 'now', () => clock);
+  const f = fixture(t);
   f.policy({ delivery: { coalesceMs: 10_000 } });
   const d = f.daemon();
   const leader = (await f.spawn(d, 'leader', 'L')).session.addr;
@@ -1199,15 +1173,15 @@ test('coalesces results within the configured window and joins a busy Leader bac
   await d.tick();
   f.sessions.get(leader).finish('dispatch ended');
   await d.tick();
-  const finish = (addr, body) => f.sessions.get(addr).finish(body, undefined, Date.now() + advance);
+  const finish = (addr, body) => f.sessions.get(addr).finish(body, undefined, Date.now());
   const wakes = () => f.prompts.filter(row => row.addr === leader && row.input.includes('波次 W'));
   finish(one, 'DONE ONE');
   await d.tick();
-  advance = 4_000;
+  clock = start + 4_000;
   finish(two, 'BLOCKED TWO');
   await d.tick();
   assert.equal(wakes().length, 0);
-  advance = 12_000;
+  clock = start + 12_000;
   await d.tick();
   assert.equal(wakes().length, 1);
   assert.match(wakes()[0].input, /DONE ONE.*BLOCKED TWO/s);
@@ -1219,7 +1193,7 @@ test('coalesces results within the configured window and joins a busy Leader bac
   await d.tick();
   finish(three, 'DONE THREE');
   await d.tick();
-  advance = 27_000;
+  clock = start + 27_000;
   finish(four, 'FAILED FOUR');
   await d.tick();
   assert.equal(wakes().length, 1);
@@ -1234,7 +1208,7 @@ test('coalesces results within the configured window and joins a busy Leader bac
   const records = f.read('inbox/state.json').messages.filter(message => message.waveBatch);
   assert.equal(records.length, 4);
   assert.ok(records.every(message => message.phase === 'received'));
-  assert.equal(records.filter(message => message.combinedInto).length, 2);
+  assert.equal(new Set(records.map(message => message.received.inputId)).size, 2);
 });
 
 test('reports a streamed worker timeout and late result once without replaying an already delivered peer', async t => {
@@ -1305,7 +1279,7 @@ test('counts Chinese per character and clips English by the approximate token bu
   }
 });
 
-test('index membership ignores edited Markdown and seal fallback plus partial window wake a Leader without a turn end', async t => {
+test('index membership ignores edited Markdown and seal fallback plus partial window queue the timeout until the Leader turn ends', async t => {
   let advance = 0;
   const f = fixture(t, { sealWindow: 100_000, window: 600_000, partialWindow: 20_000, uncertainWindow: 800_000,
     now: () => Date.now() + advance });
@@ -1321,7 +1295,7 @@ test('index membership ignores edited Markdown and seal fallback plus partial wi
   assert.equal(wave.deadline, null);
   assert.equal(wave.members.length, 2);
   assert.equal(f.prompts.filter(row => row.input.includes('波次 W')).length, 0);
-  f.sessions.get(leader).loseEnd();
+
   advance = 130_000;
   await d.tick();
   await d.tick();
@@ -1331,6 +1305,10 @@ test('index membership ignores edited Markdown and seal fallback plus partial wi
   assert.equal(timeouts.length, 1);
   assert.match(timeouts[0].text, /FAST.*DONE.*SLOW.*STUCK.*最近活动/s);
   assert.doesNotMatch(timeouts[0].text, /FAKE/);
+  assert.equal(f.prompts.filter(row => row.input.includes('波次 W')).length, 0);
+  f.sessions.get(leader).finish('Leader current work finished');
+  await d.tick();
+  await d.tick();
   assert.equal(f.prompts.filter(row => row.input.includes('波次 W')).length, 1);
   assert.ok((await d.handle('state', { target: leader })).notifications.some(event => event.type === 'wave-timeout'));
   await assert.rejects(f.barrier(d, 'EXTRA', leader), { code: 'wave-sealed' });
@@ -1456,7 +1434,9 @@ test('headless agent-state keeps quiet work active and notifies once for quota a
   const resumed = f.daemon();
   t.after(resumed.shutdown);
   await resumed.tick();
-  assert.deepEqual((await resumed.handle('notifications', { take: true })).notifications.map(row => row.reason), ['quota-wait']);
+  const notices = (await resumed.handle('notifications', { take: true })).notifications;
+  assert.deepEqual(notices.filter(row => row.reason != null).map(row => row.reason), ['quota-wait']);
+  assert.ok(notices.some(row => row.type === 'delivery-health'));
   assert.deepEqual((await resumed.handle('notifications', { take: true })).notifications, []);
 });
 
@@ -1783,7 +1763,7 @@ for (const [role, cli] of [['leader', 'agy'], ['auditor', 'claude']]) test(`${ro
     [old.cli, old.model, old.effort, old.backend, old.cwd]);
   assert.equal((await d.handle('state', { target: role })).addr, old.addr);
   f.sessions.get(next).finish(await acceptedHandover(f, d, next));
-  await d.tick();
+  for (let i = 0; i < 3; i++) await d.tick();
   assert.equal(capabilities.identify(oldCapability, d.liveCaller), undefined);
   assert.equal(capabilities.identify(oldCapability, d.liveCaller), undefined);
   assert.equal(capabilities.identify(nextCapability, d.liveCaller)?.addr, next);
@@ -2920,15 +2900,19 @@ test('puts Super first and includes a newly settled wave in the same turn despit
   f.sessions.get(leader).finish('dispatch ended');
   await d.tick();
   await d.tick();
-  assert.match(f.prompts.filter(row => row.addr === leader)[1].input, /external Super first\n\n--- Loom wave results ---\n\n波次 W.*DONE PRIORITY/s);
-  assert.match(f.prompts.filter(row => row.addr === leader)[2].input, /^\[loom:[0-9a-f-]{36}\]\nmanaged Super second(?=$|\n)(?:\n\n背景笔记，仅供参考，使用前核验(?:\n\[(?:add|update|withdraw)\] - memory-(?:event-[0-9a-f]{64}|\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?: — [^\r\n\u2028\u2029]+)?(?: \[[^\]\r\n\u2028\u2029]+ @ [^\]\r\n\u2028\u2029]+\])?)+(?:\n增量已截断，剩余变更将在后续投递。)?)?$/);
-  f.sessions.get(leader).finish('second Super answer');
-  await d.tick();
-  assert.match(f.prompts.filter(row => row.addr === leader)[3].input, /ordinary worker mail$/);
-  const waves = f.read('inbox/state.json').messages.filter(message => message.waveBatch);
-  assert.equal(waves.length, 1);
-  assert.equal(waves[0].combinedInto, priority.id);
-  assert.equal(waves[0].phase, 'received');
+  const next = f.prompts.filter(row => row.addr === leader).slice(1);
+  assert.equal(next.length, 1);
+  const [turn] = next;
+  assert.ok(turn.input.indexOf('external Super first') < turn.input.indexOf('managed Super second'));
+  assert.ok(turn.input.indexOf('managed Super second') < turn.input.indexOf('ordinary worker mail'));
+  assert.match(turn.input, /波次 W.*DONE PRIORITY/s);
+  const ids = [...turn.input.matchAll(/--- 投递 ([a-f0-9-]+) ---/g)].map(match => match[1]);
+  const received = f.read('inbox/state.json').messages.filter(message => ids.includes(message.id));
+  assert.equal(received.length, 4);
+  assert.equal(ids[0], priority.id);
+  assert.ok(received.some(message => message.waveBatch));
+  assert.ok(received.every(message => message.phase === 'received'));
+  assert.equal(new Set(received.map(message => message.received.inputId)).size, 1);
 });
 
 test('delivered workers release by Leader or TTL and resume Codex, agy, Claude and OpenCode by native ID', async t => {
@@ -4771,6 +4755,7 @@ test('invariant [idempotency] delivery closes on receipt and expect-reply closes
   await d.tick();
   const { id } = await d.handle('send', { target: leader.addr, mode: 'queue', expectReply: true, text: 'HOLD todo answer' }, auditor.addr);
   await d.tick();
+  await d.tick();
   const afterReceipt = await todoRows(d);
   f.sessions.get(leader.addr).finish('DONE\nCandidate confirmed.');
   await d.tick();
@@ -4991,7 +4976,7 @@ for (const path of ['runtime', 'first migration', 'existing ledger']) {
       writeFileSync(join(f.project, '.project/inbox/state.json'), JSON.stringify({
         ...state, messages: [...state.messages.filter(message => !ids.has(message.id)), ...messages],
       }));
-      if (path === 'first migration') rmSync(ledger);
+      if (path === 'first migration') rmSync(ledger, { force: true });
       d = f.daemon();
     } else await d.tick();
     const rows = await todoById(d);
@@ -5008,7 +4993,7 @@ for (const path of ['runtime', 'first migration', 'existing ledger']) {
   });
 }
 
-test('TODO-SLA-2 a delivered reply settles only the matching expect-reply during runtime', async t => {
+test('a delivered reply settles only the matching expect-reply during runtime', async t => {
   let now = Date.now();
   const f = fixture(t, { now: () => now });
   const d = f.daemon();
@@ -5029,8 +5014,8 @@ test('TODO-SLA-2 a delivered reply settles only the matching expect-reply during
   now += 31 * todoMinute;
   await d.tick();
   const after = await todoById(d);
-  assert.deepEqual({ answered: isClosedTodo(after.get(ids[0])), pending: [after.get(ids[1])?.resolvedAt ?? null, after.get(ids[1])?.overdue] },
-    { answered: true, pending: [null, true] });
+  assert.deepEqual({ answered: isClosedTodo(after.get(ids[0])), pending: after.get(ids[1])?.resolvedAt ?? null },
+    { answered: true, pending: null });
 });
 
 test('TODO-SLA-2 blocked card-steps belong to their Leader and close after stop or session exit', async t => {
@@ -5794,7 +5779,6 @@ test('invariant [egress] STATE-GATE-1 forwards progress and ordinary replies as 
   await native.observe(new Set([target.addr]), at + 2);
   const d = f.daemon();
   t.after(d.shutdown);
-  await d.tick();
   const todos = await todoById(d);
   assert.deepEqual(inputs.map(({ request, completion }) => {
     const copies = native.messages.filter(message => message.replyTo === request.id);

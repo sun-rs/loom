@@ -1012,8 +1012,9 @@ test('5a · REMEMBER extracts senior final lines only and never promotes Worker 
   const turns = inputs.map(([addr, word]) => f.finish(addr, 'Narration with inline REMEMBER: inlinefact\n' +
     'REMEMBER: ' + word + ' verified.' + (addr === worker ? '\nDONE WORKER' : ''), 'REMEMBER: commentaryfact'));
   await f.tick();
-  check(4, 5);
-  assert.match(f.prompts.at(-1).input, /波次 W[\s\S]*workerfact/);
+  check(4, 6);
+  const results = f.prompts.filter(row => /波次 W[\s\S]*workerfact/.test(row.input));
+  assert.equal(results.length, 2);
   for (const [i, [addr, word]] of inputs.slice(0, 3).entries()) {
     await generated(f, superAddr, word, addr, turns[i], /verified/);
   }

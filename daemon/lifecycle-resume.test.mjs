@@ -14,6 +14,8 @@ import { deliveryId, wireText } from '../inbox/message.mjs';
 import { encodeClaudeProjectPaths } from '../adapters/claude/locate.mjs';
 import { openNativeTui } from '../runtimes/tui/transport.mjs';
 import { createSupervisor } from './supervisor.mjs';
+import { createAgentState } from '../lib/agent-state/index.mjs';
+import { agentStateDirectory } from './agent-status.mjs';
 import { authorizeSocketCommand } from './socket-auth.mjs';
 import { readGlobalRegistry, registerGlobalProject, resolveAccountDir, superHandoffPath } from './global-registry.mjs';
 import { formatRecoverText, recoverAllProjects, recoverProject, requireSuperCaller } from './recover.mjs';
@@ -21,6 +23,8 @@ import { eventPath } from './io.mjs';
 import { superUp } from './super-up.mjs';
 import { roleCore, skillModules } from '../lib/role-skill.mjs';
 import { estimateTokens } from '../lib/token-budget.mjs';
+
+const containsPrompt = (item, id) => item.id === id || item.input.includes(`--- 投递 ${id} ---`);
 
 function restartFixture(t, extraOptions = {}) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'loom-restart-'));
@@ -257,12 +261,12 @@ test('full restart flow: loom up -> Super -> loom recover --all-projects -> proj
   await d.tick();
   await d.tick();
   const replayedPrompts = f.prompts.slice(promptsBeforeResume);
-  assert.equal(replayedPrompts.filter(p => p.id === queuedLeader.deliveryId).length, 1);
-  assert.equal(replayedPrompts.filter(p => p.id === queuedWorker.deliveryId).length, 1);
-  assert.equal(replayedPrompts.filter(p => p.id === holdLeader.deliveryId).length, 0);
+  assert.equal(replayedPrompts.filter(item => containsPrompt(item, queuedLeader.deliveryId)).length, 1);
+  assert.equal(replayedPrompts.filter(item => containsPrompt(item, queuedWorker.deliveryId)).length, 1);
+  assert.equal(replayedPrompts.filter(item => containsPrompt(item, holdLeader.deliveryId)).length, 0);
   // Original startup prompt (firstId) must NOT be replayed on resume!
   const firstIds = [auditor, leader, worker].map(row => f.read(`loomd/sessions/${row.addr}.json`).firstId);
-  for (const id of firstIds) assert.equal(replayedPrompts.filter(p => p.id === id).length, 0);
+  for (const id of firstIds) assert.equal(replayedPrompts.filter(item => containsPrompt(item, id)).length, 0);
 });
 
 test('loom resume enforces CLI/model/accountDir verification, 120s timeout abort, unsupported CLI hint, and native Claude rejection', async t => {
@@ -342,6 +346,7 @@ process.exit(98);
 
   const launches = [];
   const requests = [];
+  const replies = new Map();
   const sessionId = randomUUID();
   const [encoded] = encodeClaudeProjectPaths(f.project);
   const transcript = join(f.env.CLAUDE_CONFIG_DIR, 'projects', encoded, sessionId + '.jsonl');
@@ -378,7 +383,20 @@ process.stdout.write(readFileSync(${JSON.stringify(paneFile)}));
       hook_event_name, session_id: sessionId, cwd: f.project, receivedAt: Date.now(), ...fields,
     }) + '\n');
   }
+  const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+  let turn = 0;
+  const agentState = { ...table, hcOnline: () => true, lookup(address) {
+    if (address !== pane?.address) return table.lookup(address);
+    if (pane.state !== 'live') return;
+    return { address, loomAddr: owner, cli: 'claude', source: 'hc', created: pane.created_ms, pid: pane.pid, sessionId,
+      state: 'idle', turn, seq: turn, since: pane.created_ms, observedAt: Date.now() };
+  }, readReply(address, criteria) {
+    if (address !== pane?.address || criteria.sessionId !== sessionId || criteria.path !== transcript) return;
+    const found = replies.get(criteria.inputId);
+    return found && { ...found, turnId: criteria.nativeTurn, sessionId };
+  } };
   const d = f.startDaemon({ sessionOptions: {
+    agentState,
     async openPane(job, row) {
       const name = `fixture-${launches.length + 1}`;
       pane = { address: `t${launches.length + 1}`, name, cwd: row.cwd, state: 'live',
@@ -399,10 +417,13 @@ process.stdout.write(readFileSync(${JSON.stringify(paneFile)}));
       if (command === 'read') return { how: 'screen', complete: true, text: idleScreen };
       assert.equal(command, 'send');
       const id = deliveryId(prompt);
+      turn++;
       requests.push(id);
       nativeEvent('UserPromptSubmit', { prompt, prompt_id: id });
       const proof = prompt.split('\n').filter(line => /^(?:HEAD|Branch|Base SHA|WIP|Rulings|ruleVersion|rulingsVersion): /.test(line));
       const reply = proof.length ? ['DONE Verified recovery work.', ...proof].join('\n') : 'NOREPLY';
+      const inputId = /\[agent-delivery:([a-f0-9-]+)\]$/.exec(prompt)?.[1];
+      if (inputId) replies.set(inputId, { text: reply, at: Date.now() });
       if (eligible) recordTurn(prompt, reply);
       nativeEvent('Stop', { prompt_id: id, last_assistant_message: reply });
       return { ok: true };
@@ -678,9 +699,9 @@ test('invariant [idempotency] repeated resume never duplicates delivered message
   assert.ok(!resumed1.replayedDeliveries.includes(secondMsg.deliveryId));
   await d.tick();
   await d.tick();
-  assert.equal(f.prompts.filter(item => item.id === firstMsg.deliveryId).length, 1);
-  assert.equal(f.prompts.filter(item => item.id === secondMsg.deliveryId).length, 1);
-  assert.equal(f.prompts.filter(item => item.id === thirdMsg.deliveryId).length, 1);
+  assert.equal(f.prompts.filter(item => containsPrompt(item, firstMsg.deliveryId)).length, 1);
+  assert.equal(f.prompts.filter(item => containsPrompt(item, secondMsg.deliveryId)).length, 1);
+  assert.equal(f.prompts.filter(item => containsPrompt(item, thirdMsg.deliveryId)).length, 1);
 
   // Second crash & resume: nothing already delivered is replayed.
   f.liveSessions.get(leader.addr).crash();
@@ -688,7 +709,7 @@ test('invariant [idempotency] repeated resume never duplicates delivered message
   const resumed2 = await d.handle('resume', { target: leader.addr });
   assert.deepEqual(resumed2.replayedDeliveries, []);
   await d.tick();
-  assert.equal(f.prompts.filter(item => item.id === thirdMsg.deliveryId).length, 1);
+  assert.equal(f.prompts.filter(item => containsPrompt(item, thirdMsg.deliveryId)).length, 1);
 
   // Advance past host grant TTL -> resuming expired host worker is rejected.
   offset = 20_000;

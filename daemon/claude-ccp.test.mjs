@@ -17,6 +17,8 @@ import {
 import { nativeClaude, resolveClaudeExecutable, resolveNativeExecutable } from './executables.mjs';
 import { openOar } from './oar.mjs';
 import { createSupervisor } from './supervisor.mjs';
+import { createAgentState } from '../lib/agent-state/index.mjs';
+import { agentStateDirectory } from './agent-status.mjs';
 
 function tempDir(t, prefix = 'loom-ccp-route-') {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), prefix));
@@ -388,14 +390,22 @@ test('invariant [idempotency] Claude resume recognizes a transcript receipt afte
       timestamp: new Date(++clock).toISOString(), ...fields }) + '\n');
   }
 
-  let pane;
+  let pane, owner;
+  const table = createAgentState({ directory: agentStateDirectory(project), hc: false });
+  const agentState = { ...table, hcOnline: () => true, lookup(address) {
+    if (address !== pane?.address || pane.state !== 'live') return;
+    return { address, loomAddr: owner, cli: 'claude', source: 'hc', created: pane.created_ms,
+      pid: pane.pid, sessionId, state: 'idle', turn: 1, seq: 1, since: pane.created_ms, observedAt: clock };
+  } };
   const requests = [];
   const screen = readFileSync(new URL('../adapters/claude/fixtures/live-idle.txt', import.meta.url), 'utf8');
   const supervisor = createSupervisor(project, {
     report: () => {},
     externalNotification: async () => {},
     sessionOptions: {
+      agentState,
       async openPane(job, row) {
+        owner = row.addr;
         pane = { address: 't1', name: 'loom-auditor', cwd: row.cwd, pid: process.pid, created_ms: clock,
           status_ms: clock, state: 'live', status: { state: 'idle' } };
         return { terminal: pane, nativeId: job.resumeNativeId };

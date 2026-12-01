@@ -240,6 +240,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         turnId: record.reply.turnId ?? record.proof?.nativeTurn ?? basis?.turn,
         nativeTurnId: record.reply.nativeTurnId ?? record.proof?.nativeTurn,
         nativeTurnIndex: record.reply.nativeTurnIndex ?? basis?.turn, body, source: 'agent-delivery',
+        ...(record.reply.replySource && { replySource: record.reply.replySource }),
         outcome: { kind: 'completed' }, ...receiptFields(body) };
       const { relay, reply } = message.expectReply ? route(message, completion) : {};
       message.completion = { ...completion, ...(relay && { relay }) };
