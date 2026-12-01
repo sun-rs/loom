@@ -1,3 +1,66 @@
+REMINDER-BACKOFF-1 已通过专项验收，额度暂停仍会首报，超限后停止发送，未结事项继续显示在待办和 status 中。
+
+## REMINDER-BACKOFF-1
+
+- 工作树 `/Users/sun/Code/loom-pilot2/.worktrees/REMINDER-BACKOFF-1`，分支 `feat/reminder-backoff-1`。基线 `386d06b3af6e07c003f446e927ba2e4961c67ae6`，RED `6920deb2e6dfa14d59237dbb72f78694c76992b7`，已验收的代码提交 `5d3bf734fde6d7e8ab3ffac1853eab7ce81f0c7b`。本报告单独提交。
+- 首检执行 `"$LOOM_BIN" card check`，退出 4，原错误为 `Card check cannot reach loomd.sock (EPERM).` 按卡面授权执行 `git rev-parse HEAD`、`git status --short`、`git branch --show-current`，均退出 0，匹配基线和分支，初始工作树干净。裁决账本 SHA-256 为 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8`。
+
+### 退避与计数
+
+| 参数 | 默认或行为 |
+| --- | --- |
+| `repeatMs` | 首次到期立即发。此后距上次入队间隔为 10、30、90 分钟。既有显式序列按原配置执行，空数组保留首报及适用的升级。 |
+| `maxReminders` | 可传正整数或待办类型到正整数的映射，映射的 `default` 为回退值。默认曲线最多 4 次，配置一次上级升级时最多 5 次。上级升级也计入上限。 |
+| `escalateAfterMs` | 有升级收件人且尚有次数时，等最后一档退避间隔后升级。空序列的默认升级间隔为 60 分钟。 |
+| `quotaMaxReminders` | 默认最多 2 次，首报计入。取额度上限、通用上限和现有退避序列允许次数中较小值。 |
+
+提醒计数、下次提醒时间和 `silencedAt` / `silenceReason: 'max-reminders'` 写入 `reminders.sqlite`。入队批次保留原投递 ID，重启时对账。达到上限时清除下次提醒时间，`loom status --section todos` 显示「提醒已达上限」，JSON 保留静默标记。
+
+### 额度场景
+
+| 场景 | 首次提醒 | 后续和结案 |
+| --- | --- | --- |
+| 同账号 3% → 1% → 0% | 暂停事件首次到期即报，沿用给高级角色和 Super 的现有路由。 | 同一账号暂停事件沿用去重键和每个收件人的原待办 ID，只更新剩余额度和重置时间。确认恢复即结案。 |
+| 暂停目标的长排队或结果等待 | 达到原等待阈值即报，写明额度暂停及已知的重置时间。目标不可收件时转向可收件的高级角色，必要时使用 Super 通知。 | 仍阻塞时按低上限继续。确认目标额度恢复，或原等待条件解除，即自动结案。 |
+| 已知 `resetsAt` | 首报按待办到期时间。 | 后续时间取退避到期和重置时间中较晚者。重置时间延后会重排。多窗口同时阻塞时采用最晚的已知重置时间。 |
+
+### 体外模块同步
+
+Super 在合入前将以下 5 个修改文件同步到 `/Users/sun/Code/exp-relay/agent-reminders/`，路径均相对于该目录。同步后的验收命令为 `diff -rq /Users/sun/Code/exp-relay/agent-reminders lib/agent-reminders`，预期退出 0。
+
+| 操作 | 文件 |
+| --- | --- |
+| 修改 | `MANIFEST.sha256` |
+| 修改 | `README.md` |
+| 修改 | `index.mjs` |
+| 修改 | `sources.mjs` |
+| 修改 | `test/reminders.test.mjs` |
+
+### 验收记录
+
+以下命令均在卡面工作树执行，测试临时根由卡私有 `$TMPDIR` 提供。
+
+- RED 退出 1，0 通过、3 失败，日志 `$TMPDIR/reminder-red.log`。基线产品代码上分别观察到第四次提醒仍发出、衍生提醒发往原收件人、额度首报缺少重置时间。
+
+  ```sh
+  LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs --test-name-pattern='递增退避|额度暂停衍生|逐 CLI 水位' 'lib/agent-reminders/test/*.test.mjs' daemon/supervisor.test.mjs
+  ```
+
+- GREEN 退出 0，模块、账号和状态 37 项，Supervisor 17 项，CLI 40 项。日志在 `$TMPDIR/reminder-green-wiring.log`、`$TMPDIR/reminder-green-supervisor.log` 和 `$TMPDIR/reminder-green-cli.log`。新断言验证跨重启的提醒计数和静默、额度通知沿用原待办 ID、未进入投递模块的暂停队列、重置时间后移，以及 status 对静默待办的展示。原入队中断用例仍断言只发一次，事件序列增加 `silenced`。
+
+  ```sh
+  LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs 'lib/agent-reminders/test/*.test.mjs' daemon/account-wiring.test.mjs daemon/account-wiring-codex-agy.test.mjs daemon/account-notifications.test.mjs daemon/agent-status.test.mjs
+  LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs --test-name-pattern='working queue|逐 CLI 水位|notifies once for quota|quota failure|todo add|pilot decisions|门禁待办|live Status|status --live|gate completion closes|keeps an open todo|same-card warm dispatch' daemon/supervisor.test.mjs
+  LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs cli/loom.test.mjs
+  ```
+
+- `npm run lint` 退出 0，511 个文件通过，日志 `$TMPDIR/reminder-lint.log`。`git diff --check` 退出 0。模块目录内 `shasum -a 256 -c MANIFEST.sha256` 校验 10 个文件，退出 0。
+- 初轮联合专项按文件误纳入 `daemon/schedule-wiring.test.mjs`，其 Claude headless 环境用例在 `lstat '/Users/sun/.local/state/loom/socket-auth'` 时收到沙箱 `EPERM`，联合命令退出 1。相关的队列调度用例已在 Supervisor 专项通过。
+
+  ```sh
+  LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs 'lib/agent-reminders/test/*.test.mjs' daemon/account-wiring.test.mjs daemon/account-wiring-codex-agy.test.mjs daemon/account-notifications.test.mjs daemon/schedule-wiring.test.mjs
+  ```
+
 Loom CLI 格式化已组装，显式 JSON 保持原文档，R69 简报和隔离候选验证均通过。
 
 ## CLI 格式化组装
