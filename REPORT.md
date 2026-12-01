@@ -1,3 +1,62 @@
+Loom CLI 格式化已组装，显式 JSON 保持原文档，R69 简报和隔离候选验证均通过。
+
+## CLI 格式化组装
+
+- 基线 `1ab0379ca073582f639619d64a17828447d43e1b`。代码候选 `c6230159c22c5cf5dcfb71ba772cba79270f089c`，分支 `assemble/cli-render`。本报告单独提交，候选发布目录固定在代码提交。
+- 原件 `/Users/sun/Code/exp-relay/agent-cli-render` 与 `lib/agent-cli-render` 的 `diff -rq` 退出 0。两处 `shasum -a 256 -c MANIFEST.sha256` 核对 20 份文件。清单自身 SHA-256 为 `7cd9f4b14be548325f27da1ebcb4510abb05e2f1dbc8e72230cf6f3f132139ff`。
+- 审计通过版清单有 114 条规范路径和 91 个别名。基线对账后为 126 条和 88 个。补录 `agy`、`claude`、`codex`、`opencode`、`kimi`，核对 `project resume`、`worker resume`、`admin doctor fixtures`、全局账号切换和迁移及 `status` 的 roster 和分页选项。原件只更新 Loom 命令声明、受影响的回放快照和校验清单。渲染库实现与审计版相同。
+
+### 调用点与删除清单
+
+| 代码候选调用点 | 行为 |
+| --- | --- |
+| [cli/loom.mjs:394](cli/loom.mjs#L394)、[cli/output.mjs:18](cli/output.mjs#L18) | Loom 的帮助、参数诊断和输出统一接 `parseInvocation`、`renderOutput`。两条流各自读取 TTY、列宽及配色环境。角色索引用 `loom skill` 按需生成。 |
+| [cli/loom.mjs:353](cli/loom.mjs#L353)、[cli/legacy-json-error.mjs:39](cli/legacy-json-error.mjs#L39) | 默认错误走 stderr，显式 JSON 沿用原序列化、诊断字段和退出码。旧版 JSON 消息中的建议文字保留兼容构造，别名的跨流提示在显式 JSON 下静默。 |
+| [cli/send.mjs:30](cli/send.mjs#L30)、[cli/surface.mjs:71](cli/surface.mjs#L71) | `send` 直接使用清单解析结果。旧拼写的特殊分流和 RPC 继续由现有处理器执行，包含 `ls`、通知与内存搜索的兼容 DTO。 |
+| [cli/loom.mjs:258](cli/loom.mjs#L258)、[cli/state.mjs:52](cli/state.mjs#L52) | 待办、卡片和角色状态用列表。待办保留分页提示。旧 `state` 拼写及部分供脚本消费的默认操作回执保留 JSON。 |
+| [cli/loom.mjs:884](cli/loom.mjs#L884)、[cli/status.mjs:397](cli/status.mjs#L397)、[cli/status-tui.mjs:247](cli/status-tui.mjs#L247) | 快照状态和账号详情在现有数据投影后交模块输出，管道中保留既有文本行边界。TUI pager 按行展示模块给出的诊断。TTY 图元及原生工具输出由原入口处理。 |
+| [cli/upgrade.mjs:22](cli/upgrade.mjs#L22)、[cli/senior-tool.mjs:15](cli/senior-tool.mjs#L15) | 预检警告和授权工具的文本尾部接到相同的流处理。 |
+
+删除的格式化代码为 `cli/surface.mjs` 的公开帮助表和 `publicHelp`，`cli/loom.mjs` 的散列帮助分支、通用 `emit`、`render` 和 `renderTodos`，`cli/send.mjs` 的独立普通与高级帮助及重复选项表，以及 `cli/control.mjs` 的 `spawnHelp`。仍写入历史 JSON 诊断的用法文字收缩为兼容消息。角色核心、启动提示、模块注入和模型请求均无改动。
+
+### RED、GREEN 与 lint
+
+- RED 在基线产品代码上运行 `bin/loom-node test-support/run.mjs --test-name-pattern='Loom separates human diagnostics' cli/consolidate.test.mjs`。1 失败，`loom xxx` 将旧机器错误写到 stdout。接入后同一用例 1 通过，并核查错误 JSON 字节、TTY 别名 stderr、`--` 后正文 `--json`、卡片双模式及原生命令帮助。
+- 基线及候选使用同一专项命令。基线 428 通过，候选 429 通过，双方 0 失败。测试对显式机器消费者补了 `--json`，按新的分节和角色视图核帮助。测试中的 pilot-2 和 pilot-cell 均为临时合成夹具。
+  ```sh
+  bin/loom-node test-support/run.mjs cli/*.test.mjs lint/project.test.mjs daemon/cli-skill-budget.test.mjs daemon/role-text-acceptance.test.mjs daemon/account-wiring.test.mjs daemon/agent-status.test.mjs daemon/lifecycle-resume.test.mjs daemon/memory-wiring.test.mjs daemon/senior-tools.test.mjs daemon/socket-auth.test.mjs lib/accounts/codex-reset-consume.test.mjs
+  ```
+- 模块在副本内用 Node 26.13.1 执行 `node --permission --allow-fs-read=. --test-isolation=none --test`，23 通过。仓库执行 `bin/loom admin lint --source-only --project "$PWD"`，510 文件通过，`git diff 1ab0379c --check` 通过。未跑仓库全量。
+- R69 两份规模合成夹具的人读摘要分别为 666 B 和 669 B，各 8 行，与基线逐项尺寸相同。工作队列夹具为 419 B。80 列 TTY 抽查为 332 B。
+
+### 十条新旧命令对照
+
+基线通过临时 detached worktree 运行，候选从固定 release worktree 载入。两份代码共用绝对项目路径、冻结时钟、80 列 TTY、`NO_COLOR`、合成索引和相同 RPC 应答。以退出码、双流以及 RPC 命令和参数比较。前 9 条退出 0，最后一条退出 2。新旧 RPC 调用及参数相同。
+
+| 命令 | 基线 | 候选 |
+| --- | --- | --- |
+| `status` | 332 B，5 行 | 332 B，6 行，TTY 折行保留简报 |
+| `todo list` | `todo-1 · 核对候选摘要与自检回执` | `ID / Owner / Stage / Subject` 表格，一个数据行 |
+| `send worker Verify` | `OK send fixture-send-1` | stdout、stderr 及 RPC 参数逐项相同 |
+| `card show SAMPLE` | 292 B 裸 JSON | 244 B，8 行，展示会话地址、卡片、运行时和状态 |
+| `accounts` | 1,014 B，4 个运行时长行 | 1,014 B，按 80 列折为 10 行，旧别名提示仍在人读 stderr |
+| `agy --help` | 原生夹具 49 B | 原生 argv 为 `["--help"]`，双流与基线相同 |
+| `help agy` | 347 B，5 行说明 | 453 B，15 行，分列用法、参数、选项和示例 |
+| `--help` | 3,520 B，103 行 | 2,481 B，45 行，根视图列出命令组及五个原生启动入口 |
+| `ls --json` | stdout 512 B，stderr 旧提示 28 B | stdout 逐字节相同，stderr 0 B |
+| `xxx --json` | 126 B，退出 2 | stdout 逐字节相同，stderr 0 B |
+
+另外比较 `status --json`、`todo list --json`、`send worker Verify --json`、`card show SAMPLE --json`、`accounts --json`。五份 stdout 均逐字节相同，候选 stderr 均为空。包含表内两份在内共 7 份显式 JSON。原生 AGY 发给测试入口，未启动真实提供方。
+
+### 候选 release 与摘要
+
+- 固定目录 `/Users/sun/.loom-cell/releases/c6230159` 由 `git worktree add --detach` 创建。使用隔离 HOME、两份空 npm 配置和工作专用缓存执行 `bin/build-release`。Node 26.13.1，ABI 147，darwin/arm64。
+- 构建 smoke 4 通过。另跑 `--test-name-pattern='live legacy rights' daemon/upgrade.test.mjs`，1 通过。对应 5 项在基线均通过。首轮 smoke 发现升级夹具把无 `--json` 的出错文档当作 JSON，改为显式请求后重建。首次 npm 初始化使用同一配置路径被拒，改用两份独立空配置。
+- `bin/loomd --self-check` 的 `releaseDigest` 为 `dff1ba395a081f14a495a374b599fae1d76d5497427c6a50c958ea217f7459a4`，`digest` 为 `7ae24a6602922f704fa647abe389f52d4fbf8d9a9e455391c0a23cc249eea193`。从 `/Users/sun/.loom-cell/releases/0e426d65/daemon/release.mjs` 导入 `releaseDigest`，对固定目录分别以默认和 `{ legacy: true }` 重算，两个字段均一致。
+- 仅保留指定候选。临时基线 worktree、早期候选、账号和 RPC 夹具、缓存及依赖链接均已清理。分支 `main` 仍为基线 SHA，未 push，未启用候选。现场校验限于读取卡面指定的 Auditor 结论。
+
+---
+
 隔离真机已验证 AGY h → c → h 启动身份和 Codex TUI Worker 闲置回收、同卡原生续接。
 
 ## ACCT-SWITCH-LIVE-1
