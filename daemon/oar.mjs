@@ -99,6 +99,9 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     agyLog = host || login ? join(isolated.TMPDIR, `agy-${randomUUID()}.log`) :
       eventPath(project, row.addr).replace(/\.jsonl$/, `.${randomUUID()}.agy.log`);
     launchArgs = [host || login ? '--sandbox=false' : '--sandbox', '--log-file', agyLog];
+    // Each resident already has its own OAR host. With an extra ACP worker,
+    // agy routes OAuth to a shared native log instead of this launch's log.
+    if (['leader', 'auditor', 'super'].includes(row.role)) launchArgs.push('--process-per-session=false');
   } else if (row.cli === 'claude') {
     Object.assign(env, claudeEnvironment(executable));
     if (account) env[claudeSecureStorageConfigDir] = null;

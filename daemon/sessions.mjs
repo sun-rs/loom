@@ -47,7 +47,7 @@ import { workerCheckpoint, workerCheckpointMismatch, workerCheckpointText, write
 import { requestedWorkerTier, storedWorkerTier } from '../lib/worker-tiers.mjs';
 import { recordHostEvidence } from '../evidence/host.mjs';
 import { hostGrantRow } from './host-grants.mjs';
-import { agyAuthEvidence, expectedAgyAccount } from './agy-auth.mjs';
+import { agyAuthEvidence, expectedAgyAccount, legacyAgyLaunchDirectory } from './agy-auth.mjs';
 import { boundAgentRow } from './agent-status.mjs';
 import { accountCollector } from '../lib/account-runtime/collection.mjs';
 import { roleCore, roleSkillVersion, skillModules } from '../lib/role-skill.mjs';
@@ -135,10 +135,11 @@ export function ownedSessions(project, index, report, {
     if (storedWorkerTier(job) === 'host' && job.error) job.stopping = true;
     jobs.set(job.row.addr, job);
   }
-  function observeAgyAuth(row, job) {
+  function observeAgyAuth(row, job, terminal) {
     if (!agentState || row.cli !== 'agy' || row.endedAt != null) return;
     recordObservation(row.addr, () => {
-      const expected = expectedAgyAccount(project, job);
+      const accountDir = !job.account && !job.accountDir && legacyAgyLaunchDirectory(terminal, job.agyAuthLog);
+      const expected = expectedAgyAccount(project, accountDir ? { ...job, accountDir } : job);
       const evidence = !expected ? 'unverified' : row.backend === 'headless' ?
         running.get(row.addr)?.agyAuth?.(expected) ?? 'unverified' : agyAuthEvidence(job.agyAuthLog, expected);
       if (job.agyAuth?.evidence !== evidence) {
@@ -420,7 +421,6 @@ export function ownedSessions(project, index, report, {
       const job = jobs.get(target.addr);
       if (!row || !job || !agentState.hcOnline() || isReleased(job) || job.stopping ||
           row.endedAt != null || row.cli !== target.provider) return;
-      observeAgyAuth(row, job);
       return boundAgentRow(row, agentState.lookup, job);
     },
     readReply: agentState.readReply,
@@ -798,7 +798,6 @@ export function ownedSessions(project, index, report, {
       throw new ErrorCode('invalid-arguments', `The ${workerTier} tier requires a headless Worker`);
     }
     if (workerTier === 'host' && input['keep-warm']) throw new ErrorCode('invalid-arguments', 'Host grants are limited to a card and cannot keep a Worker warm');
-    if (input['keep-warm'] && mode !== 'headless') throw new ErrorCode('invalid-arguments', '--keep-warm requires a headless worker');
     const addr = `${mode === 'headless' ? 'oar' : 'loom'}-${randomUUID()}`;
     const runtimeId = mode === 'tui' ? `${cli}-tui` : runtimeIds[cli];
     let resumedTranscript;
@@ -1114,7 +1113,8 @@ export function ownedSessions(project, index, report, {
         terminal = opened.terminal;
         nativeId = opened.nativeId;
       }
-      if (!terminal || completedPane(terminal)) return finish(job, row, terminal?.finished_ms, terminal);
+      if (!terminal || completedPane(terminal)) return job.retention?.releasing ?
+        finishTuiRelease(job, row, terminal) : finish(job, row, terminal?.finished_ms, terminal);
       activity.set(row.addr, terminal.status_ms);
       if (!job.paneBinding) {
         job.paneBinding = { createdAt: terminal.created_ms, pid: terminal.pid };
@@ -1137,8 +1137,9 @@ export function ownedSessions(project, index, report, {
         if (!pending) job.herdrPublished = true;
         save(job);
       }
+      observeAgyAuth(row, job, terminal);
     }
-    observeAgyAuth(row, job);
+    if (row.backend === 'headless') observeAgyAuth(row, job);
     enforceDeny(runtimeSelection(row).effective, job.deny ?? []);
     confirmHostLaunch(job);
     if (!job.resumingExplicit && job.prompt && job.firstId && !mail.messages.some(message => message.id === job.firstId)) {
@@ -1250,7 +1251,9 @@ export function ownedSessions(project, index, report, {
       catch (error) { report(error.message); }
     }
     await refreshAccounts(job, row, { transcript: row.transcriptPath, hooks });
+    if (terminal && !completedPane(terminal)) observeAgyAuth(row, job, terminal);
     if (!terminal || completedPane(terminal)) {
+      if (job.retention?.releasing) return finishTuiRelease(job, row, terminal);
       let exit = terminal;
       if (job.tui?.exitPath) {
         const recorded = JSON.parse(readText(job.tui.exitPath, 'null'));
@@ -1353,7 +1356,7 @@ export function ownedSessions(project, index, report, {
           }
         }
         if (row.endedAt !== null && (job.pendingHostGrant || !job.endRecorded || job.hostGrant && !job.hostEvidencePath)) await finish(job, row);
-        observeAgyAuth(row, job);
+        if (row.backend === 'headless') observeAgyAuth(row, job);
         await retainCompaction(job, row);
       } catch (error) {
         if (job.pendingHostGrant && !job.stopping && error.code !== 'liveness-unknown') await failSpawn(job, error);
@@ -1430,6 +1433,15 @@ export function ownedSessions(project, index, report, {
     return row;
   }
 
+  async function finishTuiRelease(job, row, terminal, at = terminal?.finished_ms ?? Date.now()) {
+    if (terminal) await terminalCall(job, 'rm', terminal.address).catch(error => {
+      if (error.kind !== 'not_found') throw error;
+    });
+    holders.detach(job.tui);
+    bindings.delete(row.addr);
+    return released(job, row, at);
+  }
+
   async function verifyLifecycleSession(row) {
     const job = jobs.get(row.addr);
     if (!job || row.endedAt !== null || !restored.has(row.addr) || job.stopping) return false;
@@ -1447,12 +1459,19 @@ export function ownedSessions(project, index, report, {
   async function release(row, view, at, by, context) {
     const job = jobs.get(row.addr);
     const runtime = running.get(row.addr);
-    if (!runtime || !idleForRelease(view) || runtime.streamId !== view.streamId) {
+    const sameRuntime = row.backend === 'tui' ? view.sessionId === row.sessionId &&
+      await verifyLifecycleSession(row) : runtime && runtime.streamId === view.streamId;
+    if (!sameRuntime || !idleForRelease(view)) {
       throw new ErrorCode('not-ready', 'Session has no verified idle runtime');
     }
     if (!job.retention?.releasing) setRetention(job, { releasing: {
       by, gate: job.barrier ?? row.wave, context, idleSinceBeforeRelease: workerIdleSince(view, at, job.retention),
     } });
+    if (row.backend === 'tui') {
+      const terminal = await closeTerminal(terminalCall.bind(null, job), () => getPane(job, row));
+      await finishTuiRelease(job, row, terminal, at);
+      return;
+    }
     try {
       if (runtime.hosted) {
         const owner = runtime.identity;
@@ -1480,11 +1499,16 @@ export function ownedSessions(project, index, report, {
     requireLive(row);
     const job = jobs.get(row.addr);
     if (job?.hostGrant) throw new ErrorCode('host-grant-required', 'Start a new host session with a grant use');
-    if (!job || row.backend !== 'headless' || row.role !== 'worker' || job.stopping || job.closed ||
+    if (!job || row.role !== 'worker' || job.stopping || job.closed ||
         job.workerHandoff?.ready || job.firstReportCheck?.status === 'mismatch' || !row.sessionId) {
-      throw new ErrorCode('not-ready', 'Expected a resumable headless worker attempt');
+      throw new ErrorCode('not-ready', 'Expected a resumable worker attempt');
     }
     if (!isReleased(job)) return row;
+    if (row.backend === 'tui') {
+      const { session } = await resumeSession(row.addr, {}, mail);
+      setRetention(job, { lastContext: undefined, releasedBy: undefined });
+      return session;
+    }
     if (!job.retention.resuming) {
       delete job.host;
       delete job.pipeRecovery;

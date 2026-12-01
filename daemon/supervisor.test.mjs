@@ -859,7 +859,8 @@ for (const confirmSteer of [true, false]) {
   });
 }
 
-for (const [scenario, expected] of [['without login evidence', 'unverified'], ['legacy without a log', 'unverified'], ['mismatch', 'mismatch']]) {
+for (const [scenario, expected] of [['without login evidence', 'unverified'], ['legacy without a log', 'unverified'],
+  ['legacy with bound launch evidence', 'verified'], ['mismatch', 'mismatch']]) {
   test(`agy account observation allows TUI delivery: ${scenario}`, async t => {
     let terminal, log, addr;
     const sent = [];
@@ -867,8 +868,11 @@ for (const [scenario, expected] of [['without login evidence', 'unverified'], ['
       async openPane(job, row) {
         addr = row.addr;
         log = job.agyAuthLog;
-        if (log && scenario !== 'without login evidence') writeFileSync(log, 'Authenticated as other@example.test\n');
-        terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, state: 'live', status: { state: 'idle' } };
+        const account = expected === 'verified' ? 'target@example.test' : 'other@example.test';
+        if (log && scenario !== 'without login evidence') writeFileSync(log,
+          'I1201 12:17:42.123456     109 server_oauth.go:226] OAuth: authenticated successfully as ' + account + '\n');
+        terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, state: 'live', status: { state: 'idle' },
+          argv: ['/usr/bin/env', 'ANTIGRAVITY_APP_DATA_DIR=' + join(row.cwd, '.project/agy'), '/test/agy', '--log-file', log] };
         return { terminal };
       },
       getPane: async () => terminal,
@@ -892,7 +896,9 @@ for (const [scenario, expected] of [['without login evidence', 'unverified'], ['
       await d.shutdown();
       const file = `loomd/sessions/${leader.addr}.json`;
       const record = f.read(file);
-      delete record.agyAuthLog;
+      delete record.account;
+      delete record.accountDir;
+      if (scenario === 'legacy without a log') delete record.agyAuthLog;
       writeFileSync(join(f.project, '.project', file), JSON.stringify(record));
       sessionOptions.agentState = agent;
       d = f.daemon();
@@ -3035,6 +3041,124 @@ test('puts Super first and includes a newly settled wave in the same turn despit
   assert.equal(new Set(received.map(message => message.received.inputId)).size, 1);
 });
 
+test('TUI idle reclaim removes only the settled Worker pane and resumes its native session for the same card', async t => {
+  let advance = 0;
+  let number = 0;
+  let allowReply = false;
+  const panes = new Map();
+  const paneByAddress = address => [...panes.values()].find(pane => pane.terminal.address === address);
+  const removed = [];
+  const sessionOptions = {
+    async openPane(job, row) {
+      const nativeId = job.resumeNativeId ?? randomUUID();
+      const terminal = { address: 't' + ++number, cwd: row.cwd, pid: 100 + number, state: 'live',
+        created_ms: Date.now(), status: { state: 'idle' } };
+      const transcript = join(row.cwd, nativeId + '.jsonl');
+      writeFileSync(transcript, JSON.stringify({ type: 'session_meta', payload: { id: nativeId, cwd: row.cwd } }) + '\n',
+        { flag: job.resumeNativeId ? 'a' : 'w' });
+      const journal = join(row.cwd, '.project/relay/events', row.addr + '.jsonl');
+      mkdirSync(dirname(journal), { recursive: true });
+      appendFileSync(journal, JSON.stringify({ hook_event_name: 'SessionStart', session_id: nativeId,
+        cwd: row.cwd, transcript_path: transcript, receivedAt: terminal.created_ms }) + '\n');
+      panes.set(row.addr, { terminal, row, transcript, state: 'idle', since: terminal.created_ms, inputs: [] });
+      return { terminal, nativeId };
+    },
+    getPane: async (_job, row) => panes.get(row.addr)?.terminal,
+    async callHc(command, address, input) {
+      const pane = paneByAddress(address);
+      if (command === 'get') return pane.terminal;
+      if (command === 'read') return { text: '' };
+      if (command === 'send') {
+        const payload = { type: 'user_message', message: input, turn_id: randomUUID() };
+        const record = JSON.stringify({ type: 'event_msg', payload, timestamp: new Date().toISOString() }) + '\n';
+        if (pane.row.role === 'worker' && !allowReply) pane.inputs.push(record);
+        else appendFileSync(pane.transcript, record);
+        return { started: true, turn: 0 };
+      }
+      if (command === 'kill') pane.terminal = { ...pane.terminal, state: 'finished', finished_ms: Date.now() };
+      else if (command === 'rm') { removed.push(address); panes.delete(pane.row.addr); }
+      else assert.fail(command);
+    },
+  };
+  const f = fixture(t, { sessionOptions, now: () => Date.now() + advance });
+  const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+  sessionOptions.agentState = { ...table, hcOnline: () => true, lookup(address) {
+    const pane = paneByAddress(address);
+    if (!pane) return table.lookup(address);
+    const { terminal, row, state, since } = pane;
+    return { address, loomAddr: row.addr, cli: row.cli, pid: terminal.pid, created: terminal.created_ms,
+      state, since, turn: 0, seq: 1 };
+  }, readReply(address, { sentAt }) {
+    if (!allowReply && paneByAddress(address)?.row.role === 'worker') return;
+    return { inputAt: sentAt, endedAt: sentAt + 1, text: 'DONE' };
+  } };
+  f.policy({ workers: { idleRetainMs: 60_000 }, delivery: { coalesceMs: 0 } });
+  const d = f.daemon();
+  const start = (role, task, parent, extra) => f.spawn(d, role, task, parent, { mode: 'tui', ...extra });
+  const { session: leader } = await start('leader', 'L');
+  const { session: auditor } = await start('auditor', 'A');
+  const { session: worker } = await start('worker', 'REAP-TUI', leader.addr, { 'keep-warm': true });
+  const state = () => d.handle('state', { target: worker.addr });
+  const roster = () => Object.values(f.read('loomd/lifecycle-roster.json').records).find(row => row.id === worker.addr);
+  const tick = async () => { for (let i = 0; i < 6; i++) await d.tick(); };
+  await tick();
+  advance = 61_000;
+  await tick();
+  assert.deepEqual(removed, [], 'a Worker with an unsettled card must stay live');
+  advance = 0;
+  allowReply = true;
+  const transcript = panes.get(worker.addr).transcript;
+  appendFileSync(transcript, panes.get(worker.addr).inputs.join('') + JSON.stringify({
+    type: 'event_msg', timestamp: new Date().toISOString(),
+    payload: { type: 'token_count', info: { model_context_window: 100_000, last_token_usage: { total_tokens: 12_000 } } },
+  }) + '\n');
+  await t.waitFor(async () => {
+    await d.tick();
+    assert.equal((await state()).retention.eligible, true);
+  }, { interval: 50, timeout: 8_000 });
+  advance = 61_000;
+  await tick();
+  assert.equal((await state()).retention.keepWarm, true);
+  assert.deepEqual(removed, [], 'keepWarm');
+  const keep = value => d.handle('keep', { target: worker.addr, keep: value }, leader.addr);
+  await keep(false);
+  await keep(true);
+  await tick();
+  assert.deepEqual(removed, [], 'keep');
+  await keep(false);
+  const pane = panes.get(worker.addr);
+  pane.state = 'working';
+  await tick();
+  assert.deepEqual(removed, [], 'working');
+  pane.state = 'idle';
+  advance = 0;
+  pane.inputs.length = 0;
+  allowReply = false;
+  await d.handle('send', { target: worker.addr, mode: 'queue', text: 'Wait for the follow-up receipt.' }, leader.addr);
+  await tick();
+  advance = 61_000;
+  await tick();
+  assert.deepEqual(removed, [], 'an unconfirmed queued send');
+  advance = 0;
+  allowReply = true;
+  appendFileSync(pane.transcript, pane.inputs.join(''));
+  await t.waitFor(async () => {
+    await d.tick();
+    assert.equal((await state()).retention.eligible, true);
+  }, { interval: 50, timeout: 8_000 });
+  advance = 61_000;
+  await tick();
+  assert.deepEqual(removed, [worker.pane]);
+  assert.deepEqual([roster().status, roster().offlineReason], ['offline', 'idle-reclaimed']);
+  assert.equal((await state()).retention.resumable, true);
+  assert.equal(panes.get(leader.addr).terminal.state, 'live');
+  assert.equal(panes.get(auditor.addr).terminal.state, 'live');
+  assert.deepEqual(Object.values(f.read('loomd/lifecycle-roster.json').notices).map(notice => notice.status), ['registered']);
+  const { dispatch, session } = await start('worker', worker.task, leader.addr);
+  assert.deepEqual([dispatch, session.addr, session.sessionId], ['revived', worker.addr, worker.sessionId]);
+  assert.notEqual(session.pane, worker.pane);
+});
+
 test('delivered workers release by Leader or TTL and resume Codex, agy, Claude and OpenCode by native ID', async t => {
   let advance = 0;
   const f = fixture(t, { now: () => Date.now() + advance });
@@ -4775,6 +4899,13 @@ test('agy 手动切换等 Worker 空闲，保留模型并通过交接单新开�
   const f = fixture(t);
   const dirs = ['agy', 'agy-other'].map(dir => join(f.project, '.project', dir));
   mkdirSync(dirs[1]);
+  const sentinels = dirs.map(dir => join(dir, 'antigravity-oauth-token'));
+  for (const path of sentinels) writeFileSync(path, 'synthetic', { mode: 0o400 });
+  const metadata = () => sentinels.map(path => {
+    const { mtimeNs, size } = statSync(path, { bigint: true });
+    return [mtimeNs, size];
+  });
+  const original = metadata();
   const refs = ['fixture-agy', 'agy-other'];
   f.policy({ accounts: { autoRefresh: { enabled: false }, activeProfiles: { agy: refs[0] },
     profiles: dirs.map((configDir, index) => ({ cli: 'agy', accountRef: refs[index], configDir, models: ['model'],
@@ -4796,9 +4927,11 @@ test('agy 手动切换等 Worker 空闲，保留模型并通过交接单新开�
     assert.ok(active);
     assert.equal(active.model, previous.model);
     assert.notEqual(active.sessionId, previous.sessionId);
+    assert.notEqual(rows.find(row => row.addr === previous.addr).endedAt, null);
     const job = f.read('loomd/sessions/' + active.addr + '.json');
     assert.equal(job.accountDir, dirs[index]);
-    assert.match(job.prompt, /交接单/);
+    const handover = /先读交接单 (.+?)[。\n]/.exec(job.prompt)?.[1];
+    assert.ok(handover && statSync(handover).isFile());
     assert.equal(job.agySwitchFrom, previous.addr);
     assert.equal(f.read('loomd/agy-account-switch.json').pending.length, 0);
     previous = active;
@@ -4806,6 +4939,7 @@ test('agy 手动切换等 Worker 空闲，保留模型并通过交接单新开�
   await switched(1);
   await switchTo(refs[0]);
   await switched(0);
+  assert.deepEqual(metadata(), original);
   assert.deepEqual(f.resumes, []);
 });
 

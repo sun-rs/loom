@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { agentStatus, offlineAgentRows } from '../daemon/agent-status.mjs';
 import agy from '../adapters/agy/index.mjs';
 import claude from '../adapters/claude/index.mjs';
@@ -82,10 +82,18 @@ export function transcriptFor(session) {
   return path;
 }
 
-export function readTranscript(path) {
+export function readTranscript(path, { tailBytes } = {}) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    if (!fstatSync(fd).isFile()) throw new Error('Transcript is not a regular file');
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error('Transcript is not a regular file');
+    if (tailBytes && stat.size > tailBytes) {
+      const buffer = Buffer.alloc(tailBytes);
+      const count = readSync(fd, buffer, 0, buffer.length, stat.size - buffer.length);
+      const text = buffer.toString('utf8', 0, count);
+      const start = text.indexOf('\n') + 1;
+      return start ? text.slice(start, text.lastIndexOf('\n') + 1) : '';
+    }
     return readFileSync(fd, 'utf8');
   } finally {
     closeSync(fd);

@@ -18,13 +18,15 @@ import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
 import { ensureCodexHomeConfig, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { cleanStaleCodexDaemonFiles, restartCodexDaemon, stopCodexDaemon } from '../lib/accounts/codex-vault/codex-daemon.mjs';
 import { parseAccountClis } from '../cli/accounts.mjs';
-import { CommandError } from '../cli/sessions.mjs';
+import { CommandError, readTranscript, transcriptFor } from '../cli/sessions.mjs';
 import { createScheduleQueue } from '../lib/cell/queue.mjs';
 import { supportedAliases } from '../cli/surface.mjs';
 import { cliAliasUsage, recordCliAlias } from '../lib/cli-usage.mjs';
 import { projectIndex, runtimeDirectory } from '../cli/project.mjs';
 import { projectText, readArtifacts, safeName } from '../cli/artifacts.mjs';
 import { reportedContext } from '../cli/state.mjs';
+import { transcriptRows } from '../cli/turns.mjs';
+import { rootEvents, sessionContext } from '../lib/session-context.mjs';
 import { defaultStallMs, defaultWorkingQueueMs, inbox, pendingWork, receipt, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
 import { checkUpgradeQueue, deliveryDecision, heldDelivery } from '../inbox/admin.mjs';
 import { conclusoryReply, deliveryFailed, isBlockedReply, messageIdPattern, receiptFields, replyConclusion } from '../inbox/message.mjs';
@@ -1292,8 +1294,17 @@ export function createSupervisor(project, {
   function contextFor(row, view) {
     const cached = sessions.jobs.get(row.addr)?.retention?.lastContext;
     if (cached) return cached;
-    if (view) return workerContext(view.events ?? sessions.events(row.addr), view);
+    if (view) return workerContext(row.backend === 'tui' ? sessions.events(row.addr) : view.events ?? sessions.events(row.addr), view);
     return observations.get(row.addr)?.workerContext ?? workerContext(sessions.events(row.addr));
+  }
+  function retainedContext(row, view, context) {
+    if (row.backend !== 'tui' || context.contextPercent != null || !row.transcriptPath) return context;
+    try {
+      const events = rootEvents(row, sessions.events(row.addr));
+      const raw = transcriptRows(readTranscript(transcriptFor(row), { tailBytes: 128 * 1024 })).map(item => item.row);
+      const native = sessionContext(row, { raw }, { events, snapshot: view });
+      return { ...context, contextPercent: native.percent, compactions: native.compactions ?? context.compactions };
+    } catch { return context; }
   }
   async function requireNextCardReuse(row) {
     const job = sessions.jobs.get(row.addr);
@@ -1465,7 +1476,7 @@ export function createSupervisor(project, {
     for (const row of rows) {
       const job = sessions.jobs.get(row.addr);
       if (!job || row.endedAt !== null || job.stopping || job.hostGrant ||
-          row.role !== 'worker' || row.backend !== 'headless' && job.firstReportCheck?.status !== 'mismatch') continue;
+          row.role !== 'worker') continue;
       if (job.retention?.keepWarm && deliveries(row.addr).some(message => message.id !== job.firstId &&
           message.received && !deliveryFailed(message))) sessions.setRetention(job, { keepWarm: undefined });
       const approved = row.role === 'worker' && [row.wave, job.barrier].filter(Boolean)
@@ -1473,7 +1484,8 @@ export function createSupervisor(project, {
       const context = row.role === 'worker' && contextFor(row);
       const mismatch = job.firstReportCheck?.status === 'mismatch';
       const handoff = job.workerHandoff?.ready;
-      const closingReason = mismatch ? 'first-report-mismatch' : handoff ? 'worker-handoff' : approved && 'gate-approved';
+      const closingReason = mismatch ? 'first-report-mismatch' : row.backend === 'headless' &&
+        (handoff ? 'worker-handoff' : approved && 'gate-approved');
       if (isReleased(job) && (!closingReason || job.retention.resuming)) continue;
       const resultState = mismatch ? undefined : conditions.workerResultState(row, job, {
         allowBlocked: true, allowUnconfirmed: true, at, receiptMs: workerResultReceiptMs,
@@ -1496,7 +1508,9 @@ export function createSupervisor(project, {
         Boolean(resultState?.confirmed || resultState?.unconfirmed);
       const pending = resultState && (resultState.unconfirmed || resultState.confirmed && !resultState.allReceipts) ?
         resultState.pendingWithoutResult : conditions.pending(row.addr);
-      const eligible = Boolean(resultDelivered && !pending);
+      const eligible = row.backend === 'tui' && !mismatch ?
+        Boolean(resultState?.confirmed && !resultState.blocked && !conditions.pending(row.addr)) :
+        Boolean(resultDelivered && !pending);
       if (isReleased(job)) {
         if (eligible) {
           try { await sessions.closeWorker(row, closingReason, at, context?.contextPercent); }
@@ -1541,8 +1555,9 @@ export function createSupervisor(project, {
           if (idle && closingReason) {
             if (row.backend === 'headless') await sessions.release(row, view, at, closingReason, finalContext);
             await sessions.closeWorker(row, closingReason, at, finalContext.contextPercent);
-          } else if (idle && !job.retention.keep && !job.retention.keepWarm && row.backend === 'headless' && row.sessionId) {
-            lifecycle.observeIdle(row, view, at, idleSince, finalContext);
+          } else if (idle && !job.retention.keep && !job.retention.keepWarm && row.sessionId) {
+            const context = at - idleSince >= retainMs(row) ? retainedContext(row, view, finalContext) : finalContext;
+            lifecycle.observeIdle(row, view, at, idleSince, context);
           }
         }
       } catch (error) {
@@ -1684,7 +1699,7 @@ export function createSupervisor(project, {
       codexBinding = await codexAccountBinding(accountOptions.env ?? process.env, accountOptions).catch(() => codexBinding);
       if (codexBinding.accountRef !== 'default') job.accountDir = job.codexHome = codexBinding.configDir;
     }
-    if (job.row.role === 'worker' && job.row.backend === 'headless' && !job.hostGrant && !job.pendingHostGrant &&
+    if (job.row.role === 'worker' && !job.hostGrant && !job.pendingHostGrant &&
         !args['resume-session'] && !args['handover-from'] && !job.integration) {
       const card = { project: job.row.project, cardId: job.row.task };
       if (card.cardId) {
@@ -1694,7 +1709,7 @@ export function createSupervisor(project, {
         const priorAccountDir = prior && (previous.cli === 'codex' ? sessions.sessionCodexHome(previous) : prior.accountDir);
         if (prior && previous.endedAt === null && isReleased(prior) && priorAccountDir === job.accountDir &&
             parentFor(previous.parent) === parentFor(job.row.parent) &&
-            ['cli', 'model', 'effort', 'cwd', 'wave'].every(key => previous[key] === job.row[key]) &&
+            ['backend', 'cli', 'model', 'effort', 'cwd', 'wave'].every(key => previous[key] === job.row[key]) &&
             prior.barrier === job.barrier && storedWorkerTier(prior) === storedWorkerTier(job)) {
           quota.assert(previous, prior);
           const session = await lifecycle.resume(previous, { ...card, workerId: previous.addr });
@@ -3211,10 +3226,10 @@ export function createSupervisor(project, {
       if (['assign', 'keep', 'release'].includes(command)) {
         const job = sessions.jobs.get(row.addr);
         const actor = caller && sessions.rows().find(item => item.addr === caller || item.pane === caller);
-        if (!job || row.backend !== 'headless' || row.role !== 'worker' ||
+        if (!job || row.role !== 'worker' || row.backend === 'tui' && command !== 'keep' ||
             caller && (!actor || actor.endedAt !== null || actor.project !== row.project ||
                actor.role !== 'super' && (actor.role !== 'leader' || parentFor(row.parent) !== actor.addr))) {
-          throw new CommandError('invalid-arguments', 'Expected a headless worker in the Leader’s project');
+          throw new CommandError('invalid-arguments', 'Expected a worker in the Leader’s project');
         }
         sessions.requireLive(row);
         if (command === 'keep') {

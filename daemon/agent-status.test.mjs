@@ -106,4 +106,10 @@ test('agy account verification observes fresh bound evidence, mismatch and unava
   assert.equal(agyAuthEvidence(file, 'target@example.test'), 'mismatch');
   assert.equal(agyAuthEvidence(file), 'unverified');
   assert.equal(agyAuthEvidence(undefined, 'target@example.test'), 'unverified');
+  const login = name => 'I1201 12:17:42.123456     109 server_oauth.go:226] OAuth: authenticated successfully as ' + name;
+  const startup = login('target@example.test') + '\n' + 'I1201 runtime diagnostic\n'.repeat(12_000);
+  writeFileSync(file, startup);
+  assert.equal(agyAuthEvidence(file, 'target'), 'verified');
+  writeFileSync(file, startup + login('other@example.test') + '\n');
+  assert.equal(agyAuthEvidence(file, 'target'), 'mismatch');
 });

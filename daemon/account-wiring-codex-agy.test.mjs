@@ -9,7 +9,7 @@ import { events } from '../holder/protocol.mjs';
 import { codexPipeSession } from './codex-pipe-session.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { refreshProjectAccounts } from '../lib/account-runtime/index.mjs';
-import { openOar } from './oar.mjs';
+import { openOar, trackOar } from './oar.mjs';
 import { openTui } from './tui.mjs';
 import { eventPath } from './io.mjs';
 
@@ -143,11 +143,17 @@ else {
   const env = Object.fromEntries(${JSON.stringify(Object.keys(expectedEnv))}.map(key => [key, process.env[key] ?? null]));
   require('node:fs').appendFileSync(${JSON.stringify(envPath)}, JSON.stringify({ command: args[0], env }) + '\\n');
   if (args[0] === '-p') console.log(JSON.stringify({ status: 'SUCCESS', num_turns: 0, usage: { total_tokens: 0 }, command: { name: 'usage', data: { groups: [] } } }));
-  else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
-    const { id, method } = JSON.parse(line);
-    if (id !== undefined) console.log(JSON.stringify({ jsonrpc: '2.0', id,
-      result: method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} } : { sessionId: ${JSON.stringify(nativeId)} } }));
-  });
+  else {
+    if (args.lastIndexOf('--process-per-session=false') > args.indexOf('--process-per-session')) {
+      require('node:fs').writeFileSync(args[args.indexOf('--log-file') + 1],
+        'I1201 12:17:42.123456     109 server_oauth.go:226] OAuth: authenticated successfully as target@example.test\\n');
+    }
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (id !== undefined) console.log(JSON.stringify({ jsonrpc: '2.0', id,
+        result: method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} } : { sessionId: ${JSON.stringify(nativeId)} } }));
+    });
+  }
 }
 `, { mode: 0o700 });
   writeFileSync(hc, `#!${process.execPath}
@@ -195,8 +201,11 @@ console.log(fs.readFileSync(path, 'utf8'));
   const { session } = await spawn(daemon, project, 'agy', 'tui');
   const argv = JSON.parse(readFileSync(argvPath, 'utf8'));
   const tuiEnv = Object.fromEntries(Object.keys(expectedEnv).map(key => [key, argv.find(arg => arg.startsWith(`${key}=`))?.slice(key.length + 1)]));
-  const oar = await openOar({ addr: `oar-${randomUUID()}`, role: 'leader', cli: 'agy', runtimeId: 'antigravity', cwd: project, accountDir: configDir }, project);
-  await oar.dispose();
+  const row = { addr: `oar-${randomUUID()}`, role: 'leader', cli: 'agy', runtimeId: 'antigravity', cwd: project, accountDir: configDir };
+  const oar = await openOar(row, project);
+  const tracked = trackOar(project, row, oar, assert.fail);
+  try { assert.equal(tracked.agyAuth('target@example.test'), 'verified'); }
+  finally { tracked.unsubscribe(); await oar.dispose(); }
   const refresh = await refreshProjectAccounts(project, { executables: { agy: substitute }, env: { ...process.env, HOME: project } });
   assert.equal(refresh.outcomes.agy.status, 'ok');
   assert.deepEqual(tuiEnv, expectedEnv);

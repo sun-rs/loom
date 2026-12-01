@@ -153,8 +153,12 @@ export function lifecycleService(project, { sessions, delivery, now, report, idl
       // Attachment is the only live evidence. Preserve an unverified prior
       // generation so recovery still has to prove its exit.
       if (!attached && !closed && !released && !endedAt && old?.status === 'live') return [];
-      const context = status === 'live' ? facts.context : old?.context ?? facts.context;
-      return [{ ...identity(row), ...(old && { id: old.id }), session: sessionRecord(row, job), worktree: row.cwd,
+      const session = sessionRecord(row, job);
+      const measured = row.backend === 'tui' && idle.get(addressOf(session))?.context;
+      const liveContext = Number.isFinite(measured?.contextPercent) ?
+        { observedAt: lastActivityAt, usedPercent: measured.contextPercent, compactions: measured.compactions } : facts.context;
+      const context = status === 'live' ? liveContext : old?.context ?? facts.context;
+      return [{ ...identity(row), ...(old && { id: old.id }), session, worktree: row.cwd,
         effort: row.effort, startedAt: old?.startedAt ?? row.startedAt, lastActivityAt,
         status, endedAt, liveSince: status === 'live' ? Math.max(row.startedAt, old?.liveSince ?? 0) : null,
         offlineReason: status === 'live' ? null : closed ? 'closed' : released ? 'released' : 'not-attached',
