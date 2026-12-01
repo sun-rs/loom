@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -18,7 +18,9 @@ function fixture(t, insideHc = true) {
   env(t, 'LOOM_CLAUDE_CCP_BIN', undefined);
   const cwd = mkdtempSync(join(tmpdir(), 'loom-launch-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const project = join(cwd, 'accounts');
+  const project = cwd;
+  const table = join(cwd, 'global-accounts.json');
+  env(t, 'LOOM_ACCOUNTS_FILE', table);
   const configDir = join(cwd, 'login', '.gemini', 'antigravity-cli');
   const codexHome = join(cwd, 'codex home');
   mkdirSync(join(project, '.project'), { recursive: true });
@@ -26,18 +28,21 @@ function fixture(t, insideHc = true) {
     { cli: 'agy', accountRef: 'other', configDir: join(cwd, 'other'), models: ['model'], authAccount: 'other@example.test' },
     { cli: 'agy', accountRef: 'active', configDir, models: ['model'], authAccount: 'expected@example.test' },
   ];
-  const accounts = { profiles, activeProfiles: { agy: 'active' }, codexAutoSwitch: { codexHome } };
+  profiles.push({ cli: 'codex', accountRef: 'active', configDir: codexHome, models: ['model'] });
+  const accounts = { profiles, activeProfiles: { agy: 'active', codex: 'active' } };
+  const global = rows => writeFileSync(table, JSON.stringify({ accounts: rows }), { mode: 0o600 });
   const policy = (rows = accounts) => writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({ accounts: rows }));
-  policy();
+  policy({ profiles: [profiles[0]], activeProfiles: { agy: 'other' } });
+  global(accounts);
   const messages = [];
   const options = { cwd, report: message => messages.push(message), resolveExecutable: cli => join(cwd, cli) };
-  return { cwd, project, configDir, codexHome, messages, options, policy, accounts };
+  return { cwd, project, configDir, codexHome, messages, options, table, global, accounts };
 }
 
 const args = ['--flag', 'a b', '--flag', '', '--', "a'\";$(printf unsafe)`printf unsafe`\n中文", '--help-all', '--project', '/native'];
 const identity = ['LOOM_CAPABILITY', 'LOOM_ADDR', 'LOOM_ROLE', 'LOOM_PROJECT', 'LOOM_EXTERNAL_SUPER', 'HC_TERMINAL_ID',
   'OAR_SESSION_ID', 'LOOM_HOST_ADDR', 'LOOM_HOST_PROJECT', 'LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT',
-  'LOOM_HOST_GUARD', 'LOOM_HOST_EXPIRES', 'LOOM_HOST_CARD_GRANT', 'LOOM_WORKER_HC_BIN', 'LOOM_WORKER_HC_SPACE'];
+  'LOOM_HOST_FUTURE', 'LOOM_WORKER_HC_FUTURE', 'LOOM_HOST_GUARD', 'LOOM_HOST_EXPIRES', 'LOOM_HOST_CARD_GRANT', 'LOOM_WORKER_HC_BIN', 'LOOM_WORKER_HC_SPACE'];
 
 function witness(f, cli) {
   const receipt = join(f.cwd, 'receipt.json');
@@ -50,22 +55,22 @@ function witness(f, cli) {
 
 test('Claude runs in the current hc terminal, uses CCP and forwards the entire native argv', async t => {
   const f = fixture(t);
-  const home = join(f.cwd, 'home');
-  const entry = join(home, '.local', 'bin', 'claude');
+  const home = join(f.cwd, 'slot-home');
+  const entry = '/Users/sun/.local/bin/claude';
   env(t, 'HOME', home);
   let command;
   const code = await main(['claude', '--project', f.project, ...args], { ...f.options,
     connectHerdr: assert.fail, resolveExecutable: assert.fail,
-    checkClaudeEntry: (path, { env }) => { assert.equal(path, entry); assert.equal(env.HOME, home); },
+    checkClaudeEntry: (path, { env }) => { assert.equal(path, entry); assert.notEqual(env.HOME, home); },
     runForeground: (argv, cwd) => { command = argv; assert.equal(cwd, f.cwd); return 17; },
   });
   assert.equal(code, 17);
   assert.ok(command.includes('CLAUDE_CODE_ENTRYPOINT=loom'));
   assert.ok(command.includes(`OAR_CLAUDE_BIN=${entry}`));
-  assert.deepEqual(command.slice(command.indexOf(entry)), [entry, ...args]);
+  assert.deepEqual(command.slice(command.indexOf(entry)), [entry, '--project', f.project, ...args]);
 });
 
-test('Codex starts a fresh hc terminal in the local 用户 space with the project home', async t => {
+test('Codex starts a fresh hc terminal in the local 用户 space with the global home', async t => {
   const f = fixture(t, false);
   const receipt = witness(f, 'codex');
   const code = await main(['codex', '--project', f.project, ...args], { ...f.options,
@@ -84,12 +89,12 @@ test('Codex starts a fresh hc terminal in the local 用户 space with the projec
     }),
   });
   assert.equal(code, 0);
-  assert.deepEqual(receipt(), { rolePresent: false, argv: args });
+  assert.deepEqual(receipt(), { rolePresent: false, argv: ['--project', f.project, ...args] });
 });
 
 test('agy injects the active profile and reports the launched account mismatch without blocking', async t => {
   const f = fixture(t);
-  const code = await main(['agy', '--project', f.project, '--version'], { ...f.options,
+  const code = await main(['agy', '--project', '/x', '--version'], { ...f.options,
     runForeground: argv => {
       assert.ok(argv.includes(`ANTIGRAVITY_APP_DATA_DIR=${f.configDir}`));
       assert.ok(argv.includes(`HOME=${join(f.cwd, 'login')}`));
@@ -111,11 +116,11 @@ test('agy forwards conversations, protects the separator, and clears inherited r
   const conversation = ['--conversation', 'c1'];
   const tail = ['--', '--project', 'x'];
   const lateProject = [...conversation, '--project', 'x'];
-  for (const [input, output] of [[conversation, conversation], [tail, tail], [lateProject, lateProject],
-    [[...conversation, '--project', f.project, ...tail], [...conversation, ...tail]]]) {
+  for (const input of [conversation, tail, lateProject, [...conversation, '--project', f.project, ...tail],
+    ['--project', '/x'], ['--help'], args]) {
     assert.equal(await main(['agy', ...input], f.options), 0);
     const { rolePresent, argv } = receipt();
-    assert.deepEqual({ rolePresent, logFlag: argv[0], native: argv.slice(2) }, { rolePresent: false, logFlag: '--log-file', native: output });
+    assert.deepEqual({ rolePresent, logFlag: argv[0], native: argv.slice(2) }, { rolePresent: false, logFlag: '--log-file', native: input });
   }
   assert.match(f.messages.join('\n'), /unverified.*actual unknown/);
   assert.deepEqual(readdirSync(join(f.project, '.project')), ['policy.json']);
@@ -126,16 +131,16 @@ test('agy refuses an inactive or incomplete profile and Claude refuses an altern
   const stdout = t.mock.method(console, 'log', () => {});
   const opts = { ...f.options, resolveExecutable: assert.fail, checkClaudeEntry: assert.fail, connectHerdr: assert.fail, runForeground: assert.fail };
   const { profiles } = f.accounts;
-  f.policy({ profiles: [profiles[1]] });
+  unlinkSync(f.table);
   assert.notEqual(await main(['agy', '--project', f.project], opts), 0);
-  f.policy({ ...f.accounts, profiles: [profiles[0], { ...profiles[1], authAccount: undefined }] });
+  f.global({ ...f.accounts, profiles: [{ ...profiles[1], authAccount: undefined }, profiles[2]] });
   assert.notEqual(await main(['agy', '--project', f.project], opts), 0);
   const native = join(f.cwd, 'claude');
   const nativeReceipt = witness(f, 'claude');
   env(t, 'PATH', `${f.cwd}:${process.env.PATH}`);
   env(t, 'LOOM_CLAUDE_CCP_BIN', native);
   assert.notEqual(await main(['claude', '--help'], opts), 0);
-  assert.match(stdout.mock.calls.map(call => call.arguments[0]).join('\n'), /authAccount.*ccp-required/s);
+  assert.match(stdout.mock.calls.map(call => call.arguments[0]).join('\n'), /agy.*authAccount/s);
   assert.throws(nativeReceipt, { code: 'ENOENT' });
 });
 
@@ -155,6 +160,30 @@ test('help lists manual launch syntax while help tokens after the CLI stay nativ
   const log = t.mock.method(console, 'log', () => {});
   await main(['--help']);
   await main(['help', 'agy']);
-  for (const call of log.mock.calls) assert.match(call.arguments[0], /loom agy \[--project DIR\] \[CLI args…\]/);
+  for (const call of log.mock.calls) assert.match(call.arguments[0], /loom agy \[CLI args…\]/);
   assert.match(log.mock.calls[1].arguments[0], /clears HC_TERMINAL_ID/);
 });
+
+for (const cli of ['opencode', 'kimi']) {
+  test(`${cli} preserves native arguments and clears role identity both inside and outside hc`, async t => {
+    const f = fixture(t);
+    for (const key of identity.filter(key => key !== 'HC_TERMINAL_ID')) env(t, key, 'synthetic-role');
+    const receipt = witness(f, cli);
+    const input = ['--version', ...args];
+    assert.equal(await main([cli, ...input], f.options), 0);
+    assert.deepEqual(receipt(), { rolePresent: false, argv: input });
+    env(t, 'HC_TERMINAL_ID', undefined);
+    const native = ['--help', ...args];
+    const code = await main([cli, ...native], { ...f.options, runForeground: assert.fail,
+      connectHerdr: async () => ({ spaces: async () => [], hc: assert.fail, app: async (verb, options) => {
+        assert.equal(verb, 'space.new');
+        assert.equal(options.name, '用户');
+        assert.equal(options.folder, f.cwd);
+        assert.equal(await foreground(options.argv, f.cwd), 0);
+        return { terminal: 'tmanual' };
+      } }),
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(receipt(), { rolePresent: false, argv: native });
+  });
+}
