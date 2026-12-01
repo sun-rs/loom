@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
-import { auditCodexSwitch, manualAuditActor, manualCodexAction, opaqueTarget } from '../lib/accounts/codex-manual.mjs';
+import { auditCodexSwitch, isMagpieAction, manualAuditActor, manualCodexAction, opaqueTarget } from '../lib/accounts/codex-manual.mjs';
 import { consumeCodexResetCard, previewCodexResetConsume, readCodexResetInput } from '../lib/accounts/codex-reset-consume.mjs';
 import { listResetsUsed, noteResetUsed } from '../lib/accounts/codex-resets-used.mjs';
+import { CodexVaultError } from '../lib/accounts/codex-vault/errors.mjs';
 import { withFileLock } from '../lib/accounts/file-lock.mjs';
 
 const supplied = value => typeof value === 'string' && value.trim();
@@ -24,6 +25,8 @@ export function createManualCodexRpc(project, { makeVault, switchAccount, checkA
     if (!action) return;
     if (action === 'reset') {
       if (args.confirm === true) await resetReceipt(args, actor, 'denied');
+    } else if (isMagpieAction(action)) {
+      await auditCodexSwitch({ path: auditPath(action), mode: action, ...manualAuditActor(actor), now });
     } else {
       await auditCodexSwitch({ path: auditPath(action), mode: action === 'switch' ? 'daemon-restart' : action,
         ...manualAuditActor(actor), target: args.targetAccount ?? args.account ?? args.alias, now });
@@ -51,12 +54,35 @@ export function createManualCodexRpc(project, { makeVault, switchAccount, checkA
     return confirm ? withFileLock('refresh-codex', { env, lockDir, deadline: performance.now() + 15_000 }, run) : run();
   }
 
+  async function magpie(action, args, actor) {
+    try {
+      return await auditCodexSwitch({ path: auditPath(action), mode: action, ...manualAuditActor(actor), now }, async () => {
+        if (args.offline || args.codexHome !== undefined) invalid('Magpie handoff requires loomd and its managed Codex home');
+        const vault = makeVault();
+        switch (action) {
+        case 'magpie-import': return vault.importMagpie(args);
+        case 'magpie-reconcile': return vault.reconcileMagpie();
+        case 'magpie-export': return vault.exportMagpieHandback({ ...args, checkActiveSessions });
+        case 'magpie-ack': return vault.confirmMagpieHandback(args);
+        }
+      });
+    } catch (error) {
+      if (error instanceof CodexVaultError || error instanceof CommandError) throw error;
+      throw new CommandError('handoff-io-failed', 'Magpie handoff storage or audit operation failed');
+    }
+  }
+
   async function handle(command, args, actor) {
     const action = manualCodexAction(command);
     if (actor?.role !== 'super') {
+      if (isMagpieAction(action)) {
+        await denied(command, args, actor).catch(() => {});
+        throw new CommandError('permission-denied', 'Magpie handoff requires an authenticated Super capability');
+      }
       await denied(command, args, actor);
       throw new CommandError('forbidden', 'Codex account operations require an authenticated Super capability');
     }
+    if (isMagpieAction(action)) return magpie(action, args, actor);
     if (action === 'reset') return reset(args, actor);
     const target = args.targetAccount ?? args.account;
     const mode = action === 'switch' ? 'daemon-restart' : action;

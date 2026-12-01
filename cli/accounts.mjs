@@ -306,6 +306,11 @@ function mergeVaultCodexIntoDoc(doc, vaultEntries) {
 }
 
 export function formatCodexVaultText(action, result) {
+  if (action.startsWith('magpie-')) {
+    const rows = result.operations ?? [result];
+    return rows.map(row => label('codex', row.accountRef, row.phase,
+      `generation ${row.authGeneration}`, row.operationId)).join('\n') || 'codex · No pending Magpie handoffs';
+  }
   if (action === 'reset-preview') return [label('codex', result.user, result.message),
     result.card && label('Selected', formatCardDetail(result.card)),
     ...(result.cards ?? []).map(formatCardDetail)].filter(Boolean).join('\n');
@@ -404,6 +409,21 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
   if (subcommand === 'remove' && rest[0] === 'codex' && rest.length === 2) {
     return call('remove', 'accounts.codexRemove', { targetAccount: rest[1] });
   }
+  if (subcommand === 'codex' && rest[0] === 'magpie') {
+    const [, verb, selector] = rest;
+    const operationId = values['operation-id'];
+    const expectedLength = { import: 3, reconcile: 2, export: 3, ack: 2 }[verb];
+    if (rest.length !== expectedLength) throw new CommandError('invalid-arguments',
+      'Use loom admin accounts codex magpie import, reconcile, export, or ack');
+    const action = 'magpie-' + verb;
+    if (verb === 'import') return call(action, 'accounts.codexMagpieImport', {
+      selector, operationId, sourcePath: values['from-logins'], sourcePausedConfirmed: values['confirm-source-paused'],
+    });
+    if (verb === 'reconcile') return call(action, 'accounts.codexMagpieReconcile');
+    if (verb === 'export') return call(action, 'accounts.codexMagpieExport', { accountRef: selector, operationId, outputPath: values.output });
+    return call(action, 'accounts.codexMagpieAck', { operationId, receivedConfirmed: values['confirm-received'] });
+  }
+
   if (subcommand === 'codex' && rest[0] === 'reset-card') {
     if (rest[1] === 'history' && rest.length === 2) {
       return call('reset-history', 'accounts.codexReset', { history: true });

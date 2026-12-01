@@ -31,6 +31,17 @@ test('Codex mutation socket routes require a capability and an authenticated Sup
   }
 });
 
+test('Magpie custody routes deny every caller without an authenticated Super capability', () => {
+  for (const command of ['accounts.codexMagpieImport', 'accounts.codexMagpieReconcile',
+    'accounts.codexMagpieExport', 'accounts.codexMagpieAck']) {
+    assert.equal(mayUseLegacyCaller(command), false);
+    for (const actor of [undefined, ...['leader', 'auditor', 'worker'].map(role => ({ role }))]) {
+      assert.throws(() => authorizeSocketCommand(command, {}, actor), { code: 'permission-denied' });
+    }
+    assert.doesNotThrow(() => authorizeSocketCommand(command, {}, { role: 'super' }));
+  }
+});
+
 function wire(project, command, args, identity = {}) {
   return new Promise((resolve, reject) => {
     const socket = connectUnix(socketPath(project));
@@ -90,6 +101,49 @@ test('T215 committed daemon protects the queue before authenticated Super rescue
   assert.equal(resolved.delivery?.status, 'cancelled');
 });
 
+
+test('invariant [egress] Magpie commands redact the socket, CLI stdout and stderr, and audit', async t => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'm-'));
+  const project = join(root, 'p');
+  const env = { HOME: root, TMPDIR: root, PATH: process.env.PATH, XDG_STATE_HOME: join(root, 'state'),
+    LOOM_DESKTOP_NOTIFY: '0', LOOM_HERDR_LAYOUT: '0' };
+  mkdirSync(join(project, '.project'), { recursive: true });
+  const sourcePath = join(root, 'logins.json');
+  const marker = 'synthetic-must-stay-private-186';
+  const tokens = { account_id: 'synthetic-account-id-192', access_token: marker + '-access',
+    refresh_token: marker + '-refresh', id_token: marker + '-id' };
+  const selector = 'magpie-entry-id';
+  const operationId = randomUUID();
+  writeFileSync(sourcePath, JSON.stringify([{ id: selector, agent: 'codex', auth: { tokens } }]), { mode: 0o600 });
+  const child = spawn(process.execPath, [daemon, '--project', project], { cwd: project, env, stdio: 'ignore' });
+  const exited = once(child, 'exit');
+  t.after(async () => { if (child.exitCode === null) child.kill('SIGTERM'); await exited; rmSync(root, { recursive: true, force: true }); });
+  await until(() => wire(project, 'daemon-status', {}).catch(() => undefined));
+  const args = { selector, sourcePath, operationId, sourcePausedConfirmed: true };
+  const denied = await wire(project, 'accounts.codexMagpieImport', args, { caller: 'super' });
+  assert.equal(denied.error?.code, 'permission-denied');
+  const cliEnv = { ...env, LOOM_EXTERNAL_SUPER: '1' };
+  const run = (...argv) => exec(process.execPath, [cli, 'admin', 'accounts', 'codex', 'magpie', ...argv, '--project', project],
+    { cwd: project, env: cliEnv });
+  const importArgs = ['import', selector, '--from-logins', sourcePath, '--operation-id', operationId];
+  const errors = [];
+  for (const [flags, code] of [[[], 'source-pause-required'], [['--' + marker], 'invalid-arguments']]) {
+    await assert.rejects(run(...importArgs, ...flags), error => {
+      errors.push(error.stdout, error.stderr);
+      return JSON.parse(error.stdout).error?.code === code;
+    });
+  }
+  const printed = await run(...importArgs, '--confirm-source-paused');
+  assert.match(printed.stdout, /active/);
+  const receipt = await wire(project, 'accounts.codexMagpieImport', args, { capability: clientCapability(project, cliEnv) });
+  assert.equal(receipt.phase, 'active');
+  const observed = [JSON.stringify({ denied, receipt }), printed.stdout, printed.stderr, ...errors,
+    readFileSync(join(project, '.project', 'loomd', 'codex-vault-audit.jsonl'), 'utf8')].join('');
+  assert.equal(observed.includes(marker), false);
+  assert.equal(observed.includes(tokens.account_id), false);
+  assert.doesNotMatch(observed, /(?:access|id|refresh)_token/);
+});
+
 // This fixture launches a daemon, three native-session probes and many CLI/socket
 // requests. Full-suite CPU and process contention can stretch it well beyond the
 // normal per-test budget while leaving every functional assertion unchanged.
@@ -138,7 +192,18 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
     }
     await import(${JSON.stringify(native.href)});
   `, { mode: 0o700 });
-  const child = spawn(process.execPath, [daemon, '--project', project], { cwd: project, env, stdio: 'ignore' });
+  // Keep both home lookups used by Worker credential policy inside this fixture.
+  const simulatedUser = join(root, 'fixture-user.mjs');
+  writeFileSync(simulatedUser, `
+    import os from 'node:os';
+    import { syncBuiltinESMExports } from 'node:module';
+    const userInfo = os.userInfo;
+    os.homedir = () => process.env.HOME;
+    os.userInfo = options => ({ ...userInfo(options), homedir: process.env.HOME });
+    syncBuiltinESMExports();
+  `);
+  const daemonEnv = { ...env, NODE_OPTIONS: `--import=${JSON.stringify(simulatedUser)}` };
+  const child = spawn(process.execPath, [daemon, '--project', project], { cwd: project, env: daemonEnv, stdio: 'ignore' });
   const exited = once(child, 'exit');
   let external;
   t.after(async () => {
@@ -183,6 +248,11 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
   await t.test('Codex denied attempts leave masked audit receipts', async () => {
     await denied('accounts.codexHotswap', { targetAccount: 'private@example.com' }, { capability: worker.token });
     await denied('accounts.codexReset', { cardId: 'untrusted-credential', confirm: true }, { capability: auditor.token });
+    for (const { token } of [worker, leader, auditor]) {
+      for (const command of ['Import', 'Reconcile', 'Export', 'Ack']) {
+        await denied('accounts.codexMagpie' + command, {}, { capability: token }, 'permission-denied');
+      }
+    }
     const switches = readFileSync(join(project, '.project', 'loomd', 'codex-switch-audit.jsonl'), 'utf8');
     const resets = readFileSync(join(root, '.loom', 'codex-resets-used.json'), 'utf8');
     assert.equal(switches.trim().split('\n').map(JSON.parse).at(-1).initiator, worker.addr);
@@ -268,7 +338,7 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
   await t.test('cross-project upgrade check keeps Worker credentials and candidate execution in scope', async t => {
     const other = join(root, 'q');
     mkdirSync(other);
-    const child = spawn(process.execPath, [daemon, '--project', other], { cwd: other, env, stdio: 'ignore' });
+    const child = spawn(process.execPath, [daemon, '--project', other], { cwd: other, env: daemonEnv, stdio: 'ignore' });
     const exited = once(child, 'exit');
     t.after(async () => { child.kill('SIGTERM'); await exited; });
     await until(() => wire(other, 'daemon-status', {}).catch(() => undefined));

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -188,4 +189,46 @@ test('loom accounts switch codex preserves daemon restart metadata', async () =>
   assert.equal(result.result.mode, 'daemon-restart');
   assert.equal(result.result.tuiKeptAlive, true);
   assert.equal(result.result.daemonRestarted, true);
+});
+
+test('invariant [egress] Magpie CLI and RPC expose only custody summaries and safe errors', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-magpie-cli-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'logins.json');
+  const refreshToken = 'synthetic-token-unprintable-94';
+  const auth = makeFakeAuth({ accountId: 'hidden-id', email: 'masked@example.test', refreshToken });
+  writeFileSync(path, JSON.stringify([{ id: 'magpie-fixture', agent: 'codex', auth: JSON.parse(auth) }]), { mode: 0o600 });
+  const env = { HOME: root, XDG_STATE_HOME: join(root, 'state') };
+  const supervisor = createSupervisor(root, { report: () => {}, accountOptions: { env, autoRefresh: { enabled: false } } });
+  t.after(() => supervisor.shutdown());
+  const responses = [];
+  const run = (action, rest, values) => runCodexVaultCommand(['codex', 'magpie', action, ...rest],
+    { project: root, ...values }, { env, request: async (_, command, args) => {
+      const result = await supervisor.handle(command, args, undefined, { external: true });
+      responses.push(result);
+      return result;
+    } });
+  const values = { 'from-logins': path, 'operation-id': randomUUID() };
+  const safe = async (promise, code) => assert.rejects(promise, error => {
+    responses.push(error.message);
+    return error.code === code;
+  });
+  await safe(run('import', ['magpie-fixture'], values), 'source-pause-required');
+  const { action, result } = await run('import', ['magpie-fixture'], { ...values, 'confirm-source-paused': true });
+  const stdout = formatCodexVaultText(action, result);
+  const op = randomUUID();
+  const output = join(root, 'receiver', 'package.json');
+  mkdirSync(join(root, 'receiver'), { mode: 0o700 });
+  await run('export', [result.accountRef], { 'operation-id': op, output });
+  assert.equal((await run('reconcile', [], {})).result.operations[0].phase, 'handback-exported');
+  await safe(run('ack', [], { 'operation-id': op }), 'receipt-required');
+  await run('ack', [], { 'operation-id': op, 'confirm-received': true });
+  const audit = readFileSync(join(root, '.project', 'loomd', 'codex-vault-audit.jsonl'), 'utf8');
+  const observed = stdout + JSON.stringify(responses) + audit;
+  assert.match(stdout, /active/);
+  assert.match(audit, /magpie-import/);
+  for (const token of ['masked@example.test', 'hidden-id', ...Object.values(JSON.parse(auth).tokens)]) {
+    assert.equal(observed.includes(token), false);
+  }
+  assert.doesNotMatch(observed, /(?:access|id|refresh)_token/);
 });

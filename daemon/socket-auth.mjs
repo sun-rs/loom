@@ -6,7 +6,7 @@ import { inDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { canGrantHost } from '../lib/worker-tiers.mjs';
 import { writeState } from './io.mjs';
-import { manualCodexAction } from '../lib/accounts/codex-manual.mjs';
+import { isMagpieAction, manualCodexAction } from '../lib/accounts/codex-manual.mjs';
 
 export const socketAuthVersion = 1;
 const externalSuper = Object.freeze({ role: 'super', external: true });
@@ -199,5 +199,8 @@ export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan
       (args.batch === undefined && args.batchSize === undefined || role === 'leader') &&
       (args.mode === 'queue' || ['leader', 'auditor', 'super'].includes(role));
   } else throw new CommandError('invalid-arguments', 'Unknown loomd request');
-  if (!allowed) throw new CommandError('forbidden', `This Loom caller is not authorized for ${command}`);
+  if (!allowed) {
+    const code = isMagpieAction(manualCodexAction(command)) ? 'permission-denied' : 'forbidden';
+    throw new CommandError(code, `This Loom caller is not authorized for ${command}`);
+  }
 }

@@ -62,6 +62,10 @@ const help = {
     'loom accounts switch codex <account> [--codex-home DIR] [--json]',
     'loom accounts remove codex <account> [--json]',
     'loom accounts codex reset-card consume [account] [--card ID] [--confirm] [--codex-home DIR] [--json]',
+    'loom accounts codex magpie import <magpie-id> --from-logins FILE --operation-id UUID --confirm-source-paused [--json]',
+    'loom accounts codex magpie reconcile [--json]',
+    'loom accounts codex magpie export <account-ref> --output FILE --operation-id UUID [--json]',
+    'loom accounts codex magpie ack --operation-id UUID --confirm-received [--json]',
     'loom accounts codex reset-card history [--json]',
     'Omit --confirm to list available card IDs and expiry dates in a dry run. To consume, supply both --card ID and --confirm.',
   ],
@@ -134,8 +138,8 @@ const commands = {
   pause: { ...projectArgs, ...strings('reason'), ...flags('clear') },
   accounts: {
     ...projectArgs,
-    ...flags('json', 'refresh', 'offline', 'confirm'),
-    ...strings('alias', 'codex-home', 'card', 'from-home'),
+    ...flags('json', 'refresh', 'offline', 'confirm', 'confirm-source-paused', 'confirm-received'),
+    ...strings('alias', 'codex-home', 'card', 'from-home', 'from-logins', 'operation-id', 'output'),
     cli: { type: 'string', multiple: true },
   },
   up: { ...projectArgs, ...flags('resume', 'fresh', 'json'), ...strings('cli', 'model', 'effort', 'entry', 'account-dir', 'cwd', 'timeout-ms', 'cli-version') },
@@ -402,8 +406,19 @@ async function writeTodo(directory, values, args) {
   else console.log(`OK todo ${row.id} owner=${row.owner}`);
 }
 
+function isMagpieCommand(args) {
+  const offset = args[0] === 'admin' ? 1 : 0;
+  return args[offset] === 'accounts' && args[offset + 1] === 'codex' && args[offset + 2] === 'magpie';
+}
+
 function reportError(error, args) {
   const code = typeof error.code === 'string' && /^[a-z-]+$/.test(error.code) ? error.code : 'unavailable';
+  if (isMagpieCommand(args)) {
+    const message = code === 'invalid-arguments' ? 'Check arguments with loom admin accounts codex magpie --help.' :
+      code === 'unavailable' ? 'Magpie handoff could not reach its local service.' : error.message;
+    emit({ ok: false, error: { code, message } });
+    return errorExit(code);
+  }
   let project;
   try { project = projectDirectory(); } catch { project = process.cwd(); }
   emit({ ok: false, error: { code, message: error.message + guidance(args, code, error.message, project),
@@ -841,6 +856,10 @@ async function runCommand(routing, argv) {
             console.log(action === 'overview'
               ? formatAccountsText(result, { color: process.stdout.isTTY && !Object.hasOwn(process.env, 'NO_COLOR') })
               : formatCodexVaultText(action, result));
+            return 0;
+          }
+          if (action.startsWith('magpie-')) {
+            emit(result);
             return 0;
           }
         } else {

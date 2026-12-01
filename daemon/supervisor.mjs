@@ -2763,13 +2763,22 @@ export function createSupervisor(project, {
         }
         const by = rpcActor?.addr ?? 'user';
         if (item.stage === 'state-gate') {
-          const gatePresent = currentGate(project, item.subject) || mail.messages.some(message =>
-            item.id === 'gate:' + message.id && message.gateId && (message.gateProject ?? project) === project);
-          if (!reminders.migratedGate(item.id) || gatePresent) {
+          if (!reminders.migratedGate(item.id)) {
             throw new CommandError('not-ready', 'Supply the missing transition evidence');
           }
           if (!external && rpcActor?.role !== 'super') {
             throw new CommandError('forbidden', 'Only authenticated Super can close an orphaned migrated gate');
+          }
+          const packet = currentGate(project, item.subject);
+          const gatePresent = mail.messages.some(message => message.gateId === item.subject &&
+            (message.gateProject ?? project) === project && !deliveryFailed(message) &&
+            !message.received && !message.completion && message.phase !== 'received');
+          const packetFile = packet && !deliveryFailed(packet) && evidenceFile(project, packet.gatePacket);
+          const completed = packet && notifications.list(project, false, true).some(event =>
+            gateCompletion(event) && event.gate === packet.gateId &&
+            (event.round == null ? event.at >= packet.createdAt : event.round >= gateRound(packet)));
+          if (gatePresent || packetFile?.local.startsWith('.project/gates/') && !completed) {
+            throw new CommandError('not-ready', 'Supply the missing transition evidence');
           }
           const todo = reminders.finishMigratedGate(item.id, external ? 'external-super' : by, reason.trim(), now());
           if (!todo) throw new CommandError('not-found', 'Missing archived todo');

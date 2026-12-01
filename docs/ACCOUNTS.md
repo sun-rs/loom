@@ -26,3 +26,14 @@ The allowlist identifies previously verified CLI versions. Valid payloads from o
 `loom admin accounts add codex --from-home DIR [--alias NAME] [--codex-home DIR]` registers a prepared native login from a separate dedicated home whose app-server has stopped. Retire the prepared copy after import so a second client cannot rotate the same credentials. `loom admin accounts remove codex <account>` removes an archive through loomd. Both require the same Super capability and write masked records to `.project/loomd/codex-vault-audit.jsonl`.
 
 The `loom accounts` spelling remains available. Codex auto-switch and account scheduling default to off. The legacy auto-switch policy remains readable. Loom's runtime routes switch and reset requests only through the authenticated manual RPCs.
+
+### Magpie custody handoff
+
+| Super command under `loom admin accounts codex magpie` | Purpose |
+| --- | --- |
+| `import <magpie-id> --from-logins FILE --operation-id UUID --confirm-source-paused` | Archive the exact saved Codex ID after pausing its Magpie renewal. Use the returned account reference with the existing manual switch command to activate it. |
+| `reconcile` | Resolve interrupted imports and report handbacks awaiting completion. |
+| `export <account-ref> --output FILE --operation-id UUID` | Freeze the drained account and publish its latest native Codex credential file. |
+| `ack --operation-id UUID --confirm-received` | Confirm receipt using the export UUID and permanently retire the Loom copy. |
+
+Use absolute input and output paths. Export requires a new JSON path in a user-owned `0700` receiver directory on the vault filesystem. Switch away and drain the managed Codex home before exporting. If export is interrupted, reconcile and rerun it with the original UUID and path. Resume Magpie renewal only after acknowledgement. Import leaves the source file byte-for-byte intact. The vault records custody in `handoff/state.json` and emits redacted receipts.

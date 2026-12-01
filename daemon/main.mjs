@@ -193,6 +193,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
             authorizeSocketCommand(command, args, actor, { workerUpgradePlan:
               Boolean(crossProjectWorker) || command === 'upgrade-plan' && supervisor.workerMayPlanUpgrade(actor) });
           } catch (error) {
+            if (error.code === 'permission-denied') await supervisor.auditDeniedCodex(command, args, actor).catch(() => {});
             if (error.code === 'forbidden') await supervisor.auditDeniedCodex(command, args, actor);
             throw error;
           }
