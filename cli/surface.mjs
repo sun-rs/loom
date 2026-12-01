@@ -24,7 +24,7 @@ const entries = [
   ['role rotate', 'self|ROLE [--prepare]', senior], ['role mark', 'ROLE --kind KIND --evidence FILE[:LINE]', senior],
   ['rule', '', everyone], ['rule show', 'NUMBER', everyone], ['rule status', '[--role ROLE]', everyone],
   ['rule scope', '--phase PHASE | --goal GOAL', senior], ['rule add', '--kind KIND', superOnly],
-  ['grant host', 'TASK --reason TEXT [--ttl 30m] [--uses N] [--write PATH]...', ['leader']], ['grant tool', '--file FILE --lines START-END', auditor],
+  ['grant host', 'TASK --reason TEXT [--ttl 30m] [--uses N] [--write PATH]...', ['leader', 'auditor']], ['grant tool', '--file FILE --lines START-END', auditor],
   ['log', '[TARGET] [--wave W] [--grep WORD] [--since TIME]', everyone],
   ['mem search', 'QUERY', senior], ['mem show', 'ID', everyone], ['mem proposals', 'list|approve|reject', superOnly],
   ['project up', '[DIR]', superOnly], ['project recover', '', superOnly],

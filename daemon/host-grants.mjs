@@ -11,6 +11,7 @@ const renewalWindow = 24 * 60 * 60_000;
 export const hostTrustWarning = 'Trusted host tier. Codex runs without a kernel write boundary. Best-effort hooks are not fail-closed for Codex tool paths.';
 export const hostUnconfinedWarning = 'Trusted host tier (unconfined). Loom outer Seatbelt write boundary is disabled for all CLIs. Best-effort hooks are not fail-closed.';
 export const hostGrantWarning = grant => grant?.unconfined ? hostUnconfinedWarning : hostTrustWarning;
+export const hostGrantSelfSignedRole = grant => grant?.selfSignedByRole ?? (grant?.leaderSelfSigned ? 'leader' : undefined);
 const protectedComponents = new Set([
   'ccp', 'solars', 'solars_test', 'rah_os', 'loom-next', '.loom-next', '.project', '.ssh', '.aws', '.codex', '.claude', '.gemini',
   'keychains', 'auth.json', 'credentials.json', '.credentials.json', 'oauth_creds.json', 'antigravity-oauth-token',
@@ -98,7 +99,7 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
     return expiresAt;
   }
 
-  function issue(state, name, { target, wave, reason, ttlMs, uses, write, unconfined, standingGrantId, kind, leaderSelfSigned }, issuedBy, issuedAt = now()) {
+  function issue(state, name, { target, wave, reason, ttlMs, uses, write, unconfined, standingGrantId, kind, selfSignedByRole }, issuedBy, issuedAt = now()) {
     const expiresAt = expiry(issuedAt, ttlMs ?? defaultTtl);
     const previous = state.grants.findLast(grant => grant.project === name && grant.wave === wave && grant.target === target);
     if (previous && isOpen(previous, issuedAt)) {
@@ -106,7 +107,8 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
       previous.closeReason = 'replaced';
     }
     const grant = { id: randomUUID(), project: name, target, wave, reason, tier: 'host', issuedBy, issuedAt, expiresAt,
-      ...(standingGrantId && { standingGrantId, kind }), ...(leaderSelfSigned && { leaderSelfSigned: true }),
+      ...(standingGrantId && { standingGrantId, kind }), ...(selfSignedByRole && { selfSignedByRole }),
+      ...(selfSignedByRole === 'leader' && { leaderSelfSigned: true }),
       uses, write: hostWritePaths(project, write), ...(unconfined && { unconfined: true }), claims: [], closedTasks: {} };
     state.grants.push(grant);
     return grant;
@@ -147,8 +149,9 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
     const scope = `${grant.wave ? 'wave' : 'task'} ${grant.target}`;
     const label = grant.unconfined ? 'Host (unconfined)' : 'Host';
     const warning = hostGrantWarning(grant);
-    const issuer = grant.leaderSelfSigned ? ` · self-signed by Leader ${grant.issuedBy}` : '';
-    const writes = grant.leaderSelfSigned && grant.write.length ? ` · write ${grant.write.join(', ')}` : '';
+    const role = hostGrantSelfSignedRole(grant);
+    const issuer = role ? ` · self-signed by ${role === 'auditor' ? 'Auditor' : 'Leader'} ${grant.issuedBy}` : '';
+    const writes = role && grant.write.length ? ` · write ${grant.write.join(', ')}` : '';
     const event = (suffix, type, at, text, fields = {}) => ({ id: `${grant.id}:${suffix}`, type, grantId: grant.id,
       project: grant.project, at, text, ...(grant.unconfined && { unconfined: true }),
       ...(grant.standingGrantId && { standingGrantId: grant.standingGrantId, logOnly: true }), ...fields });

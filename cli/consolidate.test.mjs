@@ -327,7 +327,7 @@ for (const [i, [old, next]] of aliases('/fixture/project').entries()) {
 const helpSnapshots = {
   worker: ['card check', 'card handoff'],
   leader: ['card keep', 'card reassign', 'card release', 'card resume', 'card start', 'gate escalate', 'gate pack', 'grant host'],
-  auditor: ['gate finding', 'gate pass', 'gate reject', 'grant tool'],
+  auditor: ['gate finding', 'gate pass', 'gate reject', 'grant host', 'grant tool'],
   super: ['admin upgrade', 'card keep', 'card release', 'card resume', 'card start', 'gate pass', 'project pause', 'role spawn', 'role switch', 'rule add'],
 };
 const helpProbe = new Set(Object.values(helpSnapshots).flat());

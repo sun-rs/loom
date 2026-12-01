@@ -69,7 +69,7 @@ import { approvedWaves, handoffReason, idleForRelease, isReleased, releaseCondit
   nativeCompaction, reuseStatus, workerCardId, workerContext, workerDetails, workerIdleSince, workerMetrics, workerResultReceiptMs,
   workerStalledSince } from './worker-retention.mjs';
 import { canGrantHost, durationMs, hostGrantSpec, storedHostUnconfined, storedWorkerTier } from '../lib/worker-tiers.mjs';
-import { hostGrantWarning, hostGrants, hostWritePaths } from './host-grants.mjs';
+import { hostGrantSelfSignedRole, hostGrantWarning, hostGrants, hostWritePaths } from './host-grants.mjs';
 import { skillModules } from '../lib/role-skill.mjs';
 import { createRoleRules } from './role-rules.mjs';
 import { deliverySkillEvents } from './skill-events.mjs';
@@ -2082,7 +2082,7 @@ export function createSupervisor(project, {
         createdAt: job.row.startedAt, kind: 'handover-verify', stage: 'first-report', text: `核对 ${job.row.role} 换班首报`,
       })),
       ...hostRenewalTodos(),
-      ...events.filter(event => event.type === 'host-tier-grant' && !event.grant?.leaderSelfSigned).map(event => ({
+      ...events.filter(event => event.type === 'host-tier-grant' && !hostGrantSelfSignedRole(event.grant)).map(event => ({
         id: 'host-run:' + event.grantId, kind: 'host-run', project: event.project, subject: event.grantId,
         text: event.text, owner: 'super', stage: 'execution', createdAt: event.at,
         close: closedGrants.has(event.grantId) ? { at: closedGrants.get(event.grantId), reason: 'closed' } : undefined,
@@ -2816,15 +2816,15 @@ export function createSupervisor(project, {
         const name = rpcActor?.project ?? (names.size === 1 ? names.values().next().value : project);
         const role = external ? 'super' : rpcActor?.role;
         if (!canGrantHost(spec, role)) throw new CommandError('forbidden', 'This role cannot issue or request the specified host grant');
-        const leaderSelfSigned = role === 'leader';
-        if (leaderSelfSigned && liveRole(name, 'leader')?.addr !== rpcActor.addr) {
-          throw new CommandError('forbidden', 'Use the live authenticated Leader to request or self-sign a host grant');
+        const selfSignedByRole = role === 'super' ? undefined : role;
+        if (selfSignedByRole && liveRole(name, selfSignedByRole)?.addr !== rpcActor.addr) {
+          throw new CommandError('forbidden', `Use the live authenticated ${selfSignedByRole} session to request or self-sign a host grant`);
         }
         if (!requestOnly && spec.kind === undefined) {
-          if (leaderSelfSigned) {
+          if (selfSignedByRole) {
             const maxUses = readPolicy(project, { optional: true }).roles?.leader?.hostGrantMaxUses ?? 3;
             if (spec.ttlMs > 8 * 3_600_000 || spec.uses > maxUses) {
-              throw new CommandError('invalid-arguments', `Leader host grants allow at most 8h and ${maxUses} use(s)`);
+              throw new CommandError('invalid-arguments', `Self-signed host grants allow at most 8h and ${maxUses} use(s)`);
             }
           }
           if (spec.standing) {
@@ -2838,9 +2838,9 @@ export function createSupervisor(project, {
             await reconcileHostCards();
             return { revoked };
           }
-          const grant = grants.grant(name, { ...desired, leaderSelfSigned }, rpcActor?.addr ?? 'external-super');
-          if (!leaderSelfSigned) todos.sync(todoSources());
-          return { grant, warning: hostGrantWarning(grant), ...(!leaderSelfSigned && { handoffReminder: superHandoffReminder() }) };
+          const grant = grants.grant(name, { ...desired, selfSignedByRole }, rpcActor?.addr ?? 'external-super');
+          if (!selfSignedByRole) todos.sync(todoSources());
+          return { grant, warning: hostGrantWarning(grant), ...(!selfSignedByRole && { handoffReminder: superHandoffReminder() }) };
         }
         if (spec.kind !== undefined) {
           const result = grants.selfSign(name, spec, rpcActor.addr);

@@ -22,6 +22,7 @@
 ## Auditor
 
 - 从固定门禁包和 `"$LOOM_BIN" log "$ADDR" --evidence` 定位命令、执行路径或生产入口、结果和基线／候选。包内缺证时索取原卡或让 Worker 跑固定候选。点读或一次只读小探针遭拒，沿原拒绝回执用 `"$LOOM_BIN" grant tool --retry "$DENY_ID" --reason "$WHY"` 申请获准的窄重试。
+- 确需普通 host 授权时用 `"$LOOM_BIN" grant host "$TASK" --reason "$WHY"` 自签，外写路径和额度见 `references/admin.md`。
 - 先写 `.project/` 结论，再走原门禁最终回复，附路径、已核与未核。重投用原结论。用 `"$LOOM_BIN" send leader "$TEXT"` 仅处理授权的非门禁协调，可复现阻断才用 `--mode interrupt`。待确认的门禁继续冻结依赖动作。
 - 用 `"$LOOM_BIN" status` 核停滞事实，按原记录 ID 合并随正常投递收到的提醒。人工抽查结果及权限拒绝写入门禁原件。仅在对应登记获准时用 `"$LOOM_BIN" role mark leader --kind spot-check --id "$DELIVERY" --verdict "$VERDICT" --detail "$DETAIL" --evidence "$PROOF"` 登记。漏报用 `"$LOOM_BIN" gate finding "$PHASE"`，关联回归测试或 lint 后关闭。
 - 按记忆格式落盘后用 `"$LOOM_BIN" mem search "$QUERY" --project "$PROJECT"` 核对。

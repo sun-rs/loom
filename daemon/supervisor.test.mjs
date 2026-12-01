@@ -2213,12 +2213,11 @@ test('default Leader host grants enforce TTL, quota, roles and protected writes 
   const d = f.daemon();
   t.after(d.shutdown);
   const { session: leader } = await f.spawn(d, 'leader', 'L');
-  const { session: auditor } = await f.spawn(d, 'auditor', 'A');
   const { session: worker } = await f.spawn(d, 'worker', 'W', leader.addr);
   const cli = await cliFor(t, f, () => d, leader.addr);
   const args = ['grant', 'host', 'LIMITS', '--reason', 'Test grant limits'];
   const errorCode = code => error => JSON.parse(error.stdout).error.code === code;
-  for (const caller of [auditor.addr, worker.addr, undefined]) await assert.rejects(cli.as(caller, ...args), errorCode('forbidden'));
+  for (const caller of [worker.addr, undefined]) await assert.rejects(cli.as(caller, ...args), errorCode('forbidden'));
   await assert.rejects(cli(...args, '--ttl', '28801s'), errorCode('invalid-arguments'));
   await assert.rejects(cli(...args, '--uses', '4'), errorCode('invalid-arguments'));
   for (const path of ['/etc', join(f.project, 'other', '.project', 'notes'), join(f.project, 'home', '.codex', 'auth.json')]) {
@@ -2233,6 +2232,86 @@ test('default Leader host grants enforce TTL, quota, roles and protected writes 
   assert.deepEqual(f.read('loomd/host-grants.json').grants.map(({ id }) => id), [grant.id]);
   f.policy({ roles: { leader: { hostGrantMaxUses: 0 } } });
   await assert.rejects(cli(...args), errorCode('invalid-policy'));
+});
+
+test('the active Auditor can self-sign standard host grants and notify Super once per grant', async t => {
+  const f = fixture(t);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  const { session: auditor } = await f.spawn(d, 'auditor', 'A');
+  const { session: superRow } = await f.spawn(d, 'super', 'S');
+  const cli = await cliFor(t, f, () => d, auditor.addr);
+  const issue = async (target, ...options) => {
+    const { stdout } = await cli('grant', 'host', target, '--reason', 'Validate audit evidence', ...options);
+    return JSON.parse(stdout).grant;
+  };
+  const ordinary = await issue('AUDIT-HOST');
+  assert.deepEqual(ordinary.write, []);
+  assert.equal(ordinary.remaining, 1);
+  assert.equal(ordinary.expiresAt - ordinary.issuedAt, 30 * 60_000);
+
+  const outside = mkdtempSync(join(dirname(f.project), 'loom-audit-output-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const write = join(outside, 'evidence.txt');
+  const target = 'AUDIT-HOST-WRITE';
+  const external = await issue(target, '--write', write, '--uses', '3', '--ttl', '8h');
+  assert.deepEqual(external.write, [write]);
+  assert.equal(external.remaining, 3);
+  assert.equal(external.expiresAt - external.issuedAt, 8 * 3_600_000);
+
+  const ledger = f.read('loomd/host-grants.json').grants;
+  assert.deepEqual(ledger.map(({ id, issuedBy }) => [id, issuedBy]),
+    [ordinary, external].map(({ id }) => [id, auditor.addr]));
+  await d.tick();
+  await d.tick();
+  const { notifications } = await d.handle('notifications', { history: true });
+  const todos = await todoRows(d);
+  for (const grant of [ordinary, external]) {
+    assert.equal(grant.issuedBy, auditor.addr);
+    const notices = notifications.filter(event => event.grantId === grant.id);
+    assert.equal(notices.length, 1);
+    const [notice] = notices;
+    assert.equal(notice.type, 'host-tier-grant');
+    assert.equal(notice.pushRoute, superRow.addr);
+    assert.ok(notice.text.includes(`self-signed by Auditor ${auditor.addr}`));
+    if (grant === external) assert.ok(notice.text.includes(write));
+    assert.ok(!todos.some(row => row.subject === grant.id && row.owner === 'super'));
+    const deliveries = f.read('inbox/state.json').messages.filter(message => message.projectEvents?.includes(notice.id));
+    assert.deepEqual(deliveries.map(message => message.target.addr), [superRow.addr]);
+  }
+  const { hostGrant } = await f.spawn(d, 'worker', target, leader.addr, { tier: 'host', prompt: 'HOLD' });
+  assert.deepEqual(hostGrant.write, [write]);
+});
+
+test('Auditor host grants share Leader limits and protected paths while Worker issuance is denied', async t => {
+  const f = fixture(t);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  const { session: auditor } = await f.spawn(d, 'auditor', 'A');
+  const { session: worker } = await f.spawn(d, 'worker', 'W', leader.addr);
+  const cli = await cliFor(t, f, () => d, auditor.addr);
+  const args = ['grant', 'host', 'AUDIT-LIMITS', '--reason', 'Test audit grant limits'];
+  const errorCode = code => error => JSON.parse(error.stdout).error.code === code;
+  await assert.rejects(cli.as(worker.addr, ...args, '--write', join(f.project, '..', 'audit-worker-output')),
+    errorCode('forbidden'));
+  const protectedPath = join(f.project, 'other', '.project');
+  mkdirSync(protectedPath, { recursive: true });
+  const link = join(f.project, 'linked-output');
+  fs.symlinkSync(protectedPath, link, 'dir');
+  for (const path of [protectedPath, join(link, 'evidence.txt')]) {
+    await assert.rejects(cli(...args, '--write', path), errorCode('invalid-arguments'));
+  }
+  await assert.rejects(cli(...args, '--ttl', '28801s'), errorCode('invalid-arguments'));
+  await assert.rejects(cli(...args, '--uses', '4'), errorCode('invalid-arguments'));
+  await assert.rejects(cli(...args, '--unconfined'), errorCode('forbidden'));
+  f.policy({ roles: { leader: { hostGrantMaxUses: 5 } } });
+  await assert.rejects(cli(...args, '--uses', '6'), errorCode('invalid-arguments'));
+  const { stdout } = await cli(...args, '--uses', '5');
+  const { grant } = JSON.parse(stdout);
+  assert.equal(grant.uses, 5);
+  assert.deepEqual(f.read('loomd/host-grants.json').grants.map(({ id }) => id), [grant.id]);
 });
 
 test('host grants debit before launch, expire on conclusion, and save all observed shell commands', async t => {

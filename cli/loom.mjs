@@ -97,7 +97,7 @@ const help = {
     'loom grant host --standing --kinds full-test,eval,proof --project DIR --ttl DURATION --uses N --reason REASON (Super)',
     'loom grant host --revoke ID [--project DIR] (Super)',
     'loom grant host TASK --unconfined --kind full-test|eval|proof --reason REASON [--ttl DURATION] [--project DIR] (Leader)',
-    'The active Leader can self-sign standard host grants (TTL up to 8h) or use --request to ask Super.',
+    'The active Leader or Auditor can self-sign standard host grants (TTL up to 8h). The Leader can use --request to ask Super.',
     '--unconfined disables Loom outer Seatbelt for all CLIs. It requires Super issuance or a standing grant.'],
   rotate: ['loom rotate --self [--prepare | --reason R] [--project DIR]',
     'loom rotate --target <leader|auditor|ADDR> [--prepare | --reason R] [--cli CLI] [--model MODEL] [--effort EFFORT] [--passive] [--project DIR] (Super)'],
