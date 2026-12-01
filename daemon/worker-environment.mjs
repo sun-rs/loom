@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { inDirectory } from '../cli/project.mjs';
+import { inDirectory, socketPath } from '../cli/project.mjs';
 import { readProjectAccountsConfig } from '../cli/policy.mjs';
 import { activeAccount } from '../lib/accounts/profiles.mjs';
 import { assertNotSharedCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
@@ -295,10 +295,13 @@ const quote = value => JSON.stringify(value).replaceAll('\x7f', '\\u007f');
 
 export function workerCodexArgs(project, row, env) {
   const name = `loom-worker-${workerAddress.exec(row.addr)[1]}`;
+  const daemonSocket = socketPath(project);
   const writes = [row.cwd, env.HOME, env.TMPDIR, ...workerGitWritePaths(project, row.cwd)];
   const filesystem = { ':root': 'read', ...Object.fromEntries(writes.map(path => [path, 'write'])) };
   for (const entry of ['.git', '.agents', '.codex', '.aws']) filesystem[join(row.cwd, entry)] = 'read';
-  if (row.integration) for (const root of new Set([row.cwd, project])) filesystem[join(root, '.project')] = 'read';
+  // Keep the endpoint and runtime state read-only even when the worker runs at the project root.
+  filesystem[dirname(daemonSocket)] = 'read';
+  if (row.integration) filesystem[join(row.cwd, '.project')] = 'read';
   // These rules apply to Codex tools. The native client keeps its normal
   // provider home for authentication, separate from the shell environment.
   const home = homedir();
@@ -313,7 +316,7 @@ export function workerCodexArgs(project, row, env) {
   for (const path of protectedPaths) if (isAbsolute(path)) filesystem[path] = 'deny';
   const entries = Object.entries(filesystem).map(([key, value]) => `${quote(key)}=${quote(value)}`).join(',');
   const network = 'enabled=true,allow_local_binding=false,enable_socks5=false,allow_upstream_proxy=false,' +
-    `proxy_url="http://127.0.0.1:0",unix_sockets={${quote(env.TMPDIR)}="allow"}`;
+    `proxy_url="http://127.0.0.1:0",unix_sockets={${quote(env.TMPDIR)}="allow",${quote(daemonSocket)}="allow"}`;
   return ['-c', `default_permissions=${quote(name)}`, '-c',
     `permissions.${name}={filesystem={${entries}},network={${network}}}`, '-c', 'features.network_proxy=true'];
 }
