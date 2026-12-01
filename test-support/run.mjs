@@ -62,7 +62,8 @@ function main() {
     if (fromRoot) args.shift();
     // Discover all tests from the project root, including lib/agent-state/test.
     const cwd = fromRoot ? fileURLToPath(new URL('../', import.meta.url)) : process.cwd();
-    const child = spawnSync(process.execPath, ['--test', ...args], { cwd, env, stdio: 'inherit' });
+    const moduleImports = fileURLToPath(new URL('./agent-module-imports.mjs', import.meta.url));
+    const child = spawnSync(process.execPath, ['--import', moduleImports, '--test', ...args], { cwd, env, stdio: 'inherit' });
     const violations = join(root, 'spawn-violations');
     if (existsSync(violations)) {
       process.stderr.write(readFileSync(violations, 'utf8'));

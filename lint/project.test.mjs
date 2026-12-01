@@ -31,6 +31,13 @@ test('tests use fixture executables and keep PATH out of command resolution', t 
   assert.throws(() => spawnSync(link), /registered fixture directory/);
 });
 
+test('the vendored delivery test exemption requires the original bytes', () => {
+  const path = 'lib/agent-delivery/test/delivery.test.mjs';
+  const source = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+  assert.deepEqual(rules(source, path), []);
+  assert.ok(rules(source + '\n', path).includes('test-executable'));
+});
+
 test('credential reads resolve imports, home paths and local path aliases', () => {
   assert.deepEqual(rules(`
     import { readFile as load } from 'node:fs/promises';

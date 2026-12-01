@@ -1,6 +1,7 @@
 import { legacySpelling } from '../cli/surface.mjs';
 import { parse } from 'acorn';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { providerShellCommands, shellExecutable } from '../fixtures/command-policy.mjs';
@@ -16,6 +17,8 @@ const writeCalls = /^(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream
 const configPath = /^\/(?:Users|home)\/[^/]+\/(?:\.config|\.codex|\.claude|\.gemini|\.gitconfig|\.npmrc|\.zshrc|\.bashrc|\.profile)(?:$|\/)|^\/(?:etc|usr\/local\/etc|opt\/homebrew\/etc)(?:\/|$)|^(?:~|\$\{?HOME\}?|\$\{?homedir\(\)\}?|\$\{?process\.env\.(?:HOME|XDG_CONFIG_HOME)\}?)(?:\/|$)/i;
 const secretPath = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.kube|keychains?|\.env[^/]*|provider-homes|id_(?:rsa|ed25519)|(?:auth|\.?credentials|oauth_creds|tokens?)\.json)(?:\/|$)|\/(?:gh\/hosts\.yml|\.docker\/config\.json)$/i;
 const fixtureProcess = 'fixtures/test-process.mjs';
+const upstreamDeliveryTest = 'lib/agent-delivery/test/delivery.test.mjs';
+const upstreamDeliveryTestSha = '0b94473596b5f61fdc80b9e4fa44d859dd9edc42b07394bcf7e3ed2897365557';
 
 function visit(node, callback) {
   if (typeof node?.type !== 'string') return;
@@ -109,9 +112,13 @@ export function lintSource(source, path, { egress = [] } = {}) {
   }
   const allowedEgress = egress.includes(path);
   const test = testFile.test(path);
+  // The byte-for-byte upstream test runs through test-support/run.mjs and its spawn guard.
+  const pinnedUpstreamTest = path === upstreamDeliveryTest &&
+    createHash('sha256').update(source).digest('hex') === upstreamDeliveryTestSha;
   visit(tree, node => {
     const imported = builtin(moduleSource(node));
-    if (test && path !== fixtureProcess && ['child_process', 'node-pty'].includes(imported)) {
+    if (test && path !== fixtureProcess && ['child_process', 'node-pty'].includes(imported) &&
+        !(pinnedUpstreamTest && imported === 'child_process')) {
       add(node, 'test-executable', 'Import the fixture process runner. Launch a project-owned fixture with an absolute path and pass any OS fixture tools through the pinned runner.');
     }
     if (imported && netModules.has(imported) && !['net', 'http', 'https', 'http2'].includes(imported) && !allowedEgress) {
