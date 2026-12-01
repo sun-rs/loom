@@ -34,13 +34,14 @@ export function projectReminders(project, delivery, {
     kind: item.type, text: item.subject, stage: item.stage ?? item.type,
     stageEnteredAt: item.stageStartedAt ?? item.dueAt, waitingMs: Math.max(0, Date.now() - (item.stageStartedAt ?? item.dueAt)),
     overdue: item.closedAt == null && item.dueAt <= Date.now(),
+    pausedFor: [],
     escalations: item.escalatedAt ? [{ at: item.escalatedAt, to: item.escalatedTo }] : [],
     ...(item.closedAt != null && { resolvedAt: item.closedAt, resolution: item.reason }),
     ...previous.get(publicId.get(item.id)),
   });
   const summarize = () => {
     const { count, overdue, items } = instance.list();
-    return { count, overdue, items: items.map(display) };
+    return { count, overdue, items: items.map(item => ({ ...display(item), subject: item.subject, text: item.subject })) };
   };
   const checkpoint = () => writeState(viewPath(project), JSON.stringify(summarize()) + '\n');
   const lookup = id => instance.show(legacy.get(id) ?? id);
@@ -67,7 +68,7 @@ export function projectReminders(project, delivery, {
 
   function submit(input) {
     const target = resolveOwner(input.target);
-    if (!target) throw new Error('提醒对象尚未挂接');
+    if (!target) throw Object.assign(new Error('提醒对象尚未挂接'), { code: 'reminder-owner-offline' });
     const text = input.text.split('\n').map(line => {
       const match = /^([0-9a-f]{16}) (.*)$/.exec(line);
       const item = match && instance.show(match[1]);
@@ -87,7 +88,9 @@ export function projectReminders(project, delivery, {
         delivery: { send: submit, query: delivery.query }, ownerFor, isResultDelivery,
         escalation: { leader: 'super', auditor: 'super' },
         onEvent: () => { if (instance) checkpoint(); },
-        onError: error => report('待办提醒 ' + (error.code ?? error.message)), ...config,
+        onError: error => {
+          if (error.code !== 'reminder-owner-offline') report('待办提醒 ' + (error.code ?? error.message));
+        }, ...config,
       });
       migrate();
       checkpoint();

@@ -267,13 +267,36 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     }
   }
 
-  function reconcileAgentDelivery(message, observation, at) {
+  async function reconcileAgentDelivery(message, observation, at) {
     if (heldDelivery(message) || manuallySettled(message)) return;
     const record = delivery.query({ id: message.id })[0] ?? delivery.send(message, message.deliveryPayload);
     const attempt = record.attempts.at(-1);
     const basis = attempt?.completion ?? attempt?.advance ?? attempt?.baseline;
+    if (attempt && observation?.events && message.target.backend === 'headless' && !deliveryFailed(message)) {
+      const input = { ...message, id: attempt.inputId, attemptAt: attempt.sentAt };
+      const observed = transport.nativeDelivery(input, observation) ??
+        transport.nativeDelivery({ ...input, id: message.id }, observation);
+      if (observed?.failed && observed.failed !== 'runtime-exited') return failRequest(message, observed.failed, observed.at);
+      if (!message.received && observation.state !== 'finished' && !observed?.completion) {
+        const receipt = await transport.recoverAttempt?.(input, observation).catch(() => undefined);
+        if (receipt?.status === 'refused' && !['status_mismatch', 'steer-unavailable'].includes(receipt.kind)) {
+          return failRequest(message, receipt.kind ?? 'input-refused', receipt.at);
+        }
+        if (receipt?.kind === 'request-timeout' || receipt?.status === 'pending' && receipt.deadlineAt <= Date.now()) {
+          return failRequest(message, 'request-timeout', at);
+        }
+      }
+      if (observed?.completion?.noReply && !message.completion) {
+        message.completion = observed.completion;
+        save();
+      }
+    }
     let changed = false;
     const phase = record.status === 'queued' ? 'queued' : 'sending';
+    if (record.steerRefused && message.mode === 'steer') {
+      message.mode = 'queue';
+      changed = true;
+    }
     if (!deliveryFailed(message) && !message.received && !['delivered', 'abandoned'].includes(record.status) &&
         message.phase !== phase) {
       message.phase = phase;
@@ -283,6 +306,10 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       message.attemptAt = attempt.sentAt;
       changed = true;
     }
+    if (attempt?.transport === 'returned' && message.typedAt !== attempt.returnedAt) {
+      message.typedAt = attempt.returnedAt;
+      save();
+    }
     if (record.status === 'delivered' && !message.received) {
       message.phase = 'received';
       message.received = { at: record.deliveredAt, sessionId: basis?.sessionId,
@@ -290,7 +317,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       delete message.issue;
       delete message.pendingReason;
       delete message.stalledAt;
-      changed = true;
+      save();
     }
     if (record.status === 'abandoned' && message.phase !== 'refused') {
       message.phase = 'refused';
@@ -696,7 +723,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const observation = await inspect(all[0].target);
     const group = all.filter(message => !message.combinedInto);
     if (delivery?.active) for (const message of group.filter(item => item.deliveryModule)) {
-      reconcileAgentDelivery(message, observation, at);
+      await reconcileAgentDelivery(message, observation, at);
     }
     if (observation) {
       for (const message of group.filter(item => !item.deliveryModule)) reconcile(message, observation);

@@ -319,14 +319,21 @@ export function ownedSessions(project, index, report, {
     const submit = action => async (text, { inputId }) => {
       const active = runtime.active?.();
       try {
-        const prompt = text.endsWith(`[agent-delivery:${inputId}]`) ? text : `${text}\n\n[agent-delivery:${inputId}]`;
-        return await runtime.control(action, { id: inputId, text: prompt, active });
+        return await runtime.control(action, { id: inputId, text, active });
       } catch (error) {
         if (['status_mismatch', 'steer-unavailable'].includes(error.kind)) return { kind: 'rejected', code: 'busy' };
         throw error;
       }
     };
-    return { id: session.id, records: () => session.records?.() ?? [],
+    const inspectDelivery = (record, attempt) => {
+      const inputId = attempt.steering ? attempt.inputId : record.id;
+      const binding = { id: inputId, target: targetBinding(row), attemptAt: attempt.sentAt,
+        received: { sessionId: session.id, streamId: runtime.streamId } };
+      const native = oarDelivery(binding, { events: events(row.addr), row }, { boundOnly: true });
+      if (native?.at <= attempt.until) return { kind: 'found', at: native.at, nativeTurn: native.turnId };
+      return { kind: attempt.transport === 'not-sent' ? 'absent' : 'unknown' };
+    };
+    return { id: session.id, records: () => session.records?.() ?? [], inspectDelivery,
       prompt: submit('prompt'), ...(session.steer && { steer: submit('steer') }) };
   }
 
@@ -337,9 +344,10 @@ export function ownedSessions(project, index, report, {
       if (criteria.sessionId !== row.sessionId || !row.pane) return;
       return agentState.readReply(row.pane, criteria);
     }
-    const native = transport.nativeDelivery({ id: criteria.inputId, target: targetBinding(row), attemptAt: criteria.sentAt }, {
-      events: events(row.addr), row,
-    });
+    const observation = { events: events(row.addr), row };
+    const first = { id: criteria.inputId, target: targetBinding(row), attemptAt: criteria.sentAt };
+    const native = transport.nativeDelivery(first, observation) ??
+      transport.nativeDelivery({ ...first, id: criteria.deliveryId }, observation);
     if (native?.completion?.body) return { text: native.completion.body, ...native.completion };
   }
   const transportReceipt = metadata => metadata && { transport: metadata.transport, reason: metadata.reason };
