@@ -1,9 +1,41 @@
-import { accountVersion } from '../adapters/accounts/versions.mjs';
+import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { accountVersion, verifiedAccountVersion } from '../adapters/accounts/versions.mjs';
+import { transcriptFor } from '../cli/sessions.mjs';
+import { provesIdleClaudeSession } from '../lib/agent-session/lib/claude-turn-evidence.mjs';
+import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';
+import { completedClaudeTurns } from '../relay/sources.mjs';
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { nativeClaude } from './executables.mjs';
+import { resolveAccountDir } from './global-registry.mjs';
 import { resumeAvailability } from '../lib/agent-session/lib/lifecycle.mjs';
 
 const shellQuote = value => JSON.stringify(String(value));
+const seniors = new Set(['leader', 'auditor', 'super']);
+export const needsClaudeRecoveryReview = row => row.cli === 'claude' && seniors.has(row.role);
+
+export function claudeEntryProfile(cwd, env = process.env) {
+  try {
+    const entry = nativeClaude({ env });
+    const { CLAUDECODE, ...settings } = { ...env, ...claudeEnvironment(entry) };
+    const output = execFileSync(entry, ['--version'], {
+      cwd, env: settings, encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const version = accountVersion(output.trim().split(/\s+/, 1)[0]);
+    return verifiedAccountVersion('claude', version) && { entry, version, cwd: realpathSync(cwd) };
+  } catch { return null; }
+}
+
+function claudeRecoveryReady(row, job, env) {
+  if (row.backend !== 'tui' || row.endedAt == null || job.claudeRecovery ||
+      job.accountDir !== resolveAccountDir('claude', env)) return false;
+  const profile = claudeEntryProfile(row.cwd, env);
+  const previous = job.claudeRecoveryProfile;
+  if (!profile || !previous || profile.cwd !== row.cwd ||
+      profile.entry !== previous.entry || profile.version !== previous.version || profile.cwd !== previous.cwd) return false;
+  try { return provesIdleClaudeSession(completedClaudeTurns(transcriptFor(row), row.sessionId), row.endedAt); }
+  catch { return false; }
+}
 
 export function freshHandoffCommand(project, row, job) {
   if (!row || row.role === 'super') return 'loom up --fresh';
@@ -60,6 +92,10 @@ export function nativeResumeCapability({ cli, backend = 'tui', sessionId, cliVer
       } catch {
         supported = false;
       }
+    }
+    if (supported && row && job && needsClaudeRecoveryReview(row)) {
+      supported = claudeRecoveryReady(row, job, env) &&
+        (cliVersion === undefined || job.claudeRecoveryProfile?.version === cliVersion);
     }
     return {
       supported,

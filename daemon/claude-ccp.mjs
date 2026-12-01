@@ -1,8 +1,8 @@
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { CommandError } from '../cli/sessions.mjs';
-
-export const nativeClaudeVersionsPattern = /\/\.local\/share\/claude\/versions\/|\/claude\/versions\//i;
+import { nativeClaudeVersionsPattern } from '../lib/agent-session/lib/providers.mjs';
+export { nativeClaudeVersionsPattern } from '../lib/agent-session/lib/providers.mjs';
 
 export function defaultCcpClaudeEntry(env = process.env) {
   const configured = env.LOOM_CLAUDE_CCP_BIN;

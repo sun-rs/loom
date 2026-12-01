@@ -34,7 +34,7 @@ import { closeOarSession, closeTerminal, sessionDeadline } from '../lib/agent-se
 import { resumeDeliveryEvidence } from '../lib/agent-session/lib/resume-deliveries.mjs';
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { markSuperCleanExit, resolveAccountDir } from './global-registry.mjs';
-import { freshHandoffCommand, nativeResumeCapability } from './resume-capabilities.mjs';
+import { claudeEntryProfile, freshHandoffCommand, nativeResumeCapability, needsClaudeRecoveryReview } from './resume-capabilities.mjs';
 import { accountEnvironment, configuredAgyAccount, workerEnvironment } from './worker-environment.mjs';
 import { claudeCompactionEvents, withClaudeTranscriptStops } from '../relay/sources.mjs';
 import { rotationReasonText } from './rotation-policy.mjs';
@@ -877,6 +877,7 @@ export function ownedSessions(project, index, report, {
       ...(resumeSession === undefined && { roleSkillVersion }), gate, requested, deny, release: releaseId(),
       accountDir: cli === 'agy' ? configuredAgyAccount(project).configDir : resolveAccountDir(cli),
       ...(resumeSession && { resumeNativeId: resumeSession }),
+      ...(needsClaudeRecoveryReview(row) && { claudeRecoveryProfile: claudeEntryProfile(cwd) }),
       ...(actor && jobs.has(actor.addr) && { sender: targetBinding(actor) }),
       ...(row.role === 'worker' && { isolatedWorkerHome: workerTier !== 'host', workerTier }),
       ...(input['keep-warm'] && { retention: { keepWarm: true } }),
@@ -1605,6 +1606,9 @@ export function ownedSessions(project, index, report, {
       delete job.retention.resuming;
     }
     job.resumingExplicit = true;
+    if (needsClaudeRecoveryReview(row)) {
+      job.claudeRecovery = { after: Date.now(), facts: options.recoveryFacts(row) };
+    }
     if (row.backend === 'tui') {
       job.resumeNativeId = row.sessionId;
       job.resumeGeneration = (job.resumes?.length ?? 0) + 1;
