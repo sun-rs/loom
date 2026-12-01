@@ -177,3 +177,21 @@ test('native role HOME does not choose the global table path', () => {
   assert.equal(globalAccountsPath({ LOOM_HOME: '/override/root', HOME: '/native-role-slot' }), '/override/root/accounts.json');
   assert.equal(globalAccountsPath({ LOOM_ACCOUNTS_FILE: '/override/table.json', LOOM_HOME: '/override/root' }), '/override/table.json');
 });
+
+test('migration rejects missing auth before writes and preserves profiles with project-specific models', async t => {
+  const f = fixture(t);
+  f.global(accounts([h, c], 'h'));
+  const tableBefore = readFileSync(f.table);
+  const policy = f.policy(accounts([h, { ...c, authAccount: undefined }], 'c'));
+  const log = t.mock.method(console, 'log', () => {});
+  const run = () => main(['accounts', 'migrate', f.project, '--apply', '--json']);
+  assert.notEqual(await run(), 0);
+  assert.match(log.mock.calls.at(-1).arguments[0], /authAccount for agy:c/);
+  assert.deepEqual(readFileSync(f.table), tableBefore);
+  assert.deepEqual(readdirSync(join(f.project, '.project')), ['policy.json']);
+  const projectC = { ...c, models: ['project-model'] };
+  f.policy(accounts([h, projectC], 'c'));
+  assert.equal(await run(), 0);
+  assert.deepEqual(clone(policy).accounts, accounts([projectC], 'c'));
+  assert.deepEqual(readFileSync(f.table), tableBefore);
+});

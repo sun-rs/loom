@@ -42,7 +42,8 @@ function fixture(t, insideHc = true) {
 const args = ['--flag', 'a b', '--flag', '', '--', "a'\";$(printf unsafe)`printf unsafe`\n中文", '--help-all', '--project', '/native'];
 const identity = ['LOOM_CAPABILITY', 'LOOM_ADDR', 'LOOM_ROLE', 'LOOM_PROJECT', 'LOOM_EXTERNAL_SUPER', 'HC_TERMINAL_ID',
   'OAR_SESSION_ID', 'LOOM_HOST_ADDR', 'LOOM_HOST_PROJECT', 'LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT',
-  'LOOM_HOST_FUTURE', 'LOOM_WORKER_HC_FUTURE', 'LOOM_HOST_GUARD', 'LOOM_HOST_EXPIRES', 'LOOM_HOST_CARD_GRANT', 'LOOM_WORKER_HC_BIN', 'LOOM_WORKER_HC_SPACE'];
+  'LOOM_HOST_FUTURE', 'LOOM_WORKER_HC_FUTURE', 'LOOM_HOST_HC_ONLY', 'LOOM_WORKER_HC_ONLY',
+  'LOOM_SENIOR_OVERRIDE', 'LOOM_HOST_GUARD', 'LOOM_HOST_EXPIRES', 'LOOM_HOST_CARD_GRANT', 'LOOM_WORKER_HC_BIN', 'LOOM_WORKER_HC_SPACE'];
 
 function witness(f, cli) {
   const receipt = join(f.cwd, 'receipt.json');
@@ -175,6 +176,9 @@ for (const cli of ['opencode', 'kimi']) {
     const f = fixture(t);
     for (const key of identity.filter(key => key !== 'HC_TERMINAL_ID')) env(t, key, 'synthetic-role');
     const receipt = witness(f, cli);
+    writeFileSync(join(f.project, '.project', 'policy.json'), 'intentionally invalid');
+    env(t, 'LOOM_HOST_HC_ONLY', undefined);
+    env(t, 'LOOM_WORKER_HC_ONLY', undefined);
     const input = ['--version', ...args];
     assert.equal(await main([cli, ...input], f.options), 0);
     assert.deepEqual(receipt(), { rolePresent: false, argv: input });
@@ -185,6 +189,9 @@ for (const cli of ['opencode', 'kimi']) {
         assert.equal(verb, 'space.new');
         assert.equal(options.name, '用户');
         assert.equal(options.folder, f.cwd);
+        // Herdr owns the new pane's environment and can have variables absent from the caller.
+        env(t, 'LOOM_HOST_HC_ONLY', 'synthetic-herdr-host');
+        env(t, 'LOOM_WORKER_HC_ONLY', 'synthetic-herdr-scope');
         assert.equal(await foreground(options.argv, f.cwd), 0);
         return { terminal: 'tmanual' };
       } }),
