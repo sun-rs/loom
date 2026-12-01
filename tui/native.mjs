@@ -125,6 +125,10 @@ export function nativeState(provider, { hookSink, evidenceRoot, cwd, sessionId, 
 
   return {
     changedInputs,
+    async readIdentity() {
+      await hooks();
+      return { sessionId, identityChanged: sessionChanged };
+    },
     async read() {
       const observations = await hooks();
       if (!transcript && !candidate && provider.id === 'claude' && boundTranscript && sessionId && cwd) {
