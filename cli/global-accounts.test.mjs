@@ -29,6 +29,7 @@ function fixture(t) {
     mkdirSync(join(dir, '.project'), { recursive: true });
     const path = join(dir, '.project', 'policy.json');
     writeFileSync(path, JSON.stringify({ note: 'keep formatting', accounts: rows }, null, 4) + '\n', { mode: 0o640 });
+    chmodSync(path, 0o640);
     return path;
   };
   const global = rows => {
