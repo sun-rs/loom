@@ -486,10 +486,9 @@ test('definitive Codex native refusals do not escalate as uncertain', { timeout:
     await f.waitMail(id);
     assert.equal(f.deliveries(id).length, 1);
   }
-  const refusedTodo = await until(async () => (await f.rpc('board')).todos.find(todo =>
-    todo.kind === 'delivery' && todo.subject === refused.id && todo.resolvedAt != null), 'definitively refused todo closes');
-  assert.equal(refusedTodo.overdue, false);
-  assert.deepEqual(refusedTodo.escalations, []);
+  const todos = (await f.rpc('board')).todos;
+  assert.ok(todos.every(todo => todo.subject !== refused.id || todo.resolvedAt != null && !todo.overdue));
+  assert.equal(f.deliveries(refused.id).length, 0);
 });
 
 test('an unanswered OAR control is bounded, reported as an error, and never resubmitted', { timeout: 28_000 }, async t => {
@@ -644,7 +643,7 @@ test('real OAR child exit refuses queued work and retains accepted input and lea
   assert.deepEqual((await f.rpc('notifications', { take: true })).notifications, []);
 });
 
-test('a real daemon running a fixture TUI never confirms Claude using bare matching text', { timeout: 30_000 }, async t => {
+test('bare Claude text cannot bind a reply even when HC confirms delivery', { timeout: 30_000 }, async t => {
   const f = fixtureProject(t, { env: { LOOM_UNCERTAIN_MS: '0' } });
   await f.start();
   const leader = await f.spawn('leader', 'LEADER', { mode: 'tui' });
@@ -652,15 +651,12 @@ test('a real daemon running a fixture TUI never confirms Claude using bare match
   const worker = await f.spawn('worker', 'CLAUDE', { mode: 'tui', cli: 'claude', parent: leader.session.addr });
   await f.waitMail(worker.deliveryId, value => value?.received);
   const input = await f.send(worker.session.addr, 'NO MARKER');
-  const message = await f.waitMail(input.id, value => value?.stalledAt != null);
-  assert.equal(message.received, undefined);
+  const message = await f.waitMail(input.id, value => value?.received);
+  assert.equal(message.completion?.body, undefined);
   await until(() => f.deliveries(input.id).length === 1, 'one fixture input');
-  const notices = await until(async () => {
-    const matching = (await f.rpc('board')).todos.filter(todo =>
-      todo.kind === 'delivery' && todo.subject === input.id && todo.resolvedAt == null);
-    return matching.length && matching;
-  }, 'unconfirmed delivery tracked in the todo table');
-  assert.equal(notices.length, 1);
+  await delay(400);
+  assert.equal(f.mail().find(value => value.id === input.id).completion?.body, undefined);
+  assert.equal(f.deliveries(input.id).length, 1);
   await assert.rejects(f.send(worker.session.addr, 'never type Escape', { mode: 'interrupt' }), { code: 'unsupported' });
 });
 

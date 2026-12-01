@@ -276,15 +276,20 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       const input = { ...message, id: attempt.inputId, attemptAt: attempt.sentAt };
       const observed = transport.nativeDelivery(input, observation) ??
         transport.nativeDelivery({ ...input, id: message.id }, observation);
-      if (observed?.failed && observed.failed !== 'runtime-exited') return failRequest(message, observed.failed, observed.at);
+      const markUncertain = () => {
+        if (message.issue === 'uncertain') return;
+        message.issue = 'uncertain';
+        message.pendingReason = 'awaiting-native-confirmation';
+        save();
+      };
+      if (observed?.failed === 'request-timeout') markUncertain();
+      else if (observed?.failed && observed.failed !== 'runtime-exited') return failRequest(message, observed.failed, observed.at);
       if (!message.received && observation.state !== 'finished' && !observed?.completion) {
         const receipt = await transport.recoverAttempt?.(input, observation).catch(() => undefined);
         if (receipt?.status === 'refused' && !['status_mismatch', 'steer-unavailable'].includes(receipt.kind)) {
           return failRequest(message, receipt.kind ?? 'input-refused', receipt.at);
         }
-        if (receipt?.kind === 'request-timeout' || receipt?.status === 'pending' && receipt.deadlineAt <= Date.now()) {
-          return failRequest(message, 'request-timeout', at);
-        }
+        if (receipt?.kind === 'request-timeout' || receipt?.status === 'pending' && receipt.deadlineAt <= Date.now()) markUncertain();
       }
       if (observed?.completion?.noReply && !message.completion) {
         message.completion = observed.completion;

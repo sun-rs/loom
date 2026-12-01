@@ -69,7 +69,7 @@ const fixtureHc = {
     if (command !== 'send') throw new Error('Unexpected hc fixture command: ' + command);
     const [text] = args;
     const id = deliveryId(text);
-    const body = text.split('\n').slice(1).join('\n');
+    const body = text.split('\n').slice(1).join('\n').replace(/\n\n\[agent-delivery:[0-9a-f-]{36}\]$/, '');
     const turn = ++terminal.turn;
     const at = Date.now();
     const common = { receivedAt: at, cwd: project, session_id: terminal.sessionId, turn_id: String(turn) };
