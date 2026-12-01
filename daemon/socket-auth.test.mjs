@@ -230,7 +230,10 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
   }
   const hostGrant = { target: 'HOST-CARD', tier: 'host', reason: 'Read-only fixture' };
   await denied('grant', hostGrant, { caller: 'super' });
-  await denied('grant', hostGrant, { caller: 'super', capability: leader.token });
+  await denied('grant', hostGrant, { caller: 'super', capability: worker.token });
+  const selfSigned = await wire(project, 'grant', { ...hostGrant, target: 'LEADER-HOST' }, { capability: leader.token });
+  assert.equal(selfSigned.ok, true, JSON.stringify(selfSigned));
+  assert.equal(selfSigned.grant.issuedBy, leader.addr);
   await denied('grant', { ...hostGrant, request: true }, { caller: leader.addr, capability: worker.token });
   const requested = await wire(project, 'grant', { ...hostGrant, request: true }, { capability: leader.token });
   assert.equal(requested.requested.uses, 1);

@@ -59,6 +59,24 @@ test('host write grants resolve through ancestors and reject aliases into protec
   assert.throws(() => hostWritePaths(project, ['/']), { code: 'invalid-arguments' });
 });
 
+test('host write grants protect project state, credentials and system paths through aliases', t => {
+  const project = fixture(t);
+  const outside = fixture(t);
+  const state = join(outside, 'other', '.project');
+  mkdirSync(join(state, 'existing'), { recursive: true });
+  const alias = join(project, 'alias');
+  symlinkSync(join(state, 'existing'), alias);
+  const dangling = join(project, 'unresolved-alias');
+  symlinkSync(join(state, 'absent'), dangling);
+  const safe = join(outside, 'output');
+  for (const path of [state, join(state, 'new-file'), join(alias, 'new-file'), `${alias}/../new-file`, dangling,
+    join(dangling, 'new-file'), join(outside, '.CLAUDE', 'token'), join(outside, 'Library', 'Keychains'),
+    join(outside, 'ccp'), join(outside, 'solars'), join(outside, 'solars_test'), '/etc', '/usr/local/new-file', '/Library']) {
+    assert.throws(() => hostWritePaths(project, [path]), { code: 'invalid-arguments' }, path);
+  }
+  assert.deepEqual(hostWritePaths(project, [safe, safe]), [safe]);
+});
+
 test('macOS Claude host boundary allows named paths and blocks ungranted writes',
   { skip: process.platform !== 'darwin' || nestedSeatbeltLimited }, t => {
   const project = fixture(t);
@@ -74,6 +92,9 @@ test('macOS Claude host boundary allows named paths and blocks ungranted writes'
   assert.equal(spawnSync(launcher, [join(project, 'worktree')]).status, 0);
   assert.notEqual(spawnSync(launcher, [join(outside, 'ungranted')]).status, 0);
   assert.notEqual(spawnSync(launcher, [join(project, '.project', 'ungranted')]).status, 0);
+  const otherState = join(granted, 'other', '.project');
+  mkdirSync(otherState, { recursive: true });
+  assert.notEqual(spawnSync(launcher, [join(otherState, 'ungranted')]).status, 0);
 });
 
 test('unconfined host grants bypass Loom Seatbelt for agy and claude while default grants keep it',

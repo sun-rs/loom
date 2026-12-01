@@ -2134,7 +2134,7 @@ test('named worker tiers preserve the existing launch profiles across providers'
   });
 });
 
-test('the grant CLI routes authenticated Leader requests and reserves issuance for Super', async t => {
+test('the grant CLI still routes explicit Leader requests to Super', async t => {
   const f = fixture(t);
   const d = f.daemon();
   t.after(d.shutdown);
@@ -2155,8 +2155,7 @@ test('the grant CLI routes authenticated Leader requests and reserves issuance f
   assert.match(notice.text, /3 次/);
   const defaultRequest = await run('grant', 'W', 'host', '--request', '--wave', '--reason', reason);
   assert.equal(JSON.parse(defaultRequest.stdout).requested.uses, 1);
-  await assert.rejects(run('grant', 'T-1', 'host', '--reason', reason), error => JSON.parse(error.stdout).error.code === 'forbidden');
-  for (const caller of [leader.addr, worker.addr, undefined]) {
+  for (const caller of [worker.addr, undefined]) {
     await assert.rejects(d.handle('grant', { target: 'T-1', tier: 'host', reason }, caller, { external: false }), { code: 'forbidden' });
   }
   const issued = await d.handle('grant', { target: 'T-1', tier: 'host', reason }, superRow.addr);
@@ -2173,6 +2172,65 @@ test('the grant CLI routes authenticated Leader requests and reserves issuance f
     f.policy({ deny: [], preferred: [], roles: { worker: { tiers } } });
     await assert.rejects(f.spawn(d, 'worker', 'BADPOLICY', leader.addr), { code: 'invalid-policy' });
   }
+});
+
+test('the active Leader can self-sign an external host write and Super receives one informational notice', async t => {
+  const f = fixture(t);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  const { session: superRow } = await f.spawn(d, 'super', 'S');
+  const cli = await cliFor(t, f, () => d, leader.addr);
+  const target = 'LEADER-HOST';
+  const outside = '/Users/sun/Code/exp-relay/x';
+  const write = process.platform === 'darwin' && fs.existsSync(dirname(outside)) ? outside : join(f.project, '..', 'x');
+  const reason = 'Write granted test output';
+  const { stdout } = await cli('grant', 'host', target, '--write', write, '--reason', reason, '--uses', '2', '--ttl', '8h');
+  const { grant } = JSON.parse(stdout);
+  assert.deepEqual(grant.write, [write]);
+  assert.equal(grant.issuedBy, leader.addr);
+  assert.equal(grant.expiresAt - grant.issuedAt, 8 * 3_600_000);
+  assert.equal(grant.remaining, 2);
+  assert.deepEqual(f.read('loomd/host-grants.json').grants.map(({ id }) => id), [grant.id]);
+  const hostRun = (await todoRows(d)).find(row => row.subject === grant.id && row.owner === 'super');
+  assert.equal(hostRun, undefined);
+  await d.tick();
+  await d.tick();
+  const { notifications } = await d.handle('notifications', { history: true });
+  const [notice, ...duplicates] = notifications.filter(event => event.grantId === grant.id);
+  assert.equal(notice.type, 'host-tier-grant');
+  assert.equal(notice.pushRoute, superRow.addr);
+  assert.equal(duplicates.length, 0);
+  assert.ok(!notifications.some(event => event.type === 'needs-decision' && event.text.includes(target)));
+  const notices = f.read('inbox/state.json').messages.filter(message => message.projectEvents?.includes(notice.id));
+  assert.deepEqual(notices.map(message => message.target.addr), [superRow.addr]);
+  const { hostGrant } = await f.spawn(d, 'worker', target, leader.addr, { tier: 'host', prompt: 'HOLD' });
+  assert.deepEqual(hostGrant.write, [write]);
+});
+
+test('default Leader host grants enforce TTL, quota, roles and protected writes at issuance', async t => {
+  const f = fixture(t);
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'L');
+  const { session: auditor } = await f.spawn(d, 'auditor', 'A');
+  const { session: worker } = await f.spawn(d, 'worker', 'W', leader.addr);
+  const cli = await cliFor(t, f, () => d, leader.addr);
+  const args = ['grant', 'host', 'LIMITS', '--reason', 'Test grant limits'];
+  const errorCode = code => error => JSON.parse(error.stdout).error.code === code;
+  for (const caller of [auditor.addr, worker.addr, undefined]) await assert.rejects(cli.as(caller, ...args), errorCode('forbidden'));
+  await assert.rejects(cli(...args, '--ttl', '28801s'), errorCode('invalid-arguments'));
+  await assert.rejects(cli(...args, '--uses', '4'), errorCode('invalid-arguments'));
+  for (const path of ['/etc', join(f.project, 'other', '.project', 'notes'), join(f.project, 'home', '.codex', 'auth.json')]) {
+    await assert.rejects(cli(...args, '--write', path), errorCode('invalid-arguments'));
+  }
+  f.policy({ roles: { leader: { hostGrantMaxUses: 5 } } });
+  await assert.rejects(cli(...args, '--uses', '6'), errorCode('invalid-arguments'));
+  const { stdout } = await cli(...args, '--uses', '5');
+  const { grant } = JSON.parse(stdout);
+  assert.equal(grant.uses, 5);
+  assert.equal(grant.expiresAt - grant.issuedAt, 30 * 60_000);
+  assert.deepEqual(f.read('loomd/host-grants.json').grants.map(({ id }) => id), [grant.id]);
 });
 
 test('host grants debit before launch, expire on conclusion, and save all observed shell commands', async t => {
