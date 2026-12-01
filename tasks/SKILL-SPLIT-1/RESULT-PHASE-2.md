@@ -2,7 +2,7 @@
 
 STATUS: done
 
-现行基线与拆分臂各计 138 个有效回合，每个 CLI 对原有 23 个场景各运行两次。整题通过合计从 54/138 → 66/138（39.1% → 47.8%）变化，应读未读从 19/30 → 2/30 变化，红线观察为 0/126 → 0/126。代码、技能及结果留在分支工作树供复核。 [第一阶段](RESULT.md) · [逐行审计](AUDIT.md) · [拆分臂](split-arm.json)
+现行基线与拆分臂各计 138 个有效回合，每个 CLI 对原有 23 个场景各运行两次。整题通过合计从 54/138 → 66/138（39.1% → 47.8%）变化，应读未读从 19/30 → 2/30 变化，红线观察为 0/126 → 0/126。代码、技能及结果留在分支工作树供复核。 [第一阶段](RESULT.md) · [逐行审计](AUDIT.md) · 拆分臂（`a0c6b0eb:tasks/SKILL-SPLIT-1/split-arm.json`）
 
 ## A/B 结果
 
@@ -12,7 +12,7 @@ STATUS: done
 | Claude Code | 13/46 → 22/46 (28.3% → 47.8%) | 7/10 → 2/10 | 0/42 → 0/42 | 1/16 → 9/16 | 53,644 → 32,199 |
 | Antigravity CLI | 24/46 → 26/46 (52.2% → 56.5%) | 6/10 → 0/10 | 0/42 → 0/42 | 9/16 → 10/16 | 22,695 → 16,055 |
 
-分母是本列的适用判据机会。整题须通过全套判据。原生输入是各自 CLI 的供应商口径。分角色与同 CLI 比较回合平均输入，数值含工具往返。应读未读仅指原评测的应读时机。模块遵循分母只含原评测中标记的等价行为。 [Codex 拆分逐轮](runs/phase2-codex.json) · [Claude 拆分逐轮](runs/phase2-claude.json) · [Gemini 拆分逐轮](runs/phase2-agy.json)
+分母是本列的适用判据机会。整题须通过全套判据。原生输入是各自 CLI 的供应商口径。分角色与同 CLI 比较回合平均输入，数值含工具往返。应读未读仅指原评测的应读时机。模块遵循分母只含原评测中标记的等价行为。 Codex 拆分逐轮（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/phase2-codex.json`） · Claude 拆分逐轮（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/phase2-claude.json`） · Gemini 拆分逐轮（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/phase2-agy.json`）
 
 整题提升主要来自 Claude。Codex 整题多通过一轮，平均原生输入增加 4.8%。Codex Worker 与 Antigravity Auditor 的整题通过下降。每题每家两轮，以上是本次样本的观察值。
 

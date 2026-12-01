@@ -1,7 +1,7 @@
 import { connectUnix } from '../lib/unix-socket.mjs';
 
 export const protocol = 3;
-export const frameLimit = 65536;
+const frameLimit = 65536;
 export const methods = Object.freeze({ hello: 1, claim: 2, snapshot: 3, read: 4, write: 5, resize: 6, signal: 7, handoff: 8 });
 export const statuses = Object.freeze(['applied', 'invalid', 'stale', 'busy-human', 'would-block', 'partial', 'exited', 'gap', 'unknown', 'failed']);
 export const events = Object.freeze({ output: 1, resize: 2, human: 3, write: 4, exit: 5, stderr: 6 });
@@ -15,7 +15,7 @@ export const u32 = (...values) => {
   values.forEach((x, i) => bytes.writeUInt32BE(x, 4 * i));
   return bytes;
 };
-export const u64 = (...values) => {
+const u64 = (...values) => {
   const bytes = Buffer.alloc(8 * values.length);
   values.forEach((x, i) => bytes.writeBigUInt64BE(BigInt(x), 8 * i));
   return bytes;
@@ -53,7 +53,7 @@ export function holderError(code, message = `Holder v3: ${code}`) {
   return Object.assign(new Error(message), { code });
 }
 
-export function decodeSnapshot(p) {
+function decodeSnapshot(p) {
   const pipes = p[99] === 1;
   if (pipes ? p.length !== 160 : p.length !== 152 || p[99] !== 0) throw holderError('HOLDER_FRAME');
   const get = i => p.readBigUInt64BE(i);

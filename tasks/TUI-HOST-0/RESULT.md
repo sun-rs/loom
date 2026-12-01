@@ -48,7 +48,7 @@ macOS arm64、Node 25.9.0、hc 0.1.22、Claude Code 2.1.331、Codex 0.171.0、ag
 - Codex [hc 主矩阵](/Users/sun/Code/exp-relay/tui-host-0/matrix-hc-codex-verified.jsonl) · [包裹主矩阵](/Users/sun/Code/exp-relay/tui-host-0/matrix-wrapped-codex-verified.jsonl) · [hc 429](/Users/sun/Code/exp-relay/tui-host-0/matrix-hc-codex-delivery-rate.jsonl) · [hc 400](/Users/sun/Code/exp-relay/tui-host-0/matrix-hc-codex-delivery-error.jsonl) · [包裹 429](/Users/sun/Code/exp-relay/tui-host-0/matrix-wrapped-codex-delivery-rate.jsonl) · [包裹 400](/Users/sun/Code/exp-relay/tui-host-0/matrix-wrapped-codex-delivery-error.jsonl)
 - agy [hc 主矩阵](/Users/sun/Code/exp-relay/tui-host-0/matrix-hc-agy-verified.jsonl) · [包裹主矩阵](/Users/sun/Code/exp-relay/tui-host-0/matrix-wrapped-agy-verified.jsonl) · [hc 429](/Users/sun/Code/exp-relay/tui-host-0/matrix-hc-agy-extended.jsonl) · [hc 400](/Users/sun/Code/exp-relay/tui-host-0/matrix-hc-agy-delivery-error.jsonl) · [包裹 429](/Users/sun/Code/exp-relay/tui-host-0/matrix-wrapped-agy-extended.jsonl) · [包裹 400](/Users/sun/Code/exp-relay/tui-host-0/matrix-wrapped-agy-delivery-error.jsonl)
 
-运行 `MATRIX_SUFFIX=-local node tasks/TUI-HOST-0/matrix.mjs <hc|wrapped> <claude|codex|agy>`。每个普通试次只有一个样本，不能从 1/1 推断生产成功率。分组各自有 20 条独立带 ID 的输入。更换目录或并发跑时用不同的 `MATRIX_SUFFIX`。可用 `MATRIX_ONLY=main|rate|error` 单独复跑。依赖安装和 wrapper 启动见 [tui/README.md](../../tui/README.md)。
+原型复跑入口存于 `a0c6b0eb:tasks/TUI-HOST-0/matrix.mjs`。每个普通试次只有一个样本，不能从 1/1 推断生产成功率。分组各自有 20 条独立带 ID 的输入。更换目录或并发跑时用不同的 `MATRIX_SUFFIX`。可用 `MATRIX_ONLY=main|rate|error` 单独复跑。依赖安装和 wrapper 启动见 [tui/README.md](../../tui/README.md)。
 
 ## 实现及 Orca 复用
 

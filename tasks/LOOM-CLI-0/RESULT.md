@@ -2,7 +2,7 @@
 
 统一入口提供 `spawn»、`send»、`hist»、`state»、`ls»、`stop»、`handover» 和 `daemon start|stop|status»。`spawn» 要求显式模型和 effort，登记 Git 基线、原生会话 ID、转录指针、父会话和 worker 波次。Codex 人工接手的参数带 `-c check_for_update_on_startup=false»。Claude TUI 解析原生二进制，Claude 无头使用 OAR 并设置 `CLAUDE_CODE_ENTRYPOINT=loom»。 [使用说明](../../README.md)
 
-每个项目由一个 loomd 持有写锁。它从原生事件确认投递与轮末，按派工根轮封存波次，经持久收件箱合并送回结果及证据卡。状态文件保留未确认输入，重启按原生会话 ID、hc 窗格身份和投递标记对账。巡检事件按阻塞边沿记录。根依赖锁定 `@botiverse/oar@0.130.1»，schema 重导出 OAR 类型，索引继续保存 `baseCommit» 与 `transcriptPath»。证据卡和交接简报上限分别为 300 与 1,500 个近似 token，中文每字计一个 token。 [协议 v2](../../docs/PROTOCOL-v2.md) · [归档协议 v1](../../docs/archive/PROTOCOL-v1.md)
+每个项目由一个 loomd 持有写锁。它从原生事件确认投递与轮末，按派工根轮封存波次，经持久收件箱合并送回结果及证据卡。状态文件保留未确认输入，重启按原生会话 ID、hc 窗格身份和投递标记对账。巡检事件按阻塞边沿记录。根依赖锁定 `@botiverse/oar@0.130.1»，schema 重导出 OAR 类型，索引继续保存 `baseCommit» 与 `transcriptPath»。证据卡和交接简报上限分别为 300 与 1,500 个近似 token，中文每字计一个 token。 [协议 v2](../../docs/PROTOCOL-v2.md)
 
 ## 原生端到端冒烟
 

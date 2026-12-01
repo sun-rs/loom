@@ -7,26 +7,6 @@ import { controlHello, requestControl } from './pty-control.mjs';
 import { startPane } from '../runtimes/tui/hc.mjs';
 import { nodeRuntimeRoot } from '../lib/node-runtime.mjs';
 
-export function hcBackend({ command = 'hc' } = {}) {
-  return {
-    async launch({ cwd, argv, env, unset, name, provider }) {
-      const pane = await startPane(command, cwd, argv, { env, unset, name, provider });
-      return {
-        id: pane.address,
-        warnings: pane.warnings,
-        async read() {
-          const state = await pane.status();
-          if (state.state === 'finished') return { exited: true, code: state.exitCode ?? state.exit_code, reason: state.reason };
-          const { text } = await pane.screen();
-          return { text, state: state.status?.state ?? state.status, agent: state.status?.app, writable: state.state === 'live' };
-        },
-        get status() { return pane.status; },
-        close: () => pane.kill(),
-      };
-    },
-  };
-}
-
 const wrapper = fileURLToPath(new URL('./loom-pty', import.meta.url));
 
 export function hcWrappedBackend({ command = 'hc', modules } = {}) {

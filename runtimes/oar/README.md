@@ -1,10 +1,10 @@
 # OAR 无头 worker
 
-使用本机已有的 Codex 或 Antigravity CLI。Node.js 需为 24.2 或更新版本，OAR 版本锁定为 0.130.1。[npm 发布记录](https://registry.npmjs.org/@botiverse%2foar/0.130.1)
+使用本机已有的 Codex 或 Antigravity CLI。通过 `bin/loom-node` 使用仓库固定的 Node 版本，OAR 版本锁定为 0.130.1。[npm 发布记录](https://registry.npmjs.org/@botiverse%2foar/0.130.1)
 
 ```sh
-npm --prefix runtimes/oar ci --omit=optional --ignore-scripts
-node --test runtimes/oar
+npm ci
+./bin/loom-node test-support/run.mjs runtimes/oar/events.test.mjs
 ```
 
 ```js
@@ -24,7 +24,7 @@ await worker.close();
 
 ## 索引和投递
 
-索引写入 `<projectDir>/.project/relay/oar/<addr>.json`，`worker.index` 返回当前快照。若省略 `projectDir`，使用绝对路径形式的 `project` 或 worker 的 `cwd`。原生记录可读后，索引会补齐 `transcriptPath`。关闭或观测到进程退出时记录 `endedAt`。[loom 本地协议](../../docs/PROTOCOL.md)
+索引写入 `<projectDir>/.project/relay/oar/<addr>.json`，`worker.index` 返回当前快照。若省略 `projectDir`，使用绝对路径形式的 `project` 或 worker 的 `cwd`。原生记录可读后，索引会补齐 `transcriptPath`。关闭或观测到进程退出时记录 `endedAt`。 [loom 本地协议](../../docs/PROTOCOL-v2.md)
 
 使用 `index.importRelay(projectDir)` 把记录导入会话索引后，`loom hist <addr> --level L2 --json` 可按原生记录读取历史。使用项目内的 SQLite 索引时，将 `LOOM_INDEX_PATH` 指向同一文件。
 

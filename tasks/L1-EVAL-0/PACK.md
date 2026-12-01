@@ -37,14 +37,14 @@ Each sample includes the actual diff result for every turn. The experiment repos
 - **Claude prompt wrappers consume the L1 task preview.** In the indexed coordinator sample, the task previews end inside `<pasted_content>` or `<hc>` and `[loom:…]` wrappers. The prompt body is present in L2 for the dispatch turn. [Claude indexed coordinator](claude-loom-cli.md#b-loom-hist-l1)
 - **The Codex smoke evidence card omits a recorded test.** The headless supplement’s card says `验证 无可确认测试命令`. The same turn’s native command result supplies exit `0` and `1` test passed for `node --test smoke.test.mjs`. [OAR headless supplement](oar-headless-codex.md)
 
-## Reproduce a sample
+## 归档脚本
 
-Run from the repository root. The script prints Markdown to stdout and uses Loom’s own history reader and native adapters for sessions outside the index.
+样本读取脚本从仓库根目录调用历史读取器和原生适配器。原件可通过以下命令查看。
 
 ```sh
-node tasks/L1-EVAL-0/read-sample.mjs claude-runtime-final
+git show a0c6b0eb:tasks/L1-EVAL-0/read-sample.mjs
 ```
 
-[`activity-digest.mjs`](activity-digest.mjs) also runs by itself. Pass `codex`, `agy`, `claude` or `oar`, then a native JSONL file and optionally the session working directory. OAR mode accepts flat `Session.events()` records, raw frames, `oar-voyage/3` records and Loom’s relay journal. The headless supplement shows the archived journal’s outcome beside the native tool activity for the same turn.
+activity-digest.mjs（`a0c6b0eb:tasks/L1-EVAL-0/activity-digest.mjs`） also runs by itself. Pass `codex`, `agy`, `claude` or `oar`, then a native JSONL file and optionally the session working directory. OAR mode accepts flat `Session.events()` records, raw frames, `oar-voyage/3` records and Loom’s relay journal. The headless supplement shows the archived journal’s outcome beside the native tool activity for the same turn.
 
 `?` indicates missing evidence. File reads come from explicit tool paths and literal operands of recognized successful shell reads. Edits marked `reported` have a tool result or completion. `requested` indicates a tool input with no matched result, and `failed` indicates a tool-reported failure. Edit counts come from recorded patches or tool reports. An explicitly reported net line count appears as `net`. Tests are reported per invocation from observed output. The prototype does not evaluate shell code, open cited files or infer hidden file effects from arbitrary commands.

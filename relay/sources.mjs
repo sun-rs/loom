@@ -183,7 +183,7 @@ export function finalFromStop(provider, stop, rows) {
   if (text) return { ...text, source: `${provider} Stop + transcript` };
 }
 
-export function transcriptReply(provider, rows, stop = {}) {
+function transcriptReply(provider, rows, stop = {}) {
   let last;
   let turn = stop.turn_id;
   for (const [index, row] of rows.entries()) {

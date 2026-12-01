@@ -5,7 +5,6 @@ import { defaultCcpClaudeEntry, nativeClaudeVersionsPattern, validateCcpClaudeEn
 
 export const codexFastArgs = fast => fast === undefined ? [] : ['-c', 'service_tier="' + (fast ? 'fast' : 'default') + '"'];
 const protectedPath = /(?:^|[/\\])ccp(?:[/\\]|$)|claude-protected/i;
-export const defaultClaudeEntry = defaultCcpClaudeEntry();
 const executableError = (code, message) => Object.assign(new Error(message), { code });
 export const missingExecutable = error => ['ENOENT', 'ENOTDIR', 'EACCES'].includes(error.code);
 

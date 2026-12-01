@@ -44,7 +44,7 @@
 - `daemon/sessions.mjs`、`daemon/supervisor.mjs`：校验 `--resume-session` UUID、拉起前强制 `validateCcpClaudeEntry` + `nativeClaude()`、预绑定 `row.sessionId` 与既有 `transcriptPath`、写入 `job.resumeNativeId`、跳过新会话角色引导模板、支持无首条 prompt 启动，并在返回中附 `resumedSessionId`。
 
 ### 评测/探测脚本、文档、Skill 与测试
-- 脚本：`tasks/CODEMODE-AB-1/launch.mjs`、`tasks/PTY-INTEG-0/probe-recovery.mjs`、`tasks/TUI-HOST-0/probe.mjs`、`tasks/TUI-ORCA-1/isolated.mjs`、`tasks/TUI-ORCA-1/soak.mjs`。
+- 脚本：`a0c6b0eb:tasks/CODEMODE-AB-1/launch.mjs`、`tasks/PTY-INTEG-0/probe-recovery.mjs`、`a0c6b0eb:tasks/TUI-HOST-0/probe.mjs`、`tasks/TUI-ORCA-1/isolated.mjs`、`tasks/TUI-ORCA-1/soak.mjs`。
 - 文档与 Skill：`adapters/claude/README.md`、`runtimes/tui/README.md`、`docs/ACCOUNTS.md`、`skills/loom/SKILL.md`。
 - 测试：新增 `daemon/claude-ccp.test.mjs`；更新 `adapters/claude/test.mjs`、`adapters/accounts/statusline.test.mjs`、`cli/accounts.test.mjs`、`daemon/account-refresh.test.mjs`、`daemon/account-wiring.test.mjs`、`daemon/adopt-launch.test.mjs`、`daemon/memory-injection.test.mjs`、`lib/session-context.test.mjs`、`runtimes/tui/hook-cwd.test.mjs`、`runtimes/tui/runtime.test.mjs`。
 
@@ -207,7 +207,7 @@ LOOM_EXTERNAL_SUPER=1 loom spawn auditor \
 ## 8. 剩余风险与注意事项
 
 1. **首轮投递短暂 `draft-held` / 单次 `TUI submit unconfirmed`**：无 hook 时，全新 Claude 会话在首条消息提交后创建并落盘 `<sessionId>.jsonl` 约需 1–2s，可能略超过 `inbox/tui.mjs` 首跳确认窗，日志偶发单条 `TUI submit unconfirmed` 并在下一 `loomd` tick（约 5s 内）自动对账为 `delivered` / `answered`（0 丢失、0 重复，与 OpenCode TUI 行为一致）。
-2. **历史实验归档脚本**：`tasks/CODEMODE-AB-1/launch.mjs` 已改为 CCP 入口，但同目录下已完成的历史基准脚本 `live.mjs` / `activation.mjs` 仍含旧版内联 hooks `--settings`（非生产路径，未动历史实验逻辑；若未来重跑该基准需同步改为读记录）。
+2. **历史实验归档脚本**：`a0c6b0eb:tasks/CODEMODE-AB-1/launch.mjs` 已改为 CCP 入口，但同目录下已完成的历史基准脚本 `live.mjs` / `activation.mjs` 仍含旧版内联 hooks `--settings`（非生产路径，未动历史实验逻辑；若未来重跑该基准需同步改为读记录）。
 3. **无 PreToolUse 事前拦截的风险**：见第 6 节；若 Super 需要对 Claude 高级角色或 host worker 恢复事前工具阻断，需后续与 CCP 侧协商白名单方案（本任务严格未碰 CCP）。
 
 ---

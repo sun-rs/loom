@@ -51,7 +51,7 @@ export const runtimeDirectory = project => join(project, '.project', 'loomd');
 export const managedProject = project => exists(runtimeDirectory(project))?.isDirectory() ?? false;
 export const socketPath = project => join(project, '.project', 'loomd.sock');
 export const projectIndex = project => openIndex(join(project, '.project', 'index.sqlite'));
-export const queryIndex = project => managedProject(project) ? projectIndex(project) : index;
+const queryIndex = project => managedProject(project) ? projectIndex(project) : index;
 
 export function projectSessions(directory, scoped = true, db = queryIndex(directory), filters) {
   const rows = db.query(filters);

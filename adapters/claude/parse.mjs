@@ -96,7 +96,7 @@ function readUserText(blocks) {
     .filter((text) => text && !localCommandTag.test(text)).join('\n');
 }
 
-export function taskNotification(text) {
+function taskNotification(text) {
   if (!text.trimStart().startsWith('<task-notification>')) return;
   const data = /^\s*<task-notification>([\s\S]*?)<\/task-notification>\s*$/.exec(text)?.[1];
   if (!data || !/<status>(?:completed|failed|stopped|killed|cancelled|canceled)<\/status>/i.test(data)) return;

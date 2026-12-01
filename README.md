@@ -3,7 +3,6 @@
 loom 使用驻留的 loomd 组织本地 agent 会话。无头会话通过 OAR 启动，交互会话由 hc 持有。每个项目目录独占一个 loomd，由它登记索引、持久化收件箱、合并波次和记录阻塞边沿。
 
 - [协议 v2](docs/PROTOCOL-v2.md)
-- [归档的协议 v1](docs/archive/PROTOCOL-v1.md)
 - [LOOM-CLI-0 验收记录](tasks/LOOM-CLI-0/RESULT.md)
 - [loom skill](skills/loom/SKILL.md)
 

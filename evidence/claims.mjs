@@ -43,7 +43,7 @@ function claimsIn(text, checks) {
   return [...found.values()];
 }
 
-export function latestChecks(commands) {
+function latestChecks(commands) {
   return [...new Map(commands.map(command => [`${command.cwd ?? ''}\0${shellBody(command.command).trim()}`, command])).values()];
 }
 

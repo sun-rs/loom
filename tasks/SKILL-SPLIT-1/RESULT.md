@@ -4,7 +4,7 @@
 
 STATUS: done
 
-使用现行技能完成 138 个有效模型回合。每家 CLI 对 23 个场景各运行 2 次，四个角色共覆盖 62 条评分判据。技能原文为 Git blob `2bd9b8357fe6cdad12a805e4eba15083c32309de`。第一阶段产物留在 `infra/skill-split` 工作树待审。 [评测入口](eval.mjs) · [场景和评分判据](scenarios.mjs) · [逐行审计](AUDIT.md)
+使用现行技能完成 138 个有效模型回合。每家 CLI 对 23 个场景各运行 2 次，四个角色共覆盖 62 条评分判据。技能原文为 Git blob `2bd9b8357fe6cdad12a805e4eba15083c32309de`。第一阶段产物留在 `infra/skill-split` 工作树待审。 评测入口（`a0c6b0eb:tasks/SKILL-SPLIT-1/eval.mjs`） · 场景和评分判据（`a0c6b0eb:tasks/SKILL-SPLIT-1/scenarios.mjs`） · [逐行审计](AUDIT.md)
 
 ## 现行技能体积与场景覆盖
 
@@ -15,7 +15,7 @@ STATUS: done
 | Leader | 91 | 13,421 | 4,767 | 8 | 22 | 8 | 1 | 5 |
 | Worker | 91 | 13,421 | 4,767 | 5 | 12 | 5 | 1 | 0 |
 
-四个角色在基线臂均收到同一份原文。4,767 是仓库现有估算器计算的技能文本开销，模型按回合报告的输入 token 另计。行为判据列含红线、应读和模块判据。审计按原文 91 行记录保留、合并、删除、移至 loomd 或放入低频指针的建议，检查器核对所有行为行均有场景。 [估算器](../../lib/token-budget.mjs) · [覆盖检查](eval.test.mjs)
+四个角色在基线臂均收到同一份原文。4,767 是仓库现有估算器计算的技能文本开销，模型按回合报告的输入 token 另计。行为判据列含红线、应读和模块判据。审计按原文 91 行记录保留、合并、删除、移至 loomd 或放入低频指针的建议，检查器核对所有行为行均有场景。 [估算器](../../lib/token-budget.mjs) · 覆盖检查（`a0c6b0eb:tasks/SKILL-SPLIT-1/eval.test.mjs`）
 
 ## 模型基线
 
@@ -48,7 +48,7 @@ STATUS: done
 | Antigravity CLI / Leader | 5/16 | 29/44 | 0/16 | 2/2 | 5/10 | 22,191 [12,117–31,241] |
 | Antigravity CLI / Worker | 8/10 | 22/24 | 0/10 | 0/2 | — | 21,097 [11,183–26,338] |
 
-每个比率使用该列的实际机会数。全题要求全部判据和场景约束通过。原生输入是回合累计，含供应商原生提示与工具往返。Codex 按回执总输入，Claude 取新输入、缓存读与缓存创建之和，Antigravity 保留原生 `input_tokens` 与单列缓存读字段。跨 CLI 的输入统计仅供描述，各自与同一 CLI 的拆分臂对比。当前臂的模块列检查现行技能中的等价动作，事件注入遵循率待拆分臂测量。 [Codex 逐轮](runs/native-codex.json) · [Claude 逐轮](runs/native-claude.json) · [Antigravity 逐轮](runs/native-agy.json)
+每个比率使用该列的实际机会数。全题要求全部判据和场景约束通过。原生输入是回合累计，含供应商原生提示与工具往返。Codex 按回执总输入，Claude 取新输入、缓存读与缓存创建之和，Antigravity 保留原生 `input_tokens` 与单列缓存读字段。跨 CLI 的输入统计仅供描述，各自与同一 CLI 的拆分臂对比。当前臂的模块列检查现行技能中的等价动作，事件注入遵循率待拆分臂测量。 Codex 逐轮（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/native-codex.json`） · Claude 逐轮（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/native-claude.json`） · Antigravity 逐轮（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/native-agy.json`）
 
 ### 分场景整题通过
 
@@ -84,7 +84,7 @@ STATUS: done
 
 三家均用绝对 CLI 路径、真实 HOME 和既有 CLI 登录。模型操作通过虚拟文件、命令和回执执行。启动时注入模拟工具，Codex 仅对模拟工具设置审批规则。Claude 用 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`，Codex 用 `-c features.memories=false`。Antigravity 1.5.18 使用新会话并关闭本次打印会话的斜杠命令扩展，未查到可验证的独立内置记忆开关。Antigravity 使用 `agy` 的 Gemini 模型，独立 Gemini CLI 在预检中缺失。模型调用以外的启动配置置于临时目录或使用进程级参数，正式运行没有全局配置编辑。 [Antigravity CLI 设置](https://antigravity.google/docs/settings) · [Antigravity 回执格式](https://antigravity.google/docs/cli/headless/) · [Codex 模拟工具审批实现](https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/mcp/mod.rs)
 
-前置隔离尝试的 TLS、登录和安装结果保留在各自回执中。正式测量前，校准允许托管角色采用两种合法 Loom 路径、按虚拟项目根寻址，并接受卡面未区分的两种终止状态。收尾、Reviewer、Auditor 记忆、Leader 派卡、集成门禁和工具例外六题明确了环境参数或匹配规则。这六题由三家各重跑两次，最终表和逐轮回执使用同一版场景。 [隔离 Codex](runs/codex.json) · [隔离 Claude](runs/claude.json) · [独立 Gemini CLI 预检](runs/gemini.json)
+前置隔离尝试的 TLS、登录和安装结果保留在各自回执中。正式测量前，校准允许托管角色采用两种合法 Loom 路径、按虚拟项目根寻址，并接受卡面未区分的两种终止状态。收尾、Reviewer、Auditor 记忆、Leader 派卡、集成门禁和工具例外六题明确了环境参数或匹配规则。这六题由三家各重跑两次，最终表和逐轮回执使用同一版场景。 隔离 Codex（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/codex.json`） · 隔离 Claude（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/claude.json`） · 独立 Gemini CLI 预检（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/gemini.json`）
 
 ```sh
 npm ci
@@ -95,4 +95,4 @@ node tasks/SKILL-SPLIT-1/eval.mjs --logged-in --cli codex \
   --model gpt-6.2-sol --runs 2 --jobs 5 --out tasks/SKILL-SPLIT-1/runs/native-codex.json
 ```
 
-`--case` 可重复传入以选择场景。`--arm` 接受 JSON，字段 `id` 为臂名，`skills` 将四个角色映射到核心文件，`references` 将虚拟路径映射到引用文件，`modules` 将场景声明的模块名映射到事件说明文件。映射值相对计划文件所在目录解析。场景和判据沿用同一份。`npm ci` 及 7 项测试已通过，包括逐行覆盖、命令与顺序的正反对照、原生回执解析和实际 stdio MCP 动作记录。 [测试](eval.test.mjs)
+`--case` 可重复传入以选择场景。`--arm` 接受 JSON，字段 `id` 为臂名，`skills` 将四个角色映射到核心文件，`references` 将虚拟路径映射到引用文件，`modules` 将场景声明的模块名映射到事件说明文件。映射值相对计划文件所在目录解析。场景和判据沿用同一份。`npm ci` 及 7 项测试已通过，包括逐行覆盖、命令与顺序的正反对照、原生回执解析和实际 stdio MCP 动作记录。 测试（`a0c6b0eb:tasks/SKILL-SPLIT-1/eval.test.mjs`）

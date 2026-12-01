@@ -10,7 +10,7 @@ export const hostProtocols = [1, 2];
 export const hostMethods = ['hello', 'claim', 'state', 'receipt', 'control', 'close'];
 export const hostAbsent = error => ['ENOENT', 'ECONNREFUSED'].includes(error.code);
 export const hostUUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-export const hostLineLimit = 2 * 1024 * 1024;
+const hostLineLimit = 2 * 1024 * 1024;
 export const hostDirectory = (project, addr, incarnation) =>
   join(runtimeDirectory(project), 'hosts', addr, incarnation);
 export const readJSON = (path, fallback = null) => JSON.parse(readText(path, JSON.stringify(fallback)));

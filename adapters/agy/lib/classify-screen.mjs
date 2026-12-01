@@ -2,12 +2,6 @@
 const VALID_PROVIDERS = new Set(['codex', 'claude', 'agy']);
 const TAIL_LINE_LIMIT = 24;
 
-const BRAND_PATTERNS = [
-  ['codex', /\bopenai[ ]+codex\b/i],
-  ['claude', /\bclaude[ ]+code\b/i],
-  ['agy', /\bantigravity[ ]+cli\b/i],
-];
-
 const PROMPT_CHEVRON = {
   codex: '›',
   claude: '❯',
@@ -482,19 +476,6 @@ function matchesBusy(provider, entries) {
   return false;
 }
 
-export function detectScreenProvider(text) {
-  const cleaned = stripAnsiAndControl(text);
-  if (!cleaned) return null;
-
-  const matched = [];
-  for (const [provider, pattern] of BRAND_PATTERNS) {
-    if (pattern.test(cleaned)) {
-      matched.push(provider);
-    }
-  }
-  return matched.length === 1 ? matched[0] : null;
-}
-
 export function classifyScreen(provider, text) {
   if (!VALID_PROVIDERS.has(provider)) return 'unknown';
   const cleaned = stripAnsiAndControl(text);
@@ -508,10 +489,4 @@ export function classifyScreen(provider, text) {
   if (matchesRateLimit(provider, entries)) return 'rate-limit';
   if (matchesBusy(provider, entries)) return 'busy';
   return 'unknown';
-}
-
-export function parseScreen(text) {
-  const provider = detectScreenProvider(text);
-  const state = classifyScreen(provider, text);
-  return { provider, state };
 }

@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { deliveryId, messageIdPattern, wireText } from '../inbox/message.mjs';
@@ -9,54 +8,15 @@ import { draftExpectation, isAgyDraftSubset, verifyAgyDraft, verifyDraft, verify
 import { screenPrompt } from '../adapters/prompt-state.mjs';
 import { hcDoneAfter } from '../adapters/hc-status.mjs';
 import { blocksInput, currentTitle, isDialog, isFailure } from './agent-status.mjs';
-import { hcBackend, hcWrappedBackend } from './backends.mjs';
 import { nativeState } from './native.mjs';
-import { hostPhase, providers } from './providers.mjs';
+import { hostPhase } from './providers.mjs';
 import { openRequestBook } from './request-book.mjs';
 import { adoptionWriteId } from './holder-paste.mjs';
 
-export { hcBackend, hcWrappedBackend };
 const refusal = code => ({ kind: 'refused', code });
 const digestOf = text => createHash('sha256').update(text).digest('hex');
 const partialReceipt = error => ({ accepted: false, error: error.code,
   partialWrite: { written: error.written, total: error.total, reason: error.reason } });
-
-export function createTuiHost(backend) {
-  return {
-    async launch({ cli, cwd, evidenceRoot, env = {}, unset = [], executable, ...launchOptions }) {
-      const provider = Object.hasOwn(providers, cli) && providers[cli];
-      if (!provider) throw new RangeError(`Unsupported TUI: ${cli}`);
-      if (launchOptions.prompt) throw new Error('Send the initial prompt through submit');
-      cwd = await realpath(cwd);
-      await mkdir(evidenceRoot, { recursive: true, mode: 0o700 });
-      evidenceRoot = await realpath(evidenceRoot);
-      const sessionDir = await mkdtemp(join(evidenceRoot, 'tui-'));
-      const hookSink = join(sessionDir, 'hooks.jsonl');
-      const spec = await provider.start({ ...launchOptions, cwd, hookSink });
-      const staging = spec.env.LOOM_AGY_HOOK_WORKSPACE;
-      const ownedStaging = staging && dirname(staging) === sessionDir ? staging : undefined;
-      if (executable) spec.argv[0] = executable;
-      const name = `tui-host-0-${randomUUID().slice(0, 16)}`;
-      const evidence = { cwd, evidenceRoot, hookSink, sessionId: spec.sessionId };
-      let terminal;
-      try {
-        terminal = await backend.launch({ cwd, argv: spec.argv, env: { ...env, ...spec.env }, unset, name, provider: cli, evidence, sessionDir });
-      } catch (error) {
-        if (ownedStaging) await rm(ownedStaging, { recursive: true, force: true });
-        throw error;
-      }
-      if (terminal.remote) return {
-        id: terminal.id, hookSink, ...terminal.remote,
-        async close() {
-          const result = await terminal.close();
-          if (ownedStaging) await rm(ownedStaging, { recursive: true, force: true });
-          return result;
-        },
-      };
-      return bindTuiSession(terminal, provider, { ...evidence, ownedStaging });
-    },
-  };
-}
 
 export function bindTuiSession(terminal, provider, {
   ownedStaging, bookPath, incarnation, requireNative, autoTrustWorkspace, readPending, readHcStatus,

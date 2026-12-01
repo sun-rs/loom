@@ -206,7 +206,7 @@ export function routeCommand(argv) {
   invalid('Unknown command: ' + group);
 }
 
-export function withoutOption(args, name) {
+function withoutOption(args, name) {
   return args.filter((arg, i) => arg !== name && !arg.startsWith(name + '=') && args[i - 1] !== name);
 }
 

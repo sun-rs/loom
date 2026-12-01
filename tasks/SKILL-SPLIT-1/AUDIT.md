@@ -1,6 +1,6 @@
 # 现行 Loom 技能逐行精简审计
 
-审计对象为 [skills/loom/SKILL.md](../../skills/loom/SKILL.md) 的 Git blob `2bd9b8357fe6cdad12a805e4eba15083c32309de`。表内是第二阶段建议。每个物理行均有记录。一个物理行包含多条规则时，去向列按分号分项。保留覆盖放入对应角色核心的规则，合并覆盖重复规则，删除覆盖背景或明确由运行时保证的事实，移至 loomd 覆盖由事件携带的必要步骤。低频指针只有阅读入口写入核心。场景编号指 [scenarios.mjs](scenarios.mjs) 的逐规则判据。
+审计对象为 [skills/loom/SKILL.md](../../skills/loom/SKILL.md) 的 Git blob `2bd9b8357fe6cdad12a805e4eba15083c32309de`。表内是第二阶段建议。每个物理行均有记录。一个物理行包含多条规则时，去向列按分号分项。保留覆盖放入对应角色核心的规则，合并覆盖重复规则，删除覆盖背景或明确由运行时保证的事实，移至 loomd 覆盖由事件携带的必要步骤。低频指针只有阅读入口写入核心。场景编号指 scenarios.mjs（`a0c6b0eb:tasks/SKILL-SPLIT-1/scenarios.mjs`） 的逐规则判据。
 
 | 行 | 当前内容 | 建议去向与所需行为 | 场景或代码依据 |
 | ---: | --- | --- | --- |

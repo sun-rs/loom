@@ -5,7 +5,7 @@ import { draftExpectation, verifyAgyDraft, verifyDraft } from './composer-draft.
 // Orca b7fd7caa3, shared/agent-launch/startup/agent-prompt-injection.ts.
 export const AGENT_PROMPT_BRACKETED_PASTE_START = '\x1b[200~';
 export const AGENT_PROMPT_BRACKETED_PASTE_END = '\x1b[201~';
-export const AGENT_PROMPT_SUBMIT = '\r';
+const AGENT_PROMPT_SUBMIT = '\r';
 export const AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS = 50;
 
 const HELD_PROMPT_RECHECK_MS = 1500;

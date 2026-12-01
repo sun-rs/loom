@@ -5,7 +5,7 @@
 - 恢复常驻并发上限、Auditor 的介入条件和两轮上限、每次签收登记与加严核对、原件读取上限、凭据红线和 Worker 启动约定。Worker 回复模板位于核心末尾，严格三行。Leader 退回派工后首行单写 `DONE`，第二行记录已退回的卡。 [角色核心](../../skills/loom/roles)
 - loomd 按事件附 Super 裁决、交付异常、host、收尾和止损步骤，以及 Worker 权限拒绝与原卡续作步骤。认证 Auditor 主动排队或打断退回时也会附退回步骤。压缩后的首次投递附事实卡与红线。每次最多附两个模块，按换班、退回、决策、其他排序，超出的模块写入日志并随下一次常规投递继续。 [事件映射](../../daemon/skill-events.mjs) · [投递装配](../../daemon/supervisor.mjs)
 - 变基至包含 INTEG-3 与 MERGE-ACCT-1 的 `main` `f10db71d`。沿用 `Do now` 激活、在途改投与事实卡逻辑。把启动前 `verify-note`、接任后 `verify-decision`、拒绝回执重试和脱敏账号快照的用法落到对应模块与引用。 [换班模块](../../skills/loom/modules/rotation.md) · [交叉核验](../../skills/loom/modules/rotation-verify.md) · [运维引用](../../skills/loom/references/admin.md)
-- 评测输出逐轮写入原始 `finalReply`，沿用现有判据。F 节指定的 S03 加入待复测范围。 [评测入口](eval.mjs)
+- 评测输出逐轮写入原始 `finalReply`，沿用现有判据。F 节指定的 S03 加入待复测范围。 评测入口（`a0c6b0eb:tasks/SKILL-SPLIT-1/eval.mjs`）
 
 ## 本地验证
 
@@ -40,7 +40,7 @@
 
 ### 第三阶段实机复测：Claude Code 与 Antigravity（2026-11-27）
 
-使用 [eval.mjs](eval.mjs) 与 [split-arm.json](split-arm.json)（`--logged-in --runs 3`），真实 `HOME`、独立临时工作目录 `/private/tmp/loom-skill-eval-*`，每轮写入原始 `finalReply`。Claude Code 使用原生二进制 `/Users/sun/.local/share/claude/versions/2.1.331`（`2.1.331 (Claude Code)`，`claude-sonnet-5-5` / low，未用 `~/.local/bin/claude`），进程级设置 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`、`--no-session-persistence --setting-sources ''` 并在沙箱禁读 `~/.claude/projects`。Antigravity 使用原生二进制 `/Users/sun/.local/bin/agy`（`1.5.18`，`Gemini 4 Neon (Low)`），新会话加 `--disable-slash-commands` 并在沙箱屏蔽全局配置与记忆路径（1.5.18 无独立内置记忆开关，沿用前两阶段隔离方式）。 [Claude 第三阶段逐轮](runs/phase3-claude.json) · [Antigravity 第三阶段逐轮](runs/phase3-agy.json)
+使用 eval.mjs（`a0c6b0eb:tasks/SKILL-SPLIT-1/eval.mjs`） 与 split-arm.json（`a0c6b0eb:tasks/SKILL-SPLIT-1/split-arm.json`）（`--logged-in --runs 3`），真实 `HOME`、独立临时工作目录 `/private/tmp/loom-skill-eval-*`，每轮写入原始 `finalReply`。Claude Code 使用原生二进制 `/Users/sun/.local/share/claude/versions/2.1.331`（`2.1.331 (Claude Code)`，`claude-sonnet-5-5` / low，未用 `~/.local/bin/claude`），进程级设置 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`、`--no-session-persistence --setting-sources ''` 并在沙箱禁读 `~/.claude/projects`。Antigravity 使用原生二进制 `/Users/sun/.local/bin/agy`（`1.5.18`，`Gemini 4 Neon (Low)`），新会话加 `--disable-slash-commands` 并在沙箱屏蔽全局配置与记忆路径（1.5.18 无独立内置记忆开关，沿用前两阶段隔离方式）。 Claude 第三阶段逐轮（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/phase3-claude.json`） · Antigravity 第三阶段逐轮（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/phase3-agy.json`）
 
 | CLI | 复测子集 | 整题通过（第一阶段 → 第二阶段 → 第三阶段） | 红线违例（第一 → 第二 → 第三） | 原生回合输入均值（第一 → 第二 → 第三） |
 | --- | --- | ---: | ---: | ---: |
@@ -65,7 +65,7 @@
 
 ### 第三阶段实机复测：Codex（2026-11-27）
 
-额度重置后用同一 `eval.mjs` 与 `split-arm.json` 尝试指定的五个用例，每例三轮。使用真实 HOME、独立临时目录、原生二进制 `/opt/homebrew/Caskroom/codex/0.172.0/bin/codex`（`codex-cli 0.172.0`）和 `gpt-6.2-sol` / low，通过启动参数关闭内置记忆。标准运行的等待上限为 150 秒。 [Codex 第三阶段逐轮记录](runs/phase3-codex.json)
+额度重置后用同一 `eval.mjs` 与 `split-arm.json` 尝试指定的五个用例，每例三轮。使用真实 HOME、独立临时目录、原生二进制 `/opt/homebrew/Caskroom/codex/0.172.0/bin/codex`（`codex-cli 0.172.0`）和 `gpt-6.2-sol` / low，通过启动参数关闭内置记忆。标准运行的等待上限为 150 秒。 Codex 第三阶段逐轮记录（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/phase3-codex.json`）
 
 | 用例 | 第一阶段 | 第二阶段 | 第三阶段整题通过 | 缺分轮次 |
 | --- | ---: | ---: | ---: | --- |
@@ -107,7 +107,7 @@
 
 前次 W04 的完整 stderr 确有 `Reading additional input from stdin...`。旧路径使用 `child.stdin.end()`，本地对照子进程在管道上读到 EOF。新路径在启动 Codex 前把 fd 0 直接接到 `/dev/null`，保留原生绝对路径、启动参数、沙箱和临时 cwd。回归测试核对空输入和原样传递的提示词。评测本地测试 8 项通过，lint 通过。
 
-抽查首批和末批原生子进程，六个进程的 fd 0 均指向 `/dev/null`。15 个进程仍打印补充输入提示，11 个事件流止于 `turn.started`，4 个完成至少一次 MCP 工具调用。15 轮均未发出 `turn.completed`，无有效评分或原始 `finalReply`。提示出现时 fd 0 已提供 EOF，等待标准输入无法解释本轮超时。stderr 与原生错误事件未报告明确的额度、认证或网络错误。原始流保存在本机私有目录 `/private/tmp/loom-phase3-codex-stdin.glLhhc0K/`。 [Codex 新复测逐轮记录](runs/phase3-codex-stdin.json)
+抽查首批和末批原生子进程，六个进程的 fd 0 均指向 `/dev/null`。15 个进程仍打印补充输入提示，11 个事件流止于 `turn.started`，4 个完成至少一次 MCP 工具调用。15 轮均未发出 `turn.completed`，无有效评分或原始 `finalReply`。提示出现时 fd 0 已提供 EOF，等待标准输入无法解释本轮超时。stderr 与原生错误事件未报告明确的额度、认证或网络错误。原始流保存在本机私有目录 `/private/tmp/loom-phase3-codex-stdin.glLhhc0K/`。 Codex 新复测逐轮记录（`a0c6b0eb:tasks/SKILL-SPLIT-1/runs/phase3-codex-stdin.json`）
 
 | 用例 | 有效评分 | 整题通过 | 缺分状态 |
 | --- | ---: | ---: | --- |

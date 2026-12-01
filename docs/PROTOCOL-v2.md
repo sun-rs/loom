@@ -2,7 +2,7 @@
 
 loom 直接采用 OAR 的运行时契约。每个 loomd 管理一个工作目录内的会话索引、持久收件箱、波次搬运、巡检和项目通知。
 
-下文的 `src/` 路径相对于任务指定的 OAR 源码快照中的 `packages/oar/`，`OAR/` 指向该快照根目录。引用的源码快照标为 `0.129.1`。本设计沿用接入目录锁定的 `@botiverse/oar@0.130.1`，核心入口和类型已与本地安装包的声明比对。`OAR/packages/oar/package.json:1-4,8-19,90`、`runtimes/oar/package.json:10-12`、`runtimes/oar/package-lock.json:447-450`。 [PROTO-2 任务卡](../tasks/PROTO-2/TASK.md)
+下文的 `src/` 路径相对于任务指定的 OAR 源码快照中的 `packages/oar/`，`OAR/` 指向该快照根目录。引用的源码快照标为 `0.129.1`。根目录锁定 `@botiverse/oar@0.130.1`，核心入口和类型已与本地安装包的声明比对。`OAR/packages/oar/package.json:1-4,8-19,90`、`package.json`、`package-lock.json`。 [PROTO-2 任务卡](../tasks/PROTO-2/TASK.md)
 
 ## 1. 直接采用的 OAR 契约
 
@@ -113,7 +113,7 @@ loomd 将 Leader、Auditor 和 Worker 的回合、工具和原生输出，与项
 
 ### 命令映射
 
-命令沿用 v1 的 JSON `ok`／`error` 外壳、退出码与历史查询默认值。`addr` 优先精确匹配，其后在调用者项目内按角色或任务查唯一会话，外部调用使用全索引。`docs/PROTOCOL.md:21-31,47-52`
+命令沿用 v1 的 JSON `ok`／`error` 外壳、退出码与历史查询默认值。`addr` 优先精确匹配，其后在调用者项目内按角色或任务查唯一会话，外部调用使用全索引。`a0c6b0eb:docs/archive/PROTOCOL-v1.md:21-31,47-52`
 
 | 命令 | loom 到 OAR 的映射 |
 | --- | --- |
@@ -135,8 +135,8 @@ loomd 将 Leader、Auditor 和 Worker 的回合、工具和原生输出，与项
 | 持久接管与投递证据 | OAR 队列的耐久性随 runtime 变化。loom 需要重启后保有待发消息，所以尚未交给 OAR 的输入只持有在 loom inbox。OAR 的 `accepted`、可归属的原生接管和本地命令回执分别记账。存在明确未写入或原生 `input_dropped` 才重试。退出时仅凭未见回显的输入继续对账。`src/contracts/session.ts:137-145`、`src/contracts/records.ts:137-146,286-298`、`OAR/docs/spec/conversation.md:254-266,294-319` |
 | 指定轮中断 | `loom send --mode interrupt` 针对指定轮安排中断和续作。OAR 的 `deliver({ when: "interrupt" })` 可以优先 steer，也可能合并 held input。loom 显式调用 `abort`。运行时无法在提交时保护轮次身份时，返回 `unsupported`。`awaitTurnEnd` 也会因退出、释放或丢弃返回，续投前须检查原生根轮结束和可写性证据。`src/contracts/deliver.ts:5-32`、`src/observe/turns.ts:6-19,88-103` |
 | 跨进程历史 | `resume` 保留原生对话身份，每次打开的 OAR `seq` 从头开始。loom 按每次打开分配并保存 `streamId`，用 `(streamId, seq)` 持久化记录和恢复消费。loom 保存投递、轮末和生命周期相关的 OAR 投影。尾部半行在重新打开时截去，跨流恢复需要原生记录，已有 v1 历史可只读查询。`src/contracts/graph.ts:20-24`、`src/observe/conversation.ts:63-90`、`OAR/docs/spec/session-graph-and-cursor.md:122-137,165-178` |
-| 最终正文与轮末 | v1 `turn-end` 内嵌 `finalReply`，OAR 的 `turn_ended` 提供 outcome。搬运时按原生证据在该根轮内取正文，例如 Codex 的 `final_answer` 条目或 Claude 根 `Stop` 的正文。ACP 缺少可核实的最终消息边界时保留文本供历史查询，波次注明正文未确认。原生 `interrupted` 以 OAR 的 `aborted` 分支呈现，额度与限流用 `failed` 的分类。`docs/PROTOCOL.md:76-83`、`src/contracts/records.ts:147-148,175-176`、`src/contracts/turn-outcome.ts:3-15`、`src/contracts/failure.ts:51-85`、`OAR/docs/runtimes/codex.md:65-71,90-102`、`adapters/claude/hooks.mjs:33-38` |
-| 本地可写性 | OAR `AgentStatus` 归约根 agent 工作状态。目录信任、选择器和未知可写性由 TUI runtime 在输入边界诊断，loom 据此保留待投意图。屏幕空闲只参与可写性检查。`src/contracts/status.ts:26-54`、`adapters/claude/screen.mjs:465-477`、`docs/PROTOCOL.md:70-72` |
+| 最终正文与轮末 | v1 `turn-end` 内嵌 `finalReply`，OAR 的 `turn_ended` 提供 outcome。搬运时按原生证据在该根轮内取正文，例如 Codex 的 `final_answer` 条目或 Claude 根 `Stop` 的正文。ACP 缺少可核实的最终消息边界时保留文本供历史查询，波次注明正文未确认。原生 `interrupted` 以 OAR 的 `aborted` 分支呈现，额度与限流用 `failed` 的分类。`a0c6b0eb:docs/archive/PROTOCOL-v1.md:76-83`、`src/contracts/records.ts:147-148,175-176`、`src/contracts/turn-outcome.ts:3-15`、`src/contracts/failure.ts:51-85`、`OAR/docs/runtimes/codex.md:65-71,90-102`、`adapters/claude/hooks.mjs:33-38` |
+| 本地可写性 | OAR `AgentStatus` 归约根 agent 工作状态。目录信任、选择器和未知可写性由 TUI runtime 在输入边界诊断，loom 据此保留待投意图。屏幕空闲只参与可写性检查。`src/contracts/status.ts:26-54`、`adapters/claude/screen.mjs:465-477`、`a0c6b0eb:docs/archive/PROTOCOL-v1.md:70-72` |
 
 ### `schema/` 处置建议
 

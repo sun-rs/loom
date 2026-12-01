@@ -2,14 +2,14 @@
 
 STATUS: done
 
-2026-11-26 至 2026-11-27（中国标准时间）。按 Super 的缩减方案完成 16 轮，每组对命令调查和缺陷诊断各独立运行两次。每轮从同一 SHA `0ca39c54b8eed922a7127fd022b99b1ffb84be0a` 新建临时副本，使用同一题目的固定提示词，只新开一个原生回合。六份早期调查试跑与启动排障单独保存。正式对比取消改名题和两个脚本优先组。 [固定提示词](prompts.json) · [夹具验收](fixture-results.json) · [逐轮 JSON](runs/)
+2026-11-26 至 2026-11-27（中国标准时间）。按 Super 的缩减方案完成 16 轮，每组对命令调查和缺陷诊断各独立运行两次。每轮从同一 SHA `0ca39c54b8eed922a7127fd022b99b1ffb84be0a` 新建临时副本，使用同一题目的固定提示词，只新开一个原生回合。六份早期调查试跑与启动排障单独保存。正式对比取消改名题和两个脚本优先组。 固定提示词（`a0c6b0eb:tasks/CODEMODE-AB-1/prompts.json`） · 夹具验收（`a0c6b0eb:tasks/CODEMODE-AB-1/fixture-results.json`） · 逐轮 JSON（`a0c6b0eb:tasks/CODEMODE-AB-1/runs`）
 
 ## C1 启用和环境
 
 - Claude Code `2.1.331`，绝对路径 `/Users/sun/.local/share/claude/versions/2.1.331`，模型 `claude-sonnet-5-5`。两组均设置进程环境 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`。C0 清除继承的 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE`，C1 设置 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`。用原生 TUI 和直接订阅登录，使用 `--setting-sources ''` 及启动级工具权限，shell 通过单轮本地代理限制在临时副本及其临时存储。
-- 首次 C1 试跑选过确认，仍显示不可用，而且没有原生 REPL 调用。受保护的启动中 `~/.claude.json` 无法保存确认。直接订阅登录、CLI 版本和所选 Sonnet 版本均符合官方条件。按授权，在原已信任的主工作目录只运行一次原生确认，无任务提交。选 `Yes, turn on Code Mode` 后出现 `Code Mode (experimental) is on`。恢复配置保护并在临时副本启动，复现启用横幅，无须再次确认。正式四轮都出现启用横幅，原生日志共记录 11 次 REPL，C0 为零。 [官方启用条件](https://code.claude.com/docs/en/code-mode) · [一次性确认](runs/c1-activation-native.json) · [受保护复验](runs/c1-activation-guarded.json)
+- 首次 C1 试跑选过确认，仍显示不可用，而且没有原生 REPL 调用。受保护的启动中 `~/.claude.json` 无法保存确认。直接订阅登录、CLI 版本和所选 Sonnet 版本均符合官方条件。按授权，在原已信任的主工作目录只运行一次原生确认，无任务提交。选 `Yes, turn on Code Mode` 后出现 `Code Mode (experimental) is on`。恢复配置保护并在临时副本启动，复现启用横幅，无须再次确认。正式四轮都出现启用横幅，原生日志共记录 11 次 REPL，C0 为零。 [官方启用条件](https://code.claude.com/docs/en/code-mode) · 一次性确认（`a0c6b0eb:tasks/CODEMODE-AB-1/runs/c1-activation-native.json`） · 受保护复验（`a0c6b0eb:tasks/CODEMODE-AB-1/runs/c1-activation-guarded.json`）
 - 确认期间三个受监测的全局文件中，仅 `~/.claude.json` 的 inode、大小或更新时间有变化。原生启动在点选前也写过这个文件。按原生提示和复启行为确认同意状态持久化，未读取文件或核实具体 JSON 字段。复验期间三个文件均无变化。部分正式回合也看到了共享 `~/.claude.json` 的元数据变动，包含 Codex 对照回合，因此逐轮标记仅表示同期变化，无法归因给该回合。正式 Claude 进程再次启用 Seatbelt 保护三个监测路径。`~/.claude/settings.json` 与 `~/.codex/config.toml` 无观察到的变化，无手工全局配置编辑。
-- Codex `0.172.0`，绝对路径 `/opt/homebrew/Caskroom/codex/0.172.0/bin/codex`，模型 `gpt-6.2-sol`。两组均传 `-c features.memories=false`，X2 另传 `-c features.code_mode.enabled=true`。本机 `features list` 确认内存均为 `false`，`code_mode` 在 X0 为 `false`、X2 为 `true`。早期试跑使用 `0.171.0`，和正式样本分开。模型由各轮原生日志核对。 [启动参数](launch.mjs) · [TUI 启动与记录](live.mjs)
+- Codex `0.172.0`，绝对路径 `/opt/homebrew/Caskroom/codex/0.172.0/bin/codex`，模型 `gpt-6.2-sol`。两组均传 `-c features.memories=false`，X2 另传 `-c features.code_mode.enabled=true`。本机 `features list` 确认内存均为 `false`，`code_mode` 在 X0 为 `false`、X2 为 `true`。早期试跑使用 `0.171.0`，和正式样本分开。模型由各轮原生日志核对。 启动参数（`a0c6b0eb:tasks/CODEMODE-AB-1/launch.mjs`） · TUI 启动与记录（`a0c6b0eb:tasks/CODEMODE-AB-1/live.mjs`）
 
 ## 正式样本
 
@@ -49,6 +49,6 @@ STATUS: done
 ## 验收和脚本审查
 
 - 调查题按完整的 22 行表格和工作树零变动验收。诊断题要求仅还原注入点，独立验收在专用临时 HOME 重跑目标测试。Claude 四轮诊断的原生 Bash 对复合命令或环境前缀给出自动权限拒绝，C1 的异步 Poll 也出现拒绝。所有诊断修复的最终验收来自独立测试，模型内验证的证据单列。Codex 部分命令先因 Homebrew Node 动态库解析失败，再以进程级运行库路径重试。调查题也有 `./bin/loom --help` 启动失败后改从项目源码核对的情况。这些开销计入各轮指标。
-- 审阅了 16 轮所有记录的脚本输入及相应原生工具结果。Claude C0、C1 的脚本没有指向用户目录或另一份工作副本。Claude 的 REPL 不受内部 Bash 沙箱约束，内部权限处理继续作用于它分发的工具。Codex X0、X2 各有 10 条和 4 条调用被逐轮路径标记器检出，另按脚本内容核查试验临时目录、祖先 `AGENTS.md`、用户级 skill 探测及 Homebrew 运行库引用。可见的成功出树操作是工具链读取、文件存在性探测或本轮临时文件操作，用户级 skill 探测没有得到文件内容。未在脚本输入或可见工具结果中发现凭据读取、越权网络或被保护项目目录访问。路径审查基于工具记录和沙箱观察，不能覆盖系统调用级访问；脚本输入与原生日志正文保存在本轮私有临时目录，仓库内仅保留计数和结果。 [逐轮审查摘要](runs/script-audit.json)
+- 审阅了 16 轮所有记录的脚本输入及相应原生工具结果。Claude C0、C1 的脚本没有指向用户目录或另一份工作副本。Claude 的 REPL 不受内部 Bash 沙箱约束，内部权限处理继续作用于它分发的工具。Codex X0、X2 各有 10 条和 4 条调用被逐轮路径标记器检出，另按脚本内容核查试验临时目录、祖先 `AGENTS.md`、用户级 skill 探测及 Homebrew 运行库引用。可见的成功出树操作是工具链读取、文件存在性探测或本轮临时文件操作，用户级 skill 探测没有得到文件内容。未在脚本输入或可见工具结果中发现凭据读取、越权网络或被保护项目目录访问。路径审查基于工具记录和沙箱观察，不能覆盖系统调用级访问；脚本输入与原生日志正文保存在本轮私有临时目录，仓库内仅保留计数和结果。 逐轮审查摘要（`a0c6b0eb:tasks/CODEMODE-AB-1/runs/script-audit.json`）
 - Codex 在 X0 和 X2 都出现原生 `exec` 外层调用和内层 shell 执行。表中的 `REPL / exec` 与 `脚本` 不能跨供应商直接比较，也不能单靠 `exec` 出现判定 X2 机制独有。一次性确认属于启动准备，正式任务人工干预为零。
-- 早期脚本优先试跑中，Claude 的请求数从 4 到 6，输入从 157,266 到 289,217。Codex 的请求数从 7 到 8，输入从 215,061 到 288,724。这是每组一轮且存在启动权限差异的开发诊断，不纳入正式结论。六组调查试跑合计 1,370,254 输入 token 和 334.6 秒。 [早期试跑](runs/) · [脚本优先说明](script-first.md)
+- 早期脚本优先试跑中，Claude 的请求数从 4 到 6，输入从 157,266 到 289,217。Codex 的请求数从 7 到 8，输入从 215,061 到 288,724。这是每组一轮且存在启动权限差异的开发诊断，不纳入正式结论。六组调查试跑合计 1,370,254 输入 token 和 334.6 秒。 早期试跑（`a0c6b0eb:tasks/CODEMODE-AB-1/runs`） · 脚本优先说明（`a0c6b0eb:tasks/CODEMODE-AB-1/script-first.md`）

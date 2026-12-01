@@ -7,7 +7,7 @@ import { CommandError, resolveTarget } from './sessions.mjs';
 import { roles } from '../index/index.mjs';
 import { tierTarget, workerTiers } from '../lib/worker-tiers.mjs';
 import { projectIndex, runtimeDirectory } from './project.mjs';
-import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
+import { assertNotSharedCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 
 export const providers = ['codex', 'agy', 'claude', 'opencode'];
 const keys = ['cli', 'model', 'effort'];
@@ -37,7 +37,7 @@ function validWorkerPolicy(key, value) {
   return key === 'warmMs' && value && typeof value === 'object' && !Array.isArray(value) &&
     Object.entries(value).every(([cli, ms]) => providers.includes(cli) && nonnegativeMs(ms));
 }
-export const costPriceFields = ['freshInput', 'cacheWrite', 'cacheRead', 'output'];
+const costPriceFields = ['freshInput', 'cacheWrite', 'cacheRead', 'output'];
 export const driftDefaults = Object.freeze({
   netLines: null, budgetRaises: 2, slowCommandFactor: 2, slowCommandSamples: 1,
   planLines: 120, repeatedFailures: 2, factMiss: true, sampleIntervalMs: 30_000,
@@ -332,21 +332,6 @@ export function readAccountScheduling(project) {
   return { enabled: accountScheduling.enabled === true, profiles, maxUsedPercent, nearResetMs };
 }
 
-export function readCodexAutoSwitch(project, { env = process.env } = {}) {
-  const { accounts = {} } = readPolicy(project, { optional: true });
-  const cfg = accounts.codexAutoSwitch ?? {};
-  const codexHome = assertNotSharedCodexHome(
-    resolveCodexHome({ codexHome: cfg.codexHome, env }),
-    { env },
-  );
-  return {
-    enabled: cfg.enabled === true,
-    thresholdPercent: cfg.thresholdPercent ?? 85,
-    cooldownMs: cfg.cooldownMs ?? 300_000,
-    codexHome,
-  };
-}
-
 export function readAccountAliases(project, { includeProfiles = true } = {}) {
   if (typeof project !== 'string' || !project) return {};
   let policy = {};
@@ -400,7 +385,7 @@ export function setWorkerProfile(project, choice) {
   return profile;
 }
 
-export function fastModeSupported(cli, model) {
+function fastModeSupported(cli, model) {
   return cli === 'codex' || cli === 'claude' &&
     /^(?:claude-)?opus(?:[-.](?:5(?:[-.]5)?|4[-.]8))?(?:-\d{8})?(?:\[1m\])?$/i.test(model);
 }

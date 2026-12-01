@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runtimeDirectory } from '../cli/project.mjs';
-import { readText, writeState } from './io.mjs';
+import { readText } from './io.mjs';
 
-export const oarProcessPath = project => join(runtimeDirectory(project), 'oar-processes.json');
+const oarProcessPath = project => join(runtimeDirectory(project), 'oar-processes.json');
 
 const exec = promisify(execFile);
 const fields = 'pid=,ppid=,pgid=,uid=,lstart=,comm=';
@@ -147,30 +147,4 @@ export async function projectSessionMemory(project, sessions, read = () => proce
     }
     return { project, rssKiB: unavailableSessions && !measuredSessions ? null : rssKiB, measuredSessions, unavailableSessions };
   });
-}
-
-export async function rememberOarProcesses(project, before) {
-  const path = oarProcessPath(project);
-  const previous = readText(path, '[]');
-  const live = await processTable();
-  const retained = JSON.parse(previous).filter(row => processLiveness(row, live.get(row.pid)) !== 'dead');
-  const candidates = new Map(retained.map(row => [row.pid, row]));
-  if (before) {
-    for (const row of live.values()) {
-      if (row.uid === process.getuid() && row.ppid === process.pid && !before.has(row.pid) &&
-          !/(?:^|[\\/])(?:ps|hc|herdr(?:-core)?)$/.test(row.executable)) {
-        candidates.set(row.pid, { ...row, daemonPid: process.pid });
-      }
-    }
-  }
-  for (const parent of candidates.values()) {
-    if (parent.daemonPid !== process.pid) continue;
-    for (const row of live.values()) {
-      if (row.ppid === parent.pid && row.uid === parent.uid && !candidates.has(row.pid)) {
-        candidates.set(row.pid, { ...row, daemonPid: process.pid });
-      }
-    }
-  }
-  const updated = JSON.stringify([...candidates.values()]) + '\n';
-  if (updated !== previous && (retained.length || candidates.size || previous !== '[]')) writeState(path, updated);
 }
