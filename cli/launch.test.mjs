@@ -134,7 +134,7 @@ test('agy forwards conversations, protects the separator, and clears inherited r
 
 test('agy refuses an inactive or incomplete profile and Claude refuses an alternate entry', async t => {
   const f = fixture(t);
-  const stdout = t.mock.method(console, 'log', () => {});
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
   const opts = { ...f.options, resolveExecutable: assert.fail, checkClaudeEntry: assert.fail, connectHerdr: assert.fail, runForeground: assert.fail };
   const { profiles } = f.accounts;
   unlinkSync(f.table);
@@ -147,28 +147,28 @@ test('agy refuses an inactive or incomplete profile and Claude refuses an altern
   env(t, 'PATH', `${f.cwd}:${process.env.PATH}`);
   env(t, 'LOOM_CLAUDE_CCP_BIN', native);
   assert.notEqual(await main(['claude', '--help'], opts), 0);
-  assert.match(stdout.mock.calls.map(call => call.arguments[0]).join('\n'), /agy.*authAccount.*ccp-required/s);
+  assert.match(stderr.mock.calls.map(call => call.arguments[0]).join('\n'), /agy.*authAccount.*ccp-required/s);
   assert.throws(nativeReceipt, { code: 'ENOENT' });
 });
 
 test('unavailable hc or a failed space creation cannot fall back to the foreground', async t => {
   const f = fixture(t, false);
-  const stdout = t.mock.method(console, 'log', () => {});
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
   for (const connectHerdr of [() => { throw new Error('hc unavailable'); }, async () => ({
     spaces: async () => [], hc: assert.fail, app: async () => { throw new Error('space creation failed'); },
   })]) {
     const code = await main(['codex', '--project', f.project, '--version'], { ...f.options, connectHerdr, runForeground: assert.fail });
     assert.notEqual(code, 0);
   }
-  assert.match(stdout.mock.calls.map(call => call.arguments[0]).join('\n'), /hc unavailable.*space creation failed/s);
+  assert.match(stderr.mock.calls.map(call => call.arguments[0]).join('\n'), /hc unavailable.*space creation failed/s);
 });
 
 test('help lists manual launch syntax while help tokens after the CLI stay native', async t => {
-  const log = t.mock.method(console, 'log', () => {});
+  const stdout = t.mock.method(process.stdout, 'write', () => true);
   await main(['--help']);
   await main(['help', 'agy']);
-  for (const call of log.mock.calls) assert.match(call.arguments[0], /loom agy \[CLI args…\]/);
-  assert.match(log.mock.calls[1].arguments[0], /clears HC_TERMINAL_ID/);
+  for (const call of stdout.mock.calls) assert.match(call.arguments[0], /loom agy \[<cli-args>…\]/);
+  assert.match(stdout.mock.calls[1].arguments[0], /clears\s+HC_TERMINAL_ID/);
 });
 
 for (const cli of ['opencode', 'kimi']) {

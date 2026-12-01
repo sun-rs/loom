@@ -1,17 +1,20 @@
 import { parseArgs } from 'node:util';
-import { guidance, globalAccountsHelp, legacySpelling, publicHelp, routeCommand } from './surface.mjs';
+import { routeCommand } from './surface.mjs';
+import { commandOutput, loomManifest, parseInvocation } from './output.mjs';
+import { legacyJsonHint } from './legacy-json-error.mjs';
+import { renderSkillIndex } from '../lib/agent-cli-render/src/index.mjs';
 import { launchManualCli, manualClis } from './launch.mjs';
 import { durationMs } from '../lib/worker-tiers.mjs';
 import { memoryCommand } from './memory.mjs';
 import { roles } from '../index/index.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
-import { control, daemonUsage, grantUsage, spawnHelp, spawnUsage, startDaemon, workerGrant } from './control.mjs';
+import { control, daemonUsage, grantUsage, startDaemon, workerGrant } from './control.mjs';
 import { checkDeliveryQueue, upgrade, upgradePendingExit, upgradeUsage } from './upgrade.mjs';
 import { history, historyReader, waveHistory } from './history.mjs';
-import { callerAddress, managedProject, projectDirectory, projectIndex, projectOption, projectReceipt, projectSessions } from './project.mjs';
-import { send, sendAdvancedHelp, sendHelp, sendUsage } from './send.mjs';
+import { callerAddress, managedProject, projectDirectory, projectIndex, projectReceipt, projectSessions } from './project.mjs';
+import { send } from './send.mjs';
 import { CommandError, predecessors, readState, resolveTarget } from './sessions.mjs';
-import { presentState } from './state.mjs';
+import { presentState, stateView } from './state.mjs';
 import { withTuiVersionWarnings } from './tui-version.mjs';
 import { pendingWork } from '../inbox/engine.mjs';
 import { messageIdPattern } from '../inbox/message.mjs';
@@ -23,62 +26,19 @@ import { readPolicy } from './policy.mjs';
 import { indexLine } from '../lib/agent-memory/memory/project.mjs';
 import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
 import { join } from 'node:path';
-import { runSeniorTool, seniorToolUsage } from './senior-tool.mjs';
+import { runSeniorTool } from './senior-tool.mjs';
 
 const strings = (...keys) => Object.fromEntries(keys.map(key => [key, { type: 'string' }]));
 const flags = (...keys) => Object.fromEntries(keys.map(key => [key, { type: 'boolean' }]));
 const projectArgs = strings('project');
-const help = {
-  'senior-tool': [seniorToolUsage],
+// Existing validation messages also appear inside explicit JSON errors.
+const argumentMessages = {
   lint: ['loom lint [--project DIR] [--json]'],
-  'audit-findings': ['loom audit-findings <phase> [--project DIR]',
-    'loom audit-findings <phase> --id ID --category CATEGORY --evidence TEXT',
-    'loom audit-findings <phase> --id ID --regression PROJECT_RELATIVE_PATH'],
-  hist: [
-    'loom hist <role|task|addr> [--project DIR] [--turn N | --turns N] [--level L1|L2] [--json]',
-    'loom hist --role ROLE [--project DIR] [--since ISO-TIME|N|turn:ADDR#N] [--turn N | --turns N] [--level L1|L2] [--json]',
-    'loom hist --wave W [--project DIR] [--diff] [--evidence] [--json]',
-    'loom hist --grep KW [--project DIR] [--turns N] [--level L1|L2] [--json]',
-    'History paging: [--before N|turn:ADDR#N] [--page N] or [--all] for L1 summaries. Page 1 is the newest.',
-    'Turn filters: [--outcome failed|aborted|quota|blocked|unverified|recovered] [--diff] [--evidence]',
-    'L2 tool filters: [--tool shell|edit|read|other] [--cmd REGEX] [--tail N] [--only-failed] [--with-calls]',
-  ],
-  state: ['loom state <target> [--project DIR]'],
+  'audit-findings': ['loom audit-findings <phase> [--project DIR]'],
   memory: ['loom memory search <query> [--project DIR] [--json]'],
-  mem: [
-    'loom mem search <query> [--project DIR] [--json]',
-    'loom mem show <id> [--project DIR] [--json]',
-    'loom mem write --entry <json> --request-id <id> --expected-revision null [--project DIR] [--json]',
-    'loom mem update <id> --entry <json> --request-id <id> --expected-revision <revision> [--project DIR] [--json]',
-    'loom mem invalidate <id> --request-id <id> --expected-revision <revision> [--project DIR] [--json]',
-    'loom mem proposals list [--project DIR] [--json]',
-    'loom mem proposals approve <id> [--project DIR] [--json]',
-    'loom mem proposals reject <id> [--reason TEXT] [--project DIR] [--json]',
-  ],
-  status: ['loom status [--project DIR] [--json] [--all] [--section deliveries|todos|roles|accounts|roster]'],
-  pause: ['loom pause --reason TEXT [--project DIR]', 'loom pause --clear [--project DIR]'],
-  accounts: [
-    ...globalAccountsHelp,
-    'loom accounts [--project DIR] [--json] [--refresh] [--cli CLI[,CLI...]]',
-    'loom accounts add codex --from-home DIR [--alias NAME] [--codex-home DIR] [--json]',
-    'loom accounts list [codex] [--json]',
-    'loom admin accounts switch agy <accountRef> [--json]',
-    'loom admin accounts switch codex <account> [--codex-home DIR] [--json]',
-    'loom accounts remove codex <account> [--json]',
-    'loom accounts codex reset-card consume [account] [--card ID] [--confirm] [--codex-home DIR] [--json]',
-    'loom accounts codex magpie import <magpie-id> --from-logins FILE --operation-id UUID --confirm-source-paused [--json]',
-    'loom accounts codex magpie reconcile [--json]',
-    'loom accounts codex magpie export <account-ref> --output FILE --operation-id UUID [--json]',
-    'loom accounts codex magpie ack --operation-id UUID --confirm-received [--json]',
-    'loom accounts codex reset-card history [--json]',
-    'Omit --confirm to list available card IDs and expiry dates in a dry run. To consume, supply both --card ID and --confirm.',
-  ],
-  up: [
-    'loom up [--project DIR]',
-    'loom up [--resume | --fresh] [--cli CLI] [--model MODEL] [--effort EFFORT] [--entry PATH] [--account-dir DIR] [--cwd DIR] [--timeout-ms N] [--json]',
-    'Starts or resumes Super in the global "Loom" space. Legacy: loom up --project DIR (use loom project up DIR).',
-  ],
-  project: ['loom project up [DIR] [--project DIR]', 'loom project resume [DIR] [--project DIR] [--json]'],
+  pause: ['loom pause --reason TEXT [--project DIR]'],
+  up: ['loom up [--project DIR]'],
+  project: ['loom project up [DIR] [--project DIR]'],
   'worker-resume': ['loom worker resume [TASK|ADDR] [--project DIR] [--json]'],
   recover: ['loom project recover [--project DIR | --all-projects] [--all] [--json]'],
   resume: ['loom resume <addr> [--tier host] [--project DIR] [--cli CLI] [--model MODEL] [--account-dir DIR] [--entry PATH] [--timeout-ms N] [--json]'],
@@ -88,43 +48,18 @@ const help = {
     'loom layout adopt --project DIR --leader HC_ADDRESS --auditor HC_ADDRESS',
   ],
   super: ['loom super --terminal HC_ADDRESS [--project DIR]', 'loom super --close [--reason TEXT]'],
-  cost: ['loom cost [--project DIR]', 'Reports role usage, rotation briefing tokens, the rolling consumption pyramid, estimated USD costs, session-tree RSS and per-turn acceptance timing.'],
   gate: ['loom gate pack <gate-id> [--round N] [--reuse] [--project DIR] [--base REF] [--candidate REF] [--question TEXT]'],
-  escalate: ['loom escalate <gate-id> --reason REASON --evidence TEXT [--round N] [--project DIR] [--base REF] [--candidate REF]',
-    'Leader only. Reasons: protected-file, assertion, skip-only, confirmed-fact-miss, sandbox-escape.'],
-  stop: ['loom stop <target> [--project DIR]'],
-  send: [sendUsage, sendHelp],
-  handover: ['loom handover <leader|auditor|super> --project DIR [--to ADDR]'],
-  spawn: [spawnUsage, spawnHelp],
+  escalate: ['loom escalate <gate-id> --reason REASON --evidence TEXT [--round N] [--project DIR] [--base REF] [--candidate REF]'],
   assign: ['loom assign --resume-attempt <task|addr> [--reason TEXT] [--project DIR]'],
   keep: ['loom keep <task|addr> [--clear] [--project DIR]'],
   release: ['loom release <task|addr> [--project DIR]'],
-  'worker-check': ['loom worker-check [--project DIR]'],
   'worker-handoff': ['loom worker-handoff --wip TEXT --passed TEXT --pending TEXT [--project DIR]',
     'loom worker-handoff <task|addr> [--reason no-progress | --reason fabrication|overreach --evidence TEXT] [--project DIR]'],
-  grant: [grantUsage,
-    'loom grant host --standing --kinds full-test,eval,proof --project DIR --ttl DURATION --uses N --reason REASON (Super)',
-    'loom grant host --revoke ID [--project DIR] (Super)',
-    'loom grant host TASK --unconfined --kind full-test|eval|proof --reason REASON [--ttl DURATION] [--project DIR] (Leader)',
-    'The active Leader or Auditor can self-sign standard host grants for a task until the card ends. The Leader can use --request to ask Super.',
-    '--unconfined disables Loom outer Seatbelt for all CLIs. It requires Super issuance or a standing grant.'],
-  rotate: ['loom rotate --self [--prepare | --reason R] [--project DIR]',
-    'loom rotate --target <leader|auditor|ADDR> [--prepare | --reason R] [--cli CLI] [--model MODEL] [--effort EFFORT] [--passive] [--project DIR] (Super)'],
-  'rotation-policy': ['loom rotation-policy <scope|ruling|correction|profile|error|incident|spot-check|audit|constraint|verify-note|verify|verify-decision|abort|rule-change> [--project DIR]',
-    'Scope uses --phase or --goal. Records use --target, --detail and --evidence FILE[:LINE] where required. See docs/ORG.md for actions and verdicts.'],
+  rotate: ['loom rotate --self [--prepare | --reason R] [--project DIR]'],
+  'rotation-policy': ['loom rotation-policy <scope|ruling|correction|profile|error|incident|spot-check|audit|constraint|verify-note|verify|verify-decision|abort|rule-change> [--project DIR]'],
   switch: ['loom switch <leader|auditor|worker> --project DIR --to <1-based index|cli/model/effort[/fast]>'],
-  daemon: [daemonUsage],
-  upgrade: [upgradeUsage],
-  ls: ['loom ls [--project DIR]'],
-  doctor: ['loom doctor --project DIR [--fix | --prompts]', 'Reports project-owned residue. --prompts checks local CLI versions and prompt handling in an isolated test.'],
-  notifications: [
-    'loom notifications [--project DIR] [--peek|--take|--history]',
-    'loom notifications [--project DIR] --needs-decision TEXT [--kind decision | --audit-escalation REASON]',
-    'loom notifications [--project DIR] --resolve-decision ID --reason TEXT',
-    'loom notifications [--project DIR] --complete TEXT [--phase ID]',
-    'loom notifications [--project DIR] --gate-complete ID [--candidate SHA]',
-    'Previews pending events by default. --take acknowledges them. --history includes acknowledged events.',
-  ],
+  doctor: ['loom doctor --project DIR [--fix | --prompts]'],
+  notifications: ['loom notifications [--project DIR] [--peek|--take|--history]'],
 };
 const commands = {
   hist: { ...strings('turn', 'turns', 'level', 'role', 'project', 'since', 'before', 'page', 'outcome', 'wave', 'grep', 'tool', 'cmd', 'tail'),
@@ -156,7 +91,7 @@ const commands = {
   tui: { ...projectArgs, ...flags('all', 'once') },
   layout: { ...projectArgs, ...strings('leader', 'auditor'), ...flags('json') },
   super: { ...projectArgs, ...strings('terminal', 'reason'), ...flags('close') },
-  gate: { ...projectArgs, ...strings('base', 'candidate', 'question', 'round', 'reviewer', 'conflict', 'evidence'), ...flags('reuse') },
+  gate: { ...projectArgs, ...strings('base', 'candidate', 'question', 'round', 'reviewer', 'conflict', 'evidence'), ...flags('reuse', 'json') },
   escalate: { ...projectArgs, ...strings('base', 'candidate', 'reason', 'evidence', 'round') },
   memory: { ...projectArgs, ...flags('json') },
   mem: { ...projectArgs, ...strings('entry', 'request-id', 'expected-revision', 'reason'), ...flags('json') },
@@ -301,21 +236,17 @@ function parse(command, args) {
   }
 }
 
-const emit = value => console.log(JSON.stringify(value));
 const errorExit = code => code === 'invalid-arguments' ? 2 :
   ['forbidden', 'permission-denied', 'not-found', 'ambiguous-target'].includes(code) ? 3 :
     ['not-ready', 'not-implemented', 'state-conflict'].includes(code) ? 4 : 1;
 
-function render(entries, invocation, all) {
-  let lines = entries.flatMap(line => String(line).split(/\r?\n/));
-  if (!all && lines.length > 20) lines = [...lines.slice(0, 19), '更多：loom ' + invocation + ' --all'];
-  if (lines.length) console.log(lines.join('\n'));
-}
-
 function roleForHelp() {
   const project = process.env.LOOM_PROJECT;
   const addr = callerAddress();
-  if (project && addr) return projectSessions(projectDirectory()).find(row => row.addr === addr && row.endedAt === null)?.role;
+  if (project && addr) {
+    try { return projectSessions(projectDirectory()).find(row => row.addr === addr && row.endedAt === null)?.role; }
+    catch { return undefined; }
+  }
 }
 
 function evidencePath(value) {
@@ -324,16 +255,17 @@ function evidencePath(value) {
 
 const unavailable = name => { throw new CommandError('not-implemented', name + ' is not implemented yet'); };
 
-function renderTodos(rows, invocation, all) {
-  render(rows.map(row => {
-    const title = (row.text ?? row.subject ?? row.type).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
-    const age = row.waitingMs === undefined ? '' :
-      ` ${row.owner} ${row.stage} ${Math.floor(row.waitingMs / 60_000)}m${row.overdue ? ' overdue' : ''}`;
-    return `${row.id}${age} · ${title}`;
-  }), invocation, all);
+function todoList(rows) {
+  return {
+    columns: ['ID', 'Owner', 'Stage', 'Subject'],
+    rows: rows.map(row => [row.id, row.owner, row.waitingMs === undefined ? row.stage :
+      `${row.stage} ${Math.floor(row.waitingMs / 60_000)}m${row.overdue ? ' overdue' : ''}`,
+    row.text ?? row.subject ?? row.type]),
+    empty: 'No open to-dos.',
+  };
 }
 
-async function todo(directory, values, positionals) {
+async function todo(directory, values, positionals, output) {
   const [verb, ...tail] = positionals;
   const { owner, overdue, due, kind, reason, phase, evidence } = values;
   const all = values.all || values.history;
@@ -367,12 +299,12 @@ async function todo(directory, values, positionals) {
       const selected = rows.find(row => row.id === subject || displayTodo(row).id === subject);
       if (!selected) throw new CommandError('not-found', 'Todo not found: ' + subject);
       const displayed = displayTodo(selected);
-      if (values.json) emit({ ...receipt, todo: displayed });
-      else renderTodos([displayed], 'todo show ' + displayed.id, all);
+      if (values.json) output.json({ ...receipt, todo: displayed });
+      else output.human(todoList([displayed]));
     } else {
       const displayed = rows.map(displayTodo);
-      if (values.json) emit({ ...receipt, [result.notifications ? 'notifications' : 'todos']: displayed });
-      else renderTodos(displayed, 'todo', all);
+      if (values.json) output.json({ ...receipt, [result.notifications ? 'notifications' : 'todos']: displayed });
+      else output.page(todoList(displayed), 'todo', all);
     }
     return;
   }
@@ -383,7 +315,7 @@ async function todo(directory, values, positionals) {
     if (!reason?.trim() || [kind, due, owner, phase, evidence].some(value => value !== undefined)) {
       invalid('Todo done requires --reason TEXT');
     }
-    await writeTodo(directory, values, { action: 'done', subject, reason });
+    await writeTodo(directory, values, { action: 'done', subject, reason }, output);
     return;
   }
   if (verb !== 'add') invalid('Unknown todo verb: ' + verb);
@@ -400,17 +332,17 @@ async function todo(directory, values, positionals) {
   } else {
     if (!owner || due === undefined) invalid('Todo add requires --owner ROLE and --due DURATION');
     if (phase !== undefined || reason !== undefined) invalid('Unexpected --phase or --reason');
-    await writeTodo(directory, values, { action: 'add', subject, owner, due, kind });
+    await writeTodo(directory, values, { action: 'add', subject, owner, due, kind }, output);
     return;
   }
-  emit({ ...await request(directory, 'notifications', args), ...projectReceipt(directory) });
+  output.json({ ...await request(directory, 'notifications', args), ...projectReceipt(directory) });
 }
 
-async function writeTodo(directory, values, args) {
+async function writeTodo(directory, values, args, output) {
   const result = await request(directory, 'todo', args);
   const row = displayTodo(result.todo);
-  if (values.json) emit({ ...result, ...projectReceipt(directory), todo: row });
-  else console.log(`OK todo ${row.id} owner=${row.owner}`);
+  if (values.json) output.json({ ...result, ...projectReceipt(directory), todo: row });
+  else output.human(`OK todo ${row.id} owner=${row.owner}`);
 }
 
 function isMagpieCommand(args) {
@@ -418,92 +350,121 @@ function isMagpieCommand(args) {
   return args[offset] === 'accounts' && args[offset + 1] === 'codex' && args[offset + 2] === 'magpie';
 }
 
-function reportError(error, args, { manual = false } = {}) {
+function reportError(error, args, invocation, { manual = false, role } = {}) {
   const code = typeof error.code === 'string' && /^[a-z-]+$/.test(error.code) ? error.code : 'unavailable';
-  if (isMagpieCommand(args)) {
-    const message = code === 'invalid-arguments' ? 'Check arguments with loom admin accounts codex magpie --help.' :
-      code === 'unavailable' ? 'Magpie handoff could not reach its local service.' : error.message;
-    emit({ ok: false, error: { code, message } });
-    return errorExit(code);
+  const exitCode = errorExit(code);
+  let message = error.message;
+  const magpie = isMagpieCommand(args);
+  if (magpie) {
+    if (code === 'invalid-arguments') message = 'Check arguments with loom admin accounts codex magpie --help.';
+    if (code === 'unavailable') message = 'Magpie handoff could not reach its local service.';
   }
-  let hint = '';
-  if (!manual) {
-    let project;
-    try { project = projectDirectory(); } catch { project = process.cwd(); }
-    hint = guidance(args, code, error.message, project);
+  if (invocation.mode === 'json') {
+    if (!magpie) {
+      let project;
+      try { project = projectDirectory(); } catch { project = process.cwd(); }
+      message += legacyJsonHint(args, code, message, project);
+    }
+    return commandOutput(invocation).json({ ok: false, error: { code, message,
+      ...(!magpie && error.freshCommand && { freshCommand: error.freshCommand }) } }, exitCode);
   }
-  emit({ ok: false, error: { code, message: error.message + hint,
-    ...(error.freshCommand && { freshCommand: error.freshCommand }) } });
-  return errorExit(code);
+  const diagnostic = manual ? invocation : parseInvocation(loomManifest, args, { role: role() });
+  const parsed = diagnostic.error;
+  const useParseError = code === 'invalid-arguments' && !magpie && parsed && (
+    parsed.rule === 'unknown-command' && /^Unknown (?:command|verb|todo verb)/.test(message) ||
+    parsed.rule === 'unknown-option' && /^Unknown option/.test(message) ||
+    parsed.rule === 'missing-parameter' && /^(?:Expected|loom send)/.test(message));
+  if (useParseError) message = parsed.message;
+  if (code === 'forbidden' || code === 'permission-denied') message += '\nAsk the Leader if you need access.';
+  if (code === 'invalid-arguments' && /absolute project|Project directory does not exist/i.test(message)) {
+    const path = diagnostic.entry.path.join(' ');
+    const directory = process.cwd();
+    const argument = /^[\w./@+-]+$/.test(directory) ? directory : "'" + directory.replaceAll("'", "'\"'\"'") + "'";
+    if (path) message += '\nExample: loom ' + path + ' --project ' + argument;
+  }
+  if (code === 'not-ready' || code === 'state-conflict') {
+    message += '\nCheck the current state with loom status or loom card show TASK.';
+  }
+  if (error.freshCommand && !magpie) message += '\n' + error.freshCommand;
+  if (manual) message = code + ': ' + message;
+  return commandOutput(useParseError ? diagnostic : { ...diagnostic, kind: 'command' })
+    .error({ code, message, ...(useParseError && { rule: parsed.rule }) }, exitCode);
 }
 
 export async function main(argv, manualOptions) {
   const [group, ...rest] = argv;
+  // A leading native CLI name owns its argv, including help and JSON switches.
   if (manualClis.includes(group)) {
-    try { return await launchManualCli({ cli: group, args: rest }, manualOptions); }
-    catch (error) { return reportError(error, [group], { manual: true }); }
+    const invocation = parseInvocation(loomManifest, [group]);
+    const { notice } = commandOutput(invocation);
+    try { return await launchManualCli({ cli: group, args: rest }, { report: notice, ...manualOptions }); }
+    catch (error) { return reportError(error, [group], invocation, { manual: true }); }
   }
-  const advanced = group === '--help-all' || rest.includes('--help-all');
-  if (!group || ['help', '--help', '-h', '--help-all'].includes(group) || advanced) {
-    const topic = group === 'help' ? rest.filter(arg => arg !== '--help-all').join(' ') : advanced && group !== '--help-all' ? group : undefined;
-    const role = advanced ? undefined : roleForHelp();
-    console.log(publicHelp(role, advanced, topic).join('\n'));
-    return 0;
-  }
-  if (rest.length === 1 && ['--help', '-h'].includes(rest[0]) && Object.hasOwn(help, group) &&
-      legacySpelling([group]) && !['layout', 'handover'].includes(group)) {
-    console.log([...help[group], projectOption].join('\n'));
-    return 0;
-  }
-  if (rest.at(-1) === '--help' || rest.at(-1) === '-h') {
-    const topic = [group, ...rest.slice(0, -1)].join(' ');
-    const lines = publicHelp(roleForHelp(), false, topic);
-    if (lines.length) { console.log(lines.join('\n')); return 0; }
-  }
+  let selectedRole;
+  const role = () => (selectedRole ??= { value: roleForHelp() }).value;
+  const invocation = parseInvocation(loomManifest, argv);
+  const output = commandOutput(invocation);
+  const fail = error => reportError(error, argv, invocation, { role });
   try {
-    if (group === 'accounts' && ['switch', 'migrate'].includes(rest[0])) {
-      const { values, positionals } = parse('global-accounts', rest);
+    if (invocation.kind === 'help') {
+      const current = parseInvocation(loomManifest, argv, { role: role() });
+      const helpOutput = commandOutput(current);
+      return current.kind === 'help' ? helpOutput.help() : helpOutput.error(current.error, current.exitCode);
+    }
+    if (invocation.entry.dispatch === 'skill-index') {
+      if (invocation.kind === 'error') {
+        if (invocation.mode === 'json') return fail(new CommandError('invalid-arguments', invocation.error.message));
+        return output.error(invocation.error, invocation.exitCode);
+      }
+      const { values } = invocation;
+      return output.document(renderSkillIndex(loomManifest, { role: values.role ?? role(), topic: values.topic, all: values.all }));
+    }
+    if (invocation.kind === 'error' && (['help', '--help', '-h', '--help-all', '--help-advanced'].includes(group) ||
+        ['invalid-help', 'hidden-help'].includes(invocation.error.rule))) {
+      const current = parseInvocation(loomManifest, argv, { role: role() });
+      if (invocation.mode === 'json') return fail(new CommandError('invalid-arguments', current.error.message));
+      return commandOutput(current).error(current.error, current.exitCode);
+    }
+    if (group === 'accounts' && ['switch', 'migrate'].includes(rest[0]) ||
+        group === 'admin' && rest[0] === 'accounts' && rest[1] === 'migrate') {
+      const { values, positionals } = parse('global-accounts', group === 'admin' ? rest.slice(1) : rest);
       const { runGlobalAccounts, formatGlobalAccounts } = await import('./global-accounts.mjs');
       const result = await runGlobalAccounts(positionals, values);
-      if (values.json) emit(result);
-      else console.log(formatGlobalAccounts(result));
+      if (values.json) output.json(result);
+      else output.human(formatGlobalAccounts(result));
       return 0;
     }
-    const routing = routeCommand(argv);
+    const routing = routeCommand(argv, invocation);
     if (routing.alias) {
       if (process.env.LOOM_PROJECT && process.env.LOOM_ADDR) {
         try { await request(projectDirectory(), 'cli-alias', { alias: routing.alias }, { timeout: 750 }); }
         catch { /* A legacy daemon or offline project can still serve the command. */ }
-      } else if (process.stderr.isTTY) console.error('→ 新写法：loom ' + routing.path);
+      } else if (process.stderr.isTTY) output.notice('→ 新写法：loom ' + routing.path);
     }
-    return await runCommand(routing, argv);
+    return await runCommand(routing, output, invocation, fail);
   } catch (error) {
-    return reportError(error, argv);
+    return fail(error);
   }
 }
 
-async function runCommand(routing, argv) {
+async function runCommand(routing, output, invocation, fail) {
   const { command, args: rest } = routing;
   {
     if (command === 'send') {
-      if (rest.length === 1 && rest[0] === '--help-advanced') {
-        console.log([sendUsage, sendHelp, sendAdvancedHelp, projectOption].join('\n'));
-        return 0;
-      }
-      const result = await send(rest);
-      if (!result.ok) return reportError(result.error, argv);
-      if (rest.includes('--json')) emit(result);
-      else if (result.status === 'recorded') console.log('OK Super todo ' + result.todoId);
-      else console.log('OK send ' + (result.id ?? result.deliveryId ?? result.receipt ?? result.addr ?? 'queued'));
+      const result = await send(rest, invocation);
+      if (!result.ok) return fail(result.error);
+      if (invocation.mode === 'json') output.json(result);
+      else if (result.status === 'recorded') output.human('OK Super todo ' + result.todoId);
+      else output.human('OK send ' + (result.id ?? result.deliveryId ?? result.receipt ?? result.addr ?? 'queued'));
       return 0;
     }
     if (command === 'spawn' || command === 'daemon') {
       const result = await control(command, rest);
-      if (result) emit(result);
-      return result?.ok === false ? result.pending ? upgradePendingExit : 1 : 0;
+      if (result) return output.json(result, result.ok === false ? result.pending ? upgradePendingExit : 1 : 0);
+      return 0;
     }
     if (command === 'grant') {
-      emit(await workerGrant(rest));
+      output.json(await workerGrant(rest));
       return 0;
     }
     if (command === 'delivery-admin') {
@@ -517,18 +478,16 @@ async function runCommand(routing, argv) {
       const directory = projectDirectory(project);
       if (action === 'check') {
         const result = await checkDeliveryQueue(directory);
-        emit(result);
-        return result.ok ? 0 : upgradePendingExit;
+        return output.json(result, result.ok ? 0 : upgradePendingExit);
       }
       const result = await request(directory, command, { action, id, reason });
-      if (json) emit(result);
-      else console.log(`OK delivery ${id} ${result.delivery.status}`);
+      if (json) output.json(result);
+      else output.human(`OK delivery ${id} ${result.delivery.status}`);
       return 0;
     }
     if (command === 'upgrade') {
-      const result = await upgrade(rest);
-      emit(result);
-      return result.eligible === false ? 4 : result.ok ? 0 : result.pending || result.check ? upgradePendingExit : 1;
+      const result = await upgrade(rest, { warn: output.warn });
+      return output.json(result, result.eligible === false ? 4 : result.ok ? 0 : result.pending || result.check ? upgradePendingExit : 1);
     }
     if (command === 'handover') {
       const { main: handover, queueBrief } = await import('../handover/cli.mjs');
@@ -550,8 +509,8 @@ async function runCommand(routing, argv) {
         projectDirectory,
         locate: false,
         emit(result) {
-          if (result.project) emit({ ...result, ...projectReceipt(result.project) });
-          else emit(result);
+          if (result.project) output.json({ ...result, ...projectReceipt(result.project) });
+          else output.json(result);
         },
       });
     }
@@ -565,14 +524,14 @@ async function runCommand(routing, argv) {
         throw new CommandError('forbidden', '测试孤儿回收由 Super 管理');
       }
       const { testFixtureOrphans } = await import('../daemon/test-fixtures.mjs');
-      emit(await testFixtureOrphans({ ids: positionals, execute: values.execute,
+      output.json(await testFixtureOrphans({ ids: positionals, execute: values.execute,
         protectedPaths: values.project ? [projectDirectory(values.project)] : [] }));
       return 0;
     }
     if (['up', 'project', 'recover', 'resume', 'worker-resume', 'tui', 'layout', 'super'].includes(command)) {
       const { values, positionals } = parse(command, rest);
       if (command === 'tui') {
-        if (positionals.length || values.all && values.project !== undefined) invalid(help.tui[0]);
+        if (positionals.length || values.all && values.project !== undefined) invalid(argumentMessages.tui[0]);
         const { statusTui } = await import('./status-tui.mjs');
         return await statusTui({ project: values.all ? undefined : projectDirectory(values.project), once: values.once });
       }
@@ -593,30 +552,30 @@ async function runCommand(routing, argv) {
       }
       if (command === 'project') {
         const [action, dir] = positionals;
-        if (!['up', 'resume'].includes(action) || positionals.length > 2 || dir && values.project !== undefined) invalid(help.project[0]);
+        if (!['up', 'resume'].includes(action) || positionals.length > 2 || dir && values.project !== undefined) invalid(argumentMessages.project[0]);
         const project = projectDirectory(dir ?? values.project);
-        if (action === 'up') emit(await runProjectUp(project));
+        if (action === 'up') output.json(await runProjectUp(project));
         else {
           const { requireSuperCaller } = await import('../daemon/recover.mjs');
           requireSuperCaller(process.env, project);
           await startDaemon(project);
-          emit({ ...await request(project, 'project-resume', {}), ...projectReceipt(project) });
+          output.json({ ...await request(project, 'project-resume', {}), ...projectReceipt(project) });
         }
         return 0;
       }
       if (command === 'worker-resume') {
-        if (positionals.length > 1 || positionals[0] === '') invalid(help['worker-resume'][0]);
+        if (positionals.length > 1 || positionals[0] === '') invalid(argumentMessages['worker-resume'][0]);
         const project = projectDirectory(values.project);
-        emit({ ...await request(project, 'worker-resume', { target: positionals[0] }), ...projectReceipt(project) });
+        output.json({ ...await request(project, 'worker-resume', { target: positionals[0] }), ...projectReceipt(project) });
         return 0;
       }
       if (command === 'up') {
         if (values.project !== undefined) {
-          if (positionals.length) invalid(help.up[0]);
-          emit(await runProjectUp(projectDirectory(values.project)));
+          if (positionals.length) invalid(argumentMessages.up[0]);
+          output.json(await runProjectUp(projectDirectory(values.project)));
           return 0;
         }
-        if (positionals.length) invalid(help.up[0]);
+        if (positionals.length) invalid(argumentMessages.up[0]);
         const timeoutMs = values['timeout-ms'] === undefined ? undefined : positiveNumber(values['timeout-ms']);
         if (values['timeout-ms'] !== undefined && timeoutMs === undefined) invalid('Expected a positive integer for --timeout-ms');
         const { formatSuperChooseText, superUp } = await import('../daemon/super-up.mjs');
@@ -625,12 +584,12 @@ async function runCommand(routing, argv) {
           entry: values.entry, accountDir: values['account-dir'], cwd: values.cwd, cliVersion: values['cli-version'],
           ...(timeoutMs !== undefined && { readyTimeoutMs: timeoutMs }),
         });
-        if (result.action === 'choose' && !values.json) console.log(formatSuperChooseText(result));
-        else emit(result);
+        if (result.action === 'choose' && !values.json) output.human(formatSuperChooseText(result));
+        else output.json(result);
         return 0;
       }
       if (command === 'recover') {
-        if (positionals.length || values['all-projects'] && values.project !== undefined) invalid(help.recover[0]);
+        if (positionals.length || values['all-projects'] && values.project !== undefined) invalid(argumentMessages.recover[0]);
         const { formatRecoverText, recoverAllProjects, recoverProject, requireSuperCaller } = await import('../daemon/recover.mjs');
         const scope = values['all-projects'] ? undefined : projectDirectory(values.project);
         requireSuperCaller(process.env, scope);
@@ -645,13 +604,13 @@ async function runCommand(routing, argv) {
             result = { ok: true, ...await recoverProject(scope, options) };
           }
         }
-        if (values.json) emit(result);
-        else console.log(formatRecoverText(result));
+        if (values.json) output.json(result);
+        else output.human(formatRecoverText(result));
         return 0;
       }
       if (command === 'resume') {
         const [target] = positionals;
-        if (positionals.length !== 1 || !target.trim()) invalid(help.resume[0]);
+        if (positionals.length !== 1 || !target.trim()) invalid(argumentMessages.resume[0]);
         const timeoutMs = values['timeout-ms'] === undefined ? undefined : positiveNumber(values['timeout-ms']);
         if (values['timeout-ms'] !== undefined && timeoutMs === undefined) invalid('Expected a positive integer for --timeout-ms');
         const project = projectDirectory(values.project);
@@ -666,7 +625,7 @@ async function runCommand(routing, argv) {
             entry: values.entry, cliVersion: values['cli-version'], ...(values.tier !== undefined && { tier: values.tier }),
             ...(timeoutMs !== undefined && { timeoutMs }),
           });
-          emit({ ...result, ...projectReceipt(project) });
+          output.json({ ...result, ...projectReceipt(project) });
           return 0;
         } catch (error) {
           if (daemonAbsent(error)) {
@@ -676,37 +635,37 @@ async function runCommand(routing, argv) {
         }
       }
       if (command === 'super' && values.close) {
-        if (positionals.length || values.terminal !== undefined) invalid(help.super[1]);
+        if (positionals.length || values.terminal !== undefined) invalid(argumentMessages.super[1]);
         const { superClose } = await import('../daemon/super-up.mjs');
-        emit(await superClose({ reason: values.reason ?? 'normal' }));
+        output.json(await superClose({ reason: values.reason ?? 'normal' }));
         return 0;
       }
       const project = projectDirectory(values.project);
       const { readLayout, superLayout, visibleRoles } = await import('../daemon/herdr-layout.mjs');
       if (command === 'super') {
-        if (positionals.length || !/^t[0-9a-z]+$/.test(values.terminal ?? '')) invalid(help.super[0]);
-        emit({ ok: true, layout: await superLayout(project, values.terminal) });
+        if (positionals.length || !/^t[0-9a-z]+$/.test(values.terminal ?? '')) invalid(argumentMessages.super[0]);
+        output.json({ ok: true, layout: await superLayout(project, values.terminal) });
       } else if (positionals[0] === 'get') {
         const role = positionals[1];
-        if (positionals.length !== 2 || ![...visibleRoles, 'status'].includes(role) || values.leader || values.auditor) invalid(help.layout[0]);
+        if (positionals.length !== 2 || ![...visibleRoles, 'status'].includes(role) || values.leader || values.auditor) invalid(argumentMessages.layout[0]);
         const tab = readLayout(project)?.tabs[role];
         if (!tab?.terminal || tab.addr && !projectIndex(project).query({ addr: tab.addr }).some(row => row.endedAt === null)) {
           throw new CommandError('not-found', `No live ${role} terminal recorded in ${project}`);
         }
-        if (values.json) emit(tab);
-        else console.log(tab.terminal);
+        if (values.json) output.json(tab);
+        else output.human(tab.terminal);
       } else {
         if (positionals.length !== 1 || positionals[0] !== 'adopt' || values.json ||
-            !visibleRoles.every(role => /^t[0-9a-z]+$/.test(values[role] ?? ''))) invalid(help.layout[1]);
-        emit(await request(project, 'layout-adopt', { leader: values.leader, auditor: values.auditor }));
+            !visibleRoles.every(role => /^t[0-9a-z]+$/.test(values[role] ?? ''))) invalid(argumentMessages.layout[1]);
+        output.json(await request(project, 'layout-adopt', { leader: values.leader, auditor: values.auditor }));
       }
       return 0;
     }
-    if (command === 'senior-tool') return await runSeniorTool(rest);
+    if (command === 'senior-tool') return await runSeniorTool(rest, output.human);
     if (command === 'card-start') {
       const [task, ...args] = rest;
       if (!task) invalid('Expected a card ID');
-      emit(await control('spawn', ['worker', ...args], { cardId: task }));
+      output.json(await control('spawn', ['worker', ...args], { cardId: task }));
       return 0;
     }
     if (command === 'card-evidence') {
@@ -723,25 +682,25 @@ async function runCommand(routing, argv) {
       const result = await request(projectDirectory(values.project), 'card-evidence', {
         task, action: views[0], tail: positiveNumber(values.tail) ?? 20, file,
       });
-      if (values.json) emit(result);
-      else render(result.diff?.split('\n') ?? result.log?.map(entry => entry.body) ??
-        [...(result.acceptance ?? []), ...(result.lastResult ? [JSON.stringify(result.lastResult)] : [])],
+      if (values.json) output.json(result);
+      else output.page(result.diff ?? (result.log?.map(entry => entry.body) ??
+        [...(result.acceptance ?? []), ...(result.lastResult ? [JSON.stringify(result.lastResult)] : [])]).join('\n'),
       'card show ' + task, values.all);
       return 0;
     }
     const { values, positionals } = parse(command, rest);
-    if (command === 'doctor' && values.prompts && values.fix) invalid(help.doctor[0]);
+    if (command === 'doctor' && values.prompts && values.fix) invalid(argumentMessages.doctor[0]);
     if (command === 'mem') {
       let directory;
       try { directory = projectDirectory(values.project); }
       catch { invalid('Expected an accessible absolute project directory'); }
-      emit(await memoryCommand(directory, positionals, values));
+      output.json(await memoryCommand(directory, positionals, values));
       return 0;
     }
     const directory = projectDirectory(values.project);
     let result;
     if (command === 'todo') {
-      await todo(directory, values, positionals);
+      await todo(directory, values, positionals, output);
       return 0;
     }
     if (command === 'rule' || command === 'gate-disposition') {
@@ -754,29 +713,30 @@ async function runCommand(routing, argv) {
       if (command === 'rule') {
         if (verb !== 'status') unavailable('Rule query');
         const result = await request(directory, 'rule-status', { role: values.role });
-        if (values.json) emit(result);
-        else render((result.sessions ?? []).map(({ role, addr, rules }) =>
-          `${role} ${addr} · ${rules.state} · ${rules.ruleVersion} · ${rules.rulingsVersion}`), 'rule status', values.all);
+        if (values.json) output.json(result);
+        else output.page({ columns: ['Role', 'Address', 'State', 'Rule version', 'Rulings version'],
+          rows: (result.sessions ?? []).map(({ role, addr, rules }) =>
+            [role, addr, rules.state, rules.ruleVersion, rules.rulingsVersion]) }, 'rule status', values.all);
         return 0;
       }
       const result = await request(directory, 'gate-' + verb, { gate: id, reason: values.reason });
-      if (values.json) emit(result);
-      else if (verb === 'reject') console.log(`OK gate ${id} REJECT`);
-      else render([`Candidate ${result.candidate ?? 'unknown'}`, `Rulings ${result.rulingsVersion}`,
-        ...(result.blocker ? [`Pending ${result.blocker}`] : []), ...result.packet.split('\n')], 'gate show ' + id, values.all);
+      if (values.json) output.json(result);
+      else if (verb === 'reject') output.human(`OK gate ${id} REJECT`);
+      else output.page([`Candidate ${result.candidate ?? 'unknown'}`, `Rulings ${result.rulingsVersion}`,
+        ...(result.blocker ? [`Pending ${result.blocker}`] : []), result.packet].join('\n'), 'gate show ' + id, values.all);
       return 0;
     }
     if (command === 'lint') {
-      if (positionals.length) invalid(help.lint[0]);
+      if (positionals.length) invalid(argumentMessages.lint[0]);
       const { lintProject, lintDiagnostic } = await import('../lint/project.mjs');
       const lint = lintProject(directory, { aliases: !values['source-only'] });
-      if (values.json) emit(lint);
-      else if (lint.ok) console.log(`Loom lint passed (${lint.files} files).`);
-      else console.error(lint.violations.map(lintDiagnostic).join('\n'));
+      if (values.json) return output.json(lint, lint.ok ? 0 : 1);
+      if (lint.ok) output.human(`Loom lint passed (${lint.files} files).`);
+      else return output.error({ message: lint.violations.map(lintDiagnostic).join('\n') }, 1);
       return lint.ok ? 0 : 1;
     } else if (command === 'audit-findings') {
       const [phase] = positionals;
-      if (positionals.length !== 1) invalid(help[command][0]);
+      if (positionals.length !== 1) invalid(argumentMessages[command][0]);
       const { id, category, evidence, regression } = values;
       try { result = await request(directory, command, { phase, id, category, evidence, regression }); }
       catch (error) {
@@ -789,26 +749,26 @@ async function runCommand(routing, argv) {
       }
     } else if (command === 'rotate') {
       if (positionals.length || values.prepare && values.reason !== undefined ||
-          Boolean(values.self) === Boolean(values.target) || values.self && values.passive) invalid(help.rotate[0]);
+          Boolean(values.self) === Boolean(values.target) || values.self && values.passive) invalid(argumentMessages.rotate[0]);
       result = await request(directory, 'rotate', values);
     } else if (command === 'rotation-policy') {
-      if (positionals.length !== 1) invalid(help['rotation-policy'][0]);
+      if (positionals.length !== 1) invalid(argumentMessages['rotation-policy'][0]);
       result = await request(directory, 'rotation-policy', { ...values, action: positionals[0] });
     } else if (command === 'memory') {
       const [action, query] = positionals;
-      if (positionals.length !== 2 || action !== 'search' || !query.trim()) invalid(help.memory[0]);
+      if (positionals.length !== 2 || action !== 'search' || !query.trim()) invalid(argumentMessages.memory[0]);
       const matches = legacyMemoryLibrary(directory).searchMemory(query);
-      if (values.json) emit(matches);
-      else if (matches.length) console.log(matches.map(indexLine).join('\n'));
+      if (values.json) output.json(matches);
+      else if (matches.length) output.human(matches.map(indexLine).join('\n'));
       return 0;
     } else if (command === 'gate' || command === 'escalate') {
       const escalate = command === 'escalate';
       const gate = positionals[escalate ? 0 : 1];
       const round = positiveNumber(values.round);
       if (escalate ? positionals.length !== 1 || !values.reason || !evidencePath(values.evidence ?? '') :
-        positionals.length !== 2 || positionals[0] !== 'pack') invalid(help[command][0]);
+        positionals.length !== 2 || positionals[0] !== 'pack') invalid(argumentMessages[command][0]);
       if (values.round !== undefined && round === undefined || values.reuse &&
-          [values.base, values.candidate, values.question].some(value => value !== undefined)) invalid(help[command][0]);
+          [values.base, values.candidate, values.question].some(value => value !== undefined)) invalid(argumentMessages[command][0]);
       try { result = await request(directory, escalate ? 'escalate' : 'gate-pack', {
         gate, base: values.base, candidate: values.candidate, question: values.question, reason: values.reason,
         evidence: values.evidence, round, reuse: values.reuse, reviewer: values.reviewer, conflict: values.conflict,
@@ -818,7 +778,7 @@ async function runCommand(routing, argv) {
         throw new CommandError('not-ready', 'loomd is not running for this project');
       }
     } else if (command === 'pause') {
-      if (positionals.length || (values.clear ? values.reason !== undefined : !values.reason?.trim())) invalid(help.pause[0]);
+      if (positionals.length || (values.clear ? values.reason !== undefined : !values.reason?.trim())) invalid(argumentMessages.pause[0]);
       try { result = await request(directory, 'pause', { reason: values.reason, clear: values.clear }); }
       catch (error) {
         if (!daemonAbsent(error)) throw error;
@@ -826,7 +786,7 @@ async function runCommand(routing, argv) {
       }
     } else if (command === 'switch') {
       const [role] = positionals;
-      if (positionals.length !== 1 || !['leader', 'auditor', 'worker'].includes(role) || !values.to?.trim()) invalid(help.switch[0]);
+      if (positionals.length !== 1 || !['leader', 'auditor', 'worker'].includes(role) || !values.to?.trim()) invalid(argumentMessages.switch[0]);
       try { result = await request(directory, 'switch', { role, to: values.to }); }
       catch (error) {
         if (!daemonAbsent(error)) throw error;
@@ -839,7 +799,7 @@ async function runCommand(routing, argv) {
       if (evidence !== undefined && !evidencePath(evidence)) invalid('Evidence must be FILE[:LINE] with a positive line');
       if (command === 'worker-check' ? positionals.length :
         positionals.length > 1 || !target && (reason !== undefined || evidence !== undefined ||
-          ![wip, passed, pending].every(value => value?.trim()))) invalid(help[command].join('\n'));
+          ![wip, passed, pending].every(value => value?.trim()))) invalid(argumentMessages[command].join('\n'));
       try { result = await request(directory, command, { target, wip, passed, pending, reason, evidence }); }
       catch (error) {
         if (command === 'worker-check' && error.syscall === 'connect' && ['EPERM', 'EACCES'].includes(error.code)) {
@@ -852,7 +812,7 @@ async function runCommand(routing, argv) {
       }
     } else if (['keep', 'assign', 'release'].includes(command)) {
       const [target] = positionals;
-      if (positionals.length !== 1 || !target.trim() || command === 'assign' && !values['resume-attempt']) invalid(help[command][0]);
+      if (positionals.length !== 1 || !target.trim() || command === 'assign' && !values['resume-attempt']) invalid(argumentMessages[command][0]);
       try { result = await request(directory, command, { target, reason: values.reason, ...(command === 'keep' && { keep: !values.clear }) }); }
       catch (error) {
         if (!daemonAbsent(error)) throw error;
@@ -863,7 +823,7 @@ async function runCommand(routing, argv) {
       if (!values.json) {
         const lines = [];
         printHistory(result, text => lines.push(text));
-        render(lines, 'log ' + positionals.join(' '), values.all);
+        output.page(lines.join('\n'), 'log ' + positionals.join(' '), values.all);
         return 0;
       }
     } else if (command === 'state' || command === 'stop') {
@@ -892,9 +852,10 @@ async function runCommand(routing, argv) {
         if (!session) throw new CommandError('not-ready', `No indexed session matches ${result.addr}`);
         result.rotations ??= projectIndex(directory).rotations().filter(item => item.project === session.project);
         result = await withTuiVersionWarnings(presentState(result, session, directory), session);
+        if (!values.json && !routing.alias) return output.human(stateView(result, session));
       }
     } else {
-      if (command !== 'accounts' && positionals.length) invalid(help[command][0]);
+      if (command !== 'accounts' && positionals.length) invalid(argumentMessages[command]?.[0] ?? 'Unexpected positional argument');
       if (command === 'accounts') {
         const {
           formatAccountsText, formatCodexVaultText, runAccounts, runCodexVaultCommand,
@@ -903,19 +864,19 @@ async function runCommand(routing, argv) {
           const { action, result: subResult } = await runCodexVaultCommand(positionals, { ...values, project: directory });
           result = subResult;
           if (!values.json) {
-            console.log(action === 'overview'
-              ? formatAccountsText(result, { color: process.stdout.isTTY && !Object.hasOwn(process.env, 'NO_COLOR') })
+            output.human(action === 'overview'
+              ? formatAccountsText(result)
               : formatCodexVaultText(action, result));
             return 0;
           }
           if (action.startsWith('magpie-')) {
-            emit(result);
+            output.json(result);
             return 0;
           }
         } else {
           result = await runAccounts({ ...values, project: directory });
           if (!values.json) {
-            console.log(formatAccountsText(result, { color: process.stdout.isTTY && !Object.hasOwn(process.env, 'NO_COLOR') }));
+            output.human(formatAccountsText(result));
             return 0;
           }
         }
@@ -936,8 +897,12 @@ async function runCommand(routing, argv) {
         const identity = projectReceipt(directory);
         if (section) {
           const detail = section === 'roles' ? { ok: true, roles: snapshot.sessions } : snapshot;
-          if (json) emit({ ...detail, ...identity });
-          else printStatusSection(section, detail);
+          if (json) output.json({ ...detail, ...identity });
+          else {
+            const lines = [];
+            printStatusSection(section, detail, line => lines.push(line));
+            output.human(lines.join('\n'));
+          }
         } else {
           const report = { ...snapshot, ...identity };
           if (all) {
@@ -945,8 +910,12 @@ async function runCommand(routing, argv) {
             report.sessions = report.sessions.map(omitLimitation);
             report.health = { ...report.health, roles: report.health.roles.map(omitLimitation) };
           }
-          if (json) emit(all ? report : compactStatus(report));
-          else printStatus(report, { all });
+          if (json) output.json(all ? report : compactStatus(report));
+          else {
+            const lines = [];
+            printStatus(report, { all, write: line => lines.push(line) });
+            output.human(lines.join('\n'));
+          }
         }
         return 0;
       } else if (command === 'cost') {
@@ -957,8 +926,7 @@ async function runCommand(routing, argv) {
         if (values.prompts) {
           const { promptDoctor } = await import('./prompt-doctor.mjs');
           const result = await promptDoctor(directory);
-          emit({ ...result, ...projectReceipt(directory) });
-          return result.ok ? 0 : 1;
+          return output.json({ ...result, ...projectReceipt(directory) }, result.ok ? 0 : 1);
         }
         const { doctor } = await import('./doctor.mjs');
         result = await doctor(directory, Boolean(values.fix));
@@ -973,15 +941,15 @@ async function runCommand(routing, argv) {
             (decision === undefined || values.kind !== 'decision' || auditEscalation !== undefined) ||
             values.phase !== undefined && values.complete === undefined || values.candidate !== undefined && gateComplete === undefined ||
             (values.take || values.history) && writes || (resolveDecision !== undefined ? !values.reason?.trim() || !resolveDecision.trim() :
-              values.reason !== undefined)) invalid(help.notifications[0]);
+              values.reason !== undefined)) invalid(argumentMessages.notifications[0]);
         if (gateComplete !== undefined && !routing.alias && routing.path === 'gate pass' && roleForHelp() === 'auditor') {
           const result = await request(directory, 'gate-pass', { gate: gateComplete, candidate: values.candidate });
-          if (values.json) emit(result);
-          else console.log(`OK gate ${gateComplete} ${result.verdict ?? 'PASS'}`);
+          if (values.json) output.json(result);
+          else output.human(`OK gate ${gateComplete} ${result.verdict ?? 'PASS'}`);
           return 0;
         }
         if (resolveDecision !== undefined) {
-          await writeTodo(directory, values, { action: 'done', subject: resolveDecision, reason: values.reason });
+          await writeTodo(directory, values, { action: 'done', subject: resolveDecision, reason: values.reason }, output);
           return 0;
         }
         try { result = await request(directory, command, { take: values.take, history: values.history,
@@ -1011,7 +979,7 @@ async function runCommand(routing, argv) {
               ...workerStates.get(row.addr) })) };
       }
     }
-    emit({ ...result, ...projectReceipt(directory) });
+    output.json({ ...result, ...projectReceipt(directory) });
     return 0;
   }
 }

@@ -1,0 +1,71 @@
+cwd=/Users/sun/Code/exp-relay/agent-cli-render/.verification/copy.8ec3mn
+command=offline npm test with isolated HOME and npm configuration
+
+> agent-cli-render@1.0.0 test
+> node --test
+
+✔ manifest rejects duplicate paths, unknown fields, broken conditions, and alias cycles (1.154958ms)
+✔ one manifest edit changes help, typo guidance and skill index together (5.970875ms)
+✔ aliases rewrite options with values and preserve positionals after the terminator (1.623416ms)
+✔ visibility scopes presentation without authorizing or blocking dispatch (0.756625ms)
+✔ fuzzy guidance stays in the command group, excludes dangerous actions, and uses the local options (0.633791ms)
+✔ option conditions and error rules drive validation and help (1.621541ms)
+✔ invariant [egress] explicit JSON writes only one existing document with the caller exit code (0.457958ms)
+✔ layout wraps by word, measures CJK, and preserves whole emoji (7.500375ms)
+✔ independent stdout and stderr terminal settings honor NO_COLOR and TERM=dumb (1.8945ms)
+✔ source and tests import only module files or builtins and carry no host runtime path (1.647334ms)
+✔ each documented Loom example parses against the same declaration (8.982875ms)
+✔ audit replay at TTY 40 (16.448292ms)
+✔ audit replay at TTY 60 (3.018833ms)
+✔ audit replay at TTY 80 (2.026667ms)
+✔ audit replay at TTY 120 (1.638083ms)
+✔ audit replay at pipe (2.144166ms)
+✔ audit replay at NO_COLOR (2.105375ms)
+✔ audit fix for unsectioned root and stacked advanced send help (4.325125ms)
+✔ audit width baseline and narrow list retain the real to-do subject (0.761208ms)
+✔ audit fix for misleading command and out-of-scope option corrections (1.622542ms)
+✔ audit fix for implicit JSON and cross-stream alias warning (0.780166ms)
+✔ audit fix for all-help spellings and empty unknown help topic (14.134ms)
+✔ audit skill topic yields role and topic headings without injection metadata (0.608583ms)
+ℹ tests 23
+ℹ suites 0
+ℹ pass 23
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 154.95575
+exit=0
+command=node --permission --allow-fs-read=. --test-isolation=none --test
+✔ manifest rejects duplicate paths, unknown fields, broken conditions, and alias cycles (1.167084ms)
+✔ one manifest edit changes help, typo guidance and skill index together (5.670042ms)
+✔ aliases rewrite options with values and preserve positionals after the terminator (1.34125ms)
+✔ visibility scopes presentation without authorizing or blocking dispatch (0.736042ms)
+✔ fuzzy guidance stays in the command group, excludes dangerous actions, and uses the local options (0.382084ms)
+✔ option conditions and error rules drive validation and help (1.98875ms)
+✔ invariant [egress] explicit JSON writes only one existing document with the caller exit code (0.433875ms)
+✔ layout wraps by word, measures CJK, and preserves whole emoji (7.466125ms)
+✔ independent stdout and stderr terminal settings honor NO_COLOR and TERM=dumb (1.826583ms)
+✔ source and tests import only module files or builtins and carry no host runtime path (1.488708ms)
+✔ each documented Loom example parses against the same declaration (9.626792ms)
+✔ audit replay at TTY 40 (3.836291ms)
+✔ audit replay at TTY 60 (2.320625ms)
+✔ audit replay at TTY 80 (2.082042ms)
+✔ audit replay at TTY 120 (1.458167ms)
+✔ audit replay at pipe (1.965833ms)
+✔ audit replay at NO_COLOR (1.494666ms)
+✔ audit fix for unsectioned root and stacked advanced send help (4.453167ms)
+✔ audit width baseline and narrow list retain the real to-do subject (0.873083ms)
+✔ audit fix for misleading command and out-of-scope option corrections (1.323416ms)
+✔ audit fix for implicit JSON and cross-stream alias warning (0.508834ms)
+✔ audit fix for all-help spellings and empty unknown help topic (13.087583ms)
+✔ audit skill topic yields role and topic headings without injection metadata (0.362375ms)
+ℹ tests 23
+ℹ suites 0
+ℹ pass 23
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 112.739167
+exit=0

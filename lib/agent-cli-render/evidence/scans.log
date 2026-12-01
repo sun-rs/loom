@@ -1,0 +1,17 @@
+command=python3 -B evidence/scan.py
+cwd=/Users/sun/Code/exp-relay/agent-cli-render
+Scanned text artifacts including archived stdout/stderr and generated snapshots.
+Scope excludes temporary verification data, scan output itself, and the seal.
+Credential patterns
+jwt=0  \beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b
+key-prefix=0  \b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16})\b
+bearer=0  \bBearer\s+[A-Za-z0-9._~+/-]{8,}
+email=0  [A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}
+private-key=0  -----BEGIN [A-Z ]*PRIVATE KEY-----
+Runtime and test source patterns
+http-url=0  https?://
+network-or-child-process-import=0  node:(?:https?|http2|net|tls|dns|dgram|child_process)\b
+network-api-call=0  \b(?:fetch|WebSocket|EventSource)\s*\(
+process-side-effect=0  \bprocess\.(?:env|exit|stdout|stderr)\b
+artifact-files=19 source-files=10 hits=0
+exit=0

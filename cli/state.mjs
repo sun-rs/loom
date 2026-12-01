@@ -48,3 +48,16 @@ export function presentState(result, session, directory) {
     usage: signal.usage ?? result.usage ?? root.findLast(row => row.type === 'usage')?.usage ?? transcript?.usage ?? null,
   } };
 }
+
+export function stateView(result, session) {
+  const { signals, warnings = [] } = result;
+  const percent = signals.context.percent;
+  const fields = [
+    ['Role', session.role], ['Card', session.task], ['Runtime', [session.cli, session.model].filter(Boolean).join(' ')],
+    ['State', result.state], ['Working directory', session.cwd], ['Context', percent == null ? undefined : `${percent.toFixed(1)}%`],
+    ['Compactions', signals.compactions], ['Turns', signals.turns],
+    ['Pending deliveries', result.pendingDeliveries?.length ?? result.deliveries?.length],
+    ...warnings.map(warning => ['Warning', warning]),
+  ];
+  return { title: result.addr, columns: ['Field', 'Value'], rows: fields.filter(([, value]) => value != null && value !== '') };
+}

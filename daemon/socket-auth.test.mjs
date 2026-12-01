@@ -128,7 +128,7 @@ test('invariant [egress] Magpie commands redact the socket, CLI stdout and stder
   const importArgs = ['import', selector, '--from-logins', sourcePath, '--operation-id', operationId];
   const errors = [];
   for (const [flags, code] of [[[], 'source-pause-required'], [['--' + marker], 'invalid-arguments']]) {
-    await assert.rejects(run(...importArgs, ...flags), error => {
+    await assert.rejects(run(...importArgs, ...flags, '--json'), error => {
       errors.push(error.stdout, error.stderr);
       return JSON.parse(error.stdout).error?.code === code;
     });
@@ -181,7 +181,7 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
     import { renameSync, writeFileSync } from 'node:fs';
     const { LOOM_ADDR, LOOM_BIN, LOOM_CAPABILITY } = process.env;
     if (LOOM_ADDR && process.argv.includes('app-server')) {
-      execFile(LOOM_BIN, ['notifications', '--needs-decision', 'Launch probe', '--kind', 'decision'], (_error, stdout) => {
+      execFile(LOOM_BIN, ['notifications', '--needs-decision', 'Launch probe', '--kind', 'decision', '--json'], (_error, stdout) => {
         const result = JSON.parse(stdout);
         const path = LOOM_ADDR + '.probe';
         writeFileSync(path + '.tmp', JSON.stringify({ launched: Boolean(LOOM_CAPABILITY),
@@ -396,7 +396,7 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
     { capability: leader.token })).ok, true);
   assert.equal((await wire(project, 'send', { from: 'super', target: auditor.addr, mode: 'queue', text: 'Super message' },
     { capability: external })).ok, true);
-  await assert.rejects(exec(process.execPath, [cli, 'gate', 'pack', 'G1', '--reuse', '--project', project], {
+  await assert.rejects(exec(process.execPath, [cli, 'gate', 'pack', 'G1', '--reuse', '--project', project, '--json'], {
     cwd: project, env: { ...superEnv, LOOM_ADDR: leader.addr, HC_TERMINAL_ID: auditor.addr },
   }), error => JSON.parse(error.stdout).error.code === 'forbidden');
   assert.equal((await wire(project, 'stop', { target: auditor.addr }, { capability: external })).ok, true);

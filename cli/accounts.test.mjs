@@ -711,7 +711,7 @@ test('ACCT-4K: invalid --cli argument exits with code 2 and clear invalid-argume
       ['accounts', '--refresh', '--cli', ''],
       ['accounts', '--refresh', '--cli', 'codex,'],
     ]) {
-      const res = spawnSync(process.execPath, [entry, ...badArgs, '--project', project], {
+      const res = spawnSync(process.execPath, [entry, ...badArgs, '--project', project, '--json'], {
         encoding: 'utf8',
         env: { HOME: project, PATH: '' },
       });

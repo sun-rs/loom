@@ -71,7 +71,7 @@ function fixture(t) {
   const env = { ...process.env, HC_TERMINAL_ID: '', LOOM_PROJECT: '', LOOM_ADDR: '', LOOM_INDEX_PATH: path };
   const cli = (...args) => spawnSync(process.execPath, [executable, ...args], { cwd, env, encoding: 'utf8' });
   const run = (code, ...args) => {
-    const result = cli(...args);
+    const result = cli(...args, ...(code && !args.includes('--json') ? ['--json'] : []));
     assert.equal(result.status, code, result.stderr || result.stdout);
     return JSON.parse(result.stdout);
   };
@@ -414,7 +414,7 @@ test('worker admission counts live sessions by parent and project across waves',
 
   async function spawn(task, ...parent) {
     const args = [executable, 'spawn', 'worker', '--cwd', cwd, '--project', cwd, '--task', task,
-      '--wave', task, '--cli', 'codex', '--model', 'fixture', '--effort', 'medium', ...parent, 'start'];
+      '--wave', task, '--cli', 'codex', '--model', 'fixture', '--effort', 'medium', ...parent, 'start', '--json'];
     try {
       const { stdout } = await promisify(execFile)(process.execPath, args, {
         env: { ...env, LOOM_PROJECT: cwd, LOOM_CAPABILITY: 'fixture-leader' },

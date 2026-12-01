@@ -10,7 +10,13 @@ import { activeAccount, profileKey, validateAccountProfiles } from '../lib/accou
 import { readPolicy } from './policy.mjs';
 import { projectDirectory } from './project.mjs';
 import { CommandError } from './sessions.mjs';
-import { globalAccountsHelp } from './surface.mjs';
+
+const globalAccountsHelp = [
+  'loom accounts switch <cli> <accountRef> [--project DIR] [--json]',
+  'loom accounts migrate [PROJECT_DIR …] [--apply] [--json]',
+  'Migration previews agy imports and policy backups by default. Use --apply to write.',
+  'Account table: LOOM_ACCOUNTS_FILE, or accounts.json under LOOM_HOME (default ~/.loom in the real user home).',
+];
 
 function switchAccount(cli, ref, values) {
   if (!CLIS.includes(cli) || !ref) throw new CommandError('invalid-arguments', globalAccountsHelp[0]);

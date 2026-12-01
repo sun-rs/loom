@@ -1,61 +1,7 @@
 import { roles } from '../index/index.mjs';
 import { CommandError } from './sessions.mjs';
-import { manualClis } from './launch.mjs';
+import { legacyGroups } from './legacy-json-error.mjs';
 
-// The user account table and the daemon's managed account operations have separate entry points.
-export const globalAccountsHelp = [
-  'loom accounts switch <cli> <accountRef> [--project DIR] [--json]',
-  'loom accounts migrate [PROJECT_DIR …] [--apply] [--json]',
-  'Migration previews agy imports and policy backups by default. Use --apply to write.',
-  'Account table: LOOM_ACCOUNTS_FILE, or accounts.json under LOOM_HOME (default ~/.loom in the real user home).',
-];
-
-const everyone = ['super', 'leader', 'auditor', 'worker'];
-const senior = ['super', 'leader', 'auditor'];
-const leader = ['super', 'leader'];
-const superOnly = ['super'];
-const auditor = ['auditor'];
-const entries = [
-  ['up', '', superOnly], ['down', '', superOnly], ['status', '[--json] [--all] [--section deliveries|todos|roles|accounts|roster] | --view roster | --live | --cost', everyone],
-  ['status --live', '[--project DIR | --all] [--once]', everyone],
-  ['send', 'TARGET TEXT', everyone], ['todo', '[--owner ROLE] [--overdue]', everyone],
-  ['todo show', 'ID', everyone], ['todo add', 'TEXT --owner ROLE --due 2h [--kind KIND]', senior], ['todo done', 'ID --reason TEXT', senior],
-  ['card check', '', ['worker']], ['card handoff', '--wip TEXT --passed TEXT --pending TEXT', ['worker']],
-  ['card start', 'TASK --wave W [--tier sandbox|integration|host]', leader],
-  ['card show', 'TASK [--evidence | --log | --diff]', everyone],
-  ['card resume', 'TASK | ADDR --tier host', leader], ['card keep', 'TASK', leader], ['card release', 'TASK', leader],
-  ['card reassign', 'TASK --reason REASON [--evidence FILE[:LINE]]', ['leader']],
-  ['gate show', 'ID', everyone], ['gate pack', 'ID', ['leader']], ['gate escalate', 'ID --reason TEXT --evidence FILE[:LINE]', ['leader']],
-  ['gate pass', 'ID [--candidate SHA]', ['auditor', 'super']], ['gate reject', 'ID --reason TEXT', auditor],
-  ['gate finding', 'PHASE', auditor],
-  ['role show', 'ROLE', everyone], ['role spawn', 'ROLE', superOnly], ['role stop', 'ROLE', leader],
-  ['role resume', 'ROLE', superOnly], ['role switch', 'ROLE --to PROFILE', superOnly],
-  ['role rotate', 'self|ROLE [--prepare]', senior], ['role mark', 'ROLE --kind KIND --evidence FILE[:LINE]', senior],
-  ['rule', '', everyone], ['rule show', 'NUMBER', everyone], ['rule status', '[--role ROLE]', everyone],
-  ['rule scope', '--phase PHASE | --goal GOAL', senior], ['rule add', '--kind KIND', superOnly],
-  ['grant host', 'TASK --reason TEXT [--write PATH]...', ['leader', 'auditor']], ['grant tool', '--file FILE --lines START-END', auditor],
-  ['log', '[TARGET] [--wave W] [--grep WORD] [--since TIME]', everyone],
-  ['mem search', 'QUERY', senior], ['mem show', 'ID', everyone], ['mem proposals', 'list|approve|reject', superOnly],
-  ['project up', '[DIR]', superOnly], ['project recover', '', superOnly], ['project resume', '[DIR]', superOnly],
-  ['worker resume', '[TASK|ADDR]', senior],
-  ['project pause', '--reason TEXT', superOnly], ['project unpause', '', superOnly],
-  ['admin accounts', '[--json]', everyone],
-  ['admin accounts add codex', '--from-home DIR [--alias NAME] [--codex-home DIR] [--json]', superOnly],
-  ['admin accounts remove codex', '<account> [--json]', superOnly],
-  ['admin accounts switch agy', '<accountRef> [--json]', superOnly],
-  ['admin accounts switch codex', '<account> [--codex-home DIR] [--json]', superOnly],
-  ['admin accounts codex reset-card consume', '[account] [--card ID] [--confirm] [--codex-home DIR] [--json]', superOnly],
-  ['admin accounts codex magpie import', '<magpie-id> --from-logins FILE --operation-id UUID --confirm-source-paused [--json]', superOnly],
-  ['admin accounts codex magpie reconcile', '[--json]', superOnly],
-  ['admin accounts codex magpie export', '<account-ref> --output FILE --operation-id UUID [--json]', superOnly],
-  ['admin accounts codex magpie ack', '--operation-id UUID --confirm-received [--json]', superOnly],
-  ['admin accounts codex reset-card history', '[--json]', superOnly],
-  ['admin daemon', 'start|stop|restart|status', superOnly],
-  ['admin delivery', 'mark-delivered|cancel ID --reason TEXT | release ID [--reason TEXT] | check [--json]', superOnly],
-  ['admin doctor', '', senior], ['admin doctor fixtures', '[--execute ID...]', superOnly], ['admin lint', '', senior], ['admin upgrade', '--release DIR [--check] | --status | --post-check', superOnly],
-];
-
-const groups = new Set(entries.map(([name]) => name.split(' ')[0]));
 const obsolete = {
   notifications: 'todo', tui: 'status --live', ls: 'status', cost: 'status --cost', accounts: 'admin accounts',
   spawn: 'card start', assign: 'card resume', keep: 'card keep', release: 'card release',
@@ -112,33 +58,6 @@ export function legacySpelling(args) {
   }
 }
 
-export function publicHelp(role, advanced = false, group) {
-  const visible = entries.filter(([name, , allowed]) => (!role || advanced || allowed.includes(role)) &&
-    (!group || name === group || name.startsWith(group + ' ')));
-  const lines = visible.map(([name, usage]) =>
-    'loom ' + name + (usage ? ' ' + usage.replace(/^(?![<\[-])([^ ]+)/, '<$1>') : ''));
-  for (const cli of manualClis.filter(cli => !group || group === cli)) {
-    lines.push(`loom ${cli} [CLI args…]`);
-  }
-  if (manualClis.includes(group)) {
-    lines.push('Passes every argument verbatim to the native CLI, including --help and --.',
-      'Reads the user account table (see loom help accounts).',
-      'Runs in the current hc terminal or creates a terminal in the local space named 用户.',
-      'Loom clears HC_TERMINAL_ID before launching the CLI, so commands like hc get need an explicit terminal ID.');
-  }
-  if (group === 'accounts' || group?.startsWith('accounts ')) lines.push(...globalAccountsHelp);
-  else if (!group) lines.push(...globalAccountsHelp.slice(0, 2));
-  if (!role && !group) {
-    const publicAliases = Object.keys(obsolete).filter(alias => !['layout', 'handover'].includes(alias));
-    lines.push('Compatible spellings:', ...publicAliases.map(alias => 'loom ' + alias));
-  }
-  if (advanced && (!group || group === 'card' || group === 'card start' || group === 'role spawn')) {
-    lines.push('Advanced launch options: --cwd DIR --cli CLI --model MODEL --effort EFFORT --handover-from ADDR --trust-workspace');
-  }
-  if (!group) lines.push('Use --project DIR to select an absolute project path.', 'Read output supports --json and --all.');
-  return lines;
-}
-
 const route = (command, args, path, extra) => ({ command, args, path, ...extra });
 const simple = {
   card: { check: 'worker-check', handoff: 'worker-handoff', reassign: 'worker-handoff', keep: 'keep', release: 'release', show: 'state' },
@@ -149,15 +68,15 @@ const simple = {
 };
 const internal = new Set(['notifications', 'layout', 'handover', 'rotation-policy', 'mem', 'daemon', 'upgrade']);
 
-export function routeCommand(argv) {
+export function routeCommand(argv, { mode } = {}) {
   const [group, action, ...rest] = argv;
   const args = argv.slice(1);
   const legacy = legacySpelling(argv);
   if (legacy) {
-    if (group === 'ls' && !has(args, '--json')) return route('status', args, legacy.path, legacy);
+    if (group === 'ls' && mode !== 'json') return route('status', args, legacy.path, legacy);
     if (group === 'memory' && action === 'search' && process.env.LOOM_PROJECT && process.env.LOOM_ADDR) return route('mem', args, legacy.path, legacy);
     // Legacy JSON consumers read the notification ledger, including non-todo events.
-    if (group === 'notifications' && legacy.path === 'todo' && !has(args, '--json')) return route('todo', args, 'todo', legacy);
+    if (group === 'notifications' && legacy.path === 'todo' && mode !== 'json') return route('todo', args, 'todo', legacy);
     return route(group, args, legacy.path, legacy);
   }
   const path = [group, action].filter(Boolean).join(' ');
@@ -224,52 +143,10 @@ export function routeCommand(argv) {
   if (group === 'worker' && action === 'resume') return route('worker-resume', rest, path);
   if (group === 'project' && ['up', 'resume'].includes(action) || group === 'gate' && action === 'pack' ||
       ['up', 'status', 'send', 'todo', 'rule', 'mem'].includes(group)) return route(group, args, group);
-  if (groups.has(group)) invalid('Unknown verb: ' + path);
+  if (legacyGroups.has(group)) invalid('Unknown verb: ' + path);
   invalid('Unknown command: ' + group);
 }
 
 function withoutOption(args, name) {
   return args.filter((arg, i) => arg !== name && !arg.startsWith(name + '=') && args[i - 1] !== name);
-}
-
-function distance(first, second) {
-  let row = Array.from({ length: second.length + 1 }, (_, i) => i);
-  for (const [i, left] of [...first].entries()) {
-    const next = [i + 1];
-    for (const [j, right] of [...second].entries()) {
-      next.push(Math.min(row[j] + Number(left !== right), row[j + 1] + 1, next[j] + 1));
-      if (i && j && left === second[j - 1] && first[i - 1] === right) next[j + 1] = Math.min(next[j + 1], row[j - 1] + 1);
-    }
-    row = next;
-  }
-  return row.at(-1);
-}
-
-const knownOptions = ['--project', '--json', '--all', '--owner', '--overdue', '--due', '--ttl', '--reason', '--evidence',
-  '--wave', '--grep', '--since', '--tier', '--deliver', '--barrier', '--release', '--phase', '--candidate', '--kind'];
-const closest = (input, names) => names.reduce((best, name) => distance(input, name) < distance(input, best) ? name : best);
-
-export function guidance(args, code, message, project) {
-  const [group, action] = args;
-  const names = entries.map(([name]) => name);
-  const prefix = names.includes(group + ' ' + action) ? group + ' ' + action : group;
-  if (code === 'invalid-arguments') {
-    if (/absolute project|absolute.*directory|Project directory does not exist/i.test(message)) {
-      return `\nExample: loom ${prefix} --project ${JSON.stringify(project).replace(/^"([^"\s]+)"$/, '$1')}`;
-    }
-    const unknownOption = /Unknown option '([^']+)'/.exec(message)?.[1];
-    if (unknownOption) {
-      const correct = closest(unknownOption, knownOptions);
-      const example = args.map(arg => arg === unknownOption ? correct : arg).join(' ');
-      return `\nDid you mean ${correct}?\nExample: loom ${example}`;
-    }
-    const suggestion = closest(groups.has(group) && action && !action.startsWith('-') ? group + ' ' + action : group, names);
-    const example = suggestion + ' --help';
-    return `\nDid you mean ${suggestion}?\nExample: loom ${example}`;
-  }
-  if (code === 'forbidden' || code === 'permission-denied') {
-    return '\nUse loom help to see allowed commands. Ask the Leader to run loom card start TASK --wave W when needed.';
-  }
-  if (code === 'not-ready' || code === 'state-conflict') return '\nCheck the current state with loom status or loom card show TASK.';
-  return '';
 }

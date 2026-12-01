@@ -1,0 +1,40 @@
+v25.9.0
+11.12.1
+cwd=/Users/sun/Code/exp-relay/agent-cli-render
+command=offline npm test with isolated HOME and npm configuration
+
+> agent-cli-render@1.0.0 test
+> node --test
+
+✔ manifest rejects duplicate paths, unknown fields, broken conditions, and alias cycles (1.150167ms)
+✔ one manifest edit changes help, typo guidance and skill index together (5.975833ms)
+✔ aliases rewrite options with values and preserve positionals after the terminator (1.505291ms)
+✔ visibility scopes presentation without authorizing or blocking dispatch (0.973166ms)
+✔ fuzzy guidance stays in the command group, excludes dangerous actions, and uses the local options (0.612875ms)
+✔ option conditions and error rules drive validation and help (1.798791ms)
+✔ invariant [egress] explicit JSON writes only one existing document with the caller exit code (0.506208ms)
+✔ layout wraps by word, measures CJK, and preserves whole emoji (7.961042ms)
+✔ independent stdout and stderr terminal settings honor NO_COLOR and TERM=dumb (1.914209ms)
+✔ source and tests import only module files or builtins and carry no host runtime path (1.534458ms)
+✔ each documented Loom example parses against the same declaration (8.801708ms)
+✔ audit replay at TTY 40 (16.7525ms)
+✔ audit replay at TTY 60 (3.250416ms)
+✔ audit replay at TTY 80 (1.9865ms)
+✔ audit replay at TTY 120 (1.675292ms)
+✔ audit replay at pipe (2.21925ms)
+✔ audit replay at NO_COLOR (2.046333ms)
+✔ audit fix for unsectioned root and stacked advanced send help (4.422292ms)
+✔ audit width baseline and narrow list retain the real to-do subject (0.779458ms)
+✔ audit fix for misleading command and out-of-scope option corrections (1.627334ms)
+✔ audit fix for implicit JSON and cross-stream alias warning (0.616584ms)
+✔ audit fix for all-help spellings and empty unknown help topic (13.256208ms)
+✔ audit skill topic yields role and topic headings without injection metadata (0.518625ms)
+ℹ tests 23
+ℹ suites 0
+ℹ pass 23
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 152.473917
+exit=0

@@ -244,7 +244,7 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
         });
         if (!controller.signal.aborted) overlay.lines = stdout.trimEnd() ? stdout.trimEnd().split(/\r?\n/) : ['No results.'];
       } catch (error) {
-        if (!controller.signal.aborted) overlay.lines = [error.stderr?.trim() || error.message];
+        if (!controller.signal.aborted) overlay.lines = (error.stderr?.trim() || error.message).split(/\r?\n/);
       }
       if (pagerRequest === controller) pagerRequest = undefined;
       render();

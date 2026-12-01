@@ -8,9 +8,6 @@ import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { managedProject, projectDirectory, projectReceipt } from './project.mjs';
 
 export const sendUsage = 'loom send <target> [--mode queue|interrupt] [--from ADDR] [--project DIR] [--expect-reply|--wait] "<message>"';
-export const sendHelp = 'Managed sends use the authenticated session as sender. External Super sets LOOM_EXTERNAL_SUPER=1 and may use --from super for project notification receipts. --wait is for callers outside managed sessions.';
-export const sendAdvancedHelp = 'Advanced options: --next-card (Leader reuses the same Worker’s worktree for an adjacent small card), --reason TEXT (worker dispatch), --mode steer --urgent (Super 或用户), --id UUID (idempotent request), --batch UUID --batch-size N (explicit Leader-to-worker continuation group).';
-
 async function waitForReply(project, response) {
   const deadline = Date.now() + 300_000;
   let current;
@@ -30,19 +27,19 @@ async function waitForReply(project, response) {
       current?.completion ? 'No native final reply' : 'Still waiting for a reply') } };
 }
 
-export async function send(args) {
-  let parsed;
-  try {
-    parsed = parseArgs({ args, allowPositionals: true, options: {
-      mode: { type: 'string', default: 'queue' }, from: { type: 'string' }, project: { type: 'string' },
-      id: { type: 'string' }, batch: { type: 'string' }, 'batch-size': { type: 'string' }, reason: { type: 'string' },
-      json: { type: 'boolean' }, urgent: { type: 'boolean' }, 'expect-reply': { type: 'boolean' }, 'next-card': { type: 'boolean' }, wait: { type: 'boolean' },
-    } });
-  } catch (error) {
-    throw Object.assign(error, { code: 'invalid-arguments' });
+export async function send(args, invocation) {
+  let parsed = invocation;
+  if (invocation.kind !== 'command') {
+    // Generate the original Node parser error when the manifest rejects the arguments.
+    const options = Object.fromEntries(invocation.entry.options.map(({ name, type }) => [name, { type }]));
+    try {
+      parsed = parseArgs({ args, allowPositionals: true, options: { ...options, json: { type: 'boolean' } } });
+    } catch (error) {
+      throw Object.assign(error, { code: 'invalid-arguments' });
+    }
   }
   const { values, positionals: [target, text] } = parsed;
-  const { mode, id, batch, reason, urgent, 'batch-size': size, 'expect-reply': expectReply, wait } = values;
+  const { mode = 'queue', id, batch, reason, urgent, 'batch-size': size, 'expect-reply': expectReply, wait } = values;
   const from = values.from;
   const invalid = message => { throw Object.assign(new Error(message), { code: 'invalid-arguments' }); };
   if (wait && process.env.LOOM_ADDR) {

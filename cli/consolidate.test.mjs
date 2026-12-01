@@ -224,8 +224,8 @@ function aliases(project) {
     [['worker-handoff', ...handoff], ['card', 'handoff', ...handoff]],
     [['worker-handoff', 'T1', '--reason', 'fabrication', '--evidence', evidence],
       ['card', 'reassign', 'T1', '--reason', 'fabrication', '--evidence', evidence]],
-    [['state', 'T1'], ['card', 'show', 'T1']],
-    [['state', 'leader'], ['role', 'show', 'leader']],
+    [['state', 'T1', '--json'], ['card', 'show', 'T1', '--json']],
+    [['state', 'leader', '--json'], ['role', 'show', 'leader', '--json']],
     [['escalate', 'G1', '--reason', 'assertion', '--evidence', evidence],
       ['gate', 'escalate', 'G1', '--reason', 'assertion', '--evidence', evidence]],
     [['audit-findings', 'P1'], ['gate', 'finding', 'P1']],
@@ -328,7 +328,7 @@ const helpSnapshots = {
   worker: ['card check', 'card handoff'],
   leader: ['card keep', 'card reassign', 'card release', 'card resume', 'card start', 'gate escalate', 'gate pack', 'grant host'],
   auditor: ['gate finding', 'gate pass', 'gate reject', 'grant host', 'grant tool'],
-  super: ['admin upgrade', 'card keep', 'card release', 'card resume', 'card start', 'gate pass', 'project pause', 'role spawn', 'role switch', 'rule add'],
+  super: ['admin upgrade', 'card keep', 'card release', 'card resume', 'card start', 'gate pass', 'grant host', 'project pause', 'role spawn', 'role switch', 'rule add'],
 };
 const helpProbe = new Set(Object.values(helpSnapshots).flat());
 const headings = output => Array.from(output.matchAll(helpLine), match => match[1].trim());
@@ -339,20 +339,29 @@ for (const [role, expected] of Object.entries(helpSnapshots)) {
     f.asRole(role);
     const result = await f.run(['help']);
     assert.equal(result.code, 0, result.stdout);
-    assert.deepEqual([...new Set(headings(result.stdout).filter(command => helpProbe.has(command)))].sort(), expected);
-    assert.doesNotMatch(result.stdout, /--(?:trust-workspace|handover-from|resume-session)\b/);
+    assert.match(result.stdout, /^Commands$/m);
+    for (const command of helpProbe) {
+      const detail = await f.run(['help', ...command.split(' ')]);
+      assert.equal(detail.code, expected.includes(command) ? 0 : 2, command + ': ' + detail.stderr);
+      if (!detail.code) assert.doesNotMatch(detail.stdout, /--(?:trust-workspace|handover-from|resume-session)\b/);
+    }
   });
 }
 
 test('--help-all exposes the public groups and advanced options while hiding implementation commands', async t => {
   const f = fixture(t);
-  f.asRole('worker');
   const result = await f.run(['--help-all']);
   assert.equal(result.code, 0, result.stdout);
-  const publicGroups = 'up down status send todo card gate role rule grant log mem project admin'.split(' ');
+  const publicGroups = 'up down status send todo card gate role rule grant log mem project worker admin agy claude codex opencode kimi'.split(' ');
   const groups = new Set(headings(result.stdout).map(heading => heading.split(' ')[0]));
   for (const group of publicGroups) assert.ok(groups.has(group), `Missing public group ${group}`);
-  assert.match(result.stdout, /--(?:handover-from|trust-workspace)\b/);
+  assert.match(result.stdout, /^Compatibility$/m);
+  f.asRole('worker');
+  const scoped = await f.run(['--help-all']);
+  assert.doesNotMatch(scoped.stdout, /loom (?:up|down|role spawn|card start)\b/);
+  f.asRole('leader');
+  const detail = await f.run(['card', 'start', '--help-advanced']);
+  assert.match(detail.stdout, /--(?:handover-from|trust-workspace)\b/);
   assert.doesNotMatch(result.stdout,
     /^\s*loom\s+(?:internal\b|layout\b|handover\b|mem\s+(?:write|update|invalidate)\b)|--(?:take|holder|foreground)\b/m);
 });
@@ -370,6 +379,46 @@ test('mistyped verb or option exits 2 with the closest spelling and a runnable e
     assert.match(diagnostic, example);
     assert.deepEqual(result.calls, []);
   }
+});
+
+test('invariant [egress] Loom separates human diagnostics and byte-compatible JSON', async t => {
+  const f = fixture(t);
+  const human = await f.run(['xxx']);
+  assert.equal(human.code, 2);
+  assert.equal(human.stdout, '');
+  assert.match(human.stderr, /^Error\n\s+Unknown command: xxx/);
+  assert.doesNotMatch(human.stderr, /Did you mean/);
+
+  const machine = await f.run(['xxx', '--json'], { tty: true });
+  assert.equal(machine.code, 2);
+  assert.equal(machine.stderr, '');
+  assert.equal(machine.stdout, '{"ok":false,"error":{"code":"invalid-arguments","message":"Unknown command: xxx\\nDid you mean up?\\nExample: loom up --help"}}\n');
+
+  const legacy = await f.run(['ls', '--json'], { tty: true });
+  assert.equal(legacy.code, 0);
+  assert.equal(legacy.stderr, '');
+  assert.equal(JSON.parse(legacy.stdout).ok, true);
+
+  f.asRole('leader');
+  const literal = await f.run(['send', 'fixture-worker', '--', '--json']);
+  assert.equal(literal.code, 0, literal.stderr);
+  assert.match(literal.stdout, /^OK send /);
+  assert.equal(literal.calls[0].args.text, '--json');
+  f.asRole(undefined);
+
+  const state = await f.run(['card', 'show', 'T1']);
+  assert.equal(state.code, 0, state.stderr);
+  assert.match(state.stdout, /fixture-worker/);
+  assert.doesNotMatch(state.stdout, /^\{/);
+  const raw = await f.run(['card', 'show', 'T1', '--json']);
+  assert.equal(raw.code, 0, raw.stderr);
+  assert.equal(JSON.parse(raw.stdout).addr, 'fixture-worker');
+
+  const nativeHelp = await f.run(['help', 'agy']);
+  assert.equal(nativeHelp.code, 0, nativeHelp.stderr);
+  assert.match(nativeHelp.stdout, /Usage\n/);
+  assert.match(nativeHelp.stdout, /loom agy/);
+  assert.deepEqual(nativeHelp.calls, []);
 });
 
 test('access and state rejection return distinct exits and recovery commands', async t => {

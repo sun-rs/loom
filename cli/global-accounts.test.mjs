@@ -82,7 +82,7 @@ test('invariant idempotency accounts switch changes global activation and explai
   f.global(accounts([h, c], 'h'));
   const local = f.policy(accounts([], 'h'));
   const previous = readFileSync(local);
-  const log = t.mock.method(console, 'log', () => {});
+  const log = t.mock.method(process.stdout, 'write', () => true);
   const run = (ref, project = f.project) => main(['accounts', 'switch', 'agy', ref, '--project', project]);
   assert.equal(await run('c'), 0);
   assert.match(log.mock.calls.at(-1).arguments[0], /project override.*h/i);
@@ -101,7 +101,7 @@ test('invariant persistence migration preflights both pilots, backs up original 
   const peer = join(f.root, 'peer');
   const original = f.policy(accounts([h, c], 'h'));
   const conflict = f.policy(accounts([profile('h', '/different/h')], 'h'), peer);
-  const report = t.mock.method(console, 'log', () => {});
+  const report = t.mock.method(process.stdout, 'write', () => true);
   const run = (...flags) => main(['accounts', 'migrate', f.project, peer, ...flags, '--json']);
   assert.notEqual(await run('--apply'), 0);
   assert.match(report.mock.calls.at(-1).arguments[0], /conflict/i);
@@ -139,7 +139,7 @@ test('redacted pilot policies migrate to the original refs and switch new user a
     writeFileSync(path, JSON.stringify(snapshot, null, 4) + '\n');
     return project;
   });
-  const log = t.mock.method(console, 'log', () => {});
+  const log = t.mock.method(process.stdout, 'write', () => true);
   assert.equal(await main(['accounts', 'migrate', ...projects, '--apply', '--json']), 0);
   const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
   for (const plan of result.projects) {
@@ -167,7 +167,7 @@ test('invariant persistence concurrent switches retain activations for both prov
   const f = fixture(t);
   const kimi = { cli: 'kimi', accountRef: 'other', configDir: '/fixture/kimi', models: ['model'] };
   f.global({ profiles: [h, c, kimi], activeProfiles: { agy: 'h' } });
-  t.mock.method(console, 'log', () => {});
+  t.mock.method(process.stdout, 'write', () => true);
   const switchTo = (cli, ref) => main(['accounts', 'switch', cli, ref, '--project', f.project]);
   assert.deepEqual(await Promise.all([switchTo('agy', 'c'), switchTo('kimi', 'other')]), [0, 0]);
   assert.deepEqual(clone(f.table).accounts.activeProfiles, { agy: 'c', kimi: 'other' });
@@ -184,7 +184,7 @@ test('migration rejects missing auth before writes and preserves profiles with p
   f.global(accounts([h, c], 'h'));
   const tableBefore = readFileSync(f.table);
   const policy = f.policy(accounts([h, { ...c, authAccount: undefined }], 'c'));
-  const log = t.mock.method(console, 'log', () => {});
+  const log = t.mock.method(process.stdout, 'write', () => true);
   const run = () => main(['accounts', 'migrate', f.project, '--apply', '--json']);
   assert.notEqual(await run(), 0);
   assert.match(log.mock.calls.at(-1).arguments[0], /authAccount for agy:c/);

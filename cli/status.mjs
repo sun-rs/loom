@@ -396,7 +396,7 @@ export async function projectStatus(project, { all = false, view, offset, limit,
 const safe = value => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').slice(0, 180);
 export function printStatus(result, options = {}) {
   const { all = false, now, timeZone } = options;
-  const write = typeof options === 'function' ? options : console.log;
+  const write = typeof options === 'function' ? options : options.write ?? console.log;
   if (!all) return printStatusSummary(result, typeof now === 'function' ? now() : now ?? Date.now(), write);
   function section(label, rows = [], format, limit) {
     const shown = rows.slice(0, limit).map(row => safe(format(row)));

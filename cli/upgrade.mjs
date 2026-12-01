@@ -19,7 +19,7 @@ export async function checkDeliveryQueue(project) {
   return { ok: check.status === 'ok' && check.protectedCount === 0, check };
 }
 
-export async function upgrade(args) {
+export async function upgrade(args, { warn = message => console.error(`Warning: ${message}`) } = {}) {
   let values;
   try {
     ({ values } = parseArgs({ args, options: { project: { type: 'string' }, to: { type: 'string' },
@@ -47,7 +47,7 @@ export async function upgrade(args) {
   const smoke = async () => {
     const { promptDoctor } = await import('./prompt-doctor.mjs');
     const result = await promptDoctor(project, { changedOnly: true, persist: false });
-    for (const warning of result.warnings) console.error(`Warning: ${warning}`);
+    for (const warning of result.warnings) warn(warning);
     return { promptSmoke: result };
   };
   if (values.holder !== undefined) {

@@ -12,7 +12,7 @@ export const seniorToolUsage = [
 const tailLines = 40;
 const tailBytes = 12_000;
 
-export async function runSeniorTool(args) {
+export async function runSeniorTool(args, print) {
   const separator = args.indexOf('--');
   let values;
   try {
@@ -48,7 +48,7 @@ export async function runSeniorTool(args) {
     child.once('close', code => resolve(code ?? 1));
   });
   const lines = tail.toString('utf8').trimEnd().split(/\r?\n/);
-  if (clipped || lines.length > tailLines) console.log(`Loom retained the final ${tailLines} lines (up to ${tailBytes} bytes).`);
-  if (tail.length) console.log(lines.slice(-tailLines).join('\n'));
+  if (clipped || lines.length > tailLines) print(`Loom retained the final ${tailLines} lines (up to ${tailBytes} bytes).`);
+  if (tail.length) print(lines.slice(-tailLines).join('\n'));
   return code;
 }
