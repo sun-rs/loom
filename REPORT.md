@@ -1,3 +1,7 @@
+变基到 `e1b5901c` 后，宿主机全量测试 1944/1944 通过，0 失败。
+
+**变基前记录**
+
 宿主机全量测试剩余 28 个失败，全部来自留待下一卡处理的 memory-extractor，本卡范围内 0 失败。
 
 ## 分项交付
@@ -75,3 +79,14 @@
 - 专项输出见 `session-green.log`、`memory-green.log`、`agy-green.log`、`hardening-green.log`、`liveness.log`、`supervisor-retry.log` 和 `delivery-final.log`。
 - 两轮全量、构建与自检的最终进程核查均为零残留。构建返回时采样到一个 holder，随后的复核确认该进程已退出。记录见 `full-processes.json`、`full-initial-processes.json`、`build-processes.json`、`build-processes-recheck.json` 和 `self-check-processes.json`。
 - 项目变更在本地 `fix/test-baseline`，`main` 指向基线 `482cd808`。`TASK-TESTS.md` 保留为未跟踪文件。
+
+## 变基后结果
+
+- `fix/test-baseline` 已变基到 `e1b5901c`。`main` 已包含 `320c5194` 的 AGY 记忆注入夹具，Git 自动去重。`daemon/memory-injection.test.mjs` 和 `lib/agent-memory` 与 `main` 一致，旧宿主提取用例保持删除。记忆模块的 `MANIFEST.sha256` 校验通过。
+- `agent-delivery/test/delivery.test.mjs` 和 `agent-session/test/session.test.mjs` 已同步到 `/Users/sun/Code/exp-relay/` 下的对应原件，逐文件 `cmp` 和 SHA-256 校验一致。两个原件目录均无 `MANIFEST`。仓内根 runner 将投递测试的进程调用接入仓库夹具执行器，独立模块测试通过 38/38。
+- `supervisor` 和 `idle-alarm` 的模拟时钟夹具禁用无关的宿主账号自动刷新。验证自动刷新的用例继续使用注入探针。首轮全量 1,944/1,944 通过，`idle-alarm` 的一条 OpenCode 进程守卫诊断使 runner 退出码为 `1`。本地定位并修复后，`idle-alarm` 单文件通过 9/9，第二轮全量无守卫诊断。
+- 第二轮全量 1,943/1,944 通过，Claude 压缩回放夹具发生同毫秒事件排序抖动。夹具现在按录制顺序逐毫秒分配时间戳。PTY 专项通过 22/22，单例连续通过 12 次。
+- 根 runner 文件专项通过 254/254，恢复专项通过 18/18，账号刷新相关专项通过 12/12。最终一次宿主机全量 `npm test -- --test-concurrency=4` 退出码 `0`，1944/1944 通过，失败 0，跳过 0。lint 检查 474 个文件并通过。
+- 候选源码为 `fa13037270f8d4a5d2e60c4092215cc230bda958`，release 构建于 `/Users/sun/.loom-cell/releases/fa130372`。`bin/build-release` 退出码 `0`，smoke 通过 4/4，`bin/loomd --self-check` 退出码 `0`。
+- 用 `/Users/sun/.loom-cell/releases/0e426d65/daemon/release.mjs` 的 `releaseDigest` 独立核对。完整 `releaseDigest` 为 `ec8aec7be1e8ea9e831a6efa24621a6b89827e07e4ae959b69871bcd725ebe88`，兼容 `digest` 为 `e9a2add40fa045417d61b069011d742a24561ef49181992a307282b40f76342a`，均与自检一致。
+- 测试、构建与自检最终残留进程 0。日志及进程记录在 `/tmp/loom-rebase.fwwSkX/`，全量见 `full.log`，前两轮见 `full-initial.log` 和 `full-compaction.log`，构建见 `build.log`，摘要见 `digest.json` 和 `self-check.json`。
