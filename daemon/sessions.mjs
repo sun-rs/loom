@@ -44,6 +44,7 @@ import { projectSessionMemory } from './processes.mjs';
 import { workerCheckpoint, workerCheckpointMismatch, workerCheckpointText, writeWorkerHandoff } from './worker-handoff.mjs';
 import { requestedWorkerTier, storedWorkerTier } from '../lib/worker-tiers.mjs';
 import { recordHostEvidence } from '../evidence/host.mjs';
+import { hostGrantRow } from './host-grants.mjs';
 import { agyAuthEvidence, expectedAgyAccount } from './agy-auth.mjs';
 import { boundAgentRow } from './agent-status.mjs';
 import { accountCollector } from './account-collection.mjs';
@@ -504,7 +505,7 @@ export function ownedSessions(project, index, report, {
     retireObservation(row, final.endedAt);
     releaseHostReservation(job);
     if (job.hostGrant && !job.hostEvidencePath) {
-      const evidence = await recordHostEvidence(project, final, job.hostGrant, events(row.addr));
+      const evidence = await recordHostEvidence(project, hostGrantRow(final, job.hostGrant), job.hostGrant, events(row.addr));
       job.hostEvidencePath = evidence.path;
       save(job);
     }
@@ -801,7 +802,7 @@ export function ownedSessions(project, index, report, {
     await memoryInjection?.()?.prepare(job, input.prompt ?? '', sessionMemoryBinding(actor, jobs.get(actor?.addr)));
     if (workerTier === 'host') {
       job.pendingHostGrant = hostGrants.prepare(row, policyAllowsHost(row));
-      job.prompt += `\n\nTrusted host grant${job.pendingHostGrant.unconfined ? ' (unconfined, no outer Seatbelt)' : ''} for this card. Use absolute native CLI paths. Keep credentials, global config, CCP, Solars, rah_os, loom-next and unrelated processes or panes outside the task. Run only the authorized work and end the card with a conclusion.`;
+      job.prompt += `\n\nTrusted host grant${job.pendingHostGrant.unconfined ? ' (unconfined, no outer Seatbelt)' : ''} for this card. Use absolute native CLI paths. Keep credentials, CCP, Solars, the Loom main worktree and installed releases outside the task. Run only the authorized work and end the card with a conclusion.`;
     }
     if (row.role === 'worker') job.scheduleRequest = {
       role: row.role, cwd, task: row.task, wave: row.wave, cli, model, effort, mode, deliver,
@@ -831,20 +832,20 @@ export function ownedSessions(project, index, report, {
   function authorizeHostLaunch(job) {
     if (!job.pendingHostGrant) return;
     if (job.stopping || job.error) throw new ErrorCode('not-ready', 'Host launch was cancelled');
-    hostGrants.reserve(job.row, policyAllowsHost(job.row), job.pendingHostGrant.id);
+    hostGrants.reserve(hostGrantRow(job.row, job.pendingHostGrant), policyAllowsHost(job.row), job.pendingHostGrant.id);
   }
 
   function confirmHostLaunch(job) {
     if (!job.pendingHostGrant) return;
     if (job.stopping || job.error) throw new ErrorCode('not-ready', 'Host launch was cancelled');
-    job.hostGrant = hostGrants.claim(job.row, policyAllowsHost(job.row), job.pendingHostGrant.id);
+    job.hostGrant = hostGrants.claim(hostGrantRow(job.row, job.pendingHostGrant), policyAllowsHost(job.row), job.pendingHostGrant.id);
     delete job.pendingHostGrant;
     save(job);
   }
 
   function releaseHostReservation(job) {
     if (!job.pendingHostGrant) return;
-    hostGrants.release(job.row, job.pendingHostGrant.id);
+    hostGrants.release(hostGrantRow(job.row, job.pendingHostGrant), job.pendingHostGrant.id);
     delete job.pendingHostGrant;
     save(job);
   }
@@ -928,7 +929,8 @@ export function ownedSessions(project, index, report, {
     }
     let row = rowFor(job.row.addr);
     if (row && row.endedAt !== null) return row;
-    if (storedWorkerTier(job) === 'host' && !job.stopping && !job.pendingHostGrant && !hostGrants.active(job.row, job.hostGrant?.id)) {
+    if (storedWorkerTier(job) === 'host' && !job.stopping && !job.pendingHostGrant &&
+        !hostGrants.active(hostGrantRow(job.row, job.hostGrant), job.hostGrant?.id)) {
       if (row) return stop(row);
       throw new ErrorCode('host-grant-expired', 'Host launch requires an active reservation');
     }
@@ -1426,10 +1428,16 @@ export function ownedSessions(project, index, report, {
   }
 
   async function resumeSession(target, options = {}, mail) {
-    const row = rowFor(target) ?? resolve(target);
+    let row = rowFor(target) ?? resolve(target);
     const job = row && jobs.get(row.addr);
     if (!row || !job) throw new ErrorCode('not-found', `Session is not managed by this daemon: ${target}`);
-    if (row.endedAt === null && restored.has(row.addr) && !isReleased(job)) {
+    const hostResume = options.tier === 'host';
+    const tier = storedWorkerTier(job);
+    if (hostResume && (row.role !== 'worker' || row.backend !== 'headless' || tier === 'integration' ||
+        job.closed || job.workerHandoff?.ready || job.firstReportCheck?.status === 'mismatch')) {
+      throw new ErrorCode('not-ready', 'Expected an open headless Worker card for host resume');
+    }
+    if (!hostResume && row.endedAt === null && restored.has(row.addr) && !isReleased(job)) {
       throw new ErrorCode('not-ready', `Session is already live: ${row.addr}`);
     }
     if (row.role === 'reviewer' || job.handoverFailure) {
@@ -1477,22 +1485,28 @@ export function ownedSessions(project, index, report, {
       }
     }
 
-    if (storedWorkerTier(job) === 'host') {
-      if (!job.hostGrant || !hostGrants.active(row, job.hostGrant.id)) {
-        throw new ErrorCode('host-grant-expired', `Host grant for ${row.addr} is expired or closed`);
-      }
-    }
+    const hostGrant = hostResume ? hostGrants.prepare({ ...row, task: options.hostTask ?? row.task }, false, { cardOnly: true }) :
+      tier === 'host' ? hostGrants.resume(hostGrantRow(row, job.hostGrant), job.hostGrant?.id) : undefined;
 
     // CCP is hookless. Preserve native input evidence from before the new pane's start.
     const priorClaudeEvents = row.cli === 'claude' && row.backend === 'tui'
       ? withClaudeTranscriptStops(row, events(row.addr), row.sessionId)
       : undefined;
+    if (hostGrant && row.endedAt === null) row = await stop(row);
     const previousEndedAt = row.endedAt;
     const previousPane = row.pane;
     const previousJob = structuredClone(job);
     const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 120_000;
     for (const key of ['stopping', 'exit', 'closed', 'host', 'pipeRecovery', 'paneBinding', 'tui',
       'herdrPlaced', 'herdrPublished', 'endRecorded']) delete job[key];
+    if (hostGrant) {
+      delete job.hostGrant;
+      delete job.hostEvidencePath;
+      job.pendingHostGrant = hostGrant;
+      job.workerTier = 'host';
+      job.isolatedWorkerHome = false;
+      if (job.scheduleRequest) job.scheduleRequest.tier = 'host';
+    }
     if (job.retention) {
       delete job.retention.releasedAt;
       delete job.retention.releasing;
@@ -1531,6 +1545,7 @@ export function ownedSessions(project, index, report, {
         const pane = await getPane(job, reopened).catch(() => undefined);
         if (pane && !completedPane(pane)) await terminalCall(job, 'kill', pane.address).catch(() => {});
       }
+      releaseHostReservation(job);
       restored.delete(row.addr);
       bindings.delete(row.addr);
       for (const key of Object.keys(job)) delete job[key];
@@ -1571,6 +1586,7 @@ export function ownedSessions(project, index, report, {
       wave: activated.wave,
       worktree: activated.cwd,
       ...(activated.role === 'worker' && { workerTier: storedWorkerTier(job) }),
+      ...(hostGrant && { hostGrant: job.hostGrant }),
       hostGrantPreserved: Boolean(job.hostGrant),
       replayedDeliveries: replay.replayed,
       deduplicatedDeliveries: replay.deduplicated,

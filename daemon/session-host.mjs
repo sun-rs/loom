@@ -12,7 +12,7 @@ import { oarControl, oarSnapshot, openOar, trackOar } from './oar.mjs';
 import { processTable } from './processes.mjs';
 import { closeHostChildren, disposeSession, ownedHostChildren, withDeadline } from './session-close.mjs';
 import { idleForRelease } from './worker-retention.mjs';
-import { hostGrants } from './host-grants.mjs';
+import { cardHostToolAllowed, hostGrantRow, hostGrants } from './host-grants.mjs';
 
 const oarVersion = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.resolve('@botiverse/oar')))).version;
 const refused = (message, kind = 'input-refused') => Object.assign(new Error(message), { kind });
@@ -176,7 +176,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
       // Guard failures prove the provider received nothing. The same
       // delivery can be scheduled again after the daemon rechecks state.
     }
-    if (row.hostGrant && Date.now() >= row.hostGrant.expiresAt) throw refused('Host grant expired', 'status_mismatch');
+    if (grantExpired()) throw refused('Host grant expired', 'status_mismatch');
     if (closing || stalled) throw refused('Session host is not ready for another request', 'status_mismatch');
     const entry = { key, id, action, digest, streamId: runtime.streamId, generation: sender.generation,
       sinceSeq: active?.sinceSeq, turnId: active?.turnId, at: Date.now() };
@@ -202,6 +202,9 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
   }
 
   const grants = awaitHostGrant ? hostGrants(project, {}) : undefined;
+  const grantRow = hostGrantRow(row, row.hostGrant);
+  const grantExpired = () => row.hostGrant?.cardScoped ?
+    !cardHostToolAllowed(project, row.hostGrant.id, row.addr) : Date.now() >= row.hostGrant?.expiresAt;
   const cancelled = () => stopRequested || !stateDirectoryPresent() || readJSON(join(dir, 'cancelled.json'));
 
   async function waitForHostGrant() {
@@ -210,7 +213,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
     for (;;) {
       if (cancelled()) throw new Error('Host launch was cancelled');
       if (Date.now() >= row.hostGrant.expiresAt) throw new Error('Host grant expired before native launch');
-      if (grants.permitted(row, row.hostGrant.id)) return;
+      if (grants.permitted(grantRow, row.hostGrant.id)) return;
       await delay(50);
     }
   }
@@ -223,7 +226,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
       codexHome,
       beforeLaunch: awaitHostGrant ? waitForHostGrant : undefined,
     }), 35_000, 'OAR host startup timed out', 'startup-timeout');
-    if (grants && (cancelled() || !grants.permitted(row, row.hostGrant.id))) throw new Error('Host launch authorization ended during startup');
+    if (grants && (cancelled() || !grants.permitted(grantRow, row.hostGrant.id))) throw new Error('Host launch authorization ended during startup');
     if (row.sessionId && session.id !== row.sessionId) throw new Error('OAR resumed a different native session');
     let nativeExited = false;
     runtime = trackOar(project, row, session, error => console.error(error.message), incarnation, () => {
@@ -255,8 +258,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
     lastOwnerAt = performance.now();
     ownerTimer = setInterval(() => {
       try {
-        if (!stateDirectoryPresent() || performance.now() - lastOwnerAt >= ownerGraceMs ||
-            row.hostGrant && Date.now() >= row.hostGrant.expiresAt) retire();
+        if (!stateDirectoryPresent() || performance.now() - lastOwnerAt >= ownerGraceMs || grantExpired()) retire();
       } catch (error) {
         console.error(error.message);
         retire();

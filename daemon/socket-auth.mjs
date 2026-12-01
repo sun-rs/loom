@@ -157,6 +157,7 @@ export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan
   }
   if (command === 'gate-pass' || command === 'gate-reject') allowed = !actor?.external && ['auditor', 'super'].includes(role);
   else if (command === 'upgrade-plan') allowed = role === 'super' || role === 'worker' && workerUpgradePlan;
+  else if (command === 'resume' && args.tier === 'host') allowed = role === 'super' || role === 'leader';
   else if (superCommands.has(command) || manualCodexAction(command)) allowed = role === 'super';
   else if (memoryCommands.has(command) && actor?.external) allowed = false;
   else if (command === 'mem') {

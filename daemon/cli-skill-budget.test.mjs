@@ -27,7 +27,7 @@ const newCommands = {
   worker: ['card check', 'card handoff'],
   leader: ['card start', 'log', 'status', 'send', 'gate escalate', 'mem search',
     'todo add', 'todo', 'gate pack', 'card resume', 'card keep', 'card release', 'card reassign', 'grant host', 'gate pass'],
-  auditor: ['log', 'gate finding', 'send', 'status', 'mem search', 'role mark', 'grant tool'],
+  auditor: ['log', 'gate finding', 'send', 'status', 'mem search', 'role mark', 'grant tool', 'grant host'],
   super: ['admin daemon', 'role spawn', 'todo', 'internal notifications', 'send', 'todo add',
     'up', 'project recover', 'project up', 'role resume'],
 };

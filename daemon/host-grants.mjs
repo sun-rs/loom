@@ -1,10 +1,12 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { inDirectory, runtimeDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { readText, writeState } from './io.mjs';
+import { releaseRoot } from './release.mjs';
 
 const defaultTtl = 30 * 60_000;
 const renewalWindow = 24 * 60 * 60_000;
@@ -12,15 +14,14 @@ export const hostTrustWarning = 'Trusted host tier. Codex runs without a kernel 
 export const hostUnconfinedWarning = 'Trusted host tier (unconfined). Loom outer Seatbelt write boundary is disabled for all CLIs. Best-effort hooks are not fail-closed.';
 export const hostGrantWarning = grant => grant?.unconfined ? hostUnconfinedWarning : hostTrustWarning;
 export const hostGrantSelfSignedRole = grant => grant?.selfSignedByRole ?? (grant?.leaderSelfSigned ? 'leader' : undefined);
+export const hostGrantRow = (row, grant) => grant?.task === undefined ? row : { ...row, task: grant.task };
+// Open legacy task grants keep their authorization even if they still carry TTL and use fields.
+const cardGrant = grant => !grant.wave && Boolean(hostGrantSelfSignedRole(grant));
 const protectedComponents = new Set([
-  'ccp', 'solars', 'solars_test', 'rah_os', 'loom-next', '.loom-next', '.project', '.ssh', '.aws', '.codex', '.claude', '.gemini',
+  'ccp', 'solars', 'solars_test', '.ssh', '.aws', '.codex', '.claude', '.gemini',
   'keychains', 'auth.json', 'credentials.json', '.credentials.json', 'oauth_creds.json', 'antigravity-oauth-token',
 ]);
-const protectedTrees = [
-  '/System', '/usr', '/bin', '/sbin', '/etc', '/Library', '/Applications', '/opt', '/boot', '/dev', '/proc', '/sys', '/root',
-  '/private/etc', '/private/var/db', '/private/var/root', '/private/var/log', '/private/var/run', '/var/lib', '/var/log', '/var/run',
-  '/Users/sun/Code/ccp', '/Users/sun/Code/solars', '/Volumes/Data/solars_test',
-];
+const protectedTrees = ['/Users/sun/Code/ccp', '/Users/sun/Code/solars', '/Volumes/Data/solars_test'];
 
 function canonicalWritePath(path) {
   try { return realpathSync.native(path); }
@@ -32,21 +33,58 @@ function canonicalWritePath(path) {
   }
 }
 
-export function hostWritePaths(project, paths) {
-  if (!paths.length) return [];
-  const homes = new Set([homedir(), userInfo().homedir]);
-  const localRoots = [join(project, '.project'), ...[...homes].flatMap(home =>
-    ['.codex', '.claude', '.gemini', '.ssh', '.aws', 'Library/Keychains', '.loom/accounts', '.local/state/loom/socket-auth']
-      .map(entry => join(home, entry)))];
-  const realLocalRoots = localRoots.flatMap(root => {
+function mainWorktrees(source) {
+  try {
+    const env = { ...process.env };
+    for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES']) delete env[key];
+    const list = execFileSync('/usr/bin/git', ['--no-optional-locks', 'worktree', 'list', '--porcelain', '-z'], {
+      cwd: source, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    });
+    return list.split('\0\0').flatMap(record => {
+      const [name, ...fields] = record.split('\0');
+      return name.startsWith('worktree ') && fields.includes('branch refs/heads/main') ? [name.slice(9)] : [];
+    });
+  } catch (error) {
+    if (error.status === 128) return [];
+    throw error;
+  }
+}
+
+function releaseDirectories(root) {
+  try {
+    return readdirSync(root, { withFileTypes: true }).flatMap(entry => {
+      const path = join(root, entry.name);
+      return entry.isDirectory() || entry.isSymbolicLink() && statSync(path, { throwIfNoEntry: false })?.isDirectory() ? [path] : [];
+    });
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return [];
+    throw error;
+  }
+}
+
+export function protectedHostWriteRoots({ source = releaseRoot, homes = new Set([homedir(), userInfo().homedir]) } = {}) {
+  const roots = [...protectedTrees, ...mainWorktrees(source)];
+  for (const home of homes) {
+    roots.push(...['.codex', '.claude', '.gemini', '.ssh', '.aws', 'Library/Keychains', '.loom/accounts', '.local/state/loom/socket-auth']
+      .map(entry => join(home, entry)));
+    roots.push(...releaseDirectories(join(home, '.loom-cell', 'releases')));
+  }
+  const { LOOM_CODEX_VAULT_DIR, XDG_STATE_HOME } = process.env;
+  if (isAbsolute(LOOM_CODEX_VAULT_DIR ?? '')) roots.push(LOOM_CODEX_VAULT_DIR);
+  if (isAbsolute(XDG_STATE_HOME ?? '')) roots.push(join(XDG_STATE_HOME, 'loom', 'socket-auth'));
+  const canonical = roots.flatMap(root => {
     try { return [canonicalWritePath(root)]; }
     catch { return []; }
   });
-  const protectedRoots = [...protectedTrees, ...localRoots, ...realLocalRoots].map(root => root.toLowerCase());
+  return [...new Set([...roots, ...canonical])];
+}
+
+export function hostWritePaths(_project, paths, options) {
+  if (!paths.length) return [];
+  const protectedRoots = protectedHostWriteRoots(options).map(root => root.toLowerCase());
   const protectedWrite = path => {
     const lower = path.toLowerCase();
-    return lower.includes('claude-protected') ||
-      lower.split(/[/\\]/).some(part => protectedComponents.has(part) || /\.keychain(?:-db)?$/.test(part)) ||
+    return lower.split(/[/\\]/).some(part => protectedComponents.has(part) || /^\.env(?:\.[\w-]+)?$|\.keychain(?:-db)?$/.test(part)) ||
       protectedRoots.some(root => inDirectory(root, lower) || inDirectory(lower, root));
   };
   return [...new Set(paths.map(path => {
@@ -62,9 +100,19 @@ export function hostWritePaths(project, paths) {
 
 const grantFile = project => join(runtimeDirectory(project), 'host-grants.json');
 const readGrants = project => JSON.parse(readText(grantFile(project), '{"grants":[]}'));
-const isOpen = (grant, at) => grant.closedAt == null && grant.expiresAt > at;
+const isOpen = (grant, at) => grant.closedAt == null && (cardGrant(grant) || grant.expiresAt > at);
+const cardKey = ({ project, task }) => JSON.stringify([project, task]);
+const has = (entries, row) => entries?.some(entry => entry.addr === row.addr && entry.task === row.task);
 const receiptsFor = (state, id) => state.grants.filter(grant => grant.standingGrantId === id);
 const remainingUses = (state, standing) => standing.uses - receiptsFor(state, standing.id).length;
+
+export function cardHostToolAllowed(project, id, addr) {
+  try {
+    const grant = readGrants(project).grants.find(entry => entry.id === id);
+    return Boolean(grant && cardGrant(grant) && grant.closedAt == null &&
+      (has(grant.claims, { addr, task: grant.target }) || has(grant.reservations, { addr, task: grant.target })));
+  } catch { return false; }
+}
 
 function standingDetails(state, project, at) {
   return (state.standing ?? []).filter(grant => grant.project === project).toReversed().map(grant => {
@@ -86,8 +134,11 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
   const read = () => readGrants(project);
   const save = state => writeState(file, JSON.stringify(state) + '\n');
   const matches = (grant, row) => grant.project === row.project && (grant.wave ? row.wave : row.task) === grant.target;
-  const publicGrant = ({ claims, reservations, closedTasks, ...grant }) => ({ ...grant, remaining: grant.uses - claims.length });
-  const has = (entries, row) => entries?.some(entry => entry.addr === row.addr && entry.task === row.task);
+  const publicGrant = ({ claims, reservations, closedTasks, expiresAt, uses, ...grant }) => cardGrant(grant) ? grant :
+    { ...grant, expiresAt, uses, remaining: uses - claims.length };
+  const checkCard = (state, row) => {
+    if (state.closedCards?.[cardKey(row)] !== undefined) throw new CommandError('host-grant-expired', 'Host grant expired or card ended');
+  };
   const usable = (grant, row) => grant && matches(grant, row) && isOpen(grant, now()) &&
     !Object.hasOwn(grant.closedTasks, row.task);
 
@@ -100,16 +151,21 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
   }
 
   function issue(state, name, { target, wave, reason, ttlMs, uses, write, unconfined, standingGrantId, kind, selfSignedByRole }, issuedBy, issuedAt = now()) {
-    const expiresAt = expiry(issuedAt, ttlMs ?? defaultTtl);
-    const previous = state.grants.findLast(grant => grant.project === name && grant.wave === wave && grant.target === target);
-    if (previous && isOpen(previous, issuedAt)) {
+    if (!wave) checkCard(state, { project: name, task: target });
+    if (wave && selfSignedByRole) throw new CommandError('invalid-arguments', 'Self-signed host grants require a task card');
+    const card = Boolean(selfSignedByRole);
+    const previous = state.grants.findLast(grant => grant.project === name && grant.wave === wave &&
+      grant.target === target && cardGrant(grant) === card && isOpen(grant, issuedAt));
+    if (previous && !card) {
       previous.closedAt = issuedAt;
       previous.closeReason = 'replaced';
     }
-    const grant = { id: randomUUID(), project: name, target, wave, reason, tier: 'host', issuedBy, issuedAt, expiresAt,
+    const paths = [...(card ? previous?.write ?? [] : []), ...write];
+    const grant = { id: randomUUID(), project: name, target, wave, reason, tier: 'host', issuedBy, issuedAt,
       ...(standingGrantId && { standingGrantId, kind }), ...(selfSignedByRole && { selfSignedByRole }),
       ...(selfSignedByRole === 'leader' && { leaderSelfSigned: true }),
-      uses, write: hostWritePaths(project, write), ...(unconfined && { unconfined: true }), claims: [], closedTasks: {} };
+      ...(!card && { expiresAt: expiry(issuedAt, ttlMs ?? defaultTtl), uses }),
+      write: hostWritePaths(project, paths), ...(unconfined && { unconfined: true }), claims: [], closedTasks: {} };
     state.grants.push(grant);
     return grant;
   }
@@ -135,6 +191,7 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
       const next = queue.shift();
       const standing = scopedStanding(state, next.standingGrantId);
       if (available(state, standing, next.kind, at) &&
+          state.closedCards?.[cardKey({ project: next.name, task: next.target })] === undefined &&
           !receiptFor(state, next.target) && !manualConflict(state, next.name, next.target, at)) {
         redeem(state, standing, next, at);
         break;
@@ -152,16 +209,19 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
     const role = hostGrantSelfSignedRole(grant);
     const issuer = role ? ` · self-signed by ${role === 'auditor' ? 'Auditor' : 'Leader'} ${grant.issuedBy}` : '';
     const writes = role && grant.write.length ? ` · write ${grant.write.join(', ')}` : '';
+    const card = cardGrant(grant);
+    const lifetime = card ? 'until the card ends' : `${grant.uses} use(s) · expires ${new Date(grant.expiresAt).toISOString()}`;
     const event = (suffix, type, at, text, fields = {}) => ({ id: `${grant.id}:${suffix}`, type, grantId: grant.id,
       project: grant.project, at, text, ...(grant.unconfined && { unconfined: true }),
       ...(grant.standingGrantId && { standingGrantId: grant.standingGrantId, logOnly: true }), ...fields });
     notify(event('granted', 'host-tier-grant', grant.issuedAt,
-      `${label} grant for ${scope}${issuer}${writes} · ${grant.uses} use(s) · expires ${new Date(grant.expiresAt).toISOString()} · ${grant.reason}. ${warning}`,
-      { grant: { ...publicGrant(grant), remaining: grant.uses } }), ...grant.claims.map(({ addr, at, task }, i) => event(addr, 'host-tier-used', at,
-      `${label} use for ${task} · ${grant.uses - i - 1} of ${grant.uses} remaining`, { addr })),
+      `${label} grant for ${scope}${issuer}${writes} · ${lifetime} · ${grant.reason}. ${warning}`,
+      { grant: { ...publicGrant(grant), ...(!card && { remaining: grant.uses }) } }),
+    ...grant.claims.map(({ addr, at, task }, i) => event(addr, 'host-tier-used', at,
+      `${label} use for ${task}${card ? '' : ` · ${grant.uses - i - 1} of ${grant.uses} remaining`}`, { addr })),
     ...(grant.wave ? Object.entries(grant.closedTasks) : []).map(([task, at]) => event(`closed-${task}`, 'host-tier-expired', at,
       `${label} access expired for task ${task} · card ended`)),
-    ...(grant.closedAt ? [event('expired', 'host-tier-expired', grant.closedAt, `${label} grant for ${scope} expired · ${grant.closeReason}`)] : []));
+    ...(grant.closedAt != null ? [event('expired', 'host-tier-expired', grant.closedAt, `${label} grant for ${scope} expired · ${grant.closeReason}`)] : []));
   }
 
   function unavailable(grant, row, code, reason) {
@@ -178,15 +238,18 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
     if (!usable(grant, row)) {
       unavailable(grant, row, 'host-grant-expired', 'Host grant expired or card ended');
     }
-    if (grant.claims.length + (grant.reservations?.length ?? 0) >= grant.uses &&
+    if (!cardGrant(grant) && grant.claims.length + (grant.reservations?.length ?? 0) >= grant.uses &&
         !has(grant.claims, row) && !has(grant.reservations, row)) {
       unavailable(grant, row, 'host-grant-exhausted', 'Host grant has no remaining uses');
     }
     return grant;
   }
 
-  const binding = ({ id, expiresAt, write, unconfined, standingGrantId, kind }) => ({ id, expiresAt, write,
-    ...(unconfined && { unconfined: true }), ...(standingGrantId && { standingGrantId, kind }) });
+  const binding = grant => {
+    const { id, expiresAt, write, unconfined, standingGrantId, kind } = grant;
+    return { id, write, ...(cardGrant(grant) ? { cardScoped: true, task: grant.target } : { expiresAt }),
+      ...(unconfined && { unconfined: true }), ...(standingGrantId && { standingGrantId, kind }) };
+  };
   return {
     grant(name, spec, issuedBy) {
       const state = read();
@@ -224,6 +287,7 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
     selfSign(name, { target, kind, reason, ttlMs, project: requested }, issuedBy) {
       if (requested !== undefined && requested !== project) throw renew('常设授权仅适用于本项目');
       const state = read();
+      checkCard(state, { project: name, task: target });
       const at = now();
       const existing = receiptFor(state, target);
       if (existing) {
@@ -274,11 +338,12 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
     standingStatus: () => readStandingHostGrants(project, now()),
     renewals: at => standingDetails(read(), project, at).filter(({ renewalAt, expiresAt, closedAt }) =>
       renewalAt <= Math.min(at, expiresAt, closedAt ?? Infinity)),
-    prepare(row, policyWave) {
+    prepare(row, policyWave, { cardOnly = false } = {}) {
       const state = read();
-      const matching = state.grants.filter(grant => matches(grant, row));
+      checkCard(state, row);
+      const matching = state.grants.filter(grant => matches(grant, row) && (!cardOnly || !grant.wave));
       let grant = matching.findLast(grant => !grant.wave) ?? matching.findLast(grant => grant.wave);
-      if (!grant && policyWave) {
+      if (!grant && policyWave && !cardOnly) {
         grant = issue(state, row.project, { target: row.wave, wave: true, reason: 'Named wave pre-authorized in project policy',
           uses: 1, write: [] }, 'policy');
         save(state);
@@ -319,22 +384,43 @@ export function hostGrants(project, { now = Date.now, notify, running = () => fa
       const grant = read().grants.find(grant => grant.id === id);
       return Boolean(usable(grant, row) && has(grant.claims, row));
     },
-    closeCard(row, id, at = now()) {
-      const state = read();
-      const grant = state.grants.find(grant => grant.id === id);
-      if (!grant || !matches(grant, row) || Object.hasOwn(grant.closedTasks, row.task)) return;
-      grant.closedTasks[row.task] = at;
-      if (!grant.wave && !grant.closedAt) {
-        grant.closedAt = at;
-        grant.closeReason = 'card-ended';
+    resume(row, id) {
+      const { grants } = read();
+      const previous = grants.find(grant => grant.id === id);
+      if (!usable(previous, row) || !has(previous.claims, row)) {
+        throw new CommandError('host-grant-expired', `Host grant for ${row.addr} is expired or closed`);
       }
+      if (!cardGrant(previous)) return;
+      return binding(grants.findLast(grant => cardGrant(grant) && usable(grant, row)));
+    },
+    closeCards(cards) {
+      if (!cards.length) return;
+      const state = read();
+      const closedCards = state.closedCards ??= {};
+      const changed = new Set();
+      let recorded = false;
+      for (const { row, at, reason = 'card-ended' } of cards) {
+        const key = cardKey(row);
+        if (Object.hasOwn(closedCards, key)) continue;
+        closedCards[key] = at;
+        recorded = true;
+        for (const grant of state.grants) {
+          if (grant.closedAt != null || !matches(grant, row)) continue;
+          Object.defineProperty(grant.closedTasks, row.task, { value: at, enumerable: true, configurable: true });
+          if (!grant.wave) Object.assign(grant, { closedAt: at, closeReason: reason });
+          changed.add(grant);
+        }
+      }
+      if (!recorded) return;
+      if (state.fullTestQueue) state.fullTestQueue = state.fullTestQueue.filter(entry =>
+        !Object.hasOwn(closedCards, cardKey({ project: entry.name, task: entry.target })));
       save(state);
-      publish(grant);
+      for (const grant of changed) publish(grant);
     },
     sweep() {
       const state = read();
       const at = now();
-      const expired = state.grants.filter(grant => grant.closedAt == null && grant.expiresAt <= at);
+      const expired = state.grants.filter(grant => grant.closedAt == null && !cardGrant(grant) && grant.expiresAt <= at);
       for (const grant of expired) {
         grant.closedAt = at;
         grant.closeReason = 'time-limit';

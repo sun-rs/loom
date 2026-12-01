@@ -61,7 +61,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
   const host = Boolean(row.hostGrant);
   const freshHeadlessWorker = row.role === 'worker' && !resume;
   const isolated = host ? hostWorkerEnvironment(project, row) : workerEnvironment(row);
-  if (host && freshHeadlessWorker) Object.assign(isolated, await workerHcEnvironment(project));
+  if (host) Object.assign(isolated, await workerHcEnvironment(project));
   const login = host ? undefined : workerNativeLogin(row);
   const guard = seniorToolEnvironment(project, row);
   const accountEnv = row.accountDir ? (

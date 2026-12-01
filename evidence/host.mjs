@@ -10,9 +10,10 @@ export async function recordHostEvidence(project, row, grant, events) {
     .filter(tool => tool.tool === 'shell')
     .map(({ command, name, status, exitCode, timestamp }) => ({ command, name, status, exitCode, timestamp })));
   const executables = jsonRows(readText(workerExecutableLog(project, row.addr)));
-  return forTurn({ project, cwd: null, task: row.task, turn: `host-${row.addr}`, provider: row.cli,
+  return forTurn({ project, cwd: null, task: row.task, turn: `host-${row.addr}${grant.cardScoped ? `-${grant.id}` : ''}`, provider: row.cli,
     addr: row.addr, endedAt: row.endedAt, gitObservation: { status: 'host-session-audit' },
-    hostAudit: { grantId: grant.id, expiresAt: grant.expiresAt, ...(grant.unconfined && { unconfined: true }),
+    hostAudit: { grantId: grant.id, ...(grant.cardScoped ? { cardScoped: true } : { expiresAt: grant.expiresAt }),
+      ...(grant.unconfined && { unconfined: true }),
       ...(grant.standingGrantId && { standingGrantId: grant.standingGrantId, kind: grant.kind }), commands, executables,
       coverage: grant.unconfined ?
         'Unconfined host grant: no Loom outer Seatbelt write boundary. Provider-event and hook coverage only; not fail-closed.' :
