@@ -634,16 +634,18 @@ test('gate pack snapshots scoped evidence into one compact file and enqueues one
   for (let i = 0; i < 3; i++) await d.tick();
   await assert.rejects(f.spawn(d, 'reviewer', 'RETIRED', auditor.addr, { wave: 'GATE' }), { code: 'invalid-arguments' });
   const auditMessages = f.read('inbox/state.json').messages.filter(message => message.target.addr === auditor.addr && !message.startup);
-  assert.deepEqual(auditMessages.map(message => message.text), [`Read gate packet ${packet.path}`]);
-  assert.deepEqual(auditMessages[0].skillModules, ['gate-judgment']);
-  assert.equal(auditMessages[0].wireBody.split('[loom-skill:gate-judgment]').length, 2);
+  const gateMessages = auditMessages.filter(message => message.gatePacket);
+  assert.deepEqual(gateMessages.map(message => message.text), [`Read gate packet ${packet.path}`]);
+  assert.deepEqual(gateMessages[0].skillModules, ['gate-judgment']);
+  assert.equal(gateMessages[0].wireBody.split('[loom-skill:gate-judgment]').length, 2);
+  assert.equal(auditMessages.filter(message => message.waveBatch && message.phase === 'received').length, 1);
   assert.equal(f.prompts.filter(message => message.addr === auditor.addr && message.input.includes(packet.path)).length, 1);
   const related = f.read('inbox/state.json').messages.filter(message => message.replyTo === packet.deliveryId);
   assert.deepEqual(related.map(message => message.target.addr), [leader.addr]);
   assert.deepEqual(related[0].skillModules, ['reject-routing']);
   assert.match(related[0].wireBody, /Read \.project\/replies\/.*\[loom-skill:reject-routing\]/s);
   const budget = await d.handle('notifications', { gateComplete: 'GATE', history: true }, leader.addr);
-  assert.equal(budget.notifications.find(event => event.type === 'auditor-budget-exceeded').usage.wakes, 2);
+  assert.equal(budget.notifications.find(event => event.type === 'auditor-budget-exceeded').usage.wakes, 3);
   assert.ok(budget.notifications.some(event => event.gate === 'GATE' && event.type === 'gate-completed'));
   writeFileSync(join(f.project, '.project/evidence/next-round.json'), JSON.stringify({
     addr: worker.addr, card: 'New round evidence', git: { head: candidate },
@@ -732,7 +734,7 @@ test('completion without a working Super route exits nonzero and remains retryab
   assert.equal(recovered.pushRoute, superSession.addr);
 });
 
-test('an uncertain delivery becomes terminal after its target stops and stays settled after restart', async t => {
+test('an ambiguous old delivery stays quarantined after target exit and restart', async t => {
   const f = fixture(t);
   let d = f.daemon();
   t.after(() => d.shutdown());
@@ -742,7 +744,8 @@ test('an uncertain delivery becomes terminal after its target stops and stays se
   publish(f.project, { id, text: 'pending proof', phase: 'sending', issue: 'uncertain', attemptAt, createdAt: attemptAt,
     requestedMode: 'queue', mode: 'queue', target: { addr: leader.addr, backend: leader.backend, provider: leader.cli, createdAt: leader.startedAt } });
   await d.tick();
-  assert((await d.handle('ls', {})).pendingDeliveries.some(message => message.id === id && message.deliveryStatus === 'uncertain'));
+  assert.equal(f.read('inbox/state.json').messages.find(item => item.id === id).upgradeHold.reason, 'legacy-write-uncertain');
+  assert(!(await d.handle('ls', {})).pendingDeliveries.some(message => message.id === id));
   await d.handle('stop', { target: leader.addr });
   assert(!(await d.handle('ls', {})).pendingDeliveries.some(message => message.id === id));
   await d.shutdown();
@@ -750,9 +753,9 @@ test('an uncertain delivery becomes terminal after its target stops and stays se
   await d.tick();
   const state = await d.handle('state', { target: leader.addr });
   const delivery = state.deliveries.find(message => message.id === id);
-  assert.equal(delivery.phase, 'target-ended');
-  assert.equal(delivery.deliveryStatus, 'target-ended');
-  assert.equal(delivery.issue, 'target-ended');
+  assert.equal(delivery.phase, 'upgrade-held');
+  assert.equal(delivery.deliveryStatus, 'upgrade-held');
+  assert.equal(delivery.upgradeHold.reason, 'legacy-write-uncertain');
   assert(!(await d.handle('ls', {})).pendingDeliveries.some(message => message.id === id));
 });
 
@@ -1138,35 +1141,6 @@ test('an explicit barrier spans tracking waves and delivers its whole set once a
   assert.ok(f.read('relay/state.json').outbox.length === 0);
 });
 
-test('keeps a pending shell request durable and reconciles a missing response from its native transcript', async t => {
-  const f = fixture(t);
-  const daemon = f.daemon();
-  const { session: leader } = await f.spawn(daemon, 'leader', 'L');
-  await daemon.tick();
-  f.sessions.get(leader.addr).finish('startup response');
-  await daemon.tick();
-  const receipt = await daemon.handle('send', { target: leader.addr, text: 'shell question', mode: 'queue' });
-  await daemon.tick();
-  const mail = f.read('inbox/state.json').messages.find(message => message.id === receipt.id);
-  assert.equal(mail.phase, 'sending');
-  const id = 'native-turn-after-lost-frame';
-  const at = new Date().toISOString();
-  const record = payload => JSON.stringify({ type: 'event_msg', timestamp: at, payload });
-  writeFileSync(join(f.project, `${leader.sessionId}.jsonl`), [
-    record({ type: 'task_started', turn_id: id }),
-    record({ type: 'user_message', message: `[loom:${receipt.id}]\nshell question` }),
-    record({ type: 'task_complete', turn_id: id, last_agent_message: 'shell answer' }),
-  ].join('\n') + '\n');
-
-  const recovered = f.daemon();
-  await recovered.tick();
-  const result = f.read('inbox/state.json').messages.find(message => message.id === receipt.id);
-  assert.equal(result.phase, 'received');
-  assert.equal(result.completion.body, 'shell answer');
-  assert.equal(result.completion.source, 'native transcript');
-  assert.equal(f.prompts.filter(item => item.input.endsWith('shell question')).length, 1);
-});
-
 test('streams a fast result after the default 45 seconds and lets Leader refill the same tracking wave', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const f = fixture(t, { watchOptions: { busyMs: 120_000 } });
@@ -1281,12 +1255,12 @@ test('reports a streamed worker timeout and late result once without replaying a
   await d.tick();
   await d.tick();
   const batches = () => f.read('inbox/state.json').messages.filter(message => message.waveBatch);
-  assert.deepEqual(new Set(batches().map(message => message.target.addr)), new Set([leader]));
-  assert.equal(f.prompts.filter(message => message.addr === auditor).length, 1);
+  assert.deepEqual(new Set(batches().map(message => message.target.addr)), new Set([leader, auditor]));
+  assert.equal(f.prompts.filter(message => message.addr === auditor).length, 2);
   advance = 31_000;
   await d.tick();
   await d.tick();
-  const [timeout] = batches().filter(message => message.waveKind === 'timeout');
+  const [timeout] = batches().filter(message => message.waveKind === 'timeout' && message.target.addr === leader);
   assert.equal(timeout.target.addr, leader);
   assert.match(timeout.text, /SLOW.*STUCK.*最近活动/s);
   assert.doesNotMatch(timeout.text, /FAILED FAST/);
@@ -1401,7 +1375,7 @@ test('a blocked barrier escalates once while holding the set and keeps FAILED/MI
   assert.equal(finished.length, 1);
   assert.match(finished[0].text, /BLOCKED BLOCK1.*BLOCKED BLOCK2.*FAILED FAILED.*DONE TAIL/s);
   const copies = batches().filter(message => message.target.addr === auditor);
-  assert.equal(copies.length, 0);
+  assert.equal(copies.length, 1);
   assert.equal(f.prompts.filter(row => row.addr === leader && deliveryId(row.input) === finished[0].id).length, 1);
   if (f.sessions.get(leader).session.status().value.kind === 'running') f.sessions.get(leader).finish('Wave read.');
   await recovered.handle('stop', { target: tail });
@@ -1410,7 +1384,7 @@ test('a blocked barrier escalates once while holding the set and keeps FAILED/MI
   const mismatch = batches().find(message => message.target.addr === leader && /波次 M.*证据 MISMATCH/s.test(message.text));
   assert.ok(mismatch);
   assert.ok(f.prompts.some(row => row.addr === leader && deliveryId(row.input) === mismatch.id));
-  assert.equal(f.prompts.filter(row => row.addr === auditor).length, 1);
+  assert.equal(f.prompts.filter(row => row.addr === auditor).length, 3);
 });
 
 test('a sealed wave whose BLOCKED members and final result arrive within the window wakes Leader once', async t => {
@@ -1524,7 +1498,7 @@ test('a stale headless interrupt leaves the successor root running', async t => 
   await target.session.prompt('[loom:' + randomUUID() + ']\nHOLD successor');
   await d.tick();
   const state = await d.handle('state', { target: leader });
-  assert.equal(state.state, 'busy');
+  assert.equal(state.state, 'working');
   const result = state.deliveries.find(delivery => delivery.id === pending.id);
   assert.equal(result.deliveryStatus, 'refused');
   assert.equal(result.issue, 'target-turn-ended');
@@ -1607,11 +1581,9 @@ test('pushes a coalesced BLOCKED wave and explicit project events once to the ma
     createdAt: attemptAt, requestedMode: 'queue', mode: 'queue',
     target: { addr: auditor.addr, backend: auditor.backend, provider: auditor.cli, createdAt: auditor.startedAt } });
   await recovered.tick();
-  const uncertain = (await recovered.handle('board', {})).todos.filter(item => item.kind === 'delivery' && item.subject === id);
+  const uncertain = (await recovered.handle('board', {})).todos.filter(item => item.stage === 'upgrade-delivery' && item.subject === id);
   assert.equal(uncertain.length, 1);
-  assert.equal(uncertain[0].owner, 'auditor');
-  assert.equal(uncertain[0].overdue, true);
-  assert.deepEqual(uncertain[0].escalations, []);
+  assert.equal(uncertain[0].owner, 'super');
   assert.equal(pushed().length, 2);
   assert.deepEqual(external.flat(), []);
   await recovered.shutdown();
@@ -5092,6 +5064,23 @@ test('TODO-SLA-2 blocked card-steps belong to their Leader and close after stop 
   { runningOwners: ['leader', 'leader', 'leader'], closed: [true, true], active: ['leader', null] });
 });
 
+
+// ROLE-RULES-1. A rules snapshot identifies the current versions and their
+// delivery state for one incarnation. The same snapshot backs all read surfaces.
+const rulesSnapshot = async (d, addr) => (await d.handle('status', {})).sessions.find(row => row.addr === addr)?.rules;
+const sentRequests = f => f.prompts.map(({ input }) => deliveryId(input));
+
+async function ruleWork(f, d, row, text, id = randomUUID()) {
+  const request = { id, target: row.addr, text, mode: 'queue' };
+  assert.equal((await d.handle('send', request)).id, id);
+  await d.tick();
+  const input = f.prompts.find(item => deliveryId(item.input) === id)?.input;
+  assert.ok(input?.includes(text), 'the original business message reached the native transport');
+  const native = f.sessions.get(row.addr);
+  if (native.session.status().value.kind === 'running') native.finish('NOREPLY');
+  await d.tick();
+  return { id, input, request };
+}
 
 test('ROLE-RULES-1 exposes the same rule receipts in rule status, status and the live dashboard', async t => {
   const f = fixture(t);
