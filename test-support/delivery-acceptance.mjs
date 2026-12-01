@@ -77,7 +77,8 @@ console.log(JSON.stringify({ turn: 1234 }));
     options, directory, binding, state, events,
     start() {
       delivery = createAgentDelivery({ ...options, state,
-        resolveTranscript: () => binding, onEvent: event => { events.push(event); } });
+        resolveTranscript: (_row, attempt) => ({ ...binding, complete: Date.now() >= attempt.until }),
+        onEvent: event => { events.push(event); } });
       return delivery;
     },
     nativeReply(attempt, body) {
@@ -95,7 +96,7 @@ console.log(JSON.stringify({ turn: 1234 }));
   };
 }
 
-const message = (id, text) => ({ id, sender: 'worker', target: 't1', text });
+const message = (id, text) => ({ id, sender: 'worker', target: 't1', text, combine: false });
 
 test('无头 steer 缺少事件绑定时仍可按已绑定会话的原生转录确认', async t => {
   const f = fixture(t);
@@ -153,15 +154,28 @@ delivery.send(${JSON.stringify(message('follower', '队首之后的结果'))});
   const [attempt] = get('head').attempts;
   assert.equal(attempt.transport, 'started');
   assert.equal(findNativeInput('codex', f.binding, attempt).kind, 'absent');
-  await until(() => get('head').attempts.length === 2);
-  assert.equal(get('head').attempts.length, 2, '可信原生记录已证明缺失，应保留原 ID 重试一次');
-  const sent = await until(() => f.writes()[0]);
-  assert.ok(sent?.startsWith('尚未写入的结果'));
-  f.state.advance();
-  const follower = await until(() => f.writes()[1]);
-  assert.ok(follower?.startsWith('队首之后的结果'));
-  assert.equal(get('head').status, 'delivered');
-  assert.equal(f.writes().length, 2);
+  assert.equal(get('follower').status, 'queued');
+  const retry = await until(() => {
+    const current = get('head').attempts[1];
+    return current?.transport === 'returned' && current;
+  });
+  assert.ok(retry, '可信原生记录已证明缺失，应保留原 ID 重试一次');
+  assert.ok(retry.sentAt >= attempt.until, '重试应等待原确认窗口关闭');
+  assert.notEqual(retry.inputId, attempt.inputId);
+  assert.deepEqual(f.writes(), [retry.prompt]);
+  assert.ok(retry.prompt.startsWith('尚未写入的结果'));
+  f.nativeReply(retry, '已确认恢复的队首');
+  const next = await until(() => {
+    const current = get('follower').attempts[0];
+    return current?.transport === 'returned' && current;
+  });
+  assert.ok(next?.prompt.startsWith('队首之后的结果'));
+  f.nativeReply(next, '已确认后继消息');
+  await until(() => get('follower').reply);
+  assert.deepEqual(delivery.query().map(record => [record.id, record.status, record.attempts.length]), [
+    ['head', 'delivered', 2], ['follower', 'delivered', 1],
+  ]);
+  assert.deepEqual(f.writes(), [retry.prompt, next.prompt]);
 });
 
 test('关停投递写入者后用同一目录接续待确认和排队记录', async t => {
