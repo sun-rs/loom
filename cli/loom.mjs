@@ -660,7 +660,7 @@ async function runCommand(routing, output, invocation, fail) {
       }
       return 0;
     }
-    if (command === 'senior-tool') return await runSeniorTool(rest, output.human);
+    if (command === 'senior-tool') return await runSeniorTool(rest, output);
     if (command === 'card-start') {
       const [task, ...args] = rest;
       if (!task) invalid('Expected a card ID');

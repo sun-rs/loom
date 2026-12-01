@@ -309,25 +309,25 @@ test('senior overrides cap output, keep reasons, and permit emergency retries pa
   const command = '/usr/bin/seq 1 65';
   writeFileSync(join(f.project, 'sample.txt'), 'line1\nline2\n');
   const target = ['--file', 'sample.txt', '--lines', '1-65'];
-  const retry = () => cli('senior-tool', ...target, '--reason', 'inspect candidate during this exception', '--', `/usr/bin/seq  "1" '65'`);
+  const retry = (...flags) => cli('senior-tool', ...target, '--reason', 'inspect candidate during this exception', ...flags, '--', `/usr/bin/seq  "1" '65'`);
   const requiresDenial = error => JSON.parse(error.stdout).error.code === 'senior-override-needs-denial';
-  await assert.rejects(retry(), requiresDenial);
+  await assert.rejects(retry('--json'), requiresDenial);
   const log = seniorToolLog(f.project, leader.addr);
   const receipt = recordSeniorToolDenial(log, f.project, f.project, 'Bash', { command });
   assert.equal(receipt.includes('\n'), false);
   assert.match(receipt, /^禁止：.+；改为：.+$/);
-  await assert.rejects(cli('senior-tool', '--reason', 'inspect candidate during this exception', '--', command),
+  await assert.rejects(cli('senior-tool', '--json', '--reason', 'inspect candidate during this exception', '--', command),
     error => JSON.parse(error.stdout).error.code === 'invalid-arguments');
-  await assert.rejects(cli('senior-tool', '--file', 'sample.txt', '--lines', '1-201', '--reason', 'inspect candidate during this exception', '--', command),
+  await assert.rejects(cli('senior-tool', '--json', '--file', 'sample.txt', '--lines', '1-201', '--reason', 'inspect candidate during this exception', '--', command),
     error => JSON.parse(error.stdout).error.code === 'senior-override-range-exceeded');
   for (const reason of ['', 'probe', 'true', 'just checking']) {
-    await assert.rejects(cli('senior-tool', ...target, '--reason', reason, '--', command),
+    await assert.rejects(cli('senior-tool', '--json', ...target, '--reason', reason, '--', command),
       error => JSON.parse(error.stdout).error.code === 'senior-override-required');
   }
   const { stdout } = await retry();
   assert.match(stdout, /final 40 lines.*\n26\n.*\n65\n$/s);
   assert.doesNotMatch(stdout, /^25$/m);
-  await assert.rejects(retry(), requiresDenial);
+  await assert.rejects(retry('--json'), requiresDenial);
   await assert.rejects(f.spawn(d, 'worker', 'FAILED-LAUNCH', leader.addr), /fixture worker launch failed/);
   advance = 100;
   await d.tick();
@@ -371,18 +371,20 @@ test('senior denial receipts bind one exact command and its work directory to th
   await assert.rejects(d.handle('senior-override', { retryId: id, reason }, leader.addr), { code: 'senior-override-target-required' });
   await assert.rejects(d.handle('senior-override', { ...args, lines: '1-201' }, leader.addr), { code: 'senior-override-range-exceeded' });
   await assert.rejects(d.handle('senior-override', { ...args, file: 'other.txt' }, leader.addr), { code: 'senior-override-target-required' });
-  await assert.rejects(cli('senior-tool', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', 'probe'),
+  await assert.rejects(cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', 'probe'),
     error => JSON.parse(error.stdout).error.code === 'senior-override-required');
-  await assert.rejects(cli('senior-tool', '--retry', id, '--file', 'proof file.txt', '--file', 'other.txt', '--lines', '1-1', '--reason', reason),
+  await assert.rejects(cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--file', 'other.txt', '--lines', '1-1', '--reason', reason),
     error => JSON.parse(error.stdout).error.code === 'invalid-arguments');
-  await assert.rejects(cli('senior-tool', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason, '--', '/bin/pwd'),
+  await assert.rejects(cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason, '--', '/bin/pwd'),
     error => JSON.parse(error.stdout).error.code === 'invalid-arguments');
   const results = await Promise.allSettled([
-    cli('senior-tool', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason),
-    cli('senior-tool', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason),
+    cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason),
+    cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason),
   ]);
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
-  assert.equal(results.find(result => result.status === 'fulfilled').value.stdout, 'local proof\n');
+  const success = results.find(result => result.status === 'fulfilled').value;
+  assert.deepEqual(JSON.parse(success.stdout), { ok: true, output: 'local proof\n', truncated: false });
+  assert.equal(success.stderr, '');
   assert.equal(JSON.parse(results.find(result => result.status === 'rejected').reason.stdout).error.code, 'senior-override-needs-denial');
   const second = /--retry ([a-f0-9-]+)/.exec(deny())[1];
   advance = 1_000;
@@ -733,7 +735,7 @@ test('completion without a working Super route exits nonzero and remains retryab
   t.after(d.shutdown);
   const { session: auditor } = await f.spawn(d, 'auditor', 'A');
   const cli = await cliFor(t, f, () => d, auditor.addr);
-  const complete = () => cli('notifications', '--project', f.project, '--complete', 'recoverable completion');
+  const complete = () => cli('notifications', '--project', f.project, '--complete', 'recoverable completion', '--json');
   await assert.rejects(complete(), error => JSON.parse(error.stdout).error.code === 'notification-pending');
   const [prior] = f.read('loomd/notifications.json').filter(event => event.type === 'project-completed');
   assert.equal(prior.pushRoute, undefined);
@@ -2289,7 +2291,7 @@ test('Leader card host grants ignore legacy limits and enforce role and path che
   const { session: leader } = await f.spawn(d, 'leader', 'L');
   const { session: worker } = await f.spawn(d, 'worker', 'W', leader.addr);
   const cli = await cliFor(t, f, () => d, leader.addr);
-  const args = ['grant', 'host', 'LIMITS', '--reason', 'Test card authorization'];
+  const args = ['grant', 'host', 'LIMITS', '--reason', 'Test card authorization', '--json'];
   const errorCode = code => error => JSON.parse(error.stdout).error.code === code;
   for (const caller of [worker.addr, undefined]) await assert.rejects(cli.as(caller, ...args), errorCode('forbidden'));
   await assert.rejects(cli(...args, '--wave'), errorCode('invalid-arguments'));
@@ -2362,7 +2364,7 @@ test('Auditor card host grants exclude protected paths while Worker issuance is 
   const { session: auditor } = await f.spawn(d, 'auditor', 'A');
   const { session: worker } = await f.spawn(d, 'worker', 'W', leader.addr);
   const cli = await cliFor(t, f, () => d, auditor.addr);
-  const args = ['grant', 'host', 'AUDIT-LIMITS', '--reason', 'Test audit grant limits'];
+  const args = ['grant', 'host', 'AUDIT-LIMITS', '--reason', 'Test audit grant limits', '--json'];
   const errorCode = code => error => JSON.parse(error.stdout).error.code === code;
   await assert.rejects(cli.as(worker.addr, ...args, '--write', join(f.project, '..', 'audit-worker-output')),
     errorCode('forbidden'));
@@ -2389,7 +2391,7 @@ test('a running card can receive supplemental host grants and resume its native 
   const task = 'MIDCARD';
   const { session: worker } = await f.spawn(d, 'worker', task, leader.addr, { prompt: 'HOLD' });
   const cli = await cliFor(t, f, () => d, leader.addr);
-  const resume = async () => JSON.parse((await cli('card', 'resume', worker.addr, '--tier', 'host')).stdout);
+  const resume = async () => JSON.parse((await cli('card', 'resume', worker.addr, '--tier', 'host', '--json')).stdout);
   await assert.rejects(resume(), error => JSON.parse(error.stdout).error.code === 'host-grant-required');
   const write = ['first', 'second'].map(name => join(f.project, 'output', name));
   const grant = (caller, path) => d.handle('grant', { target: task, tier: 'host', reason: 'Mid-card evidence', write: [path] }, caller);
@@ -2493,13 +2495,13 @@ test('unconfined host grants require Super and surface unconfined in receipts, n
   const req = JSON.parse((await cli('grant', 'CELL-1', 'host', '--request', '--unconfined', '--reason', reason)).stdout);
   assert.equal(req.requested.unconfined, true);
   assert.match((await d.handle('notifications', { history: true })).notifications.find(n => n.id === req.notificationId).text, /host \(unconfined\)/);
-  await assert.rejects(cli('grant', 'CELL-1', 'host', '--unconfined', '--reason', reason),
+  await assert.rejects(cli('grant', 'CELL-1', 'host', '--unconfined', '--reason', reason, '--json'),
     error => JSON.parse(error.stdout).error.code === 'forbidden');
   for (const caller of [leader.addr, worker.addr, undefined]) {
     await assert.rejects(d.handle('grant', { target: 'CELL-1', tier: 'host', reason, unconfined: true }, caller, { external: false }),
       { code: 'forbidden' });
   }
-  await assert.rejects(cli.as(superRow.addr, 'grant', 'CELL-1', 'host', '--unconfined'),
+  await assert.rejects(cli.as(superRow.addr, 'grant', 'CELL-1', 'host', '--unconfined', '--json'),
     error => JSON.parse(error.stdout).error.code === 'invalid-arguments');
   await assert.rejects(d.handle('grant', { target: 'CELL-1', tier: 'host', reason, unconfined: 'yes' }, superRow.addr),
     { code: 'invalid-arguments' });
@@ -2582,7 +2584,7 @@ test('GRANT-SELF-1 Super issues a standing grant through the canonical CLI with 
   const superAddr = await f.role('super');
   const cli = await cliFor(t, f, () => f.d, superAddr);
   const good = { '--kinds': standingKinds.join(','), '--project': f.project, '--ttl': '48h', '--uses': '3', '--reason': f.spec.reason };
-  const issue = flags => cli('grant', 'host', '--standing', ...Object.entries(flags).flat());
+  const issue = flags => cli('grant', 'host', '--standing', '--json', ...Object.entries(flags).flat());
   const result = await issue(good).catch(error => assert.fail(error.stdout || error.message));
   const { grant } = JSON.parse(result.stdout);
   assert.ok(grant.id);

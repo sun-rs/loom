@@ -12,7 +12,7 @@ export const seniorToolUsage = [
 const tailLines = 40;
 const tailBytes = 12_000;
 
-export async function runSeniorTool(args, print) {
+export async function runSeniorTool(args, output) {
   const separator = args.indexOf('--');
   let values;
   try {
@@ -20,6 +20,7 @@ export async function runSeniorTool(args, print) {
       options: {
         project: { type: 'string' }, reason: { type: 'string' }, retry: { type: 'string' },
         file: { type: 'string', multiple: true }, lines: { type: 'string', multiple: true },
+        json: { type: 'boolean' },
       } }));
   } catch (error) {
     throw new CommandError('invalid-arguments', error.message);
@@ -48,7 +49,10 @@ export async function runSeniorTool(args, print) {
     child.once('close', code => resolve(code ?? 1));
   });
   const lines = tail.toString('utf8').trimEnd().split(/\r?\n/);
-  if (clipped || lines.length > tailLines) print(`Loom retained the final ${tailLines} lines (up to ${tailBytes} bytes).`);
-  if (tail.length) print(lines.slice(-tailLines).join('\n'));
+  const truncated = clipped || lines.length > tailLines;
+  const text = lines.slice(-tailLines).join('\n');
+  if (values.json) return output.json({ ok: code === 0, output: text ? text + '\n' : '', truncated }, code);
+  if (truncated) output.human(`Loom retained the final ${tailLines} lines (up to ${tailBytes} bytes).`);
+  if (tail.length) output.human(text);
   return code;
 }

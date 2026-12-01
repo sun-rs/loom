@@ -76,12 +76,14 @@ export async function workerGrant(args) {
     parsed = parseArgs({ args, allowPositionals: true, options: {
       ...named(['project', 'reason', 'ttl', 'uses', 'kind', 'kinds', 'revoke']), write: { type: 'string', multiple: true },
       wave: { type: 'boolean' }, request: { type: 'boolean' }, unconfined: { type: 'boolean' }, standing: { type: 'boolean' },
+      json: { type: 'boolean' },
     } });
   } catch (error) { throw invalid(error.message); }
   const { values, positionals } = parsed;
   const standalone = values.standing || values.revoke !== undefined;
   if (positionals.length !== (standalone ? 1 : 2)) throw invalid(grantUsage);
   const [tier, target] = standalone || positionals[0] === 'host' ? positionals : [...positionals].reverse();
+  delete values.json;
   const { project: directory, ...spec } = values;
   const project = projectDirectory(directory);
   const grant = { ...spec, target, tier, ...(directory !== undefined && { project }) };
