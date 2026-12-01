@@ -1,6 +1,4 @@
-import { spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { receipt, stalledDelivery, stallText } from '../inbox/engine.mjs';
 import { deliveryFailed, messageIdPattern } from '../inbox/message.mjs';
@@ -12,7 +10,6 @@ import { managedProject, projectDirectory, projectReceipt } from './project.mjs'
 export const sendUsage = 'loom send <target> [--mode queue|interrupt] [--from ADDR] [--project DIR] [--expect-reply|--wait] "<message>"';
 export const sendHelp = 'Managed sends use the authenticated session as sender. External Super sets LOOM_EXTERNAL_SUPER=1 and may use --from super for project notification receipts. --wait is for callers outside managed sessions.';
 export const sendAdvancedHelp = 'Advanced options: --next-card (Leader reuses the same Worker’s worktree for an adjacent small card), --reason TEXT (worker dispatch), --mode steer, --id UUID (idempotent request), --batch UUID --batch-size N (explicit Leader-to-worker continuation group).';
-const legacy = fileURLToPath(new URL('../inbox/cli.mjs', import.meta.url));
 
 async function waitForReply(project, response) {
   const deadline = Date.now() + 300_000;
@@ -59,15 +56,8 @@ export async function send(args) {
   const project = projectDirectory(values.project);
   if (!managedProject(project)) {
     if (reason !== undefined || values['next-card']) invalid('Worker dispatch options require a daemon-managed session');
-    // Keep the unmanaged TUI transport available for existing registrations.
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e',
-      'const { main } = await import(process.argv[1]); process.exitCode = await main(process.argv.slice(2));',
-      legacy, '--project', project, '--mode', mode, ...(from ? ['--from', from] : []),
-      ...(id ? ['--id', id] : []), ...(batch ? ['--batch', batch, '--batch-size', size] : []),
-      ...(expectReply ? ['--expect-reply'] : []), ...(wait ? ['--wait'] : []), '--', target, text],
-      { encoding: 'utf8', timeout: 20_000 });
-    if (child.error) throw child.error;
-    return { ...JSON.parse(child.stdout), ...projectReceipt(project) };
+    return { ok: false, error: { code: 'unsupported', message: 'TUI delivery requires a daemon-managed loom-pty session' },
+      ...projectReceipt(project) };
   }
 
   let response;
