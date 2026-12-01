@@ -17,6 +17,7 @@ import { itemPath, renderEntry } from '../lib/agent-memory/memory/format.mjs';
 import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
 import { createMemoryStore } from '../lib/agent-memory/memory/store.mjs';
 import * as extractorState from '../lib/agent-memory/organizer/memory-extractor-state.mjs';
+import { readText } from './io.mjs';
 import { authorizeSocketCommand, socketCapabilities } from './socket-auth.mjs';
 import { rulingsVersion } from './state-gate.mjs';
 import { createSupervisor } from './supervisor.mjs';
@@ -144,7 +145,8 @@ async function fixture(t, { proposals = [], ...memoryOptions } = {}) {
     return JSON.parse(stdout);
   };
   return {
-    project, handle, write, read, cli, prompts, opens, launchIndexes, snapshot: () => JSON.parse(read('.project/loomd/memory-v1.json')),
+    project, handle, write, read, cli, prompts, opens, launchIndexes,
+    snapshot: () => JSON.parse(readText(join(runtimeDirectory(project), 'memory-v1.json'), 'null')),
     spawn: async (role, fields = {}, caller) => (await handle('spawn', {
       role, task: role.toUpperCase(), wave: 'W', cli: 'codex', model: 'fixture', effort: 'high',
       cwd: project, project, mode: 'headless', prompt: 'Begin fixture work', ...fields,
