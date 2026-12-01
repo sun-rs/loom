@@ -583,7 +583,7 @@ exit 99
     const agyDir = join(project, 'agy-account');
     mkdirSync(agyDir);
     writeFileSync(join(project, '.project/policy.json'), JSON.stringify({
-      accounts: { profiles: [{ cli: 'agy', accountRef: 'test-agy', configDir: agyDir, models: ['model'] }] },
+      accounts: { profiles: [{ cli: 'agy', accountRef: 'test-agy', configDir: agyDir, models: ['model'], authAccount: 'fixture@example.test' }] },
     }));
     const reset = Date.now() + 3 * 60 * 60_000;
     const agyBin = join(binDir, 'agy');

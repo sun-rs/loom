@@ -90,7 +90,7 @@ function validateAccountProfiles(profiles) {
     if (!isObject(profile) || Object.keys(profile).some(key => !['cli', 'accountRef', 'configDir', 'models', 'alias', 'authAccount'].includes(key))) {
       throw new Error(`Invalid ${field}`);
     }
-    const { cli, accountRef, configDir, models, alias } = profile;
+    const { cli, accountRef, configDir, models, alias, authAccount } = profile;
     if (!providers.includes(cli)) throw new Error(`Invalid ${field}.cli`);
     if (typeof accountRef !== 'string' || !accountRefPattern.test(accountRef)) throw new Error(`Invalid ${field}.accountRef`);
     if (typeof configDir !== 'string' || !isAbsolute(configDir) || configDir.includes('\0')) {
@@ -99,8 +99,9 @@ function validateAccountProfiles(profiles) {
     if (!Array.isArray(models) || !models.length || !models.every(hasText) || new Set(models).size !== models.length) {
       throw new Error(`Invalid ${field}.models`);
     }
-    if (profile.authAccount !== undefined && (cli !== 'agy' || typeof profile.authAccount !== 'string' ||
-        !agyAccountName.test(profile.authAccount))) throw new Error(`Invalid ${field}.authAccount`);
+    if (cli === 'agy' ? typeof authAccount !== 'string' || !agyAccountName.test(authAccount) : authAccount !== undefined) {
+      throw new Error(`Invalid ${field}.authAccount`);
+    }
     if (alias !== undefined && !hasText(alias)) throw new Error(`Invalid ${field}.alias`);
     const refKey = cli + ':' + accountRef;
     const directoryKey = cli + ':' + resolve(configDir);

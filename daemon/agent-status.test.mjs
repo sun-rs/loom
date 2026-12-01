@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createAgentState } from '../lib/agent-state/index.mjs';
 import { compactStatus, printStatusSummary } from '../cli/status-summary.mjs';
 import { projectIndex } from '../cli/project.mjs';
+import { readPolicy } from '../cli/policy.mjs';
 import { projectStatus } from '../cli/status.mjs';
 import { agentStateDirectory, agentStatus } from './agent-status.mjs';
 import { agyAuthEvidence, expectedAgyAccount } from './agy-auth.mjs';
@@ -84,12 +85,19 @@ test('agy account verification observes fresh bound evidence, mismatch and unava
   const project = fixture(t);
   const configDir = join(project, 'agy-profile');
   const accountRef = 'profile-1';
+  const profile = { cli: 'agy', accountRef, configDir, models: ['fixture'] };
   mkdirSync(join(project, '.project'));
-  writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({ accounts: { agyAuthAccount: 'target@example.test',
-    profiles: [{ cli: 'agy', accountRef, configDir, models: ['fixture'] }] } }));
-  assert.equal(expectedAgyAccount(project, {}), 'target@example.test');
-  assert.equal(expectedAgyAccount(project, { account: { accountRef } }), undefined);
-  assert.equal(expectedAgyAccount(project, { accountDir: configDir }), undefined);
+  const writePolicy = profile => writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({ accounts: {
+    agyAuthAccount: 'legacy@example.test', profiles: [profile],
+  } }));
+  writePolicy(profile);
+  assert.throws(() => readPolicy(project), { code: 'invalid-policy', message: /accounts\.profiles\[0\]\.authAccount/ });
+  writePolicy({ ...profile, authAccount: 'target@example.test' });
+  assert.equal(expectedAgyAccount(project, {}), 'legacy@example.test');
+  assert.equal(expectedAgyAccount(project, { account: { accountRef } }), 'target@example.test');
+  assert.equal(expectedAgyAccount(project, { accountDir: configDir }), 'target@example.test');
+  assert.equal(expectedAgyAccount(project, { account: { accountRef: 'retired' } }), undefined);
+  assert.equal(expectedAgyAccount(project, { accountDir: join(project, 'retired') }), undefined);
   const file = join(project, 'startup.log');
   assert.equal(agyAuthEvidence(file, 'target@example.test'), 'unverified');
   writeFileSync(file, 'Authenticated successfully as target@example.test\n');

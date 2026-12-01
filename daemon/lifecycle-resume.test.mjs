@@ -56,7 +56,7 @@ function restartFixture(t, extraOptions = {}) {
   });
 
   writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({
-    accounts: { profiles: [{ cli: 'agy', accountRef: 'fixture-agy', configDir: agyDir, models: ['gemini-4-neon'] }] },
+    accounts: { profiles: [{ cli: 'agy', accountRef: 'fixture-agy', configDir: agyDir, models: ['gemini-4-neon'], authAccount: 'fixture@example.test' }] },
     delivery: { coalesceMs: 0 },
     roles: {
       auditor: { preferred: [{ cli: 'codex', model: 'gpt-6.2-sol', effort: 'high', mode: 'headless' }] },

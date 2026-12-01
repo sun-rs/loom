@@ -127,7 +127,7 @@ test('agy launch settings pass statusline data through loomd into the project ac
   const envPath = join(project, 'agy-env.jsonl');
   const accountHome = join(project, 'account');
   const configDir = join(accountHome, '.gemini', 'antigravity-cli');
-  const profile = { cli: 'agy', accountRef: 'test-agy', configDir, models: ['model'] };
+  const profile = { cli: 'agy', accountRef: 'test-agy', configDir, models: ['model'], authAccount: 'fixture@example.test' };
   mkdirSync(configDir, { recursive: true });
   writeFileSync(join(project, '.project', 'policy.json'), JSON.stringify({ accounts: { profiles: [profile] } }));
   const expectedEnv = { ANTIGRAVITY_APP_DATA_DIR: configDir, GEMINI_HOME: join(configDir, '..'),
@@ -229,7 +229,7 @@ test('all agy launch paths reject missing, relative and conflicting account dire
   const configDir = join(project, 'agy');
   const otherDir = join(project, 'other-agy');
   for (const dir of [configDir, otherDir]) mkdirSync(dir);
-  const profile = { cli: 'agy', accountRef: 'test-agy', configDir, models: ['model'] };
+  const profile = { cli: 'agy', accountRef: 'test-agy', configDir, models: ['model'], authAccount: 'fixture@example.test' };
   const row = { addr: `oar-${randomUUID()}`, role: 'leader', cli: 'agy', runtimeId: 'antigravity', cwd: project };
   for (const profiles of [[], [{ ...profile, configDir: 'relative' }], [profile, { ...profile, configDir: otherDir, accountRef: 'other-agy' }]]) {
     writeFileSync(policy, JSON.stringify({ accounts: { profiles } }));

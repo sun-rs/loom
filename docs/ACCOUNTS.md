@@ -9,7 +9,7 @@
 
 ## AGY
 
-在 `accounts.profiles` 中为每个已登录的槽设置 `cli: "agy"`、`accountRef`、绝对路径 `configDir` 和 `models`，可选 `alias` 与用于验证原生日志的 `authAccount`。多个 AGY profile 时用 `accounts.activeProfiles.agy` 指定当前引用。
+在 `accounts.profiles` 中为每个已登录的槽设置 `cli: "agy"`、`accountRef`、绝对路径 `configDir`、`models` 和用于验证原生日志的 `authAccount`。`alias` 可选。多个 AGY profile 时用 `accounts.activeProfiles.agy` 指定当前引用。
 
 运行 `loom accounts switch agy <accountRef> --json`。命令更新当前引用，按顺序处理现有角色。忙碌角色留在待切换队列，空闲后生成交接单并新开原模型会话。高级角色走交接确认。用 `loom status --section roles --json` 查看每个新会话的 `agyAuth`。Worker 使用交接单检查原卡和工作区。
 

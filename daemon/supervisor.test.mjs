@@ -46,7 +46,7 @@ function fixture(t, options) {
   mkdirSync(join(project, '.project'));
   const agyDir = join(project, '.project', 'agy');
   mkdirSync(agyDir);
-  const agyProfile = { cli: 'agy', accountRef: 'fixture-agy', configDir: agyDir, models: ['model'] };
+  const agyProfile = { cli: 'agy', accountRef: 'fixture-agy', configDir: agyDir, models: ['model'], authAccount: 'target@example.test' };
   const policy = settings => writeFileSync(join(project, '.project/policy.json'), JSON.stringify({ ...settings,
     accounts: { profiles: [agyProfile], ...settings.accounts } }));
   policy({ preferred: [], deny: [] });
@@ -857,7 +857,7 @@ for (const confirmSteer of [true, false]) {
   });
 }
 
-for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy without a log', 'unverified'], ['mismatch', 'mismatch']]) {
+for (const [scenario, expected] of [['without login evidence', 'unverified'], ['legacy without a log', 'unverified'], ['mismatch', 'mismatch']]) {
   test(`agy account observation allows TUI delivery: ${scenario}`, async t => {
     let terminal, log, addr;
     const sent = [];
@@ -865,7 +865,7 @@ for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy wit
       async openPane(job, row) {
         addr = row.addr;
         log = job.agyAuthLog;
-        if (log) writeFileSync(log, 'Authenticated as other@example.test\n');
+        if (log && scenario !== 'without login evidence') writeFileSync(log, 'Authenticated as other@example.test\n');
         terminal = { address: 't1', cwd: row.cwd, pid: 101, created_ms: 1, state: 'live', status: { state: 'idle' } };
         return { terminal };
       },
@@ -878,7 +878,6 @@ for (const [scenario, expected] of [['unconfigured', 'unverified'], ['legacy wit
       },
     };
     const f = fixture(t, { sessionOptions });
-    if (scenario !== 'unconfigured') f.policy({ accounts: { agyAuthAccount: 'target@example.test' } });
     const legacy = scenario.startsWith('legacy');
     const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
     const agent = { ...table, hcOnline: () => true, lookup: address => address === 't1' ?
@@ -4696,7 +4695,8 @@ test('agy 手动切换等 Worker 空闲，保留模型并通过交接单新开�
   mkdirSync(dirs[1]);
   const refs = ['fixture-agy', 'agy-other'];
   f.policy({ accounts: { autoRefresh: { enabled: false }, activeProfiles: { agy: refs[0] },
-    profiles: dirs.map((configDir, index) => ({ cli: 'agy', accountRef: refs[index], configDir, models: ['model'] })) } });
+    profiles: dirs.map((configDir, index) => ({ cli: 'agy', accountRef: refs[index], configDir, models: ['model'],
+      authAccount: `${refs[index]}@example.test` })) } });
   const d = f.daemon();
   const { session: leader } = await f.spawn(d, 'leader', 'AGY-SWITCH');
   const { session: worker } = await f.spawn(d, 'worker', 'AGY-HANDOVER', leader.addr, { cli: 'agy', prompt: 'HOLD' });

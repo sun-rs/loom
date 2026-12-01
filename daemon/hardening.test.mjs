@@ -126,7 +126,7 @@ function fixtureProject(t, options = {}) {
   if (options.agyAccount) {
     const configDir = join(home, '.gemini', 'antigravity-cli');
     mkdirSync(configDir, { recursive: true });
-    policy.accounts = { profiles: [{ cli: 'agy', accountRef: 'fixture-agy', configDir, models: ['fixture'] }] };
+    policy.accounts = { profiles: [{ cli: 'agy', accountRef: 'fixture-agy', configDir, models: ['fixture'], authAccount: 'fixture@example.test' }] };
   }
   write('.project/policy.json', policy);
   Object.assign(fixtureEnv, { HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
