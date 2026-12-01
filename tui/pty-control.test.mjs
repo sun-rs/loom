@@ -377,23 +377,27 @@ test('Claude idle compaction leaves the idle composer writable without creating 
   const first = randomUUID();
   assert.equal((await f.account('submit', { id: first, text: 'first' })).kind, 'confirmed');
   const before = (await f.account('state')).native;
-  await f.hook({ hook_event_name: 'PreCompact', prompt_id: 'compact-prompt' });
+  // Keep the transcript and hook order identical when replayed after restart.
+  let at = before.observedAt;
+  const compact = hook_event_name => f.hook({ hook_event_name, prompt_id: 'compact-prompt', receivedAt: ++at });
+  const append = row => f.appendTranscript({ ...row, timestamp: new Date(++at).toISOString() });
+  await compact('PreCompact');
   assert.equal((await f.account('state')).native.phase, 'compacting');
-  await f.hook({ hook_event_name: 'PostCompact', prompt_id: 'compact-prompt' });
+  await compact('PostCompact');
   const during = (await f.account('state')).native;
   assert.equal(during.phase, 'busy');
   assert.equal(during.activeInputId, first);
   assert.equal(during.turnSequence, before.turnSequence);
 
-  await f.appendTranscript({ type: 'user', message: { content: 'first' } });
-  await f.appendTranscript({ type: 'assistant', message: { content: 'Fixture final' } });
-  await f.appendTranscript({ type: 'system', subtype: 'turn_duration' });
+  await append({ type: 'user', message: { content: 'first' } });
+  await append({ type: 'assistant', message: { content: 'Fixture final' } });
+  await append({ type: 'system', subtype: 'turn_duration' });
   assert.equal((await f.account('state')).native.phase, 'idle');
-  await f.hook({ hook_event_name: 'PreCompact', prompt_id: 'compact-prompt' });
-  for (const row of rows.slice(0, -1)) await f.appendTranscript(row);
-  await f.hook({ hook_event_name: 'PostCompact', prompt_id: 'compact-prompt' });
+  await compact('PreCompact');
+  for (const row of rows.slice(0, -1)) await append(row);
+  await compact('PostCompact');
   assert.equal((await f.account('state')).native.phase, 'idle');
-  await f.appendTranscript(rows.at(-1));
+  await append(rows.at(-1));
   await f.restartControl();
   const after = await f.account('state');
   assert.equal(after.native.phase, 'idle');
