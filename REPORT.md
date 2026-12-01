@@ -1,3 +1,47 @@
+生命周期模块已接入 Loom，宿主全量 1981/1981，候选发布和隔离真机验收通过。
+
+## 候选
+
+- 分支 `assemble/lifecycle`，变基基线 `61fd3e7c`。候选源码 `f7697b9d57a161ecc2152fdaabe512302bc3bd29`。
+- Release 位于 `/Users/sun/.loom-cell/releases/f7697b9d`。使用 Node 26.13.1，ABI 147。构建 smoke 4/4，通过 `bin/loomd --self-check`。
+- 使用 `/Users/sun/.loom-cell/releases/0e426d65/daemon/release.mjs` 的 `releaseDigest` 实算得到 `77054260159cbf4e43ffc0858db02376e06e0209a2d6867d0b16cf03d9023457`，与候选自检一致。
+- `lib/agent-lifecycle` 和模块原件的 22 个清单文件逐项通过 SHA-256 核验。两边的 `MANIFEST.sha256` 相同，本身 SHA-256 为 `91ecef979c811ff821be4f200d24ff6221c1efa3d3f2c41c5a0f7ac407867a6a`。
+
+## 宿主核验
+
+- 固定候选运行 `npm test`，lint 检查 492 个文件通过。全量 1981 通过，失败、跳过、取消均为 0，用时约 462 秒。
+- 补充夹具验证了 Leader 可恢复所属未结卡并保留原生 ID，非该卡负责人的 Auditor 得到空计划。真机 Worker 恢复由外部 Super 授权入口执行。真实 Leader 的补充请求在验收时限内没有返回结果。
+- 宿主默认组装运行时核对了三个端口的公开接口，Codex headless 与 TUI 启动参数均携带显式 effort。
+
+## 接线和移除
+
+| 路径 | 接线与覆盖 |
+| --- | --- |
+| 名册 | `daemon/lifecycle-service.mjs` 把作业、卡片、原生会话与运行观测写入持久化名册。CLI 和 TUI 角色行读取名册，旧项目首次观察前可读历史索引。全局 Super 名册单独存于 Loom 全局目录。 |
+| 闲置与释放 | 删除 `daemon/supervisor.mjs` 内联的 TTL 到期关闭分支。loomd 的串行节拍提交观测给生命周期模块，沿用项目的 Worker 空闲时限。模块重新确认身份和空闲后走 agent-session 关闭，agent-reminders 对同一代次登记一次提醒。 |
+| 续接 | 同卡派发经名册上下文决策优先采用原生续接。删除派发和自动续作直接调用旧唤醒路径的入口，原生启动、关闭和投递仍使用宿主会话端口。空闲回收后的明确同卡续作也走模块。 |
+| 换班 | 角色换班由模块建立替代代次和持久化交接单。删除 self-rotation 直接启动后按旧路径关闭前任的分支。宿主继续验证交接首报、见证与别名切换。接班实例失败并已退出时才撤销待确认操作。 |
+| 测试孤儿 | 宿主测试根登记创建者、子进程指纹、目录 inode 和随机标记。`loom admin doctor fixtures` 预览，按精确 ID 显式回收。退出请求由已登记的夹具进程核验自身身份后执行，目录先移到私有隔离位置再核对并删除。 |
+| 重启 | `loom up` 从全局名册判断 Super 续接。`loom project resume DIR` 恢复 Leader 和 Auditor，`loom worker resume [TASK\|ADDR]` 处理调用者负责的未结卡。保留 `project recover` 只读盘点及单角色恢复命令。 |
+| 会话和技能 | 默认 agent-session 按启动和续接参数传入角色 effort，名册记录实际使用的值。操作说明集中在 `references/lifecycle.md`，角色启动核心沿用原文件。 |
+
+## 真机验收
+
+- 隔离项目和全局记录使用独立临时根。原生模型为 `gpt-6.2-sol`，显式 effort 为 `low`。Herdr 演示使用专用空间，hc 包装器只为 Herdr CLI 选择正确的本地 Core。
+- `IDLE-1` 先返回 `DONE`，之后名册记录 `offline / idle-reclaimed`。agent-reminders 账本中恰有一条生命周期待办，送达次数 1，agent-delivery 状态为 `delivered`。再次执行 `card start IDLE-1` 得到 `dispatch=revived`，原生会话 ID 相同。
+- 停止隔离 loomd 并按已核验的身份结束三个隔离会话宿主，模拟重启前的进程都已退出。`loom up --resume` 恢复同一原生会话的 Super，`loom project resume DIR` 返回 Leader 和 Auditor 均为 `resumed`，`loom worker resume OPEN-2` 返回未结卡 Worker 为 `resumed`，名册确认原生 ID 相同。
+- 使用真实宿主的进程与文件句柄库存，给独立测试夹具的年龄时钟前移 61 分钟。先按候选 ID 让已登记的孤儿进程退出，再按新目录候选 ID 删除其目录，两次回执均为 `reclaimed`。
+- 验收结束对照原生会话回执，清理主场景持久化的 5 条 Codex 会话及补充场景的 2 条。按隔离 cwd 查询当前和归档会话均为 0，已知原生转录路径残留 0。逐个复核隔离会话宿主、loomd、Herdr 终端和空间，残留均为 0。
+
+## 核验说明
+
+- 原件的静态契约脚本对照独立兄弟模块通过。把该脚本指向主仓的 agent-state 时，其文本匹配受导出排版影响。主仓接线由受影响测试、候选全量和真机验收核对。
+- 第一轮全量中识别出换班失败的待确认记录、旧 Super 记录缺面板地址、参考入口配额和边跑边改造成的 release 摘要不一致。固定候选后重新运行全部门禁。代码候选与交付报告各自提交，release 由代码候选构建。
+
+---
+
+## 既有验收记录
+
 已修复两个 pilot 的历史待办复活、Leader 的 404 提醒漏报，并在按需卡面模板补齐默认允许事项。
 
 ## 历史待办
