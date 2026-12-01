@@ -5061,6 +5061,41 @@ for (const path of ['runtime', 'first migration', 'existing ledger']) {
   });
 }
 
+test('only Super can close an orphaned migrated state gate and the closure survives restart', async t => {
+  const f = fixture(t);
+  const id = 'gate:' + randomUUID();
+  const activeId = 'gate:' + randomUUID();
+  const ledger = join(f.project, '.project/loomd/todos.json');
+  const reason = 'Archived gate has no surviving transition record';
+  const archived = { id, project: f.project, subject: 'GATE-ARCHIVE', owner: 'super',
+    kind: 'gate', stage: 'state-gate', stageEnteredAt: Date.now() - 60 * todoMinute };
+  mkdirSync(join(f.project, '.project/loomd'));
+  writeFileSync(ledger, JSON.stringify([archived, { ...archived, id: activeId, subject: 'GATE-ACTIVE' }]));
+  let d = f.daemon();
+  const { session: superRole } = await f.spawn(d, 'super', 'TODO-SUPER');
+  const { session: leader } = await f.spawn(d, 'leader', 'TODO-LEAD');
+  publish(f.project, receivedTodoMessage(todoTarget(superRole), Date.now(), {
+    id: activeId.slice(5), gateId: 'GATE-ACTIVE', gateProject: f.project, gateRound: 1,
+  }));
+  await d.tick();
+  const close = (subject, caller) => d.handle('todo', { action: 'done', subject, reason }, caller);
+  await assert.rejects(d.handle('gate-show', { gate: archived.subject }), { code: 'not-found' });
+  await assert.rejects(close(id, leader.addr), { code: 'forbidden' });
+  await assert.rejects(close(activeId, superRole.addr), { code: 'not-ready' });
+  assert.equal((await todoById(d)).get(id).overdue, true);
+  const { todo } = await close(id, superRole.addr);
+  assert.deepEqual([isClosedTodo(todo), todo.resolvedBy, todo.resolution], [true, superRole.addr, reason]);
+  const stored = f.read('loomd/todos.json').find(row => row.id === id);
+  assert.deepEqual([stored.resolvedAt, stored.resolvedBy, stored.resolution], [todo.resolvedAt, superRole.addr, reason]);
+  await d.shutdown();
+  d = f.daemon();
+  await d.tick();
+  const restarted = await todoById(d);
+  assert.equal(isClosedTodo(restarted.get(id)), true);
+  assert.equal(restarted.get(activeId).resolvedAt ?? null, null);
+  assert.ok(!(await d.handle('todo', { action: 'list', overdue: true })).todos.some(row => row.id === id));
+});
+
 test('a delivered reply settles only the matching expect-reply during runtime', async t => {
   let now = Date.now();
   const f = fixture(t, { now: () => now });
