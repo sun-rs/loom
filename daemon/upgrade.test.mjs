@@ -220,7 +220,8 @@ test('failed verification restores the old writer and a successful upgrade prese
     LOOM_DESKTOP_NOTIFY: '0', LOOM_TEST_PS: ps, LOOM_TEST_CODEX_PIPES: '1', LOOM_EXTERNAL_SUPER: '1',
     ...(process.env.LOOM_WORKER_TMP && { LOOM_WORKER_TMP: process.env.LOOM_WORKER_TMP }) };
   const run = async (...args) => {
-    const result = await exec(process.execPath, [cli, ...args, '--project', project], { cwd: project, env, timeout: cliTimeout(args) })
+    const mode = args[0] === 'upgrade' ? ['--json'] : [];
+    const result = await exec(process.execPath, [cli, ...args, '--project', project, ...mode], { cwd: project, env, timeout: cliTimeout(args) })
       .catch(error => {
         if ([1, 4].includes(error.code) && error.stdout) return error;
         throw error;
@@ -541,11 +542,11 @@ test('live legacy rights, Worker TTL and Status TUI survive an authenticated hot
     assert.deepEqual([proof.pid, proof.issued], [initial.get(addr), false]);
     assert.ok(read(join(runtime, 'sessions', addr + '.json')).legacyPeer?.birth);
   }
-  const spoof = await run(['gate', 'pack', 'G1', '--reuse'], { LOOM_ADDR: leader, HC_TERMINAL_ID: leader });
+  const spoof = await run(['gate', 'pack', 'G1', '--reuse', '--json'], { LOOM_ADDR: leader, HC_TERMINAL_ID: leader });
   assert.equal(spoof.error.code, 'forbidden');
-  const lesser = await nativeCall(worker, ['gate', 'pack', 'G1', '--reuse'], { LOOM_ADDR: leader });
+  const lesser = await nativeCall(worker, ['gate', 'pack', 'G1', '--reuse', '--json'], { LOOM_ADDR: leader });
   assert.equal(lesser.value.error.code, 'forbidden');
-  const invalid = await nativeCall(leader, ['gate', 'pack', 'G1', '--reuse'], { LOOM_CAPABILITY: 'invalid' });
+  const invalid = await nativeCall(leader, ['gate', 'pack', 'G1', '--reuse', '--json'], { LOOM_CAPABILITY: 'invalid' });
   assert.equal(invalid.value.error.code, 'forbidden');
   const pinned = await nativeCall(leader, ['gate', 'pack', 'G1', '--reuse'], { LOOM_BIN: join(legacy, 'bin', 'loom') });
   assert.equal(pinned.value.ok, true, JSON.stringify(pinned.value));
