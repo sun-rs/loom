@@ -2,15 +2,15 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { constants, tmpdir } from 'node:os';
+import { constants, homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { launchTerminal } from '../lib/agent-session/lib/lifecycle.mjs';
-import { accountName, CLAUDE, launchEnvironment, normalizedAgyAccount } from '../lib/agent-session/lib/providers.mjs';
+import { accountName, claudeEnvironment, launchEnvironment, normalizedAgyAccount } from '../lib/agent-session/lib/providers.mjs';
 import { readPrefix, until } from '../lib/agent-session/lib/system.mjs';
 import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { withFileLock } from '../lib/accounts/file-lock.mjs';
 import { herdrCommands } from '../daemon/herdr-layout.mjs';
-import { validateCcpClaudeEntry } from '../daemon/claude-ccp.mjs';
+import { defaultCcpClaudeEntry, validateCcpClaudeEntry } from '../daemon/claude-ccp.mjs';
 import { missingExecutable, resolveClaudeExecutable } from '../daemon/executables.mjs';
 import { agyLoginEnvironment } from '../daemon/worker-environment.mjs';
 import { absoluteCommand } from '../runtimes/tui/transport.mjs';
@@ -21,7 +21,8 @@ import { CommandError } from './sessions.mjs';
 export const manualClis = ['agy', 'claude', 'codex'];
 const userSpace = '用户';
 const roleKeys = ['LOOM_PROJECT', 'LOOM_ROLE', 'LOOM_ADDR', 'LOOM_CAPABILITY', 'LOOM_EXTERNAL_SUPER', 'HC_TERMINAL_ID',
-  'OAR_SESSION_ID', 'LOOM_HOST_ADDR', 'LOOM_HOST_PROJECT', 'LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT'];
+  'OAR_SESSION_ID', 'LOOM_HOST_ADDR', 'LOOM_HOST_PROJECT', 'LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT',
+  'LOOM_HOST_GUARD', 'LOOM_HOST_EXPIRES', 'LOOM_HOST_CARD_GRANT', 'LOOM_WORKER_HC_BIN', 'LOOM_WORKER_HC_SPACE'];
 const agyLogin = /^(?:(?:\[[^\]\r\n]+\][ \t]*)*|[IWEF]\d{4} [\d:.]+[ \t]+\d+[ \t]+[^\]\r\n]+\][ \t]+)(?:OAuth:[ \t]+)?(?:authenticated|logged in|signed in)(?: successfully)? (?:as|with account)[ \t]*[:=]?[ \t]*([\w.+@-]+)(?=[ \t\r]*\n)/gim;
 
 export function manualInvocation(argv) {
@@ -89,12 +90,13 @@ async function reportAgyAccount(log, expected, report, ended) {
 }
 
 function approvedClaude(checkEntry) {
-  const env = { ...process.env, HOME: '/Users/sun' };
-  const entry = validateCcpClaudeEntry(CLAUDE, env);
+  const home = homedir();
+  const env = { ...process.env, HOME: home };
+  const entry = validateCcpClaudeEntry(defaultCcpClaudeEntry({ HOME: home }), env);
   try { checkEntry(entry, { env }); }
   catch (error) {
     if (!missingExecutable(error)) throw error;
-    throw new CommandError('ccp-required', `Claude requires an available CCP entry at ${CLAUDE}`);
+    throw new CommandError('ccp-required', `Claude requires an available CCP entry at ${entry}`);
   }
   return entry;
 }
@@ -111,7 +113,8 @@ export async function launchManualCli({ cli, args, project }, {
   }
   const login = agy ? agyLoginEnvironment(agy.configDir) : cli === 'codex' ? useCodexHome(accounts) : {};
   const binary = cli === 'claude' ? approvedClaude(checkClaudeEntry) : await resolveExecutable(cli);
-  const environment = { ...launchEnvironment(cli, binary, login.ANTIGRAVITY_APP_DATA_DIR), ...login };
+  const environment = cli === 'claude' ? claudeEnvironment(binary) :
+    { ...launchEnvironment(cli, binary, login.ANTIGRAVITY_APP_DATA_DIR), ...login };
   const unset = [...roleKeys, ...Object.keys(environment).filter(key => environment[key] === null)].flatMap(key => ['-u', key]);
   const set = Object.entries(environment).flatMap(([key, value]) => value === null ? [] : [`${key}=${value}`]);
   const logDir = agy && await mkdtemp(join(tmpdir(), 'loom-agy-launch-')).catch(() => null);

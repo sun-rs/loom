@@ -36,7 +36,8 @@ function fixture(t, insideHc = true) {
 
 const args = ['--flag', 'a b', '--flag', '', '--', "a'\";$(printf unsafe)`printf unsafe`\n中文", '--help-all', '--project', '/native'];
 const identity = ['LOOM_CAPABILITY', 'LOOM_ADDR', 'LOOM_ROLE', 'LOOM_PROJECT', 'LOOM_EXTERNAL_SUPER', 'HC_TERMINAL_ID',
-  'OAR_SESSION_ID', 'LOOM_HOST_ADDR', 'LOOM_HOST_PROJECT', 'LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT'];
+  'OAR_SESSION_ID', 'LOOM_HOST_ADDR', 'LOOM_HOST_PROJECT', 'LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT',
+  'LOOM_HOST_GUARD', 'LOOM_HOST_EXPIRES', 'LOOM_HOST_CARD_GRANT', 'LOOM_WORKER_HC_BIN', 'LOOM_WORKER_HC_SPACE'];
 
 function witness(f, cli) {
   const receipt = join(f.cwd, 'receipt.json');
@@ -49,15 +50,19 @@ function witness(f, cli) {
 
 test('Claude runs in the current hc terminal, uses CCP and forwards the entire native argv', async t => {
   const f = fixture(t);
+  const home = join(f.cwd, 'home');
+  const entry = join(home, '.local', 'bin', 'claude');
+  env(t, 'HOME', home);
   let command;
   const code = await main(['claude', '--project', f.project, ...args], { ...f.options,
     connectHerdr: assert.fail, resolveExecutable: assert.fail,
-    checkClaudeEntry: path => assert.equal(path, '/Users/sun/.local/bin/claude'),
+    checkClaudeEntry: (path, { env }) => { assert.equal(path, entry); assert.equal(env.HOME, home); },
     runForeground: (argv, cwd) => { command = argv; assert.equal(cwd, f.cwd); return 17; },
   });
   assert.equal(code, 17);
   assert.ok(command.includes('CLAUDE_CODE_ENTRYPOINT=loom'));
-  assert.deepEqual(command.slice(command.indexOf('/Users/sun/.local/bin/claude') + 1), args);
+  assert.ok(command.includes(`OAR_CLAUDE_BIN=${entry}`));
+  assert.deepEqual(command.slice(command.indexOf(entry)), [entry, ...args]);
 });
 
 test('Codex starts a fresh hc terminal in the local 用户 space with the project home', async t => {
@@ -151,4 +156,5 @@ test('help lists manual launch syntax while help tokens after the CLI stay nativ
   await main(['--help']);
   await main(['help', 'agy']);
   for (const call of log.mock.calls) assert.match(call.arguments[0], /loom agy \[--project DIR\] \[CLI args…\]/);
+  assert.match(log.mock.calls[1].arguments[0], /clears HC_TERMINAL_ID/);
 });

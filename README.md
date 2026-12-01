@@ -37,6 +37,8 @@ export LOOM_EXTERNAL_SUPER=1
 
 `loom daemon start --foreground` 和 `loomd --project DIR` 可前台运行。`daemon status` 返回运行状态和 PID。项目元数据、原生记录路径、投递账本、证据卡和巡检事件由项目目录管理。`stop` 确认会话退出后保留历史供查询。
 
+`loom agy`、`loom claude` 和 `loom codex` 会在启动原生 CLI 前清除 `HC_TERMINAL_ID`，因此手动会话中的 `hc get` 等命令需要显式指定终端 ID。
+
 ## 启动策略
 
 在项目根的 `.project/policy.json` 中写入这个结构。把示例模型换成项目已验证的值。

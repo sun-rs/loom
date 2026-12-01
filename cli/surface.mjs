@@ -114,7 +114,8 @@ export function publicHelp(role, advanced = false, group) {
   if (manualClis.includes(group)) {
     lines.push('--project DIR selects accounts when first after the CLI name or before an explicit --.',
       'Passes all remaining arguments verbatim, including -- and every argument after it.',
-      'Runs in the current hc terminal or creates a terminal in the local space named 用户.');
+      'Runs in the current hc terminal or creates a terminal in the local space named 用户.',
+      'Loom clears HC_TERMINAL_ID before launching the CLI, so commands like hc get need an explicit terminal ID.');
   }
   if (!role && !group) {
     const publicAliases = Object.keys(obsolete).filter(alias => !['layout', 'handover'].includes(alias));
