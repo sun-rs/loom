@@ -1680,6 +1680,10 @@ export function createSupervisor(project, {
         ...mail.handoverMessages(old.addr).map(item => `- ${item.id} ${item.action}`),
       ]) } : selfHandoff;
     const job = await sessions.prepareJob(args, caller, checkBarrier, occupied, handoverState, checkedHandoff);
+    if (job.row.cli === 'codex' && !job.account) {
+      codexBinding = await codexAccountBinding(accountOptions.env ?? process.env, accountOptions).catch(() => codexBinding);
+      if (codexBinding.accountRef !== 'default') job.accountDir = job.codexHome = codexBinding.configDir;
+    }
     if (job.row.role === 'worker' && job.row.backend === 'headless' && !job.hostGrant && !job.pendingHostGrant &&
         !args['resume-session'] && !args['handover-from'] && !job.integration) {
       const card = { project: job.row.project, cardId: job.row.task };
@@ -1687,7 +1691,8 @@ export function createSupervisor(project, {
         const choice = lifecycle.decide(card);
         const previous = choice.action === 'resume' && sessions.rowFor(choice.workerId);
         const prior = previous && sessions.jobs.get(previous.addr);
-        if (prior && previous.endedAt === null && isReleased(prior) &&
+        const priorAccountDir = prior && (previous.cli === 'codex' ? sessions.sessionCodexHome(previous) : prior.accountDir);
+        if (prior && previous.endedAt === null && isReleased(prior) && priorAccountDir === job.accountDir &&
             parentFor(previous.parent) === parentFor(job.row.parent) &&
             ['cli', 'model', 'effort', 'cwd', 'wave'].every(key => previous[key] === job.row[key]) &&
             prior.barrier === job.barrier && storedWorkerTier(prior) === storedWorkerTier(job)) {
@@ -1705,10 +1710,6 @@ export function createSupervisor(project, {
           }
         }
       }
-    }
-    if (job.row.cli === 'codex' && !job.account) {
-      codexBinding = await codexAccountBinding(accountOptions.env ?? process.env, accountOptions).catch(() => codexBinding);
-      if (codexBinding.accountRef !== 'default') job.accountDir = job.codexHome = codexBinding.configDir;
     }
     quota.assert(job.row, job);
     sessions.persistJob(job);
