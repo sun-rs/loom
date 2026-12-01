@@ -1,5 +1,6 @@
 import { roles } from '../index/index.mjs';
 import { CommandError } from './sessions.mjs';
+import { manualClis } from './launch.mjs';
 
 const everyone = ['super', 'leader', 'auditor', 'worker'];
 const senior = ['super', 'leader', 'auditor'];
@@ -107,6 +108,12 @@ export function publicHelp(role, advanced = false, group) {
     (!group || name === group || name.startsWith(group + ' ')));
   const lines = visible.map(([name, usage]) =>
     'loom ' + name + (usage ? ' ' + usage.replace(/^(?![<\[-])([^ ]+)/, '<$1>') : ''));
+  for (const cli of manualClis.filter(cli => !group || group === cli)) {
+    lines.push(`loom [--project DIR] ${cli} [CLI args…]`);
+  }
+  if (manualClis.includes(group)) {
+    lines.push('Starts a manual session in hc. --project selects accounts. All arguments after the CLI name go to the native command.');
+  }
   if (!role && !group) {
     const publicAliases = Object.keys(obsolete).filter(alias => !['layout', 'handover'].includes(alias));
     lines.push('Compatible spellings:', ...publicAliases.map(alias => 'loom ' + alias));

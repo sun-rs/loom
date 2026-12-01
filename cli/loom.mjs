@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { guidance, legacySpelling, publicHelp, routeCommand } from './surface.mjs';
+import { launchManualCli, manualInvocation } from './launch.mjs';
 import { durationMs } from '../lib/worker-tiers.mjs';
 import { memoryCommand } from './memory.mjs';
 import { roles } from '../index/index.mjs';
@@ -428,7 +429,12 @@ function reportError(error, args) {
   return errorExit(code);
 }
 
-export async function main(argv) {
+export async function main(argv, manualOptions) {
+  const manual = manualInvocation(argv);
+  if (manual) {
+    try { return await launchManualCli(manual, manualOptions); }
+    catch (error) { return reportError(error, [manual.cli]); }
+  }
   const [group, ...rest] = argv;
   const advanced = group === '--help-all' || rest.includes('--help-all');
   if (!group || ['help', '--help', '-h', '--help-all'].includes(group) || advanced) {
