@@ -49,16 +49,20 @@ test('T215 R2 protects stalled and waiting queue heads and preserves order throu
   const at = Date.now();
   const sent = [];
   const records = new Map();
-  let allowed;
   const delivery = {
     active: true,
-    setDispatchGate(gate) { allowed = gate; },
+    setDispatchGate(gate) {
+      for (const record of records.values()) {
+        if (record.status !== 'queued' || !gate(record)) continue;
+        record.status = 'delivered';
+        record.deliveredAt = at;
+        sent.push(record.id);
+      }
+    },
     query: ({ id }) => records.has(id) ? [records.get(id)] : [],
-    send({ id }) {
-      assert.equal(allowed({ id }), true);
+    send({ id, target }) {
       assert.ok(!records.has(id));
-      sent.push(id);
-      const record = { id, status: 'delivered', deliveredAt: at, attempts: [] };
+      const record = { id, target: target.addr, status: 'queued', attempts: [] };
       records.set(id, record);
       return record;
     },

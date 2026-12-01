@@ -16,7 +16,7 @@ export function projectDelivery(project, sessions, { onEvent, longQueueMs, confi
       const publish = row => {
         const mapped = sessions.deliveryStatus(row);
         if (mapped) {
-          const key = JSON.stringify([mapped.streamId, mapped.sessionId, mapped.seq, mapped.turn, mapped.state, mapped.closed]);
+          const key = JSON.stringify([mapped.streamId, mapped.sessionId, mapped.seq, mapped.turn, mapped.state, mapped.kind, mapped.closed]);
           if (published.get(row.address) === key) return;
           published.set(row.address, key);
           aliases.set(row.address, mapped.address);
@@ -78,10 +78,17 @@ export function projectDelivery(project, sessions, { onEvent, longQueueMs, confi
       if (!row) throw new Error('投递目标没有作业绑定');
       return active.send({
         id: message.id, target: sessions.deliveryAddress(row), sender: message.from?.addr ?? 'loom',
-        text: wireText(message.id, text), steer: message.mode === 'steer',
+        text: wireText(message.id, text), steer: message.mode === 'steer' && message.urgent === true,
+        urgent: message.urgent === true,
+        combine: message.mode === 'queue' && !message.startup && !message.gatePacket &&
+          !message.batchId && !message.nextCard && !message.memoryAccess && !message.upgradeHold && !message.workerResume,
       });
     },
-    sendRaw: input => active.send(input),
+    retarget(id, target) {
+      const row = sessions.deliveryRow(target.addr);
+      return Boolean(row && active?.retarget(id, sessions.deliveryAddress(row)));
+    },
+    sendRaw: input => active.send({ ...input, combine: false }),
     query: filter => active?.query(filter) ?? [],
     close() {
       permitted = () => false;

@@ -350,13 +350,27 @@ export function createSupervisor(project, {
     },
     isResultDelivery: record => mail.messages.some(message => message.id === record.id &&
       (message.waveBatch || message.continuationBatch) && sessions.rowFor(message.target.addr)?.role === 'leader'),
-    report, config: reminderOptions,
+    report, config: {
+      ...reminderOptions,
+      monitor: {
+        ...reminderOptions.monitor,
+        roles(name) {
+          const address = role => {
+            const row = liveRole(name, role);
+            return row && sessions.deliveryAddress(row);
+          };
+          return { leader: address('leader'), auditor: address('auditor'), super: address('super') ?? 'super' };
+        },
+      },
+    },
+    notifySuper(event) {
+      notifications.add({ ...event, type: 'delivery-health', project, externalOnly: true });
+    },
   });
   function activateDelivery() {
     delivery.activate();
     reminders.activate();
   }
-  if (!deferActivation) activateDelivery();
 
   function todoList(filters) {
     const active = reminders.list(filters);
@@ -1947,6 +1961,7 @@ export function createSupervisor(project, {
   function recordSuperInbox(args, actor, existing) {
     if (!actor) throw new CommandError('forbidden', 'An authenticated project session is required to send to the external Super inbox');
     if (args.mode !== 'queue' || !validInput(args.text) || args.expectReply !== undefined && typeof args.expectReply !== 'boolean' ||
+          args.urgent !== undefined && typeof args.urgent !== 'boolean' ||
         args.id !== undefined && !messageIdPattern.test(args.id) || args.from !== undefined && ![actor.addr, actor.pane].includes(args.from) ||
         args.nextCard !== undefined && args.nextCard !== false ||
         [args.batch, args.batchSize, args.reason].some(value => value !== undefined)) {
@@ -2580,6 +2595,7 @@ export function createSupervisor(project, {
     return lines.length ? 'Loom Workers\n' + clip(lines.join('\n'), 1400) : undefined;
   }
 
+  if (!deferActivation) activateDelivery();
   syncObligations();
   return {
     tick,
@@ -2874,6 +2890,7 @@ export function createSupervisor(project, {
           throw new CommandError('invalid-arguments', 'This command requires the current live Worker');
         }
         if (command === 'worker-check') {
+          await mail.observe(new Set([actor.addr]), now());
           const resume = deliveries(actor.addr).findLast(message => message.workerResume &&
             message.attemptAt && !message.completion && !deliveryFailed(message));
           if (resume) {
@@ -3389,6 +3406,7 @@ export function createSupervisor(project, {
       if (command !== 'send') throw new CommandError('invalid-arguments', 'Unknown loomd request');
       if (!validInput(args.text) || !validDispatchReason(args.reason) || !['queue', 'steer', 'interrupt'].includes(args.mode) ||
           args.expectReply !== undefined && typeof args.expectReply !== 'boolean' ||
+          args.urgent !== undefined && typeof args.urgent !== 'boolean' ||
           args.nextCard !== undefined && typeof args.nextCard !== 'boolean') {
         throw new CommandError('invalid-arguments', 'Invalid send request');
       }
@@ -3413,14 +3431,17 @@ export function createSupervisor(project, {
           sessions.rowFor(initial)?.project === row.project : initial === row.addr;
         if (!sameTarget || existing.from?.addr !== sender?.addr || existing.text !== args.text ||
             existing.requestedMode !== args.mode || existing.batchId !== args.batch || existing.batchSize !== args.batchSize ||
-            Boolean(existing.expectReply) !== Boolean(args.expectReply) || existing.requestedDispatchReason !== args.reason ||
+            Boolean(existing.expectReply) !== Boolean(args.expectReply) ||
+            Boolean(existing.requestedUrgent) !== Boolean(args.urgent) || existing.requestedDispatchReason !== args.reason ||
             Boolean(existing.nextCard) !== Boolean(args.nextCard)) {
           throw new CommandError('id-conflict', 'Delivery ID is already bound to a different request');
         }
         return { addr: row.addr, ...receiptFor(existing) };
       }
       const holdForRole = requestedRole && sessions.holdsForHandover({ target: { addr: row.addr }, mode: 'queue' });
-      const effectiveMode = holdForRole ? 'queue' : args.mode;
+      const userWake = external || actor?.role === 'super' && actor.endedAt === null;
+      const urgent = args.urgent === true && userWake;
+      const effectiveMode = holdForRole || args.mode === 'steer' && !urgent ? 'queue' : args.mode;
       const replacement = scheduledSuccessor(row);
       const rerouted = replacement.addr !== row.addr;
       const successor = effectiveMode === 'queue' ? sessions.routeParent(replacement.addr) : replacement;
@@ -3447,7 +3468,6 @@ export function createSupervisor(project, {
         }
       }
       const target = sessions.targetBinding(successor);
-      const userWake = external || actor?.role === 'super' && actor.endedAt === null;
       const fields = { ...(sender && { from: sender }), ...(args.expectReply && { expectReply: true }),
         ...(successor.role === 'super' && sender && { superInbox: true }),
         ...(!sender && userWake && { userDelivery: true }),
@@ -3457,6 +3477,7 @@ export function createSupervisor(project, {
         ...(requestedRole && { requestedRole }),
         ...(holdForRole && args.mode !== 'queue' && { queuedForHandover: true }),
         ...(args.id && { id: args.id }), ...(args.batch && { batchId: args.batch, batchSize: args.batchSize }),
+        ...(args.urgent && { requestedUrgent: true }), ...(urgent && { urgent }),
         requestedMode: args.mode,
       };
       if (successor.role === 'auditor' && !userWake) {
@@ -3482,7 +3503,7 @@ export function createSupervisor(project, {
       if (observation?.state === 'finished') throw new CommandError('not-ready', 'Target has exited');
       const active = observation?.active;
       if (effectiveMode === 'interrupt' && !active) throw new CommandError('not-ready', 'interrupt requires an active turn');
-      const mode = delivery && effectiveMode === 'steer' && target.backend === 'tui' && active ?
+      const mode = effectiveMode === 'steer' && target.backend === 'tui' && active ?
         'steer' : sessions.requestedMode(target, effectiveMode, active);
       const continuation = mode === 'queue' && from?.role === 'leader' && row.role === 'worker' && from.project === row.project;
       const lastWorkerReply = continuation && !args.nextCard &&

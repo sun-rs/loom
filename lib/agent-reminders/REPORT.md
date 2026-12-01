@@ -30,3 +30,7 @@ Node.js 25.9.0 下执行 `npm ci --offline --ignore-scripts --no-audit --no-fund
 ## 回收
 
 关闭测试空间 `spa51357c5277369a9099c508b29ae004e`，移除 `t423`、`t424`、`t425`，删除本次 Codex 会话和测试临时目录。`hc ls --all --json` 按这些地址、空间标签和工作目录复核，测试终端残留 0。按空间标签查询返回 `hidden_finished: 0`、`terminals: []`。Herdr App 同 ID 空间、会话文件和测试临时目录残留均为 0。
+
+## 追加 21
+
+加入按项目路由的送达后状态观察。覆盖短 error、短回合无回复、额度、认证、限时等待原生回复、长 working 分段升级、两位高级角色同时异常以及 provider 全部停摆。观察项跨提醒实例重启保存。原结果滞留活动结案和独立提醒 outbox 仍由原事件路径处理。

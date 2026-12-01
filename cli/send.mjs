@@ -9,7 +9,7 @@ import { managedProject, projectDirectory, projectReceipt } from './project.mjs'
 
 export const sendUsage = 'loom send <target> [--mode queue|interrupt] [--from ADDR] [--project DIR] [--expect-reply|--wait] "<message>"';
 export const sendHelp = 'Managed sends use the authenticated session as sender. External Super sets LOOM_EXTERNAL_SUPER=1 and may use --from super for project notification receipts. --wait is for callers outside managed sessions.';
-export const sendAdvancedHelp = 'Advanced options: --next-card (Leader reuses the same Worker’s worktree for an adjacent small card), --reason TEXT (worker dispatch), --mode steer, --id UUID (idempotent request), --batch UUID --batch-size N (explicit Leader-to-worker continuation group).';
+export const sendAdvancedHelp = 'Advanced options: --next-card (Leader reuses the same Worker’s worktree for an adjacent small card), --reason TEXT (worker dispatch), --mode steer --urgent (Super 或用户), --id UUID (idempotent request), --batch UUID --batch-size N (explicit Leader-to-worker continuation group).';
 
 async function waitForReply(project, response) {
   const deadline = Date.now() + 300_000;
@@ -36,13 +36,13 @@ export async function send(args) {
     parsed = parseArgs({ args, allowPositionals: true, options: {
       mode: { type: 'string', default: 'queue' }, from: { type: 'string' }, project: { type: 'string' },
       id: { type: 'string' }, batch: { type: 'string' }, 'batch-size': { type: 'string' }, reason: { type: 'string' },
-      json: { type: 'boolean' }, 'expect-reply': { type: 'boolean' }, 'next-card': { type: 'boolean' }, wait: { type: 'boolean' },
+      json: { type: 'boolean' }, urgent: { type: 'boolean' }, 'expect-reply': { type: 'boolean' }, 'next-card': { type: 'boolean' }, wait: { type: 'boolean' },
     } });
   } catch (error) {
     throw Object.assign(error, { code: 'invalid-arguments' });
   }
   const { values, positionals: [target, text] } = parsed;
-  const { mode, id, batch, reason, 'batch-size': size, 'expect-reply': expectReply, wait } = values;
+  const { mode, id, batch, reason, urgent, 'batch-size': size, 'expect-reply': expectReply, wait } = values;
   const from = values.from;
   const invalid = message => { throw Object.assign(new Error(message), { code: 'invalid-arguments' }); };
   if (wait && process.env.LOOM_ADDR) {
@@ -62,7 +62,7 @@ export async function send(args) {
 
   let response;
   try {
-    response = await request(project, 'send', { target, mode, from, text, id, batch, expectReply, reason, nextCard: values['next-card'],
+    response = await request(project, 'send', { target, mode, from, text, id, batch, expectReply, reason, urgent, nextCard: values['next-card'],
       batchSize: size === undefined ? undefined : Number(size) });
   } catch (error) {
     if (daemonAbsent(error)) throw Object.assign(new Error('loomd is not running for this project'), { code: 'not-ready' });

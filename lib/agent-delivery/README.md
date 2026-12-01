@@ -40,7 +40,8 @@ await delivery.close();
 | 接口 | 行为 |
 | --- | --- |
 | `createAgentDelivery(options)` | 打开投递目录并订阅状态。可传现有 `state`，也可通过 `stateOptions` 创建状态实例。仅用 OAR 时设 `stateOptions.hc = false`。宿主持有并管理 Session。 |
-| `send({ id?, sender, target, text, steer? })` | 同步持久入队并返回记录快照。省略 `id` 时生成 UUID。调用方重试入队时传回同一个 ID。内容相同则返回原记录，内容不同则抛错。 |
+| `send({ id?, sender, target, text, steer?, urgent?, combine? })` | 同步持久入队并返回记录快照。省略 `id` 时生成 UUID。调用方重试入队时传回同一个 ID。内容相同则返回原记录，内容不同则抛错。 |
+| `retarget(id, target)` | 仅更新排队且零尝试的消息目标。已有尝试返回 false。 |
 | `query({ id?, target?, status? })` | 按入队顺序返回记录快照。记录含发送方、目标、原文、steer 标志、状态、各次输入 ID、状态基线、送达证据和已找到的回复。 |
 | `onEvent(event)` | 接收 `delivered`、`undelivered`、`abandoned`、`reply`、`long-queue`。事件持久化后按顺序回调。回调异常会重试，宿主可用目录内稳定的 `eventId` 去重。长排队事件另带 `count`、`workingSince`、`workingMs` 和 `message`。 |
 | `close()` | 退订状态，等待本实例正在处理的发送和转录查询，释放数据库。宿主可随后释放 Session。 |
@@ -51,8 +52,8 @@ await delivery.close();
 
 | 情况 | 判定 |
 | --- | --- |
-| 目标已上报 `idle` 或 `done`，且会话开放 | 发送队首消息。显式 steer 此时也按普通消息处理。 |
-| 目标正在 `working` | 普通消息排队，显式 steer 立即走可用发送通道。OAR Session 没有原生 `steer` 能力时，等它可接收普通消息。 |
+| 目标已上报 `idle` 或 `done`，且会话开放 | 同目标已排队的普通消息按顺序组成一次原生输入。紧急消息与 `combine: false` 的消息单发。 |
+| 目标正在 `working` | 普通消息排队，只有同时明确设置 `steer: true`、`urgent: true` 才尝试 steer。OAR Session 没有原生 `steer` 能力时，等它可接收普通消息。 |
 | `blocked`（permission、question 或 auth）、`error`、`closed`、未知状态或尚未连上 | 保留队列，等状态更新。 |
 | 普通发送后，订阅看到 `working` 或回合号前进 | `delivered`。极短回合可仅凭回合推进确认。证据保存发送前和发送后的状态行。 |
 | 普通发送经过确认窗口，状态和回合无变化 | `undelivered`。查询原生输入，存在则改判 `delivered`。确认缺失后才按重试上限重新排队或标 `abandoned`。 |
@@ -72,3 +73,7 @@ await delivery.close();
 TUI 正文之后附一行独有的 `[agent-delivery:<inputId>]`。以完整正文和标记跨日志格式定位原生用户输入，再把原生回合标识、精确原文和时间范围交给 `agent-state.readReply`。OAR 普通消息保持正文原样，用 Session 的 `inputId` 关联。OAR steer 同样带标记，等待原生输入事件。模型可见投递标记。Kimi 和 OpenCode 的界面可能先将 working 时收到的输入排入 CLI 的内部队列。原生记录到达后才能确认，确认窗口可按现场需要调大。
 
 状态推进可以来自目标上另一项同时发生的活动。普通消息的状态送达与输入绑定的回复分别记录。HC 当前的条件发送覆盖 `idle` 和 `working`。发送到 `done` 时以发送前最新状态作基线，状态监听和提交之间存在竞态。
+
+### 普通消息合并
+
+合并输入标出所有业务 ID。每条保留原文、顺序和自己的 journal 记录，共用一次持久化的输入尝试与实证。重启时对同一批尝试一起对账。只有同一批已获确认的缺失证据才按原组重投。模块仍可独立查询、去重和报告每个 ID。单条 OAR 普通消息保留既有格式，批量 OAR 输入带共用输入标记。

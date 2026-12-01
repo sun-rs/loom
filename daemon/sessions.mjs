@@ -153,18 +153,17 @@ export function ownedSessions(project, index, report, {
   }
   function observeHost(row, runtime) {
     if (!agentState || !runtime?.session?.id) return;
-    const observation = runtime?.agentObservation?.();
+    const observation = runtime.agentObservation?.();
+    const records = runtime.rows ?? [];
+    const offset = relayPositions.get(runtime) ?? 0;
+    for (const record of records.slice(offset)) {
+      if (record.addr !== row.addr || record.sessionId !== runtime.session.id || record.streamId !== runtime.streamId) continue;
+      if (observation && !['turn-start', 'turn-end'].includes(record.type)) continue;
+      recordObservation(row.addr, () => agentState.observeRelay(record, row.cli));
+    }
+    relayPositions.set(runtime, records.length);
     if (observation?.sessionId === runtime.session.id && observation?.streamId === runtime.streamId) {
       recordObservation(row.addr, () => agentState.observeHost(row.addr, row.cli, observation));
-    } else {
-      const records = runtime.rows ?? [];
-      const offset = relayPositions.get(runtime) ?? 0;
-      for (const record of records.slice(offset)) {
-        if (record.addr === row.addr && record.sessionId === runtime.session.id && record.streamId === runtime.streamId) {
-          recordObservation(row.addr, () => agentState.observeRelay(record, row.cli));
-        }
-      }
-      relayPositions.set(runtime, records.length);
     }
   }
   function retireObservation(row, at) {
@@ -275,11 +274,11 @@ export function ownedSessions(project, index, report, {
       const runtime = running.get(row.addr);
       if (!runtime || unavailableObservations.has(runtime) ||
           observed.sessionId !== runtime.session.id || observed.streamId !== runtime.streamId) return;
-      return { ...observed, address: deliveryAddress(row) };
+      return { ...observed, address: deliveryAddress(row), project: row.project };
     }
     const bound = boundAgentRow(row, address => address === observed.address ? observed : undefined, job);
     if (!bound) return;
-    return { ...observed, address: row.addr, sessionId: observed.sessionId ?? row.sessionId,
+    return { ...observed, address: row.addr, project: row.project, sessionId: observed.sessionId ?? row.sessionId,
       streamId: `hc:${job.paneBinding.createdAt}:${job.paneBinding.pid}` };
   }
 
@@ -372,7 +371,8 @@ export function ownedSessions(project, index, report, {
       return agentState.readReply(row.pane, criteria);
     }
     const observation = { events: events(row.addr), row };
-    const first = { id: criteria.inputId, target: targetBinding(row), attemptAt: criteria.sentAt };
+    const first = { id: criteria.inputId, target: targetBinding(row), attemptAt: criteria.sentAt,
+      received: { sessionId: criteria.sessionId, streamId: criteria.streamId } };
     const native = transport.nativeDelivery(first, observation) ??
       transport.nativeDelivery({ ...first, id: criteria.deliveryId }, observation);
     if (native?.completion?.body) return { text: native.completion.body, ...native.completion };

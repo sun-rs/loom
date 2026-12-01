@@ -90,13 +90,19 @@ function codex({ method, id, params }) {
     writeNative({ type: 'task_started', turn_id: turn });
     writeNative({ type: 'user_message', message: text });
     log('native-deliveries.jsonl', { backend: 'headless', session, text });
+    const fail = body.startsWith('ERROR-AFTER-BINDING');
     const hold = body.startsWith('HOLD');
     const finalText = body.startsWith('RETURN ') ? body.slice(7) : 'OK ' + body;
-    if (!hold) writeNative({ type: 'task_complete', turn_id: turn, last_agent_message: finalText });
+    if (!hold && !fail) writeNative({ type: 'task_complete', turn_id: turn, last_agent_message: finalText });
     reply(id, { turn: { id: turn } });
     notify('turn/started', { threadId: session, turn: { id: turn } });
     notify('item/started', { ...scope, item: { id: randomUUID(), clientId: params.clientUserMessageId,
       type: 'userMessage', content: params.input } });
+    if (fail) {
+      setTimeout(() => notify('turn/completed', { threadId: session, turn: { id: scope.turnId, status: 'failed',
+        error: { message: 'isolated runtime error', codexErrorInfo: 'other' } } }), 170);
+      return;
+    }
     if (hold) return;
     const item = { type: 'agentMessage', id: itemId, phase: 'final_answer', text: '' };
     notify('item/started', { ...scope, item });

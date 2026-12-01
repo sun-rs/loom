@@ -36,7 +36,11 @@ import { withClaudeTranscriptStops } from '../relay/sources.mjs';
 
 function fixture(t, options) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loomd-test-'));
-  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const supervisors = new Set();
+  t.after(async () => {
+    try { await Promise.all([...supervisors].map(stop => stop())); }
+    finally { rmSync(project, { recursive: true, force: true }); }
+  });
   mkdirSync(join(project, '.project'));
   const policy = settings => writeFileSync(join(project, '.project/policy.json'), JSON.stringify(settings));
   policy({ preferred: [], deny: [] });
@@ -48,7 +52,7 @@ function fixture(t, options) {
   async function open(row, _, resume, capability) {
     if (resume) resumes.push(resume);
     const id = resume ?? randomUUID();
-    const path = join(project, `${id}.jsonl`);
+    const path = join(project, `.project/${id}.jsonl`);
     writeFileSync(path, '', { flag: 'a' });
     let seq = 0;
     let nativeStep = 0;
@@ -146,7 +150,10 @@ function fixture(t, options) {
     const supervisor = createSupervisor(project, { report: () => {}, externalNotification: async () => {},
       reminderOptions: { repeatMs: [] },
       ...options, sessionOptions: { open, exportOpenCode: async row => ({ events: sessions.get(row.addr).nativeStops }), ...options?.sessionOptions } });
-    return { ...supervisor, handle: (command, args, caller, identity = { external: !caller }) =>
+    let closing;
+    const shutdown = () => closing ??= supervisor.shutdown().finally(() => supervisors.delete(shutdown));
+    supervisors.add(shutdown);
+    return { ...supervisor, shutdown, handle: (command, args, caller, identity = { external: !caller }) =>
       supervisor.handle(command, args, caller, identity) };
   };
   const spawn = (d, role, task, parent, fields = {}) => d.handle('spawn', {
@@ -809,47 +816,34 @@ test('Auditor dispatch admits only user messages and one Leader gate or red esca
 });
 
 for (const confirmSteer of [true, false]) {
-  test(`agent-state OAR steer ${confirmSteer ? 'confirms the bound input while working' : 'stalls without its input and never resends'}`, async t => {
-    let confirmationAt;
+  test(`agent-state OAR urgent steer ${confirmSteer ? 'confirms the native input' : 'not confirmed by its current working state'}`, async t => {
     const steer = [];
     const sessionOptions = {};
-    const f = fixture(t, { sessionOptions, steer, confirmSteer, now: () => confirmationAt ?? Date.now() });
-    f.policy({ delivery: { stallMs: 10_000 } });
+    const f = fixture(t, { sessionOptions, steer, confirmSteer, deliveryOptions: { confirmMs: 35 } });
     sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
     const d = f.daemon();
-    t.after(d.shutdown);
     const { session: leader } = await f.spawn(d, 'leader', 'L');
     await d.tick();
     const { session: worker } = await f.spawn(d, 'worker', 'STEER', leader.addr, { prompt: 'HOLD active work' });
     await d.tick();
     await d.tick();
     const row = () => sessionOptions.agentState.lookup(`oar:${worker.addr}`);
-    assert.equal(row().state, 'working');
     const turn = row().turn;
-    const { id, mode } = await d.handle('send', { target: worker.addr, mode: 'steer', text: 'Adjust active work' }, leader.addr);
+    assert.equal(row().state, 'working');
+    const normal = await d.handle('send', { target: worker.addr, mode: 'steer', text: 'Ordinary update' }, leader.addr);
+    assert.equal(normal.mode, 'queue');
+    const { id, mode } = await d.handle('send', { target: worker.addr, mode: 'steer', urgent: true, text: 'Adjust active work' });
     assert.equal(mode, 'steer');
     await d.tick();
-    assert.deepEqual(steer, [id]);
-    const delivery = () => f.read('inbox/state.json').messages.find(message => message.id === id);
-    confirmationAt = delivery().attemptAt + 5_000;
+    const entry = () => f.read('inbox/state.json').messages.find(message => message.id === id);
+    await new Promise(resolve => setTimeout(resolve, 95));
     await d.tick();
-    assert.equal(delivery().received?.inputId, confirmSteer ? id : undefined);
-    assert.equal(delivery().stalledAt, undefined);
-    confirmationAt += 5_000;
     await d.tick();
+    assert.equal(steer.length, 1);
     assert.deepEqual([row().state, row().turn], ['working', turn]);
-    assert.equal(delivery().phase, confirmSteer ? 'received' : 'sending');
-    assert.equal(Boolean(delivery().stalledAt), !confirmSteer);
-    assert.equal(delivery().received?.inputId, confirmSteer ? id : undefined);
-    assert.deepEqual(steer, [id]);
+    assert.equal(entry().phase, confirmSteer ? 'received' : 'sending');
+    assert.equal(entry().received?.inputId, confirmSteer ? steer[0] : undefined);
     assert.equal(f.prompts.some(prompt => deliveryId(prompt.input) === id), false);
-    if (confirmSteer) {
-      const next = await d.handle('send', { target: worker.addr, mode: 'steer', text: 'Follow up' }, leader.addr);
-      f.sessions.get(worker.addr).finish('DONE STEER');
-      await d.tick();
-      assert.equal(f.read('inbox/state.json').messages.find(message => message.id === next.id).mode, 'queue');
-      assert.deepEqual(steer, [id]);
-    }
   });
 }
 
@@ -1717,7 +1711,7 @@ test('holds queued input and worker results until the Leader’s native briefing
   assert.equal(f.read('inbox/state.json').messages.find(message => message.id === urgent.id).typedAt, undefined);
   assert.equal((await d.handle('ls', {})).pendingContinuations[0]?.parent ?? leader.addr, leader.addr);
   f.sessions.get(successor.addr).finish(await acceptedHandover(f, d, successor.addr));
-  await d.tick();
+  for (let i = 0; i < 3; i++) await d.tick();
   assert.equal((await d.handle('state', { target: leader.addr })).state, 'exited');
   await d.tick();
   const messages = f.read('inbox/state.json').messages;

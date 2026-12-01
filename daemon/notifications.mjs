@@ -19,7 +19,7 @@ export function archiveNotifications(project) {
 const exec = promisify(execFile);
 const accountNoticeTypes = new Set(['account-version-unverified', 'account-version-unsupported', 'account-quota-warning', 'account-scheduling-unavailable', 'account-auto-refresh-halted']);
 const desktopTypes = new Set([...accountNoticeTypes, 'host-tier-grant', 'host-tier-used', 'host-tier-expired', 'host-tier-refused', 'needs-decision', 'project-completed', 'audit-escalation', 'leader-exited', 'session-exited',
-  'session-liveness', 'consumption-pyramid', 'delivery-stalled', 'target-awaiting-user', 'senior-override-budget', 'senior-tool-output-share',
+  'session-liveness', 'consumption-pyramid', 'delivery-stalled', 'target-awaiting-user', 'delivery-health', 'senior-override-budget', 'senior-tool-output-share',
   'auditor-rotation-completed', 'auditor-budget-exceeded', 'super-delivery-receipt', 'super-delivery-reply', 'worker-release-timeout',
   'project-idle-warning', 'project-idle-urgent', 'decision-reminder']);
 const desktopRoute = event => desktopTypes.has(event.type) && !(event.retryRoute && event.auditor);

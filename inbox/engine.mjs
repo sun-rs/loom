@@ -39,6 +39,8 @@ const targetScope = ({ target }) => JSON.stringify([target.addr, target.createdA
 const draftReply = message => message.expectReply && message.from && !message.startup && !message.gatePacket && message.completion?.unconfirmed;
 const pendingReply = message => !deliveryFailed(message) && !heldDelivery(message) && !manuallySettled(message) &&
   (draftReply(message) || !message.completion?.body && !message.completion?.noReply);
+const needsObservation = message => pendingReply(message) || Boolean(message.deliveryModule && awaitingDelivery(message) &&
+  !manuallySettled(message));
 const missingCompletion = message => isDone(message) && !message.received?.manual && !message.completion;
 const mayReroute = message => (['queued', 'target-ended'].includes(message.phase) ||
   message.phase === 'refused' && message.issue === 'target-exited') &&
@@ -148,9 +150,12 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const record = delivery.query({ id: message.id })[0] ?? delivery.send(message, message.deliveryPayload);
     const attempt = record.attempts.at(-1);
     const basis = attempt?.completion ?? attempt?.advance ?? attempt?.baseline;
+    let observed;
     if (attempt && observation?.events && message.target.backend === 'headless' && !deliveryFailed(message)) {
-      const input = { ...message, id: attempt.inputId, attemptAt: attempt.sentAt };
-      const observed = transport.nativeDelivery(input, observation) ??
+      const input = { ...message, id: attempt.inputId, attemptAt: attempt.sentAt,
+        received: { ...message.received, sessionId: attempt.baseline.sessionId, streamId: attempt.baseline.streamId },
+      };
+      observed = transport.nativeDelivery(input, observation) ??
         transport.nativeDelivery({ ...input, id: message.id }, observation);
       const markUncertain = () => {
         if (message.issue === 'uncertain') return;
@@ -158,8 +163,10 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         message.pendingReason = 'awaiting-native-confirmation';
         save();
       };
-      if (observed?.failed === 'request-timeout') markUncertain();
-      else if (observed?.failed && observed.failed !== 'runtime-exited') return failRequest(message, observed.failed, observed.at);
+      if (!message.received && record.status !== 'delivered') {
+        if (observed?.failed === 'request-timeout') markUncertain();
+        else if (observed?.failed && observed.failed !== 'runtime-exited') return failRequest(message, observed.failed, observed.at);
+      }
       if (!message.received && observation.state !== 'finished' && !observed?.completion) {
         const receipt = await transport.recoverAttempt?.(input, observation).catch(() => undefined);
         if (receipt?.status === 'refused' && !['status_mismatch', 'steer-unavailable'].includes(receipt.kind)) {
@@ -174,6 +181,10 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     }
     let changed = false;
     const phase = record.status === 'queued' ? 'queued' : 'sending';
+    if (record.status === 'undelivered' && message.stalledAt == null) {
+      message.stalledAt = record.undeliveredAt;
+      changed = true;
+    }
     if (record.steerRefused && message.mode === 'steer') {
       message.mode = 'queue';
       changed = true;
@@ -194,7 +205,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     if (record.status === 'delivered' && !message.received) {
       message.phase = 'received';
       message.received = { at: record.deliveredAt, sessionId: basis?.sessionId,
-        turnId: record.proof?.nativeTurn ?? basis?.turn, inputId: attempt?.inputId, streamId: basis?.streamId };
+        turnId: observed?.turnId ?? record.reply?.turnId ?? record.proof?.nativeTurn ?? basis?.turn, inputId: attempt?.inputId, streamId: basis?.streamId };
       delete message.issue;
       delete message.pendingReason;
       delete message.stalledAt;
@@ -221,6 +232,10 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     }
     if (record.reply?.text && !message.completion?.body) {
       const body = record.reply.text;
+      if (message.received && record.reply.turnId != null &&
+          (record.reply.sessionId == null || record.reply.sessionId === message.received.sessionId)) {
+        message.received.turnId = record.reply.turnId;
+      }
       const completion = { at: record.reply.at ?? basis?.observedAt ?? at, sessionId: basis?.sessionId,
         turnId: record.reply.turnId ?? record.proof?.nativeTurn ?? basis?.turn,
         nativeTurnId: record.reply.nativeTurnId ?? record.proof?.nativeTurn,
@@ -365,8 +380,13 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       if (!automatic && resultContext) text += '\n\n' + resultContext;
       if (deliveryAppendix) text += '\n\n' + deliveryAppendix;
     }
-    await delivery.prepare?.(message);
+    try { await delivery.prepare?.({ ...message, ...extras }); }
+    catch (error) {
+      if (error.kind !== 'input-refused') throw error;
+      return failRequest(message, error.kind);
+    }
     Object.assign(message, extras);
+    if (message.mode === 'steer' && message.urgent !== true) message.mode = 'queue';
     if (waveSeparator) message.waveSeparator = waveSeparator;
     if (text !== combined) message.wireBody = text;
     message.payloadFrozen = true;
@@ -526,10 +546,6 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       message === stream : !known || known.has(message.id));
     const priority = pending.find(message => message.superPriority && message.mode === 'queue');
     const rescue = pending.find(releasedDelivery);
-    const isWave = message => message.mode === 'queue' && !releasedDelivery(message) && (message.waveBatch || message.continuationBatch);
-    const waves = priority ? queued.filter(isWave) : [];
-    const streamPeers = overdue ? [...cohort.slice(1), ...queued.filter(message => message.streamAt == null && isWave(message))] :
-      cohort.slice(1);
     const next = group.find(message => message.phase === 'stopped' && eligible(message)) ??
       pending.find(message => message.mode === 'interrupt') ?? pending.find(message => message.startup) ?? priority ?? rescue ?? (overdue ? stream : undefined) ?? pending[0];
     if (!next) return;
@@ -543,10 +559,9 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       }
       return;
     }
-    const combined = next.payloadFrozen || next.combinedWaves ? (next.combinedWaves ?? [])
-      .map(id => byId.get(id)).filter(Boolean) : next === priority && !releasedDelivery(next) ? waves :
-      next === stream ? streamPeers : [];
+    const combined = (next.combinedWaves ?? []).map(id => byId.get(id)).filter(Boolean);
     await admit(next, observation, combined, decorate);
+    return true;
   }
 
   function rerouteMessage(message, target, quota) {
@@ -569,7 +584,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     now = Date.now, coalesceMs = 0, decorate } = {}) {
     store.ingest();
     const dispatchAllowed = blocked => message => !blocked.has(message.id) && canDispatchMessage?.(message) !== false;
-    delivery.setDispatchGate(record => {
+    const canSend = record => {
       if (record.id.startsWith('agent-reminders:')) {
         const target = record.target.replace(/^oar:/, '');
         return !messages.some(message => message.target.addr === target && heldDelivery(message));
@@ -577,60 +592,76 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       const message = messages.find(item => item.id === record.id);
       const interrupting = message && messages.some(item => item !== message && item.target.addr === message.target.addr &&
         item.mode === 'interrupt' && ['stopping', 'stopped'].includes(item.phase));
-      return Boolean(message && !deliveryFailed(message) && !heldDelivery(message) && !manuallySettled(message) &&
+      return Boolean(message && message.target.addr === record.target.replace(/^oar:/, '') &&
+        !deliveryFailed(message) && !heldDelivery(message) && !manuallySettled(message) &&
         !interrupting && canDispatch?.(message.target) !== false && dispatchAllowed(upgradeQueueBlockers(store))(message));
-    });
-    function reroute() {
-      protectQueuedFollowers(store, now());
-      const blocked = upgradeQueueBlockers(store);
-      const routed = new Set();
-      for (const message of messages) {
-        if (blocked.has(message.id) || !mayReroute(message)) continue;
-        const quota = quotaTarget?.(message);
-        const target = quota ?? routeTarget?.(message);
-        if (!target || target.addr === message.target.addr) continue;
-        rerouteMessage(message, target, Boolean(quota));
-        routed.add(targetScope(message));
+    };
+    // Stage every currently admitted message before waking the journal so it can
+    // combine the eligible queue just before its native send.
+    delivery.setDispatchGate(() => false);
+    try { await stage(); }
+    finally { delivery.setDispatchGate(canSend); }
+
+    async function processAll(group, observation, options) {
+      while (await processTarget(group, observation, options)) {
+        // processTarget advances exactly one business envelope per iteration.
       }
-      if (routed.size && !protectQueuedFollowers(store, now())) save();
-      return routed;
     }
-    reroute();
-    function filterMessages() {
-      let filtered = false;
-      for (const message of messages) {
-        if (!['queued', 'stopped'].includes(message.phase) || message.combinedInto) continue;
-        const issue = messageIssue?.(message);
-        if (!issue) continue;
-        message.phase = 'refused';
-        message.refusedAt = now();
-        message.issue = issue;
-        filtered = true;
+
+    async function stage() {
+      function reroute() {
+        protectQueuedFollowers(store, now());
+        const blocked = upgradeQueueBlockers(store);
+        const routed = new Set();
+        for (const message of messages) {
+          if (blocked.has(message.id) || !mayReroute(message)) continue;
+          const quota = quotaTarget?.(message);
+          const target = quota ?? routeTarget?.(message);
+          if (!target || target.addr === message.target.addr) continue;
+          if (message.deliveryModule && (message.memoryAccess || !delivery.retarget?.(message.id, target))) continue;
+          rerouteMessage(message, target, Boolean(quota));
+          routed.add(targetScope(message));
+        }
+        if (routed.size && !protectQueuedFollowers(store, now())) save();
+        return routed;
       }
-      if (filtered) save();
-    }
-    if (messageIssue) filterMessages();
-    const groups = () => Map.groupBy(messages, targetScope);
-    const active = [...groups()].filter(([, group]) => group.some(pendingReply));
-    if (beforeDispatch) {
-      const known = new Set(messages.map(message => message.id));
-      const observed = new Map(await Promise.all(active.map(async ([key, group]) =>
-        [key, await observeTarget(group, now(), canDispatchMessage)])));
-      await beforeDispatch();
-      const rerouted = reroute();
+      reroute();
+      function filterMessages() {
+        let filtered = false;
+        for (const message of messages) {
+          if (!['queued', 'stopped'].includes(message.phase) || message.combinedInto) continue;
+          const issue = messageIssue?.(message);
+          if (!issue) continue;
+          message.phase = 'refused';
+          message.refusedAt = now();
+          message.issue = issue;
+          filtered = true;
+        }
+        if (filtered) save();
+      }
       if (messageIssue) filterMessages();
-      const at = now();
-      const allowed = dispatchAllowed(upgradeQueueBlockers(store));
-      await Promise.all([...groups()].filter(([key, group]) => observed.has(key) || rerouted.has(key) ||
-        group.some(message => !known.has(message.id) && message.streamAt != null)).map(async ([key, group]) =>
-        processTarget(group, observed.has(key) ? observed.get(key) : await observeTarget(group, at, canDispatchMessage),
-          { canDispatch, canDispatchMessage: allowed, known, at, coalesceMs, decorate })));
-    } else {
-      await Promise.all(active.map(async ([, group]) => {
-        const observation = await observeTarget(group, now(), canDispatchMessage);
-        return processTarget(group, observation,
-          { canDispatch, canDispatchMessage: dispatchAllowed(upgradeQueueBlockers(store)), at: now(), coalesceMs, decorate });
-      }));
+      const groups = () => Map.groupBy(messages, targetScope);
+      const active = [...groups()].filter(([, group]) => group.some(needsObservation));
+      if (beforeDispatch) {
+        const known = new Set(messages.map(message => message.id));
+        const observed = new Map(await Promise.all(active.map(async ([key, group]) =>
+          [key, await observeTarget(group, now(), canDispatchMessage)])));
+        await beforeDispatch();
+        const rerouted = reroute();
+        if (messageIssue) filterMessages();
+        const at = now();
+        const allowed = dispatchAllowed(upgradeQueueBlockers(store));
+        await Promise.all([...groups()].filter(([key, group]) => observed.has(key) || rerouted.has(key) ||
+          group.some(message => !known.has(message.id) && message.streamAt != null)).map(async ([key, group]) =>
+          processAll(group, observed.has(key) ? observed.get(key) : await observeTarget(group, at, canDispatchMessage),
+            { canDispatch, canDispatchMessage: allowed, known, at, coalesceMs, decorate })));
+      } else {
+        await Promise.all(active.map(async ([, group]) => {
+          const observation = await observeTarget(group, now(), canDispatchMessage);
+          return processAll(group, observation,
+            { canDispatch, canDispatchMessage: dispatchAllowed(upgradeQueueBlockers(store)), at: now(), coalesceMs, decorate });
+        }));
+      }
     }
   }
 
@@ -638,7 +669,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     store.ingest();
     protectQueuedFollowers(store, at);
     const groups = Map.groupBy(messages.filter(message => targets.has(message.target.addr)), targetScope);
-    await Promise.all([...groups.values()].filter(group => group.some(pendingReply))
+    await Promise.all([...groups.values()].filter(group => group.some(needsObservation))
       .map(group => observeTarget(group, at)));
   }
 
@@ -669,6 +700,12 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     for (const [i, message] of affected.entries()) {
       message.originalTarget ??= predecessor;
       if (plan[i].action === 'reroute') {
+        if (message.deliveryModule && (message.memoryAccess || !delivery.retarget?.(message.id, successor))) {
+          message.phase = 'refused';
+          message.issue = 'handover-void';
+          message.refusedAt = Date.now();
+          continue;
+        }
         rerouteMessage(message, successor, quota);
       } else {
         message.phase = 'refused';

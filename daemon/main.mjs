@@ -111,6 +111,13 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
       confirmMs: optionalTimeout('LOOM_DELIVERY_CONFIRM_MS'), ...options.deliveryOptions },
     reminderOptions: options.reminderOptions ?? {
       resultMs: optionalTimeout('LOOM_RESULT_WAIT_MS') || 15 * 60_000,
+      monitor: Object.fromEntries(Object.entries({
+        shortMs: 'LOOM_MONITOR_SHORT_MS', replyWaitMs: 'LOOM_MONITOR_REPLY_WAIT_MS',
+        workingMs: 'LOOM_MONITOR_WORKING_MS', escalateMs: 'LOOM_MONITOR_ESCALATE_MS',
+      }).flatMap(([key, setting]) => {
+        const value = optionalTimeout(setting);
+        return value > 0 ? [[key, value]] : [];
+      })),
     },
     runScheduled: callback => serial(() => canDispatch() && callback()).catch(error => {
       lastPollError = error;

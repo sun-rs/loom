@@ -15,7 +15,7 @@ export function readReminderView(project) {
 }
 
 export function projectReminders(project, delivery, {
-  resolveOwner, ownerName, ownerFor, isResultDelivery, report, config,
+  resolveOwner, ownerName, ownerFor, isResultDelivery, notifySuper, report, config,
 }) {
   let instance;
   const legacy = new Map();
@@ -68,16 +68,22 @@ export function projectReminders(project, delivery, {
 
   function submit(input) {
     const target = resolveOwner(input.target);
-    if (!target) throw Object.assign(new Error('提醒对象尚未挂接'), { code: 'reminder-owner-offline' });
+    const notices = [];
     const text = input.text.split('\n').map(line => {
       const match = /^([0-9a-f]{16}) (.*)$/.exec(line);
       const item = match && instance.show(match[1]);
       if (!item) return line;
+      if (item.type?.startsWith('monitor-')) notices.push(item.subject);
       const age = Math.max(0, Math.floor((Date.now() - item.stageStartedAt) / minute));
       const label = item.type === 'migrated' ? '历史待办' : '待办';
       return `${item.id} · ${item.type} · ${age}m · ${label} · ${match[2]}`;
     }).join('\n');
-    return delivery.sendRaw({ ...input, target, text });
+    if (target) return delivery.sendRaw({ ...input, target, text });
+    if (input.target === 'super' && notifySuper && notices.length) {
+      notifySuper({ id: input.id, at: Date.now(), text: notices.join(' · ') });
+      return;
+    }
+    throw Object.assign(new Error('提醒对象尚未挂接'), { code: 'reminder-owner-offline' });
   }
 
   return {

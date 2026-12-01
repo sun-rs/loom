@@ -285,13 +285,17 @@ test(`real OAR and hc-shaped TUI prompts share durable idempotency for two concu
   await until(() => f.mail().filter(message => message.completion?.body && message.text.startsWith('Sender ')).length === 2 * perSender,
     'all deliveries completed', 100_000);
   for (let sender = 0; sender < 2; sender++) {
-    const ordered = f.native().filter(row => row.text.includes('Sender ' + sender + ' message')).map(row => deliveryId(row.text));
+    const ordered = f.native().filter(row => row.text.includes('Sender ' + sender + ' message')).flatMap(row => {
+      const batch = [...row.text.matchAll(/--- 投递 ([0-9a-f-]+) ---/g)].map(match => match[1]);
+      return batch.length ? batch : [deliveryId(row.text)];
+    });
     assert.deepEqual(ordered, ids[sender]);
   }
   const repeated = await f.send(leader.session.addr, 'Sender 0 message 0', { id: ids[0][0] });
   assert.equal(repeated.deliveryStatus, 'answered');
   await assert.rejects(f.send(leader.session.addr, 'different', { id: ids[0][0] }), { code: 'id-conflict' });
-  assert.equal(f.deliveries(repeated.id).length, 1);
+  assert.equal(f.native().filter(row => deliveryId(row.text) === repeated.id || row.text.includes('--- 投递 ' + repeated.id + ' ---')).length, 1);
+  assert.ok(f.native().some(row => [...row.text.matchAll(/--- 投递 /g)].length > 1));
   f.write('verified-concurrency.json', { accepted: 2 * perSender, delivered: 2 * perSender, answered: 2 * perSender, duplicates: 0, fifo: true });
 });
 
@@ -650,7 +654,8 @@ test('real OAR child exit refuses queued work and retains accepted input and lea
   const runtime = f.lines('runtime-pids.jsonl').find(row => row.session === leader.session.sessionId);
   process.kill(runtime.pid, 'SIGKILL');
   assert.equal((await f.waitMail(queued.id, message => message?.phase === 'target-ended')).issue, 'target-ended');
-  assert.equal((await f.waitMail(hold.id, message => message?.phase === 'target-ended')).received.sessionId, leader.session.sessionId);
+  assert.equal((await f.waitMail(hold.id, message => message?.received)).received.sessionId, leader.session.sessionId);
+  assert.equal(f.mail().find(message => message.id === hold.id).phase, 'received');
   assert.equal(f.deliveries(queued.id).length, 0);
   assert.equal(f.deliveries(hold.id).length, 1);
   await until(async () => (await f.rpc('state', { target: id })).notifications
@@ -659,6 +664,27 @@ test('real OAR child exit refuses queued work and retains accepted input and lea
   const taken = await f.rpc('notifications', { take: true });
   assert.deepEqual(taken.notifications.map(event => event.type).sort(), ['leader-exited', 'project-completed']);
   assert.deepEqual((await f.rpc('notifications', { take: true })).notifications, []);
+});
+
+test('isolated delivery monitor keeps native delivery and notifies the other senior role on short error', { timeout: 28_000 }, async t => {
+  const f = fixtureProject(t, { env: { LOOM_MONITOR_SHORT_MS: '3000', LOOM_MONITOR_REPLY_WAIT_MS: '1000' } });
+  await f.start();
+  const leader = await f.spawn('leader', 'MONITOR-LEADER');
+  const auditor = await f.spawn('auditor', 'MONITOR-AUDITOR');
+  await f.waitMail(leader.deliveryId);
+  await f.waitMail(auditor.deliveryId);
+  const result = await f.send(leader.session.addr, 'ERROR-AFTER-BINDING');
+  const first = await f.waitMail(result.id, message => message?.phase === 'received');
+  const notices = await until(() => {
+    const rows = f.native().filter(row => row.session === auditor.session.sessionId && row.text.includes('短回合出错'));
+    return rows.length && rows;
+  }, 'OA short error reached the auditor');
+  assert.equal(notices.length, 1);
+  assert.equal(f.deliveries(result.id).length, 1);
+  assert.equal(f.mail().find(message => message.id === result.id).phase, 'received');
+  t.diagnostic(JSON.stringify({ delivery: first.id, phase: first.phase, writes: 1,
+    inputId: first.received.inputId, notice: notices[0].text.match(/agent-reminders:[0-9a-f-]+/)?.[0],
+    auditor: auditor.session.addr, noticeWrites: notices.length }));
 });
 
 test('bare Claude text cannot bind a reply even when HC confirms delivery', { timeout: 30_000 }, async t => {
