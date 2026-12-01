@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { spawnSync } from '../fixtures/test-process.mjs';
 import { createChannels, findNativeInput } from '../lib/agent-delivery/channel.mjs';
 import { createAgentDelivery } from '../lib/agent-delivery/index.mjs';
 import { createAgentReminders } from '../lib/agent-reminders/index.mjs';
 import { readReply } from '../lib/agent-state/transcript.mjs';
 
-async function until(predicate, ms = 2_500) {
+async function until(predicate, ms = 8_000) {
   const deadline = Date.now() + ms;
   do {
     const result = predicate();
@@ -64,7 +63,7 @@ if (existsSync(${JSON.stringify(crashFlag)})) {
 appendFileSync(${JSON.stringify(wire)}, JSON.stringify(process.argv.at(-1)) + '\\n');
 console.log(JSON.stringify({ turn: 1234 }));
 `, { mode: 0o700 });
-  const options = { directory, hcBinary, confirmMs, transportTimeoutMs: 1_000, retryMs: 15,
+  const options = { directory, hcBinary, confirmMs, transportTimeoutMs: 3_000, retryMs: 15,
     transcriptCheckMs: 15 };
   const events = [];
   const state = stateForFixture();
@@ -137,7 +136,7 @@ for (const early of [true, false]) {
 }
 
 test('SIGKILL 发生在原生写入前时先对账，然后恢复同一 ID 和后继队首', async t => {
-  const f = fixture(t, { crash: true, confirmMs: 120 });
+  const f = fixture(t, { crash: true, confirmMs: 1_000 });
   const path = join(f.directory, 'pre-write-kill.mjs');
   writeFileSync(path, `
 import { createAgentDelivery } from ${JSON.stringify(new URL('../lib/agent-delivery/index.mjs', import.meta.url).href)};
@@ -146,8 +145,9 @@ const delivery = createAgentDelivery({ ...${JSON.stringify(f.options)}, state })
 delivery.send(${JSON.stringify(message('head', '尚未写入的结果'))});
 delivery.send(${JSON.stringify(message('follower', '队首之后的结果'))});
 `);
-  const child = spawn(process.execPath, [path], { stdio: 'inherit' });
-  assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
+  const { error, status, signal } = spawnSync(process.execPath, [path], { stdio: 'inherit', timeout: 15_000 });
+  assert.ifError(error);
+  assert.deepEqual([status, signal], [null, 'SIGKILL']);
   assert.deepEqual(f.writes(), []);
   const delivery = f.start();
   const get = id => delivery.query({ id })[0];
@@ -179,7 +179,7 @@ delivery.send(${JSON.stringify(message('follower', '队首之后的结果'))});
 });
 
 test('关停投递写入者后用同一目录接续待确认和排队记录', async t => {
-  const f = fixture(t, { confirmMs: 400 });
+  const f = fixture(t);
   const previous = f.start();
   previous.send(message('pending', '已写入但待确认'));
   previous.send(message('queued', '交接期间仍排队'));

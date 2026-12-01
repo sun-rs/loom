@@ -961,17 +961,13 @@ export function createSupervisor(project, {
           addr: row.addr, role: row.role, at: now(), reason: 'auth-warning', summary: text, text, batch: 'auth-warning' });
       }
       if ((senior(row) || row.role === 'super') && ['quota-wait', 'auth-expired', 'silent-hang'].includes(incident?.status)) {
-        const { status, since, retryAt, reason } = incident;
-        const retry = retryAt == null ? '' : ` · retry ${new Date(retryAt).toISOString()}`;
+        const { status, since } = incident;
         const id = `${row.addr}:liveness:${status}:${since}`;
         if (recorded?.incidentId !== id) {
           const event = { type: 'stuck', addr: row.addr, incidentId: id, at: now(), since, reason: status, liveness: result };
           appendFileSync(watchJournal, JSON.stringify(event) + '\n', { mode: 0o600, flush: true });
           recordedLiveness.set(row.addr, event);
         }
-        notifications.add({ id, type: 'session-liveness',
-          project: row.project, addr: row.addr, role: row.role, at: now(), reason: status,
-          summary: reason, text: `${row.role} ${row.addr} · ${status} · ${reason}${retry}`, externalOnly: true });
       }
       if (result) {
         accounts.observeHealth(row, snapshot, incident, boundAccount(row, job)?.accountRef);
@@ -1029,7 +1025,17 @@ export function createSupervisor(project, {
     }
     for (const event of jsonRows(readText(watchJournal)).filter(event => event.type === 'stuck')) {
       const row = sessions.rowFor(event.addr);
-      if (!row || event.liveness || ['picker', 'trust', 'rate-limit', 'auth'].includes(event.reason)) continue;
+      if (!row) continue;
+      // Replay the journal even when the agent has recovered since it recorded the incident.
+      if (event.liveness?.health) {
+        const { status, retryAt, reason } = event.liveness.health;
+        const retry = retryAt == null ? '' : ` · retry ${new Date(retryAt).toISOString()}`;
+        notifications.add({ id: event.incidentId, type: 'session-liveness',
+          project: row.project, addr: row.addr, role: row.role, at: event.at, reason: status,
+          summary: reason, text: `${row.role} ${row.addr} · ${status} · ${reason}${retry}`, externalOnly: true });
+        continue;
+      }
+      if (event.liveness || ['picker', 'trust', 'rate-limit', 'auth'].includes(event.reason)) continue;
       const job = sessions.jobs.get(row.addr);
       notifications.add({ id: event.incidentId, type: 'stuck', project: row.project, addr: row.addr,
         at: event.at, reason: event.reason, ...(row.role === 'worker' && { logOnly: true }) });

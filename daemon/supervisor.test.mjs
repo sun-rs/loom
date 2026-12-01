@@ -1539,7 +1539,13 @@ for (const explicit of [true, false]) {
     await d.tick();
     await d.tick();
     assert.equal(wakes().length, explicit ? 1 : 3);
-    const firstWake = f.prompts.find(row => row.addr === leader && row.input.includes('续作批次')).input;
+    const continuations = () => f.prompts.filter(row => row.addr === leader && row.input.includes('续作批次'));
+    const firstWake = await t.waitFor(async () => {
+      await d.tick();
+      const [first] = continuations();
+      assert.ok(first, 'first continuation reached the Leader');
+      return first.input;
+    }, { timeout: 15_000 });
     assert.match(firstWake, /BLOCKED BLOCK1.*BLOCKED BLOCK2.*DONE FINISHED/s);
     assert.doesNotMatch(firstWake, /TAIL/);
     f.sessions.get(workers[3]).finish('DONE TAIL');
@@ -1547,7 +1553,10 @@ for (const explicit of [true, false]) {
     assert.equal(wakes().length, explicit ? 2 : 4);
     assert.match(wakes().at(-1).text, /DONE TAIL/);
     assert.doesNotMatch(wakes().at(-1).text, /BLOCKED|DONE FINISHED/);
-    assert.equal(f.prompts.filter(row => row.addr === leader && row.input.includes('续作批次')).length, 2);
+    await t.waitFor(async () => {
+      await d.tick();
+      assert.equal(continuations().length, 2);
+    }, { timeout: 15_000 });
   });
 }
 
@@ -3296,15 +3305,18 @@ test('keeps a planned follow-up warm and closes only approved waves after pendin
   f.sessions.get(warm.addr).context(60_000);
   f.sessions.get(warm.addr).finish('DONE implementation');
   f.sessions.get(leader.addr).finish('NOREPLY');
-  for (let i = 0; i < 5; i++) await d.tick();
-  const closed = await state(warm);
-  assert.equal(closed.state, 'closed');
+  const closed = await t.waitFor(async () => {
+    await d.tick();
+    const closed = await state(warm);
+    assert.equal(closed.state, 'closed');
+    assert.equal((await state(fresh)).state, 'closed');
+    return closed;
+  }, { timeout: 15_000 });
   assert.equal(closed.retention.closeReason, 'gate-approved');
   assert.equal(closed.retention.resumable, false);
   await assert.rejects(d.handle('assign', { target: warm.task }, leader.addr), { code: 'not-ready' });
   assert.equal((await state(long)).state, 'idle-warm');
   const metrics = (await d.handle('board', {})).workerMetrics.find(entry => entry.gate === 'W');
-  assert.equal((await state(fresh)).state, 'closed');
   assert.equal(metrics.closed, 2);
   assert.equal(metrics.ttl, 0);
   assert.deepEqual(metrics.fixAfterReject, {

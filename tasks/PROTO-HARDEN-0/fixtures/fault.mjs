@@ -28,7 +28,8 @@ function selected(path, temporary) {
     return job.paneBinding ? 'pane-binding' : job.stopping ? 'session-stop' : 'job';
   }
   if (path.endsWith('/watch/events.jsonl')) return 'watch-prepare';
-  if (path.endsWith('/loomd/notifications.json')) return 'notification';
+  if (/\/loomd\/notifications(?:-active)?\.json$/.test(path) && JSON.parse(fs.readFileSync(temporary, 'utf8'))
+    .some(event => event.type === 'session-liveness' && event.reason === 'quota-wait')) return 'notification';
   if (path.endsWith('/workers.md')) return 'worker-view';
   if (path.includes('/replies/.turns/')) return 'reply-archive';
   if (path.includes('/.project/evidence/')) return path.endsWith('.json') ? 'evidence-json' : 'evidence-text';

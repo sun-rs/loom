@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { opencodeRuntime } from '@botiverse/oar';
 import { projectIndex } from '../cli/project.mjs';
 import { retainedRecords } from '../handover/index.mjs';
+import { collect } from '../lib/agent-accounts/index.mjs';
 import codex from '../adapters/codex/index.mjs';
 import { deliveryId } from '../inbox/message.mjs';
 import { addCodexStartHook } from '../runtimes/tui/codex-start.mjs';
@@ -758,7 +759,7 @@ test('SQLite rolls back a SIGKILL transaction with pages spilled before commit',
   f.write('verified-sqlite.json', { recovered: true, rows: index.query().length, rollbackBytes: journal.length });
 });
 
-test('watch and handover recover published records across daemon SIGKILL', { concurrency: 3, timeout: 65_000 }, async t => {
+test('watch, notifications, queued TUI delivery and handover recover across daemon SIGKILL', { concurrency: 3, timeout: 65_000 }, async t => {
   const rates = ['before', 'after', 'torn'].map(moment => ['watch-stuck', moment]);
   const stages = [...rates, ['notification', 'before'], ['notification', 'after'], ['retention', 'before'], ['retention', 'after']];
   await Promise.all(stages.map(([stage, moment]) => t.test(stage + ' ' + moment, async t => {
@@ -766,17 +767,36 @@ test('watch and handover recover published records across daemon SIGKILL', { con
     const proc = await f.start();
     const retention = stage === 'retention';
     const { session, deliveryId } = await f.spawn('leader', 'LEADER', retention ? {} : { mode: 'tui' });
-    await f.waitMail(deliveryId);
+    const startup = await f.waitMail(deliveryId);
+    const paneStatus = (state, kind) => {
+      const panes = f.read('panes.json');
+      const pane = panes.find(pane => pane.address === session.pane);
+      pane.status = { state, kind };
+      pane.status_ms = Date.now();
+      f.write('panes-next.json', panes);
+      renameSync(join(f.project, 'panes-next.json'), join(f.project, 'panes.json'));
+      return pane.status_ms;
+    };
+    let queued;
+    if (!retention) {
+      paneStatus('working');
+      queued = await f.send(session.addr, 'recover queued TUI delivery');
+      await f.waitMail(queued.id, message => message?.deliveryModule && message.phase === 'queued');
+      assert.equal(f.deliveries(queued.id).length, 0);
+    }
     f.arm(stage, moment);
+    let incidentId;
     if (retention) {
       const native = f.lines('runtime-pids.jsonl').find(row => row.session === session.sessionId);
       process.kill(native.pid, 'SIGKILL');
     } else {
-      const panes = f.read('panes.json');
-      panes[0].frame = '429 {"error":{"type":"rate_limit_error","message":"Too many requests"}}';
-      f.write('panes.json', panes);
+      const since = paneStatus('error', 'quota');
+      incidentId = `${session.addr}:liveness:quota-wait:${since}`;
     }
     await f.killed(proc, stage, moment);
+    // After the journal commits, recovery must also work if HC has already left quota-wait.
+    const journalCommitted = !retention && (stage === 'notification' || moment === 'after');
+    if (journalCommitted) paneStatus('done');
     await f.start();
     const event = await until(async () => {
       const { notifications } = await f.rpc('state', { target: session.addr });
@@ -793,9 +813,29 @@ test('watch and handover recover published records across daemon SIGKILL', { con
     } else {
       const stuck = f.lines('.project/watch/events.jsonl').filter(event => event.type === 'stuck');
       assert.equal(stuck.length, 1);
-      assert.equal(stuck[0].incidentId, event.id);
+      assert.equal(stuck[0].incidentId, incidentId);
+      assert.equal(event.id, incidentId);
     }
-    assert.equal((await f.rpc('notifications', { take: true })).notifications.length, 1);
-    assert.equal((await f.rpc('notifications', { take: true })).notifications.length, 0);
+    const take = async () => (await f.rpc('notifications', { take: true })).notifications
+      .filter(notice => retention || notice.id === event.id);
+    assert.equal((await take()).length, 1);
+    assert.equal((await take()).length, 0);
+    if (queued) {
+      if (!journalCommitted) {
+        assert.equal(f.deliveries(queued.id).length, 0);
+        paneStatus('done');
+      }
+      // A real quota pause also requires fresh account evidence before dispatch resumes.
+      const storage = { storageDir: join(f.project, '.project/loomd') };
+      const account = { cli: 'codex', account_ref: 'default', observed_at: new Date().toISOString() };
+      await collect({ kind: 'incident', payload: { ...account, session_id: session.addr, status: 'recovered' } }, storage);
+      await collect({ kind: 'observations', payload: [{ ...account, source: 'codex-rollout',
+        limit_id: 'codex', bucket: 'primary', used_percent: 20 }] }, storage);
+      const received = await f.waitMail(queued.id);
+      assert.equal(received.completion.body, 'OK recover queued TUI delivery');
+      assert.ok(startup.completion.sessionId);
+      assert.equal(received.completion.sessionId, startup.completion.sessionId);
+      assert.equal(f.deliveries(queued.id).length, 1);
+    }
   })));
 });

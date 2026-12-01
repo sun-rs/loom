@@ -28,7 +28,8 @@ const agentState = {
     const pane = get(address);
     if (pane) return { address, loomAddr: pane.loom, pid: pane.pid, created: pane.created_ms,
       cli: pane.provider, state: pane.status.state, turn: pane.turn, seq: pane.turn,
-      observedAt: pane.status_ms, turnFrame: pane.turnFrame, closed: pane.state !== 'live' };
+      kind: pane.status.kind, since: pane.status_ms, observedAt: pane.status_ms,
+      turnFrame: pane.turnFrame, closed: pane.state !== 'live' };
   },
   readReply(address, criteria) {
     const pane = get(address);
