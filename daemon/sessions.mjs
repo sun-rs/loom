@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { CommandError as ErrorCode, resolveTarget } from '../cli/sessions.mjs';
@@ -39,7 +40,8 @@ import { claudeCompactionEvents, withClaudeTranscriptStops } from '../relay/sour
 import { rotationReasonText } from './rotation-policy.mjs';
 import { visibleRoles } from './herdr-layout.mjs';
 import { idleForRelease, isReleased, isThresholdRetirement, workerIdleSince } from './worker-retention.mjs';
-import { projectSessionMemory } from './processes.mjs';
+import { processTable, projectSessionMemory, sameProcess } from './processes.mjs';
+import { ownedHostChildren } from './session-close.mjs';
 import { workerCheckpoint, workerCheckpointMismatch, workerCheckpointText, writeWorkerHandoff } from './worker-handoff.mjs';
 import { requestedWorkerTier, storedWorkerTier } from '../lib/worker-tiers.mjs';
 import { recordHostEvidence } from '../evidence/host.mjs';
@@ -696,7 +698,7 @@ export function ownedSessions(project, index, report, {
     }
   }
 
-  async function retirePredecessor(job) {
+  async function retirePredecessor(job, retireRotation) {
     if (!job.handoverBound || job.rotationV2 && !job.rotationV2Finalized) return;
     const old = rowFor(job.handoverFrom);
     if (job.herdr && !job.herdrPublished) {
@@ -710,6 +712,7 @@ export function ownedSessions(project, index, report, {
     if (old?.endedAt !== null || !jobs.has(old.addr)) return;
     const successor = routeParent(old.addr);
     if (successor.addr === old.addr || successor.endedAt !== null) return;
+    if (job.selfRotationId && retireRotation) return retireRotation(old, job);
     return stop(old);
   }
 
@@ -1422,6 +1425,20 @@ export function ownedSessions(project, index, report, {
     return row;
   }
 
+  async function verifyLifecycleSession(row) {
+    const job = jobs.get(row.addr);
+    if (!job || row.endedAt !== null || !restored.has(row.addr) || job.stopping) return false;
+    if (row.backend === 'headless') {
+      const runtime = running.get(row.addr);
+      if (!runtime) return false;
+      await runtime.pull?.();
+      return runtime.endedAt == null && runtime.session.id === row.sessionId;
+    }
+    const pane = await getPane(job, row);
+    return Boolean(pane && !completedPane(pane) && pane.address === row.pane &&
+      pane.created_ms === job.paneBinding?.createdAt && pane.pid === job.paneBinding?.pid);
+  }
+
   async function release(row, view, at, by, context) {
     const job = jobs.get(row.addr);
     const runtime = running.get(row.addr);
@@ -1432,8 +1449,20 @@ export function ownedSessions(project, index, report, {
       by, gate: job.barrier ?? row.wave, context, idleSinceBeforeRelease: workerIdleSince(view, at, job.retention),
     } });
     try {
-      if (runtime.hosted) await runtime.close({ idleStream: view.streamId });
-      else await closeOarSession(runtime.session);
+      if (runtime.hosted) {
+        const owner = runtime.identity;
+        const tracked = owner?.pgid === owner?.pid && owner?.pid > 1 ? await ownedHostChildren(owner) : new Map();
+        if (owner?.executable) tracked.set(owner.pid, owner);
+        await runtime.close({ idleStream: view.streamId });
+        const deadline = Date.now() + 2_000;
+        while (tracked.size) {
+          const live = await processTable([...tracked.keys()]);
+          for (const [pid, record] of tracked) if (!sameProcess(record, live.get(pid))) tracked.delete(pid);
+          if (!tracked.size) break;
+          if (Date.now() >= deadline) throw new ErrorCode('close-unconfirmed', 'Worker session processes still present');
+          await delay(50);
+        }
+      } else await closeOarSession(runtime.session);
     } catch (error) {
       if (error.kind === 'status_mismatch') setRetention(job, { releasing: undefined, idleSince: undefined });
       throw error;
@@ -1854,6 +1883,10 @@ export function ownedSessions(project, index, report, {
 
   return { rows, rowFor, events, agentState, deliveryAddress, deliveryRow, deliverySnapshot, deliveryStatus, deliveryHcTarget,
     deliveryTranscript, deliverySession, deliveryReply, prepareDelivery, linkDeliveryReceipt,
+    lifecycleAttached: row => Boolean(row?.endedAt === null && restored.has(row.addr) &&
+      !jobs.get(row.addr)?.stopping && !jobs.get(row.addr)?.hotswap &&
+      (row.backend === 'headless' ? running.has(row.addr) && !unavailableObservations.has(running.get(row.addr)) : bindings.has(row.addr))),
+    verifyLifecycleSession,
     observationOnline: row => row.backend === 'headless' ?
       running.has(row.addr) && !unavailableObservations.has(running.get(row.addr)) : agentState.hcOnline(), targetBinding, transport, requestedMode, canInterrupt, resolve, requireLive, prepareJob, persistJob,
     activate, failSpawn, failHandover, runtimeSelection, refresh, stop, closeWorker, release, resume, resumeSession, setRetention,

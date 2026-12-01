@@ -21,6 +21,14 @@ async function connect(path, incarnation) {
   catch (error) { if (!hostAbsent(error)) throw error; }
 }
 
+function startupFailure(failure, resume) {
+  const error = new Error(failure.message);
+  if (resume && failure.message === 'codex thread[path] failed: no rollout found for thread id ' + resume) {
+    error.code = 'native-session-not-found';
+  }
+  return error;
+}
+
 export async function attachHost(project, row, job, save, controller, { stop = false, capabilities, authorizeLaunch, memory } = {}) {
   const addr = row.addr;
   const journal = eventPath(project, addr);
@@ -45,7 +53,7 @@ export async function attachHost(project, row, job, save, controller, { stop = f
     } else if (ended || failure) {
       if (failure && !stop && (!job.retention?.resuming || owner &&
           sameProcess(owner.identity, (await processTable([owner.identity.pid])).get(owner.identity.pid)))) {
-        throw new Error(failure.message);
+        throw startupFailure(failure, resume);
       }
       return { endedAt: ended?.at ?? Date.now(), sessionId: ended?.sessionId ?? native?.sessionId,
         transcriptPath: ended?.transcriptPath, ...(failure && { error: failure.message }) };
@@ -153,7 +161,7 @@ export async function attachHost(project, row, job, save, controller, { stop = f
     const failure = readJSON(join(dir, 'failed.json'));
     const ended = readJSON(join(dir, 'ended.json'));
     if (ended) return { endedAt: ended.at, sessionId: ended.sessionId, transcriptPath: ended.transcriptPath };
-    if (failure) throw new Error(failure.message);
+    if (failure) throw startupFailure(failure, resume);
     const owner = readJSON(join(dir, 'owner.json'));
     if (owner && await inspectProcess(owner.identity) === 'dead') {
       throw new Error(readJSON(join(dir, 'failed.json'))?.message ?? 'Session host exited during startup');

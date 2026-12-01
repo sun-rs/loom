@@ -1,3 +1,4 @@
+import { lifecycleService, rosterRows } from './lifecycle-service.mjs';
 import { accountSettings, codexAccountBinding, projectAccounts } from '../lib/account-runtime/index.mjs';
 import { accountDispatch } from '../lib/account-runtime/dispatch.mjs';
 import { agyAccountSwitch } from '../lib/account-runtime/switch-agy.mjs';
@@ -448,6 +449,8 @@ export function createSupervisor(project, {
   }
   projectMemory.captureBoundaries();
   const rotation = selfRotation(project, { sessions, index, mail, notifications, now, spawn: spawnSession, failHandover, inFlight: rotationWork, report,
+    beginRotation: (row, overrides, launch) => lifecycle.beginRotation(row, overrides, launch),
+    cancelRotation: (row, job) => lifecycle.cancelRotation(row, job),
     v2: () => v2, cleanBoundary: name => rotationBoundary(name, sessions.rows().filter(row => row.project === name)) });
   const v2 = rotationPolicy(project, { now, sessions, mail, notifications, policy: policyForTick,
     propose: rotation.propose, emergency: rotation.emergency, reviewNote: queueRotationNoteReview });
@@ -731,7 +734,7 @@ export function createSupervisor(project, {
       v2.finish(row, plan);
     }
     sessions.finalizeV2(job);
-    await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
+    await retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
   }
 
   async function failHandover(job, reason) {
@@ -757,7 +760,7 @@ export function createSupervisor(project, {
       const row = sessions.rowFor(rotation.successor);
       if (!row) continue;
       if (job.handoverBound) {
-        if (row.endedAt === null) await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
+        if (row.endedAt === null) await retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
         continue;
       }
       const message = mail.messages.find(item => item.id === job.firstId);
@@ -767,7 +770,7 @@ export function createSupervisor(project, {
         sessions.bindSuccessor(old, row);
         index.reportRotation(row.addr, { at: done.at, turn: done.turnId, misses: 0 });
         mail.handoverMessages(old.addr, sessions.targetBinding(row), true);
-        await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
+        await retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
         continue;
       }
       const reason = job.error ?? (row.endedAt !== null ? 'successor-exited' : deliveryFailed(message) ? message.issue : problem);
@@ -1143,7 +1146,7 @@ export function createSupervisor(project, {
     for (const message of mail.messages) {
       if (message.continuationEvents) notifications.add(...message.continuationEvents);
     }
-    const groups = Map.groupBy(mail.messages.filter(continuationGroup), continuationGroup);
+    const groups = Map.groupBy(mail.messages.filter(message => message.from?.addr && continuationGroup(message)), continuationGroup);
     if (!groups.size) return;
     const rows = new Map(sessions.rows().map(row => [row.addr, row]));
     const at = now();
@@ -1311,7 +1314,35 @@ export function createSupervisor(project, {
       throw new CommandError('worker-not-reusable', `Next-card reuse refused: ${reason ?? 'context-unmeasured'}`);
     }
   }
-  const resumeWorker = row => sessions.resume(row, mail, now(), retainMs(row));
+  function lifecycleWorkerFacts() {
+    const conditions = releaseConditions(mail.messages);
+    return (row, job) => {
+      const cardId = cardRow(job, currentCard(row, job)).task ?? row.addr;
+      const result = conditions.workerResultState(row, job, {
+        allowBlocked: true, allowUnconfirmed: true, at: now(), receiptMs: workerResultReceiptMs,
+      });
+      const pending = result.confirmed || result.unconfirmed ? result.pendingWithoutResult : result.pending;
+      const lastActivityAt = job.retention?.idleSince ?? sessions.lastActivity(row, sessions.events(row.addr).at(-1));
+      const context = contextFor(row);
+      return { cardId, cardActive: !job.closed && (!result.settled || pending),
+        cardUnfinished: !job.closed && (!result.confirmed || result.blocked || pending),
+        lastActivityAt, ...(Number.isFinite(context.contextPercent) && {
+          context: { observedAt: lastActivityAt, usedPercent: context.contextPercent, compactions: context.compactions },
+        }), resumable: !job.hostGrant && !job.workerHandoff?.ready && job.firstReportCheck?.status !== 'mismatch' };
+    };
+  }
+  const lifecycle = lifecycleService(project, {
+    sessions, delivery, now, report, idleMs: retainMs, fixtureProfile: sessionOptions?.open,
+    workerFacts: lifecycleWorkerFacts,
+    retentionClose: sessions.release,
+    resumeReleased: row => sessions.resume(row, mail, now(), retainMs(row)),
+    resumeInterrupted: row => {
+      quota.assert(row);
+      return sessions.resumeSession(row.addr, { recoveryFacts: v2.repositoryFacts }, mail);
+    },
+  });
+  const retirePredecessor = job => sessions.retirePredecessor(job, lifecycle.retireRotation);
+  const resumeWorker = row => lifecycle.resume(row);
   const retentionFor = (row, at = now()) => retentionStatus(sessions.jobs.get(row.addr), at, retainMs(row));
   function workerStatus(row, snapshot) {
     const retention = retentionFor(row);
@@ -1510,17 +1541,22 @@ export function createSupervisor(project, {
           if (idle && closingReason) {
             if (row.backend === 'headless') await sessions.release(row, view, at, closingReason, finalContext);
             await sessions.closeWorker(row, closingReason, at, finalContext.contextPercent);
-          } else if (idle && !job.retention.keep && !job.retention.keepWarm && at - idleSince >= retainMs(row)) {
-            if (row.backend === 'headless' && row.sessionId) {
-              await sessions.release(row, view, at, 'ttl', finalContext);
-            } else if (row.backend === 'tui') await sessions.stop(row);
+          } else if (idle && !job.retention.keep && !job.retention.keepWarm && row.backend === 'headless' && row.sessionId) {
+            lifecycle.observeIdle(row, view, at, idleSince, finalContext);
           }
         }
-        recordReleaseTimeout(row, job, idle, idleSince, at);
       } catch (error) {
         sessions.setRetention(job, { eligible: false });
         recordReleaseTimeout(row, job, idle, idleSince ?? job.retention?.idleSince, at, `释放异常：${error.message}`);
         report(`${row.addr} release: ${error.message}`);
+      }
+    }
+    await lifecycle.reclaim();
+    for (const row of rows) {
+      const job = sessions.jobs.get(row.addr);
+      if (job && !job.hostGrant && row.role === 'worker' && row.backend === 'headless') {
+        const since = job.retention?.idleSince;
+        recordReleaseTimeout(row, job, since != null, since, at);
       }
     }
   }
@@ -1644,6 +1680,32 @@ export function createSupervisor(project, {
         ...mail.handoverMessages(old.addr).map(item => `- ${item.id} ${item.action}`),
       ]) } : selfHandoff;
     const job = await sessions.prepareJob(args, caller, checkBarrier, occupied, handoverState, checkedHandoff);
+    if (job.row.role === 'worker' && job.row.backend === 'headless' && !job.hostGrant && !job.pendingHostGrant &&
+        !args['resume-session'] && !args['handover-from'] && !job.integration) {
+      const card = { project: job.row.project, cardId: job.row.task };
+      if (card.cardId) {
+        const choice = lifecycle.decide(card);
+        const previous = choice.action === 'resume' && sessions.rowFor(choice.workerId);
+        const prior = previous && sessions.jobs.get(previous.addr);
+        if (prior && previous.endedAt === null && isReleased(prior) &&
+            parentFor(previous.parent) === parentFor(job.row.parent) &&
+            ['cli', 'model', 'effort', 'cwd', 'wave'].every(key => previous[key] === job.row[key]) &&
+            prior.barrier === job.barrier && storedWorkerTier(prior) === storedWorkerTier(job)) {
+          quota.assert(previous, prior);
+          const session = await lifecycle.resume(previous, { ...card, workerId: previous.addr });
+          if (session) {
+            const dispatchReason = args.reason ?? choice.reason;
+            const message = saved(sessions.targetBinding(session), args.prompt, {
+              ...(job.sender && { from: job.sender }), mode: 'queue', requestedMode: 'queue',
+              dispatch: 'revived', dispatchReason, waveParent: session.parent,
+              ...(job.sender && { streamContinuation: true, implicitBatch: 'auto:' + randomUUID(), coalesceWindow: 0 }),
+            });
+            v2.recordDispatch(actor, session, message, args.prompt);
+            return { session, deliveryId: message.id, dispatch: 'revived', dispatchReason, workerTier: storedWorkerTier(prior) };
+          }
+        }
+      }
+    }
     if (job.row.cli === 'codex') {
       codexBinding = await codexAccountBinding(accountOptions.env ?? process.env, accountOptions).catch(() => codexBinding);
       if (codexBinding.accountRef !== 'default') job.accountDir = job.codexHome = codexBinding.configDir;
@@ -1665,8 +1727,9 @@ export function createSupervisor(project, {
       failedWorkerLaunches.delete(session.project);
       v2.recordDispatch(actor, session, { id: job.firstId }, args.prompt);
     }
+    if (!job.selfRotationId) await lifecycle.sync([session]);
     let retirementIssue;
-    const retired = await sessions.retirePredecessor(job).catch(error => { retirementIssue = error.message; });
+    const retired = await retirePredecessor(job).catch(error => { retirementIssue = error.message; });
     const handoff = job.hostGrant ? undefined : codexHandoff(session);
     notifyProfile(session.project, session.addr, job.warnings);
     return { session, ...(job.firstId && { deliveryId: job.firstId }), ...(job.resumeNativeId && { resumedSessionId: job.resumeNativeId }),
@@ -2100,7 +2163,7 @@ export function createSupervisor(project, {
     accounts.auto(policy.accounts ?? {});
     await agySwitch.advance().catch(error => report('agy 切换等待处理 · ' + (error.code ?? 'launch-failed')));
     for (const job of sessions.jobs.values()) {
-      await sessions.retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
+      await retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));
     }
     const rows = workers();
     for (const message of mail.messages.filter(message => message.lateWorker && !message.combinedInto && message.phase === 'queued')) {
@@ -2409,6 +2472,7 @@ export function createSupervisor(project, {
       return attached;
     },
     async shutdown() {
+      lifecycle.close();
       reminders.close();
       await delivery.close();
       stopLocalAgentState?.();
@@ -2634,6 +2698,23 @@ export function createSupervisor(project, {
           throw error;
         }
       }
+      if (command === 'project-resume' || command === 'worker-resume') {
+        const senior = command === 'project-resume';
+        if (senior ? !external && rpcActor?.role !== 'super' :
+            !external && !['super', 'leader', 'auditor'].includes(rpcActor?.role)) {
+          throw new CommandError('forbidden', '当前角色不能执行这一层恢复');
+        }
+        const liveStatus = await this.handle('status', {}, caller, { external });
+        const report = await recoverProject(project, { liveStatus });
+        const expected = new Set(report.sessions.map(row => row.addr));
+        const factsFor = lifecycleWorkerFacts();
+        const rows = sessions.rows().filter(row => expected.has(row.addr) && sessions.jobs.has(row.addr) &&
+          (senior ? ['leader', 'auditor'].includes(row.role) : row.role === 'worker' && factsFor(row, sessions.jobs.get(row.addr)).cardUnfinished &&
+            (external || row.project === rpcActor.project) &&
+            (external || rpcActor.role === 'super' || parentFor(row.parent) === rpcActor.addr)) &&
+          (args.target === undefined || args.target === row.addr || args.target === row.task));
+        return { recovery: await lifecycle.recover(rows, senior ? 'senior' : 'worker') };
+      }
       if (command === 'recover') {
         const liveStatus = await this.handle('status', {}, caller, { external });
         return recoverProject(project, { liveStatus, all: args.all === true });
@@ -2786,7 +2867,7 @@ export function createSupervisor(project, {
           return { addr, cli, model, sessionId, cwd, transcriptPath, startedAt,
             ...(agentView(row, pending) ?? { state: observations.get(addr)?.state ?? 'starting' }) };
         };
-        const roles = rows.filter(row => row.endedAt === null && ['super', 'leader', 'auditor'].includes(row.role)).map(row => ({
+        const roles = rosterRows(project, rows).filter(row => row.endedAt === null && ['super', 'leader', 'auditor'].includes(row.role)).map(row => ({
           ...sessionFields(row), role: row.role, backend: row.backend, rules: ruleStatus(row),
           ...contextBoard(budget.context(row.addr), observations.get(row.addr)?.context),
           compactions: budget.context(row.addr)?.compactions ?? observations.get(row.addr)?.compactions,
@@ -3160,7 +3241,7 @@ export function createSupervisor(project, {
           }
           const view = await sessions.transport.inspect(sessions.targetBinding(row));
           if (!row.sessionId || !idleForRelease(view)) throw new CommandError('not-ready', 'Worker is not idle');
-          await sessions.release(row, view, at, actor ? 'leader' : 'operator', contextFor(row, view));
+          await lifecycle.release(row, view, at, actor ? 'leader' : 'operator', contextFor(row, view));
         } else if (job.retention.resuming) {
           throw new CommandError('not-ready', 'The worker is starting a native resume');
         }
@@ -3183,7 +3264,7 @@ export function createSupervisor(project, {
           delivery = saved(sessions.targetBinding(row), args.text, { id: batchDeliveryId(old.addr, row.addr) });
           return delivery;
         });
-        if (old.endedAt === null && sessions.jobs.has(old.addr)) await sessions.retirePredecessor(sessions.jobs.get(row.addr));
+        if (old.endedAt === null && sessions.jobs.has(old.addr)) await retirePredecessor(sessions.jobs.get(row.addr));
         return receiptFor(delivery);
       }
       if (command === 'state') {

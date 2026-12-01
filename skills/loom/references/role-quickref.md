@@ -41,7 +41,7 @@
 ### 中断与恢复
 
 - 用户用 `loom up` 拉起 Super。异常退出且有会话 ID 时按提示在 `--resume` 和 `--fresh` 之间选，正常结束后新开。
-- 读取 `~/.loom/super/live.md` 与 `~/.loom/super/handoff.md`，用 `"$LOOM_BIN" project recover --all-projects` 只读盘点。
+- 读取 `~/.loom/super/live.md` 与 `~/.loom/super/handoff.md`，用 `"$LOOM_BIN" project recover --all-projects` 只读盘点。接着用 `loom project resume DIR` 恢复项目高级角色，高级角色用 `loom worker resume` 恢复未结卡 Worker。名册、主动释放和恢复回执见 `references/lifecycle.md`「生命周期操作」。
 - 按需执行 `"$LOOM_BIN" project up "$PROJECT"`，按 Auditor、Leader、在途 Worker 错峰 `"$LOOM_BIN" role resume "$ADDR"`。Claude 经 CCP 入口；按运维所列获准的 `--resume-session` 流程原生续接，缺原生续接时用交接单新开。接管屏障通过后切别名。
 - 裁决或在途判断变化时更新 `handoff.md` 的判断部分，机械事实引用已有状态和事实卡。归档获准范围内的暂存、未暂存和未跟踪成果，交接记录在途、待决和近期裁决。
 

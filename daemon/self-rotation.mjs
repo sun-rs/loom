@@ -19,7 +19,7 @@ const maxNoteBytes = 12 * 1024;
 const maxNoteLines = 60;
 const validText = text => typeof text === 'string' && text.trim() && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
 
-export function selfRotation(project, { sessions, index, mail, notifications, now, spawn, failHandover, inFlight, report, v2, cleanBoundary }) {
+export function selfRotation(project, { sessions, index, mail, notifications, now, spawn, failHandover, inFlight, report, v2, cleanBoundary, beginRotation, cancelRotation }) {
   const directory = join(runtimeDirectory(project), 'rotation-notes');
   const stateFile = join(runtimeDirectory(project), 'self-rotation.json');
   const state = JSON.parse(readText(stateFile, '{}'));
@@ -215,6 +215,7 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
       if (rotation?.failedAt != null || job?.error && !rotation?.boundAt) {
         const reason = rotation?.failure ?? job.error;
         if (pending.v2) v2().fail(row, job, reason);
+        await cancelRotation(row, job);
         fail(row, entry, reason, Boolean(pending.v2 && v2().pending(job.row.addr)));
       } else if (rotation?.boundAt != null && (!pending.v2 || rotation.verifiedAt != null)) {
         notifications.add({ id: `self-rotation:${pending.id}:complete`, type: `${row.role}-rotation-completed`,
@@ -228,6 +229,7 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
       } else if (!pending.v2 && now() - pending.at >= timeLimit) {
         if (job) {
           await failHandover(job, 'self-rotation-overdue');
+          await cancelRotation(row, job);
           fail(row, entry, 'self-rotation-overdue');
         } else {
           delete entry.request;
@@ -263,9 +265,15 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
           noteReview = review.id;
         }
         try {
-          await spawn({ ...pending.profile, role: row.role, cwd: row.cwd, 'handover-from': row.addr,
-            'trust-workspace': sessions.jobs.get(row.addr)?.autoTrustWorkspace,
-            prompt: '沿交接单执行首个动作，并在同一回合给出核对回执。' }, undefined, { ...pending, noteReview });
+          const { cli, model, effort } = pending.profile;
+          await beginRotation(row, { cli, model, effort }, async profile => {
+            const { session } = await spawn({ ...pending.profile,
+              cli: profile.cli, model: profile.model, effort: profile.effort,
+              role: row.role, cwd: profile.cwd, 'handover-from': row.addr,
+              'trust-workspace': sessions.jobs.get(row.addr)?.autoTrustWorkspace,
+              prompt: '沿交接单执行首个动作，并在同一回合给出核对回执。' }, undefined, { ...pending, noteReview });
+            return session;
+          });
         } catch (error) {
           report(`Self rotation ${addr}: ${error.message}`);
           const recorded = [...sessions.jobs.values()].some(candidate => candidate.selfRotationId === pending.id);

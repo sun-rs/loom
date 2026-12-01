@@ -7,7 +7,7 @@ import { isDialog, isStartupBlocker } from '../tui/agent-status.mjs';
 import { duration } from './status-accounts.mjs';
 import { displayTodo, openTodos } from './status-health.mjs';
 
-export const statusSections = ['deliveries', 'todos', 'roles', 'accounts'];
+export const statusSections = ['deliveries', 'todos', 'roles', 'accounts', 'roster'];
 export const statusSectionUsage = statusSections.join('|');
 export const closedRoleState = state => ['closed', 'exited', 'ended', 'finished', 'released'].includes(state);
 

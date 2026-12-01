@@ -1,9 +1,10 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertSocketPathLimit, resolveIntegrationBinDir } from './integration-bin.mjs';
+import { registerTestFixture } from '../daemon/test-fixtures.mjs';
 import { enterPinnedNode, nodeRuntimeRoot } from '../lib/node-runtime.mjs';
 
 function allocateShortRoot(parent) {
@@ -36,13 +37,15 @@ export function createTestRoot(env = process.env, fallbackTmpdir = tmpdir()) {
   return root;
 }
 
-function main() {
+async function main() {
   const outerTmp = realpathSync(tmpdir());
   const integrationBin = resolveIntegrationBinDir(process.env, [outerTmp]);
   const root = createTestRoot(process.env, outerTmp);
   const home = join(root, 'h');
   const bin = join(root, 'bin');
+  let fixture;
   try {
+    fixture = registerTestFixture(root);
     mkdirSync(home, { mode: 0o700 });
     mkdirSync(bin, { mode: 0o700 });
     symlinkSync(process.execPath, join(bin, 'node'));
@@ -53,6 +56,7 @@ function main() {
       GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
       LOOM_DESKTOP_NOTIFY: '0', LOOM_HERDR_LAYOUT: '0', LOOM_TEST_FIXTURE_ROOT: root,
       LOOM_WORKER_TMP: root, LOOM_NODE_ROOT: nodeRuntimeRoot(),
+      ...(fixture && { LOOM_TEST_FIXTURE_CONTROL: fixture.control }),
       NODE_OPTIONS: `--import=${JSON.stringify(guard)}`,
       ...(process.env.LOOM_TEST_PS && { LOOM_TEST_PS: process.env.LOOM_TEST_PS, LOOM_TEST_PS_BACKEND: process.env.LOOM_TEST_PS }),
       ...(integrationBin && { LOOM_TEST_INTEGRATION_BIN: integrationBin }),
@@ -63,21 +67,27 @@ function main() {
     // Discover all tests from the project root, including lib/agent-state/test.
     const cwd = fromRoot ? fileURLToPath(new URL('../', import.meta.url)) : process.cwd();
     const moduleImports = fileURLToPath(new URL('./agent-module-imports.mjs', import.meta.url));
-    const child = spawnSync(process.execPath, ['--import', moduleImports, '--test', ...args], { cwd, env, stdio: 'inherit' });
+    const child = spawn(process.execPath, ['--import', moduleImports, '--test', ...args], { cwd, env, stdio: 'inherit' });
+    const finished = new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', resolve);
+    });
+    fixture?.child(child.pid);
+    const status = await finished;
     const violations = join(root, 'spawn-violations');
     if (existsSync(violations)) {
       process.stderr.write(readFileSync(violations, 'utf8'));
       process.exitCode = 1;
     } else {
-      if (child.error) throw child.error;
-      process.exitCode = child.status ?? 1;
+      process.exitCode = status ?? 1;
     }
   } finally {
     rmSync(root, { force: true, recursive: true });
+    fixture?.remove();
   }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   enterPinnedNode();
-  main();
+  await main();
 }

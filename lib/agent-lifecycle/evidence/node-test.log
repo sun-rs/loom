@@ -1,0 +1,30 @@
+✔ invariant [egress] only the default factory imports sibling packages; skill navigation is opt-in (5.489167ms)
+✔ invariant [persistence] atomic roster reload, field allowlist and bounded status (198.080667ms)
+✔ invariant [persistence] failed replace leaves prior roster and corruption blocks actions (22.2745ms)
+✔ invariant [persistence] concurrent store instances have one writer across awaited operations (44.843333ms)
+✔ invariant [persistence] writer process exit before rename releases the lock and preserves roster (81.956083ms)
+✔ idle automatic reclaim closes only unassigned workers and keeps one Leader notice across restart (79.301167ms)
+✔ idle rejects missing, stale, conflicting, unknown and unavailable state even after identity check (10.063083ms)
+✔ idle identity mismatch fails closed and notice failure leaves reclaim completed (55.53075ms)
+✔ pure resume decisions cover same card, missing evidence, expiry, usage and compaction (38.91375ms)
+✔ rotation keeps the old session until a receipt bound to replacement and card is verified (85.455708ms)
+✔ rotation launch, proposed profile and identity failures keep old session (66.478708ms)
+✔ rotation uses an explicit effort override with runtime readback (49.650417ms)
+✔ invariant [retry] recovery stops behind Super then resumes in layers, discloses missing and expired sessions (254.881541ms)
+✔ invariant [idempotency] interrupted close persists intent and requires proof before reconciliation (36.375375ms)
+✔ recovery verifies a user-started Super and refuses ambiguous previous exits (19.2445ms)
+✔ live script read-only path lists plans and scope before using injected ports (1.47975ms)
+✔ live script requires each confirmation and never selects a process for directory deletion (0.52125ms)
+✔ live exercise performs scoped native-ID close, resume and close through fake ports (154.85ms)
+✔ orphan dry run only selects trusted, aged, unreferenced Loom test directories (53.834708ms)
+✔ orphan requires absent parent and complete inventory; decline changed inode or newly busy directory (19.458375ms)
+✔ orphan process requires matching identity at execution and rejects reused PID (23.82125ms)
+✔ orphan refuses execution without scoped mutation and audit adapters (20.15775ms)
+ℹ tests 22
+ℹ suites 0
+ℹ pass 22
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1122.244166

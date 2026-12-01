@@ -1,0 +1,39 @@
+cwd=/Users/sun/Code/exp-relay/agent-lifecycle/.scratch/isolated-MrPfQj
+No sibling package resolves.
+v25.9.0
+env HOME="$PWD/.test-home" TMPDIR="$PWD/.test-tmp" npm_config_cache="$PWD/.npm-cache" npm --userconfig "$PWD/.test-user-npmrc" --globalconfig "$PWD/.test-global-npmrc" test
+
+> agent-lifecycle@0.1.0 test
+> node --test test/*.test.mjs
+
+✔ invariant [egress] only the default factory imports sibling packages; skill navigation is opt-in (6.186042ms)
+✔ invariant [persistence] atomic roster reload, field allowlist and bounded status (223.872708ms)
+✔ invariant [persistence] failed replace leaves prior roster and corruption blocks actions (22.060917ms)
+✔ invariant [persistence] concurrent store instances have one writer across awaited operations (75.855167ms)
+✔ invariant [persistence] writer process exit before rename releases the lock and preserves roster (107.851792ms)
+✔ idle automatic reclaim closes only unassigned workers and keeps one Leader notice across restart (81.91525ms)
+✔ idle rejects missing, stale, conflicting, unknown and unavailable state even after identity check (16.817ms)
+✔ idle identity mismatch fails closed and notice failure leaves reclaim completed (44.028ms)
+✔ pure resume decisions cover same card, missing evidence, expiry, usage and compaction (35.710666ms)
+✔ rotation keeps the old session until a receipt bound to replacement and card is verified (52.982416ms)
+✔ rotation launch, proposed profile and identity failures keep old session (43.770709ms)
+✔ rotation uses an explicit effort override with runtime readback (50.69925ms)
+✔ invariant [retry] recovery stops behind Super then resumes in layers, discloses missing and expired sessions (167.020625ms)
+✔ invariant [idempotency] interrupted close persists intent and requires proof before reconciliation (31.359875ms)
+✔ recovery verifies a user-started Super and refuses ambiguous previous exits (19.109875ms)
+✔ live script read-only path lists plans and scope before using injected ports (1.569583ms)
+✔ live script requires each confirmation and never selects a process for directory deletion (0.572292ms)
+✔ live exercise performs scoped native-ID close, resume and close through fake ports (174.558292ms)
+✔ orphan dry run only selects trusted, aged, unreferenced Loom test directories (105.830958ms)
+✔ orphan requires absent parent and complete inventory; decline changed inode or newly busy directory (27.447125ms)
+✔ orphan process requires matching identity at execution and rejects reused PID (21.902084ms)
+✔ orphan refuses execution without scoped mutation and audit adapters (19.686708ms)
+ℹ tests 22
+ℹ suites 0
+ℹ pass 22
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1051.14275
+npm test exit 0

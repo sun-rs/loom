@@ -1,20 +1,23 @@
-import { statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { CommandError } from '../cli/sessions.mjs';
 import { providers } from '../cli/policy.mjs';
 import { launchTerminal, nativeResumeArgs, closeTerminal } from '../lib/agent-session/lib/lifecycle.mjs';
-import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';
+import { claudeEnvironment, codexStartHook, nativeId } from '../lib/agent-session/lib/providers.mjs';
 import { launch as claudeLaunch } from '../adapters/claude/launch.mjs';
 import { absoluteCommand } from '../runtimes/tui/transport.mjs';
 import { createClaudeCcpBridge, defaultCcpClaudeEntry, validateCcpClaudeEntry } from './claude-ccp.mjs';
 import {
   markSuperCleanExit, readGlobalRegistry, resolveAccountDir, superConfig,
-  superHandoffPath, superHandoffReminder, superLivePath, updateSuperRecord,
+  superDir, superHandoffPath, superHandoffReminder, superLivePath, updateSuperRecord,
 } from './global-registry.mjs';
 import { ensureSuperSpace, herdrCommands, superLayout } from './herdr-layout.mjs';
 import { nativeResumeCapability } from './resume-capabilities.mjs';
 import { agyLoginEnvironment } from './worker-environment.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { readText } from './io.mjs';
+import { observeSuper, superRecovery } from './super-lifecycle.mjs';
 import { buildSuperOpeningMessage, generateSuperLive, readSuperHandoff } from './super-live.mjs';
 
 export const defaultSuperReadyTimeoutMs = 120_000;
@@ -94,25 +97,47 @@ export function buildSuperArgv({ mode, profile, openingMessage, resumeSessionId 
   throw new CommandError('invalid-arguments', `Unsupported Super CLI: ${cli}`);
 }
 
-async function defaultSuperLauncher(spec, commands) {
+async function defaultSuperLauncher(spec, commands, env) {
   if (!commands) throw new CommandError('herdr-unavailable', 'Herdr commands are required to launch Super');
   const envArgs = Object.entries(spec.env).filter(([, value]) => value == null).flatMap(([key]) => ['-u', key]);
   const envPairs = Object.entries(spec.env).filter(([, value]) => value != null).map(([key, value]) => `${key}=${value}`);
-  const argv = [...envArgs, ...envPairs].length ? ['/usr/bin/env', ...envArgs, ...envPairs, ...spec.argv] : spec.argv;
-  const started = await launchTerminal(commands.hc, { argv, cwd: spec.cwd, name: 'loom-super', labels: { 'loom.role': 'super' } });
-  const terminal = await commands.hc('get', started.address);
-  if (spec.signal?.aborted && terminal?.state === 'live') {
-    await closeTerminal(commands.hc, async () => {
-      const current = await commands.hc('get', started.address);
-      if (current?.created_ms !== terminal.created_ms || current?.name !== terminal.name) {
-        throw new CommandError('not-ready', 'Super terminal ownership changed');
-      }
-      return current;
-    });
-    throw new CommandError('resume-timeout', 'Super startup was cancelled');
+  const capture = spec.cli === 'codex' && !spec.resumeSessionId;
+  let directory;
+  try {
+    let args = spec.argv;
+    if (capture) {
+      const parent = superDir(env);
+      mkdirSync(parent, { recursive: true, mode: 0o700 });
+      directory = mkdtempSync(join(parent, 'birth-'));
+      args = [...args.slice(0, 1), ...codexStartHook(directory, true), ...args.slice(1)];
+    }
+    const argv = [...envArgs, ...envPairs].length ? ['/usr/bin/env', ...envArgs, ...envPairs, ...args] : args;
+    const started = await launchTerminal(commands.hc, { argv, cwd: spec.cwd, name: 'loom-super', labels: { 'loom.role': 'super' } });
+    const terminal = await commands.hc('get', started.address);
+    if (spec.signal?.aborted && terminal?.state === 'live') {
+      await closeTerminal(commands.hc, async () => {
+        const current = await commands.hc('get', started.address);
+        if (current?.created_ms !== terminal.created_ms || current?.name !== terminal.name) {
+          throw new CommandError('not-ready', 'Super terminal ownership changed');
+        }
+        return current;
+      });
+      throw new CommandError('resume-timeout', 'Super startup was cancelled');
+    }
+    if (terminal?.state !== 'live') throw new CommandError('not-ready', 'Super terminal exited during startup');
+    let sessionId = spec.resumeSessionId ?? null;
+    if (directory) {
+      const deadline = Date.now() + 8000;
+      do {
+        const evidence = JSON.parse(readText(join(directory, 'identity.json'), 'null'));
+        if (evidence?.cwd === realpathSync(spec.cwd)) sessionId = nativeId('codex', evidence.sessionId);
+        if (!sessionId) await delay(125);
+      } while (!sessionId && Date.now() < deadline);
+    }
+    return { hcAddress: terminal.address, sessionId, ready: true };
+  } finally {
+    if (directory) rmSync(directory, { recursive: true, force: true });
   }
-  if (terminal?.state !== 'live') throw new CommandError('not-ready', 'Super terminal exited during startup');
-  return { hcAddress: terminal.address, sessionId: spec.resumeSessionId ?? null, ready: true };
 }
 
 async function withReadyTimeout(timeoutMs, run) {
@@ -174,12 +199,14 @@ export async function superUp(options = {}, deps = {}) {
         if (layout.tabs?.super?.terminal !== existing.address) {
           layout = await superLayout(cwd, existing.address, commands, env);
         }
+        await observeSuper(previous, { env, at: now(), live: true });
         return { ok: true, action: 'already-live', super: previous, layout };
       }
     }
   }
 
-  const interrupted = Boolean(previous && !previous.cleanExit && previous.sessionId);
+  await observeSuper(previous, { env, at: now(), live: false });
+  const interrupted = Boolean(previous && superRecovery(env).action === 'resume');
   if (options.resume && !interrupted) {
     throw new CommandError('not-ready', 'No abnormally ended Super session with a native session ID to resume; use loom up --fresh');
   }
@@ -226,7 +253,7 @@ export async function superUp(options = {}, deps = {}) {
     }
   }
 
-  const launchImpl = deps.launcher ?? (spec => defaultSuperLauncher(spec, commands));
+  const launchImpl = deps.launcher ?? (spec => defaultSuperLauncher(spec, commands, env));
   const launchClaude = request => {
     const { entry, sessionId, openingMessage } = request;
     const { argv } = claudeLaunch({ ...request, prompt: openingMessage, allowNativeQuestions: false,
@@ -277,6 +304,7 @@ export async function superUp(options = {}, deps = {}) {
       exitReason: null,
       ...(options.cliVersion && { cliVersion: options.cliVersion }),
     }, env);
+    await observeSuper(saved, { env, at: now(), live: true });
     return { ok: true, action: 'fresh', super: saved, layout, live, handoff, ...extra };
   }
 
@@ -320,6 +348,7 @@ export async function superUp(options = {}, deps = {}) {
         cleanExit: false,
         exitReason: null,
       }, env);
+      await observeSuper(saved, { env, at: now(), live: true });
       return { ok: true, action: 'resumed', super: saved, layout };
     }
     if (!cap.supported) {
@@ -343,6 +372,7 @@ export async function superUp(options = {}, deps = {}) {
         cleanExit: false,
         exitReason: null,
       }, env);
+      await observeSuper(saved, { env, at: now(), live: true });
       return { ok: true, action: 'resumed', super: saved, layout };
     } catch (error) {
       if (error.code !== 'resume-timeout') throw error;
@@ -353,8 +383,10 @@ export async function superUp(options = {}, deps = {}) {
   return launchFresh();
 }
 
-export function superClose({ env = process.env, reason = 'normal', now = Date.now } = {}) {
-  const updated = markSuperCleanExit(reason, env, now());
+export async function superClose({ env = process.env, reason = 'normal', now = Date.now } = {}) {
+  const at = now();
+  const updated = markSuperCleanExit(reason, env, at);
+  await observeSuper(updated, { env, at, live: false });
   return {
     ok: true,
     cleanExit: true,

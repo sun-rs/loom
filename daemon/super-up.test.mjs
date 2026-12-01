@@ -242,7 +242,7 @@ test('loom up creates Loom space + global Status, launches fresh Super when clea
   assert.equal(launches[1].accountDir, env.CODEX_HOME);
 
   // 6. Clean exit via superClose marks cleanExit: true and includes one-line handoff reminder.
-  const closed = superClose({ env, reason: 'done' });
+  const closed = await superClose({ env, reason: 'done' });
   assert.equal(closed.cleanExit, true);
   assert.ok(!closed.handoffReminder.includes('\n'));
   assert.ok(closed.handoffReminder.includes(superHandoffPath(env)));

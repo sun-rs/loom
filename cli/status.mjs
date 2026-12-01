@@ -1,3 +1,5 @@
+import { projectRoster, rosterRows } from '../daemon/lifecycle-service.mjs';
+import { formatRoster } from '../lib/agent-lifecycle/index.mjs';
 import { agentStatus, offlineAgentRows } from '../daemon/agent-status.mjs';
 import { spawnSync } from 'node:child_process';
 import { basename } from 'node:path';
@@ -98,10 +100,11 @@ function unfilledRoles(project, rows, states, rotations, latestRole) {
   });
 }
 
-export async function projectStatus(project, { all = false, view, rpc = request, now: clock = Date.now, timeZone } = {}) {
+export async function projectStatus(project, { all = false, view, offset, limit, rpc = request, now: clock = Date.now, timeZone } = {}) {
   const now = typeof clock === 'function' ? clock() : clock;
   const recent = at => withinStatusWindow(at, now);
   const visible = at => all || recent(at);
+  if (view === 'roster') return { ok: true, ...projectRoster(project, { detail: all, offset, limit: limit ?? (all ? 100 : 10) }) };
   const compact = view === 'summary';
   let remote;
   if (managedProject(project) && view !== 'accounts' && view !== 'deliveries') {
@@ -132,7 +135,7 @@ export async function projectStatus(project, { all = false, view, rpc = request,
         createdAt: row.at, resolvedAt: row.resolvedAt }));
   if (!all) todos = openTodos(todos);
   if (view === 'todos') return { ok: true, todos: todos.map(displayTodo) };
-  const rows = projectSessions(project, true, undefined, compact && !all ? { endedAt: null } : undefined);
+  const rows = rosterRows(project, projectSessions(project, true, undefined, compact && !all ? { endedAt: null } : undefined));
   const activeRows = rows.filter(row => row.endedAt == null);
   const activeAddresses = new Set(activeRows.map(row => row.addr));
   const table = live ? undefined : offlineAgentRows(project);
@@ -519,6 +522,7 @@ export function printStatus(result, options = {}) {
 }
 
 export function printStatusSection(section, result, write = console.log) {
+  if (section === 'roster') return write(formatRoster(result));
   const rows = result[section];
   write(section[0].toUpperCase() + section.slice(1) + ' · ' + rows.length);
   if (section === 'accounts') {

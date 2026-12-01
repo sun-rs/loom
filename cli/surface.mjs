@@ -8,7 +8,7 @@ const leader = ['super', 'leader'];
 const superOnly = ['super'];
 const auditor = ['auditor'];
 const entries = [
-  ['up', '', superOnly], ['down', '', superOnly], ['status', '[--json] [--all] [--section deliveries|todos|roles|accounts] | --live | --cost', everyone],
+  ['up', '', superOnly], ['down', '', superOnly], ['status', '[--json] [--all] [--section deliveries|todos|roles|accounts|roster] | --view roster | --live | --cost', everyone],
   ['status --live', '[--project DIR | --all] [--once]', everyone],
   ['send', 'TARGET TEXT', everyone], ['todo', '[--owner ROLE] [--overdue]', everyone],
   ['todo show', 'ID', everyone], ['todo add', 'TEXT --owner ROLE --due 2h [--kind KIND]', senior], ['todo done', 'ID --reason TEXT', senior],
@@ -28,7 +28,8 @@ const entries = [
   ['grant host', 'TASK --reason TEXT [--write PATH]...', ['leader', 'auditor']], ['grant tool', '--file FILE --lines START-END', auditor],
   ['log', '[TARGET] [--wave W] [--grep WORD] [--since TIME]', everyone],
   ['mem search', 'QUERY', senior], ['mem show', 'ID', everyone], ['mem proposals', 'list|approve|reject', superOnly],
-  ['project up', '[DIR]', superOnly], ['project recover', '', superOnly],
+  ['project up', '[DIR]', superOnly], ['project recover', '', superOnly], ['project resume', '[DIR]', superOnly],
+  ['worker resume', '[TASK|ADDR]', senior],
   ['project pause', '--reason TEXT', superOnly], ['project unpause', '', superOnly],
   ['admin accounts', '[--json]', everyone],
   ['admin accounts add codex', '--from-home DIR [--alias NAME] [--codex-home DIR] [--json]', superOnly],
@@ -43,7 +44,7 @@ const entries = [
   ['admin accounts codex reset-card history', '[--json]', superOnly],
   ['admin daemon', 'start|stop|restart|status', superOnly],
   ['admin delivery', 'mark-delivered|cancel ID --reason TEXT | release ID [--reason TEXT] | check [--json]', superOnly],
-  ['admin doctor', '', senior], ['admin lint', '', senior], ['admin upgrade', '--release DIR [--check] | --status | --post-check', superOnly],
+  ['admin doctor', '', senior], ['admin doctor fixtures', '[--execute ID...]', superOnly], ['admin lint', '', senior], ['admin upgrade', '--release DIR [--check] | --status | --post-check', superOnly],
 ];
 
 const groups = new Set(entries.map(([name]) => name.split(' ')[0]));
@@ -210,7 +211,8 @@ export function routeCommand(argv) {
     return route(simple[group][action], normalized, path);
   }
   if (group === 'gate' && ['show', 'reject'].includes(action)) return route('gate-disposition', [action, ...rest], path);
-  if (group === 'project' && action === 'up' || group === 'gate' && action === 'pack' ||
+  if (group === 'worker' && action === 'resume') return route('worker-resume', rest, path);
+  if (group === 'project' && ['up', 'resume'].includes(action) || group === 'gate' && action === 'pack' ||
       ['up', 'status', 'send', 'todo', 'rule', 'mem'].includes(group)) return route(group, args, group);
   if (groups.has(group)) invalid('Unknown verb: ' + path);
   invalid('Unknown command: ' + group);

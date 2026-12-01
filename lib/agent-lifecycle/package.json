@@ -1,0 +1,18 @@
+{
+  "name": "agent-lifecycle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "exports": "./index.mjs",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:contract": "node scripts/check-contract.mjs",
+    "accept:live": "node scripts/live-accept.mjs"
+  },
+  "dependencies": {
+    "agent-session": "file:../agent-session",
+    "agent-state": "file:../agent-state",
+    "agent-reminders": "file:../agent-reminders"
+  }
+}

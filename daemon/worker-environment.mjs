@@ -7,6 +7,7 @@ import { readPolicy } from '../cli/policy.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { codexUserHomes } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { readText, writeState } from './io.mjs';
+import { registerTestFixture } from './test-fixtures.mjs';
 import { projectHcScope } from './herdr-layout.mjs';
 
 const workerAddress = /^(?:oar|loom)-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
@@ -21,13 +22,15 @@ export async function workerHcEnvironment(project) {
   return scope ? { LOOM_WORKER_HC_BIN: scope.binary, LOOM_WORKER_HC_SPACE: scope.space } : {};
 }
 
-function privateDirectory(path) {
-  try { mkdirSync(path, { mode: 0o700 }); }
+function privateDirectory(path, fixture = false) {
+  let created = false;
+  try { mkdirSync(path, { mode: 0o700 }); created = true; }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   const node = lstatSync(path);
   if (!node.isDirectory() || node.uid !== process.getuid() || (node.mode & 0o077) || realpathSync(path) !== path) {
     throw new Error('Worker environment directory must be private');
   }
+  if (fixture && created) registerTestFixture(path);
   return path;
 }
 
@@ -38,7 +41,7 @@ export function workerTemporary(row) {
   // Keep the temp prefix short enough for a Unix-domain socket pathname.
   const parent = process.env.LOOM_WORKER_TMP;
   const root = privateDirectory(parent && inDirectory(parent, row.cwd) ?
-    join(parent, `w-${id.replaceAll('-', '').slice(0, 24)}`) : join(realpathSync('/tmp'), `lw-${id}`));
+    join(parent, `w-${id.replaceAll('-', '').slice(0, 24)}`) : join(realpathSync('/tmp'), `lw-${id}`), Boolean(process.env.LOOM_TEST_FIXTURE_ROOT));
   return { root, tmp: privateDirectory(join(root, 't')), parent };
 }
 

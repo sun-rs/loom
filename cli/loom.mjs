@@ -55,7 +55,7 @@ const help = {
     'loom mem proposals approve <id> [--project DIR] [--json]',
     'loom mem proposals reject <id> [--reason TEXT] [--project DIR] [--json]',
   ],
-  status: ['loom status [--project DIR] [--json] [--all] [--section deliveries|todos|roles|accounts]'],
+  status: ['loom status [--project DIR] [--json] [--all] [--section deliveries|todos|roles|accounts|roster]'],
   pause: ['loom pause --reason TEXT [--project DIR]', 'loom pause --clear [--project DIR]'],
   accounts: [
     'loom accounts [--project DIR] [--json] [--refresh] [--cli CLI[,CLI...]]',
@@ -77,7 +77,8 @@ const help = {
     'loom up [--resume | --fresh] [--cli CLI] [--model MODEL] [--effort EFFORT] [--entry PATH] [--account-dir DIR] [--cwd DIR] [--timeout-ms N] [--json]',
     'Starts or resumes Super in the global "Loom" space. Legacy: loom up --project DIR (use loom project up DIR).',
   ],
-  project: ['loom project up [DIR] [--project DIR]'],
+  project: ['loom project up [DIR] [--project DIR]', 'loom project resume [DIR] [--project DIR] [--json]'],
+  'worker-resume': ['loom worker resume [TASK|ADDR] [--project DIR] [--json]'],
   recover: ['loom project recover [--project DIR | --all-projects] [--all] [--json]'],
   resume: ['loom resume <addr> [--tier host] [--project DIR] [--cli CLI] [--model MODEL] [--account-dir DIR] [--entry PATH] [--timeout-ms N] [--json]'],
   tui: ['loom tui [--project DIR | --all] [--once]'],
@@ -137,7 +138,7 @@ const commands = {
   'delivery-admin': { ...projectArgs, ...strings('reason'), ...flags('json') },
   'worker-check': projectArgs,
   'worker-handoff': { ...projectArgs, ...strings('wip', 'passed', 'pending', 'reason', 'evidence') },
-  status: { ...projectArgs, ...flags('json', 'all'), ...strings('section') },
+  status: { ...projectArgs, ...flags('json', 'all'), ...strings('section', 'view', 'offset', 'limit') },
   pause: { ...projectArgs, ...strings('reason'), ...flags('clear') },
   accounts: {
     ...projectArgs,
@@ -146,7 +147,8 @@ const commands = {
     cli: { type: 'string', multiple: true },
   },
   up: { ...projectArgs, ...flags('resume', 'fresh', 'json'), ...strings('cli', 'model', 'effort', 'entry', 'account-dir', 'cwd', 'timeout-ms', 'cli-version') },
-  project: projectArgs,
+  project: { ...projectArgs, ...flags('json') },
+  'worker-resume': { ...projectArgs, ...flags('json') },
   recover: { ...projectArgs, ...flags('all-projects', 'all', 'json') },
   resume: { ...projectArgs, ...strings('cli', 'model', 'account-dir', 'entry', 'timeout-ms', 'cli-version', 'tier'), ...flags('json') },
   tui: { ...projectArgs, ...flags('all', 'once') },
@@ -159,7 +161,7 @@ const commands = {
   'rotation-policy': { ...projectArgs, ...strings('target', 'id', 'detail', 'evidence', 'verdict', 'phase', 'goal', 'version', 'supersedes', 'delivery', 'candidate') },
   switch: { ...projectArgs, ...strings('to') },
   rotate: { ...projectArgs, ...flags('self', 'prepare', 'passive'), ...strings('target', 'reason', 'cli', 'model', 'effort') },
-  doctor: { ...projectArgs, ...flags('fix', 'prompts', 'json', 'all') },
+  doctor: { ...projectArgs, ...flags('fix', 'prompts', 'json', 'all', 'execute') },
   todo: { ...projectArgs, ...flags('json', 'all', 'overdue', 'peek', 'history'),
     ...strings('owner', 'due', 'kind', 'phase', 'reason', 'evidence') },
   rule: { ...projectArgs, ...flags('json', 'all'), ...strings('role') },
@@ -539,7 +541,21 @@ async function runCommand(routing, argv) {
         },
       });
     }
-    if (['up', 'project', 'recover', 'resume', 'tui', 'layout', 'super'].includes(command)) {
+    if (command === 'doctor' && rest[0] === 'fixtures') {
+      const { values, positionals } = parse(command, rest.slice(1));
+      if (values.fix || values.prompts || values.all || Boolean(positionals.length) !== Boolean(values.execute) ||
+          positionals.some(id => !/^[a-f0-9]{64}$/.test(id)) || new Set(positionals).size !== positionals.length) {
+        invalid('Use loom admin doctor fixtures [--execute ID...]');
+      }
+      if (process.env.LOOM_ADDR && process.env.LOOM_ROLE !== 'super') {
+        throw new CommandError('forbidden', '测试孤儿回收由 Super 管理');
+      }
+      const { testFixtureOrphans } = await import('../daemon/test-fixtures.mjs');
+      emit(await testFixtureOrphans({ ids: positionals, execute: values.execute,
+        protectedPaths: values.project ? [projectDirectory(values.project)] : [] }));
+      return 0;
+    }
+    if (['up', 'project', 'recover', 'resume', 'worker-resume', 'tui', 'layout', 'super'].includes(command)) {
       const { values, positionals } = parse(command, rest);
       if (command === 'tui') {
         if (positionals.length || values.all && values.project !== undefined) invalid(help.tui[0]);
@@ -563,8 +579,21 @@ async function runCommand(routing, argv) {
       }
       if (command === 'project') {
         const [action, dir] = positionals;
-        if (action !== 'up' || positionals.length > 2 || dir && values.project !== undefined) invalid(help.project[0]);
-        emit(await runProjectUp(projectDirectory(dir ?? values.project)));
+        if (!['up', 'resume'].includes(action) || positionals.length > 2 || dir && values.project !== undefined) invalid(help.project[0]);
+        const project = projectDirectory(dir ?? values.project);
+        if (action === 'up') emit(await runProjectUp(project));
+        else {
+          const { requireSuperCaller } = await import('../daemon/recover.mjs');
+          requireSuperCaller(process.env, project);
+          await startDaemon(project);
+          emit({ ...await request(project, 'project-resume', {}), ...projectReceipt(project) });
+        }
+        return 0;
+      }
+      if (command === 'worker-resume') {
+        if (positionals.length > 1 || positionals[0] === '') invalid(help['worker-resume'][0]);
+        const project = projectDirectory(values.project);
+        emit({ ...await request(project, 'worker-resume', { target: positionals[0] }), ...projectReceipt(project) });
         return 0;
       }
       if (command === 'up') {
@@ -635,7 +664,7 @@ async function runCommand(routing, argv) {
       if (command === 'super' && values.close) {
         if (positionals.length || values.terminal !== undefined) invalid(help.super[1]);
         const { superClose } = await import('../daemon/super-up.mjs');
-        emit(superClose({ reason: values.reason ?? 'normal' }));
+        emit(await superClose({ reason: values.reason ?? 'normal' }));
         return 0;
       }
       const project = projectDirectory(values.project);
@@ -879,10 +908,17 @@ async function runCommand(routing, argv) {
       } else if (command === 'status') {
         const { compactStatus, statusSections, statusSectionUsage } = await import('./status-summary.mjs');
         const { projectStatus, printStatus, printStatusSection } = await import('./status.mjs');
-        const { section, all, json } = values;
+        const { all, json } = values;
+        if (values.view && (values.view !== 'roster' || values.section)) invalid('Use --view roster or --section');
+        const section = values.view ?? values.section;
         if (section !== undefined && !statusSections.includes(section)) invalid('Invalid status section. Use --section ' + statusSectionUsage);
         const view = section ?? (all ? undefined : 'summary');
-        const snapshot = await projectStatus(directory, { all, view });
+        const { offset, limit } = values;
+        if ([offset, limit].some(value => value !== undefined && (view !== 'roster' || !/^\d+$/.test(value)))) {
+          invalid('Roster paging requires a nonnegative integer');
+        }
+        const snapshot = await projectStatus(directory, { all, view,
+          ...(offset !== undefined && { offset: Number(offset) }), ...(limit !== undefined && { limit: Number(limit) }) });
         const identity = projectReceipt(directory);
         if (section) {
           const detail = section === 'roles' ? { ok: true, roles: snapshot.sessions } : snapshot;

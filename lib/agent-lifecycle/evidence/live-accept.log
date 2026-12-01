@@ -1,0 +1,31 @@
+只读干跑：node scripts/live-accept.mjs --roster <隔离空名册>
+退出 0；未写入名册。
+回归 RED：node --test test/live-accept.test.mjs
+退出 1；旧脚本只记录 open → close → resume → close，缺少提醒和换班。
+首轮真机：退出 0。
+复跑真机：node scripts/live-accept.mjs --roster <隔离空名册> --scratch <私有目录> --exercise-session --confirm CLOSE-OWNED-CANARY
+本机 Codex 0.172.0；Node.js 25.9.0；OAR 0.130.1。两轮原生套餐核验为 Pro。复跑退出 0。
+{"step":"scope","roster":"/private/tmp/lifecycle-live.i3MWN6pt/runtime/preview.json","space":null,"scratch":"/private/tmp/lifecycle-live.i3MWN6pt/runtime","orphanProvider":null,"directorySelection":null,"exerciseSession":true}
+{"step":"reconcile","items":[]}
+{"step":"idle-dry-run","items":[]}
+{"step":"resume-decision","result":{"action":"spawn_new","reason":"no-card"}}
+{"step":"orphan-plan","status":"inventory-unconfigured","candidates":[]}
+{"step":"recovery-plan","layers":[{"layer":"super","steps":[{"role":"super","identity":null,"launchId":null,"action":"spawn_new","reason":"名册缺少该角色或在途卡的 worker"}]},{"layer":"senior","steps":[]},{"layer":"worker","steps":[]}]}
+{"step":"canary-scope","scratch":"/private/tmp/lifecycle-live.i3MWN6pt/runtime/lt-lifecycle-JrEl15","identity":{"id":"owned-canary","project":"lifecycle-accept","role":"worker"},"cli":"codex","model":"gpt-6.2-sol","confirmation":"CLOSE-OWNED-CANARY"}
+{"step":"canary-native","sessionId":"01a231a0-bfb7-78a3-92d5-51629a8a4be6","launchId":"4a4e3894-d927-4f48-a23a-ae8ed8611a79"}
+{"step":"canary-register","status":"live","cardId":"accept-session"}
+{"step":"canary-close","launchId":"4a4e3894-d927-4f48-a23a-ae8ed8611a79","mode":"graceful","forced":false,"remainingPids":0,"independentlyVerified":true}
+{"step":"canary-idle","thresholdMs":50,"action":"released","deliveries":1,"recipient":"isolated-inbox"}
+{"step":"canary-native","sessionId":"01a231a0-bfb7-78a3-92d5-51629a8a4be6","launchId":"ec2a3014-06d9-498c-8411-550538b80581"}
+{"step":"canary-resume","sameNativeId":true,"newLaunchId":true,"turnCompleted":true}
+{"step":"canary-native","sessionId":"01a231a1-0113-7861-89c4-11b4524923c2","launchId":"0c0ebaf4-7611-4cb5-9579-f2745d7cb7c4"}
+{"step":"canary-close","launchId":"ec2a3014-06d9-498c-8411-550538b80581","mode":"graceful","forced":false,"remainingPids":0,"independentlyVerified":true}
+{"step":"canary-rotation","handover":true,"newNativeId":true,"action":"rotated"}
+{"step":"canary-recovery","layers":["super","senior","worker"],"roles":[["super"],["leader","auditor"],["worker"]],"persisted":true}
+{"step":"canary-close","launchId":"0c0ebaf4-7611-4cb5-9579-f2745d7cb7c4","mode":"graceful","forced":false,"remainingPids":0,"independentlyVerified":true}
+{"step":"canary","result":"released-resumed-rotated-released","sameNativeId":true}
+离线 GREEN：node --test test/*.test.mjs，22 通过、0 失败；公开契约与语法检查通过。
+两轮原生记录清理 4 条；按测试 ID 和 cwd 查数据库残留 0；原生复读命中 0；转录和会话附属文件残留 0。
+历史盘点：按直属目录、协议标记及 lsof 引用核实；可信历史登记 0，确证进程 0、目录 0；回收进程 0、目录 0。
+本轮私有根路径及两轮会话 cwd 已删除，检查残留 0；lsof 对私有根引用为 0。
+本轮为无头闭环，HC 空间创建 0；按隔离标签复核 HC 终端记录 0。

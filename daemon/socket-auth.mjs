@@ -142,7 +142,7 @@ export function socketCapabilities(project, env = process.env) {
 
 const readCommands = new Set(['hello', 'daemon-status', 'upgrade-status', 'board', 'status', 'ls', 'state', 'session-memory', 'gate-show', 'card-evidence', 'rule-status']);
 const superCommands = new Set(['daemon-stop', 'upgrade', 'upgrade-apply', 'upgrade-holder', 'layout-up', 'layout-adopt',
-  'switch', 'recover', 'resume', 'pause', 'delivery-admin', 'accounts-switch-agy']);
+  'switch', 'recover', 'project-resume', 'resume', 'pause', 'delivery-admin', 'accounts-switch-agy']);
 const memoryCommands = new Set(['mem', 'memory-proposals', 'memory-review', 'memory-index', 'memory-show']);
 export const mayUseLegacyCaller = command => !['delivery-admin', 'accounts-switch-agy'].includes(command) && !manualCodexAction(command) && !memoryCommands.has(command) &&
   (!readCommands.has(command) || command === 'state');
@@ -157,6 +157,7 @@ export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan
   }
   if (command === 'gate-pass' || command === 'gate-reject') allowed = !actor?.external && ['auditor', 'super'].includes(role);
   else if (command === 'upgrade-plan') allowed = role === 'super' || role === 'worker' && workerUpgradePlan;
+  else if (command === 'worker-resume') allowed = ['super', 'leader', 'auditor'].includes(role);
   else if (command === 'resume' && args.tier === 'host') allowed = role === 'super' || role === 'leader';
   else if (superCommands.has(command) || manualCodexAction(command)) allowed = role === 'super';
   else if (memoryCommands.has(command) && actor?.external) allowed = false;

@@ -1,4 +1,7 @@
 import { registerHooks } from 'node:module';
+import { serveTestFixtureControl } from '../daemon/test-fixtures.mjs';
+
+serveTestFixtureControl(process.env.LOOM_TEST_FIXTURE_CONTROL);
 
 const deliveryTests = new URL('../lib/agent-delivery/test/', import.meta.url).href;
 const agentState = new URL('../lib/agent-state/index.mjs', import.meta.url).href;
