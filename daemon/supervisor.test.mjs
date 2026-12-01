@@ -4149,8 +4149,10 @@ test('v2 independently records spot checks, verified errors, and immediate unres
   const status = await d.handle('status', {});
   assert.deepEqual(status.rotationPolicy[0].spotChecks, { ok: 1, error: 1 });
   const hold = await d.handle('send', { target: leader.addr, mode: 'queue', text: 'HOLD current Leader turn' });
-  await d.tick();
-  assert.ok(f.prompts.some(item => deliveryId(item.input) === hold.id || item.input.includes(`--- 投递 ${hold.id} ---`)));
+  const started = () => f.prompts.some(item => item.addr === leader.addr &&
+    (deliveryId(item.input) === hold.id || item.input.includes(`--- 投递 ${hold.id} ---`)));
+  for (let i = 0; i < 12 && !started(); i++) await d.tick();
+  assert.ok(started(), 'Leader is processing the input when the protected ref moves');
   writeFileSync(join(f.project, 'proof.txt'), 'Updated source\n');
   f.git('add', 'proof.txt');
   f.git('commit', '-qm', 'Unapproved movement');
