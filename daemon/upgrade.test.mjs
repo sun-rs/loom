@@ -44,7 +44,10 @@ async function retryPreflight(probe, pause = delay) {
 function copyRelease(destination, source = root) {
   for (const name of ['adapters', 'bin', 'cli', 'daemon', 'evidence', 'handover', 'holder', 'inbox', 'index', 'lib',
     'memory', 'relay', 'runtimes', 'schema', 'tui', 'watch', 'package.json', 'package-lock.json']) {
-    cpSync(join(source, name), join(destination, name), { recursive: true, filter: path => includeReleaseEntry(basename(path)) });
+    const entry = join(source, name);
+    // Match the release builder when copying a checkout with the old implementation removed.
+    if (name === 'memory' && !existsSync(entry)) mkdirSync(join(destination, name), { recursive: true });
+    else cpSync(entry, join(destination, name), { recursive: true, filter: path => includeReleaseEntry(basename(path)) });
   }
   const skill = join(source, 'skills', 'loom');
   if (existsSync(skill)) {
