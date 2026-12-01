@@ -155,7 +155,7 @@ function fixture(t, options) {
 
   const daemon = () => {
     const supervisor = createSupervisor(project, { report: () => {}, externalNotification: async () => {},
-      reminderOptions: { repeatMs: [] },
+      accountOptions: { autoRefresh: { enabled: false } }, reminderOptions: { repeatMs: [] },
       ...options, sessionOptions: { open, exportOpenCode: async row => ({ events: sessions.get(row.addr).nativeStops }), ...options?.sessionOptions } });
     let closing;
     const shutdown = () => closing ??= supervisor.shutdown().finally(() => supervisors.delete(shutdown));

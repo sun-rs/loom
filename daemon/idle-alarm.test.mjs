@@ -120,6 +120,7 @@ test('loomd persists pause and shares its health snapshot with board and status'
   let clock = start;
   const desktop = [];
   const supervisor = createSupervisor(directory, { now: () => clock, report() {},
+    accountOptions: { autoRefresh: { enabled: false } },
     externalNotification: async (_project, batch) => { desktop.push(...batch); } });
   t.after(() => supervisor.shutdown());
   await supervisor.handle('notifications', { decision: decision.text });
