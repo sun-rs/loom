@@ -40,12 +40,12 @@ function stagedHolder(dir, asset) {
   return path;
 }
 
-function spawnHolder(t) {
+function spawnHolder(t, fixtureAsset) {
   const dir = fixture(t);
   const socket = join(dir, 's');
   const controllerFile = join(dir, 'controller.json');
   const controller = { generation: 1, id: randomUUID() };
-  const asset = holderAsset(root);
+  const asset = fixtureAsset ?? holderAsset(root);
   const binding = { socket, incarnation: randomUUID() };
   const peer = holderClient(binding, controller);
   const register = value => writeFileSync(controllerFile, JSON.stringify(value));
@@ -65,7 +65,7 @@ function spawnHolder(t) {
     await until(() => output.includes('READY'));
     return peer.claim();
   }
-  return { dir, binding, peer, register, ready, gone, outer, output: () => output };
+  return { dir, binding, controller, peer, register, ready, gone, outer, output: () => output };
 }
 
 function candidate(t, bytes) {
@@ -289,4 +289,26 @@ test('holder grid replay keeps a UTF-8 code point divided by snapshots', { skip:
   assert.match((await terminal.read()).text, /READY。/);
   await f.peer.signal('SIGTERM');
   await f.gone;
+});
+
+test('terminal attachment remains eligible past the native journal capacity', { skip: !supported }, async t => {
+  const dir = fixture(t);
+  const binary = join(dir, 'small-holder');
+  const cc = process.platform === 'darwin' ? '/usr/bin/clang' : '/usr/bin/cc';
+  execFileSync(cc, ['-Werror', '-Wall', '-Wextra', '-DJOURNAL_LIMIT=32768',
+    join(import.meta.dirname, 'holder.c'), join(import.meta.dirname, 'sha256.c'), '-o', binary]);
+  const f = spawnHolder(t, candidate(t, readFileSync(binary)));
+  const { holderTerminal } = await import('../tui/holder-terminal.mjs');
+  await f.ready();
+  const owner = await holderTerminal(f.binding, f.controller, 'codex');
+  t.after(() => owner.dispose());
+  const paint = '\x1b[0m'.repeat(2000);
+  for (let i = 0; i < 6; i++) {
+    f.outer.write(paint);
+    await until(() => f.peer.snapshot(), value => value?.outputOffset >= BigInt(5 + (i + 1) * paint.length));
+    await owner.read().catch(error => { if (error.code !== 'HOLDER_GAP') throw error; });
+  }
+  const attachment = await holderTerminal(f.binding, undefined, 'codex');
+  t.after(() => attachment.dispose());
+  assert.match((await attachment.read()).text, /READY/);
 });

@@ -42,7 +42,9 @@
 #define BOOT_MAGIC UINT64_C(0x4c4f4f4d00000301)
 #define PIPE_MAGIC UINT64_C(0x4c4f4f4d00000311)
 #define PIPE_MANIFEST "LOOM-HOLDER PIPES 1\n"
+#ifndef JOURNAL_LIMIT
 #define JOURNAL_LIMIT (UINT64_C(256) * 1024 * 1024)
+#endif
 
 typedef unsigned char Byte;
 extern char **environ;
