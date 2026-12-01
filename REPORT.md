@@ -40,3 +40,19 @@ pilot-cell 的 `t44y` holder 原始片段 `pty-i9zKTU/events-000000000000002b` �
 - 用 `/Users/sun/.loom-cell/releases/0e426d65/daemon/release.mjs` 的 `releaseDigest` 独立实算。完整摘要为 `0c1b033ed623222f43aa51c040e8bfa26254dae265e24c82d1ba2dd742c7e67f`，兼容摘要为 `156de9c62e7053ee71236cee46fb5886c7e3ceb2d8fbe679a7f8ef88ac2e1f33`，均与候选自检逐字一致。日志为 `build-final.log`、`self-check-final.json`、`digest-final.json`。
 
 - 宿主机在固定源码上执行 `npm test`，退出 0，1950/1950 通过，0 失败、0 跳过。覆盖本卡要求的全部回归。用候选与夹具路径复核进程，残留 0。见 `full-final.log`、`full-final.exit`、`process-residue.json`。
+
+## 变基与真机
+
+- `assemble/cli-launch` 无冲突变基到 `ca83edca`。`git range-diff` 确认原四个提交的补丁逐一一致。`6e279836` 补齐 `LOOM_HOST_GUARD`、`LOOM_HOST_EXPIRES`、`LOOM_HOST_CARD_GRANT`、`LOOM_WORKER_HC_BIN`、`LOOM_WORKER_HC_SPACE` 的启动环境清理，从 `os.homedir()` 定位默认 CCP Claude 入口，并在 README 和命令帮助说明手动会话中的 `hc get` 需要显式终端 ID。三项回归检查修复前均失败，修复后通过。
+- 固定 Node `26.13.1`。`bin/loom-node test-support/run.mjs` 运行 `cli/launch`、`cli/loom`、`cli/consolidate`、`daemon/cli-skill-budget`、`lib/host-tool-guard`、`lib/agent-session` 与 `lint/project`，共通过 205/205。`npm run lint` 检查 476 个文件并通过。验收脚本通过 `sh -n` 和 `--help` 检查。
+- 两次前置真机运行都在首个 Codex 回执处超时，清理结果均为 `remaining=0`。第二次在超时前确认回执文件已落盘。`d87bc32c` 改用仓内 `until` 在原有 25 秒限时内直接读取原子落盘的回执，保留信号中断处理。
+- 候选源码为 `d87bc32cae496d554a12a43136fc1a8103381c92`，release 位于 `/Users/sun/.loom-cell/releases/d87bc32c`。`bin/build-release` 的 smoke 通过 4/4，候选 `bin/loomd --self-check` 退出码为 `0`。用 `/Users/sun/.loom-cell/releases/0e426d65/daemon/release.mjs` 的 `releaseDigest` 独立实算，完整 `releaseDigest` 为 `1ac033961c137e48ccf82b5137f5d764e251f4bd44ed510a48ff57b3174d0ade`，兼容 `digest` 为 `abf5f0be2e33b2a7db665d461d0986588462bed4e7f07576e0553173987999cf`，两者均与自检逐字一致。
+- 从 hc 外执行候选 `scripts/verify-cli-launch-1.sh`。临时项目使用 `/Users/sun/Code/loom-pilot2/.project/policy.json` 的 `accounts.activeProfiles.agy` 所选档案，并为 Codex 配置临时主目录。六次探测的用户参数均为 `--version`，无模型输入。Claude 入口校验通过，AGY 两侧账号状态均为 `unverified`。脚本退出码为 `0`，输出 `remaining=0`。另外复查了前置运行、诊断和最终验收创建的终端，相关终端、进程和临时空间残留均为 `0`。
+
+| 原生 CLI | hc 外退出码 | hc 内退出码 |
+| --- | ---: | ---: |
+| Codex | 0 | 0 |
+| Claude | 0 | 0 |
+| AGY | 0 | 0 |
+
+证据目录为 `/tmp/loom-cli-launch.O9pvkzyg/`。专项和 lint 见 `targeted-final.log`、`lint-final.log`，构建和摘要见 `build-final.log`、`self-check-final.json`、`digest-final.json`。脱敏原始真机输出与清理记录见 `verification.log`、`cleanup.json`、`residue-check.json`。前置运行留在 `verification-first.log` 和 `verification-second.log`。
