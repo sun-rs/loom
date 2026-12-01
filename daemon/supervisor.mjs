@@ -259,7 +259,7 @@ export function createSupervisor(project, {
           const ended = await sessions.stop(row);
           if (ended.endedAt === null) throw new CommandError('not-ready', '原 agy Worker 尚未退出');
         }
-        Object.assign(options, { ...job.scheduleRequest, parent: row.parent ? parentFor(row.parent) : undefined,
+        Object.assign(options, { task: row.task, wave: row.wave, ...job.scheduleRequest, parent: row.parent ? parentFor(row.parent) : undefined,
           prompt: `先读交接单 ${path}。核对原卡及工作区，只继续未完成事项。`, deliver: 'stream', barrier: undefined });
       } else {
         Object.assign(options, { 'handover-from': row.addr, prompt: '## 立即继续\n- 核对交接简报和在途事项后接任。' });
