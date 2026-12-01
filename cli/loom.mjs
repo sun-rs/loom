@@ -860,10 +860,16 @@ async function runCommand(routing, argv) {
           const detail = section === 'roles' ? { ok: true, roles: snapshot.sessions } : snapshot;
           if (json) emit({ ...detail, ...identity });
           else printStatusSection(section, detail);
-        } else if (json) {
+        } else {
           const report = { ...snapshot, ...identity };
-          emit(all ? report : compactStatus(report));
-        } else printStatus({ ...snapshot, ...identity }, { all });
+          if (all) {
+            const omitLimitation = ({ limitation, ...row }) => row;
+            report.sessions = report.sessions.map(omitLimitation);
+            report.health = { ...report.health, roles: report.health.roles.map(omitLimitation) };
+          }
+          if (json) emit(all ? report : compactStatus(report));
+          else printStatus(report, { all });
+        }
         return 0;
       } else if (command === 'cost') {
         const { projectCost } = await import('./cost.mjs');

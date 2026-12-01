@@ -157,9 +157,8 @@ function summarize(result, now) {
   const roles = Map.groupBy(sessions.filter(row => !idleWorker(row)), row => roleName(row.role));
   const roleStates = sessions.filter(row => row.role !== 'worker' || !idleWorker(row)).map(row => ({
     role: roleName(row.role), cli: row.cli, ...(row.role === 'worker' && row.task && { task: brief(row.task, 48) }), state: row.runtimeState ?? row.state, stateSince: row.stateSince,
-    reason: row.reason, limitation: row.limitation, offline: row.offline, agyAuth: row.agyAuth,
+    reason: row.reason, offline: row.offline, agyAuth: row.agyAuth,
   }));
-  const limitations = [...new Set(sessions.flatMap(row => row.limitation ? [`${row.cli}: ${row.limitation}`] : []))];
   const cards = new Map();
   for (const row of sessions.filter(runningWorker).sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0))) {
     if (!cards.has(row.task)) cards.set(row.task, { task: brief(row.task, 64), ageMs: elapsed(row.startedAt, now) });
@@ -171,7 +170,7 @@ function summarize(result, now) {
     release: brief(result.release, 48) || '—', lastProgressAt: scope?.lastProgressAt ?? (progress || null),
     attention: attentionGroups(result, sessions, todos, scope, now), runningCards: cards.size, cards: [...cards.values()],
     roles: roleOrder.flatMap(role => roles.has(role) ? [{ role, count: roles.get(role).length }] : []),
-    roleStates, limitations, accounts: providerSummaries(result.accounts, now),
+    roleStates, accounts: providerSummaries(result.accounts, now),
     hygiene: { orphanProcesses: result.orphanProcesses === undefined ? 0 : result.orphanProcesses, idleWorkers: idleWorkers.length, openTodos: todos.length },
   };
 }
@@ -227,7 +226,7 @@ export function printStatusSummary(result, now, write) {
   const roleStatus = new Map([...Map.groupBy(view.roleStates, row => row.role)].map(([role, rows]) => [role,
     [...new Set(rows.map(row => [row.state, row.reason, row.agyAuth && 'account ' + row.agyAuth, row.offline && 'offline'].filter(Boolean).join('/')))].slice(0, 3).join(',')]));
   const roleLine = view.roles.map(row => `${row.role} ${row.count}${roleStatus.has(row.role) ? ' ' + roleStatus.get(row.role) : ''}`).join(' · ');
-  lines.push('Roles · ' + brief([roleLine || 'none', ...view.limitations].join(' · '), 352));
+  lines.push('Roles · ' + brief(roleLine || 'none', 352));
   if (view.accounts.length) lines.push('Accounts · ' + brief(view.accounts.map(({ cli, remainingPercent, resetsAt }) => {
     const values = [Number.isFinite(remainingPercent) && `${remainingPercent}% left`,
       Number.isFinite(resetsAt) && `reset ${duration(resetsAt - now)}`].filter(Boolean);

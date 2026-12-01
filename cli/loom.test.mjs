@@ -674,6 +674,7 @@ test('R69 quiet status has four or five lines including its offline todo hygiene
   const f = fixture(t);
   const runtime = join(f.cwd, '.project', 'loomd');
   mkdirSync(runtime, { recursive: true });
+  projectIndex(f.cwd).register({ addr: 'agy-live', role: 'leader', project: f.cwd, cwd: f.cwd, cli: 'agy', backend: 'headless' });
   const now = Date.now();
   writeFileSync(join(runtime, 'todos.json'), JSON.stringify([{ id: 'offline-todo', kind: 'manual', owner: 'leader',
     project: f.cwd, subject: 'Offline check', createdAt: now, stageEnteredAt: now, pausedFor: [], escalations: [] }]));
@@ -683,6 +684,12 @@ test('R69 quiet status has four or five lines including its offline todo hygiene
   assert.match(stdout, /Loom · .* · offline · release .* · last progress/);
   assert.match(stdout, /Hygiene · 0 orphan processes · 0 idle workers · 1 open todos/);
   assert.doesNotMatch(stdout, /offline-todo|Needs attention|Running cards/);
+  const limitation = /done reports late.*agy timer is pending/;
+  for (const format of [[], ['--json']]) {
+    assert.doesNotMatch(f.cli('status', ...format).stdout, limitation);
+    assert.doesNotMatch(f.cli('status', '--all', ...format).stdout, limitation);
+    assert.match(f.cli('status', '--section', 'roles', ...format).stdout, limitation);
+  }
   assert.match(f.cli('status', '--section', 'todos').stdout, /offline-todo/);
   writeFileSync(join(runtime, 'notifications.json'), JSON.stringify([{ id: 'offline-decision', project: f.cwd,
     type: 'needs-decision', text: 'Decide offline', at: now }]));
