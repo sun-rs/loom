@@ -14,7 +14,7 @@
 
 ## 设计
 
-- `lib/agent-accounts` 中原件逐文件字节一致，`diff -qr` 只列出新增的 `quota.mjs` 和 `test/quota.test.mjs`。模块负责采集、解析、快照、刷新与视图。CLI、status 和状态 TUI 共用 `.project/loomd/accounts.json`。原件的三处文件末尾空行随字节原样保留。
+- `quota.mjs` 和 `test/quota.test.mjs` 已同步回仓外原件 `/Users/sun/Code/exp-relay/agent-accounts`，两端的 `MANIFEST.sha256` 一并更新。模块负责采集、解析、快照、刷新与视图。CLI、status 和状态 TUI 共用 `.project/loomd/accounts.json`。
 - `lib/account-runtime` 绑定项目、原生账号目录与子进程。loomd 默认每 15 分钟刷新，沿用模块的新鲜度、退避和计费停刷。旧停刷状态迁入模块的 provider 刷新状态。Codex 探针使用原生 app-server 的只读 RPC，重置卡详情使用独立预览入口。
 - 项目默认水位为剩余 3%。`accounts.lowWaterPercent` 设置统一值，`accounts.lowWaterByCli` 覆盖单家。0% 表示耗尽才暂停。新开会话、续派和队列投递共用停工判定。已有回合继续执行。待办分别提醒项目内另一位高级角色和 Super。新额度证据解除对应账号的暂停并结案提醒。陈旧或缺失的额度样本保留既有暂停。
 - AGY 的显式切换更新 `accounts.activeProfiles.agy`。持久切换队列等待角色空闲，复用现有交接和 agent-session 启动流程。同一角色用原模型新开原生会话，使用 `agyLoginEnvironment` 绑定目录。存在 `authAccount` 时可在角色详情核对原生日志的 `agyAuth`。
@@ -26,6 +26,7 @@
 | --- | --- |
 | `daemon/accounts.mjs`、`daemon/account-service.mjs` | `agent-accounts` 的存储、投影和采集。 |
 | `daemon/account-refresh.mjs`、`daemon/account-auto-refresh.mjs`、`daemon/account-refresh/` | 模块探针、解析和退避。子进程适配移到 `lib/account-runtime/process.mjs`。 |
+| `lib/accounts/codex-direct-usage.test.mjs` 中的 `refreshCodexDirectUsage is exposed via providers adapter…` | `lib/agent-accounts/test/codex-direct.test.mjs` 中 `Codex direct probe parses usage and reset credits through read-only GET operations with sorting` 覆盖刷新、视图、重置卡、余额和脱敏。`Codex direct wire responses can also be collected without a runner or transport` 覆盖观测来源及账号掩码。 |
 | `daemon/account-collection.mjs` | 已绑定会话的尾读和宿主适配移到 `lib/account-runtime/collection.mjs`，解析用模块实现。 |
 | `adapters/accounts/passive.mjs`、`versions.mjs`、旧夹具 | 模块内的同类实现和夹具。宿主继续持有增量尾读与 statusline 命令链。 |
 | `lib/accounts/view.mjs`、`lib/accounts/api-key.mjs`、CLI 的重复格式化和刷新代码 | 模块的视图、余额和探针接口。 |
@@ -57,6 +58,12 @@
 | loomd 刷新、水位、AGY 切换、历史门禁 | 5/5。 |
 | Codex、Magpie、重置卡、socket 授权、迁移专项 | 70/70。 |
 | `bin/build-release` 中的 release smoke | 4/4。 |
+
+### Auditor 窄修验证
+
+- 在基线 `bd380add` 和窄修前的 `a9653637` 分别对 `lib/accounts/codex-direct-usage.test.mjs` 运行 `bin/loom-node --test --test-name-pattern='exposed via providers adapter'`。基线通过，窄修前因已删除的适配器报 `ERR_MODULE_NOT_FOUND`。
+- `bin/loom-node --test lib/accounts/codex-direct-usage.test.mjs lib/agent-accounts/test/codex-direct.test.mjs lib/agent-accounts/test/quota.test.mjs` 通过 25/25，`npm run lint` 通过。
+- 对 `lib/agent-accounts` 和仓外原件执行 `diff -qr`，结果无差异。两端分别运行 `shasum -a 256 --quiet -c MANIFEST.sha256`，均通过 46 项。
 
 ### 现场与合成演示
 
