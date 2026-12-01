@@ -108,6 +108,9 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
     ...options,
     deliveryOptions: { longQueueMs: optionalTimeout('LOOM_LONG_QUEUE_MS'),
       confirmMs: optionalTimeout('LOOM_DELIVERY_CONFIRM_MS'), ...options.deliveryOptions },
+    reminderOptions: options.reminderOptions ?? {
+      resultMs: optionalTimeout('LOOM_RESULT_WAIT_MS') || 15 * 60_000,
+    },
     runScheduled: callback => serial(() => canDispatch() && callback()).catch(error => {
       lastPollError = error;
       console.error(error.message);

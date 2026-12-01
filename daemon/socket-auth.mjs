@@ -175,7 +175,8 @@ export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan
     allowed = role === 'leader' || role === 'super';
   } else if (command === 'escalate') allowed = role === 'leader';
   else if (command === 'todo') {
-    allowed = ['list', 'show'].includes(args.action) || ['leader', 'auditor', 'super'].includes(role);
+    allowed = ['list', 'show'].includes(args.action) || ['leader', 'auditor', 'super'].includes(role) ||
+      role === 'worker' && ['add', 'done'].includes(args.action);
   } else if (['rotate', 'rotation-policy'].includes(command)) allowed = ['leader', 'auditor', 'super'].includes(role);
   else if (['assign', 'keep', 'release'].includes(command)) allowed = role === 'leader' || role === 'super';
   else if (command === 'audit-findings') {

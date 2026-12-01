@@ -1,0 +1,119 @@
+import { join } from 'node:path';
+import { runtimeDirectory } from '../cli/project.mjs';
+import { createAgentReminders } from '../lib/agent-reminders/index.mjs';
+import { readText, writeState } from './io.mjs';
+
+const minute = 60_000;
+const migrationStage = '历史待办 ';
+const previousDeadlines = { decision: 30, delivery: 2, gate: 30, 'card-step': 30,
+  'host-run': 15, 'expect-reply': 30, 'handover-verify': 10 };
+
+const viewPath = project => join(runtimeDirectory(project), 'reminder-view.json');
+
+export function readReminderView(project) {
+  return JSON.parse(readText(viewPath(project), 'null'));
+}
+
+export function projectReminders(project, delivery, {
+  resolveOwner, ownerName, ownerFor, isResultDelivery, report, config,
+}) {
+  let instance;
+  const legacy = new Map();
+  const publicId = new Map();
+  const previous = new Map();
+  const rows = (page, filter) => {
+    const result = [];
+    for (let offset = 0; ; offset += 100) {
+      const { items } = instance[page]({ limit: 100, offset });
+      result.push(...items.filter(filter));
+      if (items.length < 100) return result;
+    }
+  };
+  const display = item => item && ({
+    ...item, project, id: publicId.get(item.id) ?? item.id, owner: ownerName(item.owner),
+    kind: item.type, text: item.subject, stage: item.stage ?? item.type,
+    stageEnteredAt: item.stageStartedAt ?? item.dueAt, waitingMs: Math.max(0, Date.now() - (item.stageStartedAt ?? item.dueAt)),
+    overdue: item.closedAt == null && item.dueAt <= Date.now(),
+    escalations: item.escalatedAt ? [{ at: item.escalatedAt, to: item.escalatedTo }] : [],
+    ...(item.closedAt != null && { resolvedAt: item.closedAt, resolution: item.reason }),
+    ...previous.get(publicId.get(item.id)),
+  });
+  const summarize = () => {
+    const { count, overdue, items } = instance.list();
+    return { count, overdue, items: items.map(display) };
+  };
+  const checkpoint = () => writeState(viewPath(project), JSON.stringify(summarize()) + '\n');
+  const lookup = id => instance.show(legacy.get(id) ?? id);
+
+  function migrate() {
+    for (const item of [...rows('list', () => true).map(row => instance.show(row.id)), ...rows('history', () => true)]) {
+      if (!item.stage.startsWith(migrationStage)) continue;
+      const id = item.stage.slice(migrationStage.length);
+      legacy.set(id, item.id);
+      publicId.set(item.id, id);
+    }
+    const source = JSON.parse(readText(join(runtimeDirectory(project), 'todos.json'), '[]'));
+    for (const row of source) {
+      previous.set(row.id, { kind: row.kind, subject: row.subject, stage: row.stage });
+      if (row.resolvedAt != null || legacy.has(row.id) || row.project !== project) continue;
+      const stageStartedAt = row.stageEnteredAt ?? row.createdAt;
+      const dueAt = stageStartedAt + (row.dueMs ?? (previousDeadlines[row.kind] ?? 30) * minute);
+      const migrated = instance.add({ owner: row.owner, type: 'migrated', stage: migrationStage + row.id,
+        subject: `历史待办 · ${row.kind} · ${row.id}`, dueAt, stageStartedAt, dedupeKey: row.id });
+      legacy.set(row.id, migrated.id);
+      publicId.set(migrated.id, row.id);
+    }
+  }
+
+  function submit(input) {
+    const target = resolveOwner(input.target);
+    if (!target) throw new Error('提醒对象尚未挂接');
+    const text = input.text.split('\n').map(line => {
+      const match = /^([0-9a-f]{16}) (.*)$/.exec(line);
+      const item = match && instance.show(match[1]);
+      if (!item) return line;
+      const age = Math.max(0, Math.floor((Date.now() - item.stageStartedAt) / minute));
+      const label = item.type === 'migrated' ? '历史待办' : '待办';
+      return `${item.id} · ${item.type} · ${age}m · ${label} · ${match[2]}`;
+    }).join('\n');
+    return delivery.sendRaw({ ...input, target, text });
+  }
+
+  return {
+    activate() {
+      if (instance) return;
+      instance = createAgentReminders({
+        directory: join(runtimeDirectory(project), 'agent-reminders'), state: delivery.state, sender: 'loom',
+        delivery: { send: submit, query: delivery.query }, ownerFor, isResultDelivery,
+        escalation: { leader: 'super', auditor: 'super' },
+        onEvent: () => { if (instance) checkpoint(); },
+        onError: error => report('待办提醒 ' + (error.code ?? error.message)), ...config,
+      });
+      migrate();
+      checkpoint();
+    },
+    onDeliveryEvent: event => instance?.onDeliveryEvent(event),
+    add({ subject, owner, kind, dueMs }) {
+      const result = instance.add({ subject, owner, type: kind, delayMs: dueMs });
+      checkpoint();
+      return display(result);
+    },
+    done(id, reason) {
+      const result = instance.done(legacy.get(id) ?? id, reason);
+      checkpoint();
+      return display(result);
+    },
+    show: id => display(lookup(id)),
+    list({ owner, overdue, all } = {}) {
+      const keep = row => !owner || ownerName(row.owner) === owner;
+      const items = rows('list', keep).map(item => display(instance.show(item.id)));
+      if (all) items.push(...rows('history', keep).map(display));
+      return overdue ? items.filter(item => item.overdue) : items;
+    },
+    summarize,
+    close() {
+      instance?.close();
+      instance = undefined;
+    },
+  };
+}

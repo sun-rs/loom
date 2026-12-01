@@ -821,8 +821,12 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     now = Date.now, coalesceMs = 0, stallMs = defaultStallMs, decorate } = {}) {
     store.ingest();
     const dispatchAllowed = blocked => message => !blocked.has(message.id) && canDispatchMessage?.(message) !== false;
-    delivery?.setDispatchGate(id => {
-      const message = messages.find(item => item.id === id);
+    delivery?.setDispatchGate(record => {
+      if (record.id.startsWith('agent-reminders:')) {
+        const target = record.target.replace(/^oar:/, '');
+        return !messages.some(message => message.target.addr === target && heldDelivery(message));
+      }
+      const message = messages.find(item => item.id === record.id);
       const interrupting = message && messages.some(item => item !== message && item.target.addr === message.target.addr &&
         item.mode === 'interrupt' && ['stopping', 'stopped'].includes(item.phase));
       return Boolean(message && !deliveryFailed(message) && !heldDelivery(message) && !manuallySettled(message) &&

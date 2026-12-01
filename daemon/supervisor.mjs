@@ -54,6 +54,7 @@ import { denialIdPattern } from '../lib/senior-command.mjs';
 import { authorizeSeniorTool, seniorToolEvents } from './senior-tools.mjs';
 import { replyForDelivery } from '../inbox/reply-file.mjs';
 import { projectDelivery } from './delivery-service.mjs';
+import { projectReminders } from './reminder-service.mjs';
 import { auditEscalations, auditorWakeFiltered, auditorWakeSource, redReasons } from './routing.mjs';
 import { readLayout } from './herdr-layout.mjs';
 import { attentionBoard, contextBoard, deliveryBoard, gateBoard, notificationBoard, workerBoard } from './status-board.mjs';
@@ -146,7 +147,7 @@ export function createSupervisor(project, {
   report = console.log, window = 900_000, sealWindow = window, partialWindow = Math.min(window, 120_000),
   uncertainWindow, blockedWindow = 60_000, sessionOptions, now = Date.now, watchOptions,
   externalNotification = notifyExternal, accountOptions = {}, memoryOptions, memoryExtractorOptions,
-  schedulingOptions = {}, deliveryOptions, runScheduled = callback => callback(),
+  schedulingOptions = {}, deliveryOptions, reminderOptions, runScheduled = callback => callback(),
 } = {}) {
   if (![window, sealWindow, partialWindow, uncertainWindow ?? defaultStallMs, blockedWindow].every(value => Number.isSafeInteger(value) && value >= 0)) {
     throw new RangeError('Invalid loomd timeout in milliseconds');
@@ -317,9 +318,39 @@ export function createSupervisor(project, {
     resume: resumeScheduled,
     onError: () => report('Could not resume a scheduled worker'),
   });
-  const delivery = deliveryOptions && sessions.agentState && projectDelivery(project, sessions, deliveryOptions);
+  let reminders;
+  const delivery = deliveryOptions && sessions.agentState && projectDelivery(project, sessions, {
+    ...deliveryOptions,
+    onEvent(event) {
+      reminders?.onDeliveryEvent(event);
+      return deliveryOptions.onEvent?.(event);
+    },
+  });
   const mail = inbox(project, sessions.transport, report, { delivery, replyLimit: () => policy.delivery?.replyBytes,
     isSeniorSender: addr => ['super', 'leader', 'auditor'].includes(sessions.rowFor(addr)?.role) });
+  const reminderOwner = owner => {
+    if (['super', 'leader', 'auditor'].includes(owner)) return liveRole(project, owner);
+    return sessions.deliveryRow(owner);
+  };
+  if (delivery && reminderOptions) reminders = projectReminders(project, delivery, {
+    resolveOwner(owner) {
+      const row = reminderOwner(owner);
+      return row && row.endedAt == null && sessions.deliveryAddress(row);
+    },
+    ownerName: owner => reminderOwner(owner)?.role === 'worker' ? owner : reminderOwner(owner)?.role ?? owner,
+    ownerFor(source) {
+      const target = source.target && reminderOwner(source.target);
+      const sender = source.sender && reminderOwner(source.sender);
+      if (source.type === 'blocked') return reminderOwner(source.address)?.role === 'leader' ? 'super' : 'leader';
+      if (source.type === 'abandoned') return sender?.role === 'leader' ? 'super' : 'leader';
+      if (source.type === 'long-queue') return sender?.role === 'leader' && target?.role !== 'leader' ? 'leader' :
+        target?.role === 'leader' ? 'super' : 'leader';
+      return target?.role === 'leader' ? 'leader' : source.defaultOwner;
+    },
+    isResultDelivery: record => mail.messages.some(message => message.id === record.id &&
+      (message.waveBatch || message.continuationBatch) && sessions.rowFor(message.target.addr)?.role === 'leader'),
+    report, config: reminderOptions,
+  });
   const hotswapPausedAddrs = new Set();
   const codexVaultEnv = accountOptions.env ?? process.env;
   const makeDefaultCodexVault = codexHome => createCodexVault({
@@ -970,12 +1001,17 @@ export function createSupervisor(project, {
   function workingQueues(pending) {
     const result = [];
     const at = now();
+    if (delivery) {
+      const grouped = Map.groupBy(delivery.query({ status: 'queued' }).filter(row => !row.id.startsWith('agent-reminders:')),
+        row => row.target);
+      pending = new Map([...grouped].map(([address, records]) => [address.replace(/^oar:/, ''), { count: records.length }]));
+    }
     for (const [addr, { count }] of pending) {
       const row = sessions.rowFor(addr);
       if (!row || row.endedAt != null) continue;
       const observed = agentView(row, pending);
       if (observed?.offline || observed?.state !== 'working' || observed.stateSince == null ||
-          at - observed.stateSince < (policy.delivery?.workingQueueMs ?? defaultWorkingQueueMs)) continue;
+          at - observed.stateSince < (deliveryOptions?.longQueueMs || policy.delivery?.workingQueueMs || defaultWorkingQueueMs)) continue;
       const target = row.pane ?? row.role;
       result.push({ id: `${addr}:working-queue:${observed.stateSince}`, project: row.project, addr, role: row.role,
         target, since: observed.stateSince, count, text: `${count} 条投递排队：${target} working 已 ${Math.floor((at - observed.stateSince) / 60_000)}m` });
@@ -1087,7 +1123,7 @@ export function createSupervisor(project, {
 
   function publishNotifications() {
     const pending = deliveryAttention();
-    for (const queue of workingQueues(pending)) {
+    for (const queue of delivery ? [] : workingQueues(pending)) {
       notifications.add({ ...queue, at: now(), type: 'delivery-stalled', reason: 'agent-state-working',
         ...(queue.role === 'super' && { externalOnly: true }) });
     }
@@ -2119,6 +2155,7 @@ export function createSupervisor(project, {
 
   function stepTodos() {
     todoSampleAt = now();
+    if (reminders) return;
     const history = notifications.list(undefined, false, true);
     const pauses = new Map(idleAlarm.status(history, now(), policy.idleAlarm).map(scope => [scope.project, scope.pause]));
     const held = new Set(mail.messages.filter(heldDelivery).map(message => message.id));
@@ -2138,6 +2175,7 @@ export function createSupervisor(project, {
   }
 
   function todoAppendix(row, message, previous, existing) {
+    if (reminders) return;
     if (!row || !['super', 'leader', 'auditor'].includes(row.role)) return;
     if (message.startup && row.role !== 'super' && !sessions.jobs.get(row.addr)?.handoverAck) return;
     if (!message.startup && previous.some(item => item.todoReminderAt > now() - 3_600_000 &&
@@ -2594,7 +2632,10 @@ export function createSupervisor(project, {
   } else todos.sync(todoSources());
   return {
     tick,
-    activateDelivery: () => delivery?.activate(),
+    activateDelivery() {
+      delivery?.activate();
+      reminders?.activate();
+    },
     prepareUpgradeQueue(upgrade) {
       mail.protectUpgradeQueue(upgrade);
       todos.sync(mail.messages.flatMap(message => deliveryDecision(message, project)));
@@ -2615,6 +2656,7 @@ export function createSupervisor(project, {
       return attached;
     },
     async shutdown() {
+      reminders?.close();
       await delivery?.close();
       await accountAutoRefresh.close();
       await scheduleQueue.close();
@@ -2722,9 +2764,11 @@ export function createSupervisor(project, {
       if (command === 'todo') {
         const { action, subject, owner, all, overdue, reason, due, kind = 'manual' } = args;
         if (args.project !== undefined && args.project !== project) throw new CommandError('forbidden', 'Choose your own project');
-        const list = filters => todos.list(filters, policy.todoSla, todoSampleAt).filter(item => item.project === project);
+        const list = filters => reminders ? reminders.list(filters) :
+          todos.list(filters, policy.todoSla, todoSampleAt).filter(item => item.project === project);
         if (action === 'list') return { todos: list({ owner, all: all === true, overdue: overdue === true }) };
         const find = id => {
+          if (reminders) return reminders.show(id) ?? reminders.show('decision:' + id);
           const rows = list();
           return rows.find(item => item.id === id) ??
             rows.find(item => item.id === 'decision:' + id && item.subject === id);
@@ -2734,22 +2778,26 @@ export function createSupervisor(project, {
           if (!todo) throw new CommandError('not-found', 'No todo with that ID');
           return { todo };
         }
-        if (!external && !['leader', 'auditor', 'super'].includes(rpcActor?.role)) {
+        const ownReminder = reminders && rpcActor?.role === 'worker';
+        if (!external && !ownReminder && !['leader', 'auditor', 'super'].includes(rpcActor?.role)) {
           throw new CommandError('forbidden', 'Only an operator or senior role may write todos');
         }
         if (action === 'add') {
           const dueMs = durationMs(due);
           if (!validInput(subject) || !Number.isSafeInteger(dueMs) || typeof owner !== 'string' ||
-              !/^(?:super|leader|auditor|user|w[1-9]\d*)$/.test(owner) ||
+              !(/^(?:super|leader|auditor|user|w[1-9]\d*)$/.test(owner) || ownReminder && owner === 'worker') ||
               typeof kind !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(kind)) {
             throw new CommandError('invalid-arguments', 'Supply a subject, --owner ROLE and --due 2h');
           }
+          if (ownReminder && owner !== 'worker') throw new CommandError('forbidden', 'Workers may schedule their own reminders');
+          if (reminders) return { todo: reminders.add({ subject, owner: ownReminder ? rpcActor.addr : owner, kind, dueMs }) };
           const item = todos.add({ subject: subject.trim(), owner, kind, dueMs });
           return { todo: list().find(row => row.id === item.id) };
         }
         if (action !== 'done' || !validInput(reason)) throw new CommandError('invalid-arguments', 'todo done ID requires --reason TEXT');
         const item = find(subject);
         if (!item) throw new CommandError('not-found', 'No todo with that ID');
+        if (ownReminder && item.owner !== rpcActor.addr) throw new CommandError('forbidden', 'Workers may close their own reminders');
         const decision = item.id === 'decision:' + item.subject;
         if (decision && !external && rpcActor?.role !== 'super') {
           throw new CommandError('forbidden', 'Only authenticated Super can resolve a project decision');
@@ -2758,6 +2806,11 @@ export function createSupervisor(project, {
         if (item.stage === 'state-gate') throw new CommandError('not-ready', 'Supply the missing transition evidence');
         if (item.stage === 'upgrade-delivery' && item.resolvedAt == null) {
           throw new CommandError('not-ready', 'Resolve this delivery with loom admin delivery');
+        }
+        if (reminders) {
+          const todo = reminders.done(item.id, reason.trim());
+          if (decision) notifications.refresh(item.subject, { resolvedAt: todo.resolvedAt, resolvedBy: by, resolution: reason.trim() });
+          return { todo };
         }
         const resolved = todos.finish(item.id, by, reason.trim());
         if (decision) {
@@ -2957,7 +3010,7 @@ export function createSupervisor(project, {
         return {
           layout: readLayout(project),
           scheduleQueue: scheduleQueue.list(),
-          todos: todos.list({}, policy.todoSla, todoSampleAt),
+          todos: reminders?.list({ all: true }) ?? todos.list({}, policy.todoSla, todoSampleAt),
           health: idleHealth(),
           accounts: accounts.read(),
           roles, workers, releaseTimeoutCount: workers.filter(worker => worker.releaseTimedOut).length, delivery, gates,
@@ -3238,7 +3291,10 @@ export function createSupervisor(project, {
             ...status }] : [];
         }) : [];
         if (command === 'status') {
-          const snapshot = { sessions: [...live, ...closedWorkers], todos: todos.list({ all }, policy.todoSla, todoSampleAt),
+          const reminderSummary = reminders && args.summary === true ? reminders.summarize() : undefined;
+          const snapshot = { sessions: [...live, ...closedWorkers],
+            todos: reminderSummary?.items ?? reminders?.list({ all }) ?? todos.list({ all }, policy.todoSla, todoSampleAt),
+            ...(reminderSummary && { todoCount: reminderSummary.count, overdueTodoCount: reminderSummary.overdue }),
             health: idleHealth(), releaseTimeoutCount: live.filter(row => row.retention?.releaseTimedOut).length };
           if (args.summary === true) return { ...snapshot, pid: process.pid, release: releaseId() };
           return { ...snapshot, aliasUsage: cliAliasUsage(project), standingHostGrants: grants.standingStatus(),

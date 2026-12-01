@@ -171,7 +171,8 @@ function summarize(result, now) {
     attention: attentionGroups(result, sessions, todos, scope, now), runningCards: cards.size, cards: [...cards.values()],
     roles: roleOrder.flatMap(role => roles.has(role) ? [{ role, count: roles.get(role).length }] : []),
     roleStates, accounts: providerSummaries(result.accounts, now),
-    hygiene: { orphanProcesses: result.orphanProcesses === undefined ? 0 : result.orphanProcesses, idleWorkers: idleWorkers.length, openTodos: todos.length },
+    hygiene: { orphanProcesses: result.orphanProcesses === undefined ? 0 : result.orphanProcesses, idleWorkers: idleWorkers.length,
+      openTodos: result.todoCount ?? todos.length },
   };
 }
 

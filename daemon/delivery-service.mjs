@@ -61,7 +61,7 @@ export function projectDelivery(project, sessions, { onEvent, longQueueMs, confi
         directory: join(runtimeDirectory(project), 'agent-delivery'), state, sessions: runtimes,
         resolveHcTarget: sessions.deliveryHcTarget, resolveTranscript: (_row, attempt) =>
           sessions.deliveryTranscript(attempt.target, attempt),
-        canSend: record => permitted(record.id), onEvent,
+        canSend: record => permitted(record), onEvent,
         ...(longQueueMs > 0 && { longQueueMs }),
         ...(confirmMs > 0 && { confirmMs }),
       });

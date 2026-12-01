@@ -12,6 +12,7 @@ import { readNotifications } from '../daemon/notifications.mjs';
 import { deliveryFailed, isBlockedReply } from '../inbox/message.mjs';
 import { managedProject, projectIndex, projectSessions } from './project.mjs';
 import { readProjectTodos } from '../daemon/todos.mjs';
+import { readReminderView } from '../daemon/reminder-service.mjs';
 import { activeRelease, releaseId } from '../daemon/release.mjs';
 import { trackedOarProcesses } from '../daemon/processes.mjs';
 import { pendingWork, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
@@ -118,7 +119,8 @@ export async function projectStatus(project, { all = false, view, rpc = request,
   });
   if (view === 'accounts') return { ok: true, ...readAccountView() };
   const notifications = readNotifications(project);
-  let todos = remote?.todos;
+  const reminderView = remote ? undefined : readReminderView(project);
+  let todos = remote?.todos ?? reminderView?.items;
   if (todos === undefined && view === 'todos' && remote) {
     try { todos = (await rpc(project, 'todo', { action: 'list', all })).todos; }
     catch (error) { if (!daemonAbsent(error) && error.code !== 'invalid-arguments') throw error; }
@@ -171,6 +173,7 @@ export async function projectStatus(project, { all = false, view, rpc = request,
     const db = projectIndex(project);
     const roleDown = unfilledRoles(project, rows, states, db.currentUnboundRotations(), db.latestRole);
     return { ok: true, running: Boolean(live), release: basename(release), health, accounts, todos, sessions, roleDown,
+      todoCount: remote?.todoCount ?? reminderView?.count,
       orphanProcesses, releaseTimeoutCount, deliveries: statusDeliveries(messages, rows, now, false) };
   }
   const scheduleQueue = remote ? remote.scheduleQueue ?? [] : await offlineScheduleQueue(project);
