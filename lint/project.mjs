@@ -17,8 +17,12 @@ const writeCalls = /^(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream
 const configPath = /^\/(?:Users|home)\/[^/]+\/(?:\.config|\.codex|\.claude|\.gemini|\.gitconfig|\.npmrc|\.zshrc|\.bashrc|\.profile)(?:$|\/)|^\/(?:etc|usr\/local\/etc|opt\/homebrew\/etc)(?:\/|$)|^(?:~|\$\{?HOME\}?|\$\{?homedir\(\)\}?|\$\{?process\.env\.(?:HOME|XDG_CONFIG_HOME)\}?)(?:\/|$)/i;
 const secretPath = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.kube|keychains?|\.env[^/]*|provider-homes|id_(?:rsa|ed25519)|(?:auth|\.?credentials|oauth_creds|tokens?)\.json)(?:\/|$)|\/(?:gh\/hosts\.yml|\.docker\/config\.json)$/i;
 const fixtureProcess = 'fixtures/test-process.mjs';
-const upstreamDeliveryTest = 'lib/agent-delivery/test/delivery.test.mjs';
-const upstreamDeliveryTestSha = '397ccebacf2b4ca07820e208339d1a10c6c6cb2fe7b2e51cdb971b6dc4b5dda8';
+const upstreamFixtures = {
+  'lib/agent-delivery/test/delivery.test.mjs': '397ccebacf2b4ca07820e208339d1a10c6c6cb2fe7b2e51cdb971b6dc4b5dda8',
+  'lib/agent-session/fixtures/oar.mjs': '4279146b1bf6c482eb1e126c9aff53226c9194af87e7627715e7022c6a3df61a',
+  'lib/agent-session/fixtures/tty.mjs': '63ec91f0aef0ba23b8014d6582d291ada4f61d95f3933896ff950f73dcd7badc',
+  'lib/agent-session/fixtures/vendor.mjs': '65b7ac8089a36d70dac188decbeae98931b8098c7c6d6fe742097912bd5b0f57',
+};
 
 function visit(node, callback) {
   if (typeof node?.type !== 'string') return;
@@ -112,9 +116,9 @@ export function lintSource(source, path, { egress = [] } = {}) {
   }
   const allowedEgress = egress.includes(path);
   const test = testFile.test(path);
-  // The byte-for-byte upstream test runs through test-support/run.mjs and its spawn guard.
-  const pinnedUpstreamTest = path === upstreamDeliveryTest &&
-    createHash('sha256').update(source).digest('hex') === upstreamDeliveryTestSha;
+  // The byte-for-byte upstream fixtures remain subject to the other lint rules.
+  const pinnedUpstreamTest = Object.hasOwn(upstreamFixtures, path) &&
+    createHash('sha256').update(source).digest('hex') === upstreamFixtures[path];
   visit(tree, node => {
     const imported = builtin(moduleSource(node));
     if (test && path !== fixtureProcess && ['child_process', 'node-pty'].includes(imported) &&

@@ -1,3 +1,4 @@
+import { nativeHookFields } from '../../lib/agent-session/lib/native-evidence.mjs';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { normalize } from './hooks.mjs';
@@ -17,16 +18,13 @@ if (payload.hook_event_name === 'PreToolUse') {
 }
 const startup = payload.hook_event_name === 'SessionStart' &&
   typeof payload.session_id === 'string' && payload.session_id;
-// 续接模块使用，阶段④随续接模块重做
 if (sink && !payload.isSidechain && !payload.agent_id && (startup || normalize(payload))) {
   // Keep native identifiers for the caller to correlate events and deduplicate replays.
   // Follow relay/hooks.mjs and omit prompt text, tool arguments, and outputs.
   const fields = ['hook_event_name', 'session_id', 'turn_id', 'transcript_path', 'cwd', 'source',
     'tool_name', 'tool_use_id', 'last_assistant_message'];
-  const row = { receivedAt: Date.now(), deliveryId: deliveryId(payload.prompt), is_interrupt: payload.is_interrupt };
-  for (const field of fields) {
-    if (typeof payload[field] === 'string' || payload[field] === null) row[field] = payload[field];
-  }
+  const row = { receivedAt: Date.now(), deliveryId: deliveryId(payload.prompt), is_interrupt: payload.is_interrupt,
+    ...nativeHookFields(payload, fields, value => typeof value === 'string' || value === null) };
   const line = Buffer.from(`${JSON.stringify(row)}\n`);
   mkdirSync(dirname(sink), { recursive: true, mode: 0o700 });
   const fd = openSync(sink, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND |

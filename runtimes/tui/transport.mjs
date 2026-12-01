@@ -194,8 +194,6 @@ export async function openNativeTui({
       try {
         const initial = await controlTui(binding, 'state');
         if (initial.exit) throw new Error('loom-pty exited after starting the native CLI');
-        let restarting;
-        let restartSession;
         return {
           id: wrapped.id, sessionId, hookSink, status: wrapped.status,
           transport: 'loom-pty', binding, ...wrapped.remote,
@@ -203,25 +201,6 @@ export async function openNativeTui({
             const result = await wrapped.close();
             await cleanup();
             return result;
-          },
-          // A confirmed exit ends this incarnation. Only an explicit caller can
-          // replace it, and ownership records for the old PTY remain readable.
-          restart({ name, resume, recordBinding, recordTemporary } = {}) {
-            if (restarting && resume !== restartSession) {
-              return Promise.reject(Object.assign(new Error('A different TUI replacement is already reserved'), { code: 'RESTART_CONFLICT' }));
-            }
-            restartSession = resume;
-            restarting ??= (async () => {
-              if ((await wrapped.status()).state !== 'finished') {
-                throw Object.assign(new Error('The previous TUI is still live'), { code: 'PANE_LIVE' });
-              }
-              const requestedEnv = { ...env };
-              delete requestedEnv.LOOM_AGY_HOOK_WORKSPACE;
-              const { accountStatusline, ...restartOptions } = options;
-              return openNativeTui({ ...restartOptions, cli, cwd, stateDir, hcCommand, env: requestedEnv, unset, authMode,
-                command: executable, name, resume, recordBinding, recordTemporary, recordExecutable, boundTranscript, capabilityPath });
-            })().catch(error => { restarting = undefined; throw error; });
-            return restarting;
           },
         };
       } catch (error) {

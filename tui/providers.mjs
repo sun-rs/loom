@@ -14,7 +14,7 @@ import { parseAgyTranscriptLine } from '../adapters/agy/transcript.mjs';
 import { screenEvidence, stopFailure } from '../runtimes/tui/failure.mjs';
 import { claudeNativeDigest, deliveryId } from '../inbox/message.mjs';
 import { addCodexStartHook } from '../runtimes/tui/codex-start.mjs';
-import { agentResumeArgs } from './resume.mjs';
+import { nativeResumeArgs } from '../lib/agent-session/lib/lifecycle.mjs';
 
 const agyActivityCapture = fileURLToPath(new URL('./agy-activity-hook.mjs', import.meta.url));
 const content = input => typeof input === 'string' ? input :
@@ -53,7 +53,7 @@ export const providers = {
     async start(options) {
       const sessionId = options.resume ?? randomUUID();
       const { argv, env } = claude.launch({
-        ...options, fast: options.fast, extraArgs: [...(options.resume ? agentResumeArgs('claude', sessionId) : ['--session-id', sessionId]),
+        ...options, fast: options.fast, extraArgs: [...(options.resume ? nativeResumeArgs('claude', sessionId) : ['--session-id', sessionId]),
           '--prompt-suggestions', 'off', ...(options.extraArgs ?? [])],
       });
       // CCP rejects Loom hook/statusline settings. Claude's own transcript is
@@ -123,7 +123,7 @@ export const providers = {
       }
       if (options.resume) {
         const positional = spec.argv.lastIndexOf('--');
-        spec.argv.splice(positional < 0 ? spec.argv.length : positional, 0, ...agentResumeArgs('codex', options.resume));
+        spec.argv.splice(positional < 0 ? spec.argv.length : positional, 0, ...nativeResumeArgs('codex', options.resume));
         spec.sessionId = options.resume;
       }
       return spec;
@@ -169,7 +169,7 @@ export const providers = {
     start(options) {
       const spec = agy.launch({ ...options, statusLine: launchStatusline('agy', options),
         captureScript: options.boundTranscript === false ? agyActivityCapture : options.hookRunner,
-        ...(options.resume && { expectedSessionId: options.resume, extraArgs: [...agentResumeArgs('agy', options.resume), ...(options.extraArgs ?? [])] }),
+        ...(options.resume && { expectedSessionId: options.resume, extraArgs: [...nativeResumeArgs('agy', options.resume), ...(options.extraArgs ?? [])] }),
       });
       if (options.resume) spec.sessionId = options.resume;
       if (options.trustWorkspace === false) {

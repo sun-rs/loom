@@ -1,24 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { processTable, sameProcess } from './processes.mjs';
 
-export async function withDeadline(operation, timeoutMs, message, code) {
-  let timer;
-  try {
-    return await Promise.race([
-      operation,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Object.assign(new Error(message), { code })), timeoutMs);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export function disposeSession(session, timeoutMs = 8_000) {
-  return withDeadline(Promise.resolve().then(() => session.dispose()), timeoutMs, 'OAR session disposal timed out', 'close-timeout');
-}
-
 export async function ownedHostChildren(owner, previous = new Map()) {
   const table = await processTable();
   if (owner.pid <= 1 || owner.pgid !== owner.pid || !sameProcess(owner, table.get(owner.pid))) {

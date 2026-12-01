@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { nestedSeatbeltLimited } from './sandbox-test-capability.mjs';
-import { disposeSession } from './session-close.mjs';
+import { closeOarSession } from '../lib/agent-session/lib/lifecycle.mjs';
 
 const exec = promisify(execFile);
 
@@ -187,9 +187,9 @@ try {
 
 test('a stuck OAR dispose is bounded and preserves late settlement', async () => {
   const pending = Promise.withResolvers();
-  await assert.rejects(disposeSession({ dispose: () => pending.promise }, 15), { code: 'close-timeout' });
+  await assert.rejects(closeOarSession({ dispose: () => pending.promise }, 15), { code: 'close-timeout' });
   pending.reject(new Error('late ACP cleanup failure'));
-  await disposeSession({ dispose: async () => {} });
+  await closeOarSession({ dispose: async () => {} });
 });
 
 test('host close terminates a detached child that ignores SIGTERM', { skip: process.platform === 'win32' }, async () => {

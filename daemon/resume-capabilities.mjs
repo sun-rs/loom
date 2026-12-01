@@ -1,13 +1,7 @@
 import { accountVersion } from '../adapters/accounts/versions.mjs';
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { nativeClaude } from './executables.mjs';
-import { claudeRecoveryProof, requiresClaudeRecoveryProof } from './claude-recovery.mjs';
-
-const fixedResumeVersions = {
-  codex: new Set(['0.171.0', '0.172.0']),
-  agy: new Set(['1.5.17', '1.5.18']),
-  opencode: new Set(['2.3.0']),
-};
+import { resumeAvailability } from '../lib/agent-session/lib/lifecycle.mjs';
 
 const shellQuote = value => JSON.stringify(String(value));
 
@@ -67,7 +61,6 @@ export function nativeResumeCapability({ cli, backend = 'tui', sessionId, cliVer
         supported = false;
       }
     }
-    if (supported && row && requiresClaudeRecoveryProof(row)) supported = claudeRecoveryProof(row, job, env);
     return {
       supported,
       status: supported ? 'supported' : 'not-ready',
@@ -78,35 +71,8 @@ export function nativeResumeCapability({ cli, backend = 'tui', sessionId, cliVer
     };
   }
 
-  if (!Object.hasOwn(fixedResumeVersions, effectiveCli)) {
-    return {
-      supported: false,
-      status: 'unsupported',
-      reason: `无法原生续接：不支持的 CLI (${effectiveCli ?? 'unknown'})`,
-      freshCommand,
-    };
-  }
-
-  if (effectiveVersion != null) {
-    const version = normalizedVersion(effectiveVersion);
-    if (!version || !fixedResumeVersions[effectiveCli].has(version)) {
-      return {
-        supported: false,
-        status: 'unsupported',
-        reason: `无法原生续接：${effectiveCli} ${effectiveVersion} 不在已验证的固定版本续接支持列表内`,
-        freshCommand,
-      };
-    }
-  }
-
-  if (effectiveCli === 'opencode' && effectiveBackend === 'tui') {
-    return {
-      supported: false,
-      status: 'unsupported',
-      reason: '无法原生续接：OpenCode 2.3.0 TUI 模式的 --session 缺少会话归属确认，请用交接单新开',
-      freshCommand,
-    };
-  }
+  const unavailable = resumeAvailability(effectiveCli, effectiveBackend, normalizedVersion(effectiveVersion), effectiveVersion);
+  if (unavailable) return { supported: false, status: 'unsupported', reason: unavailable, freshCommand };
 
   return {
     supported: true,

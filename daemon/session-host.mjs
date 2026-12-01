@@ -10,7 +10,8 @@ import { jsonRows, prepareJournal, syncDirectory, writeState } from './io.mjs';
 import { expectedAgyAccount } from './agy-auth.mjs';
 import { oarControl, oarSnapshot, openOar, trackOar } from './oar.mjs';
 import { processTable } from './processes.mjs';
-import { closeHostChildren, disposeSession, ownedHostChildren, withDeadline } from './session-close.mjs';
+import { closeHostChildren, ownedHostChildren } from './session-close.mjs';
+import { closeOarSession, sessionDeadline } from '../lib/agent-session/lib/lifecycle.mjs';
 import { idleForRelease } from './worker-retention.mjs';
 import { cardHostToolAllowed, hostGrantRow, hostGrants } from './host-grants.mjs';
 
@@ -113,7 +114,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
     const children = await ownedHostChildren(identity).catch(error => { console.error(error.message); });
     if (session) {
       locateTranscript();
-      try { await disposeSession(session, 4_000); }
+      try { await closeOarSession(session, 4_000); }
       catch (error) { console.error(error.message); }
     }
     try { await closeHostChildren(identity, children); }
@@ -192,7 +193,7 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
     }).finally(() => {
       if (stalled?.key === key) stalled = undefined;
     });
-    try { return await withDeadline(operation, controlTimeoutMs, 'OAR request acknowledgement timed out', 'request-timeout'); }
+    try { return await sessionDeadline(operation, controlTimeoutMs, 'OAR request acknowledgement timed out', 'request-timeout'); }
     catch (error) {
       if (error.code !== 'request-timeout') throw error;
       stalled = entry;
@@ -221,13 +222,12 @@ export async function main(project, addr, incarnation, release, { ownerGraceMs =
   try {
     for (const receipt of jsonRows(prepareJournal(journal))) receipts.set(receipt.key, receipt);
     if (row.hostGrant && Date.now() >= row.hostGrant.expiresAt) throw new Error('Host grant expired before native launch');
-    session = await withDeadline(openOar(row, project, row.sessionId, {
+    session = await sessionDeadline(openOar(row, project, row.sessionId, {
       account,
       codexHome,
       beforeLaunch: awaitHostGrant ? waitForHostGrant : undefined,
     }), 35_000, 'OAR host startup timed out', 'startup-timeout');
     if (grants && (cancelled() || !grants.permitted(grantRow, row.hostGrant.id))) throw new Error('Host launch authorization ended during startup');
-    if (row.sessionId && session.id !== row.sessionId) throw new Error('OAR resumed a different native session');
     let nativeExited = false;
     runtime = trackOar(project, row, session, error => console.error(error.message), incarnation, () => {
       nativeExited = true;

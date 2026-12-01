@@ -1,3 +1,4 @@
+import { nativeHookFields } from '../../lib/agent-session/lib/native-evidence.mjs';
 import { acceptsAgyHook } from './hook-binding.mjs';
 import { closeSync, constants, fstatSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { agyPrompt, agyQuestionDenial, getAntigravityNoOpStdout, normalize } from './hooks.mjs';
@@ -62,7 +63,6 @@ function capture() {
 
   questionDenial = agyQuestionDenial(payload, hookEventName, questionPolicy);
 
-  // 续接模块使用，阶段④随续接模块重做
   // Follow relay/hooks.mjs's per-worker append-only sink and keep the native correlation fields.
   const fields = ['invocationNum', 'initialNumSteps', 'executionNum', 'terminationReason', 'fullyIdle', 'stepIdx', 'modelName'];
   const row = {
@@ -74,12 +74,8 @@ function capture() {
     conversationId: event.sessionId,
     transcriptPath: event.transcriptPath,
     deliveryId: deliveryId(payload.lastUserInput ?? payload.last_user_input),
+    ...nativeHookFields(payload, fields, value => ['string', 'number', 'boolean'].includes(typeof value)),
   };
-  for (const field of fields) {
-    const snake = field.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
-    const value = payload[field] ?? payload[snake];
-    if (['string', 'number', 'boolean'].includes(typeof value)) row[field] = value;
-  }
   if (payload.error) row.error = true;
   const toolName = (payload.toolCall ?? payload.tool_call)?.name;
   if (typeof toolName === 'string') row.toolName = toolName;

@@ -1,0 +1,25 @@
+{
+  "codex": {
+    "hook_event_name": "SessionStart",
+    "source": "startup",
+    "cwd": "/fixture/work",
+    "session_id": "06335ce6-912f-4f32-96ab-0334863a8c73"
+  },
+  "agy": {
+    "session_id": "6253673f-7eb9-42f9-b73f-257d31f7490d",
+    "workspace": {
+      "current_dir": "/fixture/work"
+    },
+    "agent_state": "idle",
+    "task_count": 2,
+    "quotas": [
+      {
+        "id": "fixture"
+      }
+    ]
+  },
+  "storage": {
+    "version": "agy 1.5.20\n",
+    "diagnostic": "Using file-based token storage (forced by AGY_CLI_FORCE_FILE_TOKEN_STORAGE)\n"
+  }
+}

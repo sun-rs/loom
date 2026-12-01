@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { absoluteCommand } from '../runtimes/tui/transport.mjs';
+import { closeTerminal, confirmPlacement, sameTerminal } from '../lib/agent-session/lib/lifecycle.mjs';
 import { readText, writeState } from './io.mjs';
 import { managedCliPath, releaseRoot } from './release.mjs';
 import { listGlobalProjects } from './global-registry.mjs';
@@ -93,7 +94,6 @@ export async function herdrCommands({ optional = false } = {}) {
 }
 
 const findPane = (tab, terminal) => tab?.terminals.find(item => item.terminal === terminal);
-const sameTerminal = (a, b) => a.address === b.address && a.created_ms === b.created_ms && a.pid === b.pid;
 function panels(project, path, name, slug, roles, commands) {
   const get = terminal => commands.hc('get', terminal).catch(error => {
     if (error.code !== 'not-found') throw error;
@@ -113,12 +113,8 @@ function panels(project, path, name, slug, roles, commands) {
 
   async function retirePlaceholder(address) {
     if (!address) return;
-    const terminal = await get(address);
-    if (terminal?.state === 'live') {
-      if (terminal.keep) await commands.hc('keep', address, '--off');
-      await commands.hc('kill', address);
-    }
-    if ((await get(address))?.state === 'finished') {
+    const terminal = await closeTerminal(commands.hc, () => get(address));
+    if (terminal?.state === 'finished') {
       await commands.hc('rm', address).catch(error => {
         if (error.code !== 'not-found') throw error;
       });
@@ -213,13 +209,11 @@ function panels(project, path, name, slug, roles, commands) {
           // The Core may have applied the labels even without a reply.
         });
       }
-      const deadline = Date.now() + 4_000;
-      do {
+      await confirmPlacement(async () => {
         space = findSpace(await commands.spaces());
         tab = space?.tabs.find(item => findPane(item, terminal.address));
-        if (tab) break;
-        await delay(100);
-      } while (Date.now() < deadline);
+        return tab;
+      }, 4_000);
       if (!tab || expected && tab.id !== expected.id || !expected && tab.name !== title && !/^\d+$/.test(tab.name)) {
         throw new Error(`Herdr did not place ${terminal.address} in the ${title} tab`);
       }

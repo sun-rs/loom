@@ -3,6 +3,9 @@ import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { CommandError } from '../cli/sessions.mjs';
 import { providers } from '../cli/policy.mjs';
+import { launchTerminal, nativeResumeArgs, closeTerminal } from '../lib/agent-session/lib/lifecycle.mjs';
+import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';
+import { launch as claudeLaunch } from '../adapters/claude/launch.mjs';
 import { absoluteCommand } from '../runtimes/tui/transport.mjs';
 import { createClaudeCcpBridge, defaultCcpClaudeEntry, validateCcpClaudeEntry } from './claude-ccp.mjs';
 import {
@@ -70,7 +73,7 @@ export function buildSuperArgv({ mode, profile, openingMessage, resumeSessionId 
       '-c', 'check_for_update_on_startup=false'];
     if (model) argv.push('--model', model);
     if (effort) argv.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
-    if (mode === 'resume') argv.push('resume', resumeSessionId);
+    if (mode === 'resume') argv.push(...nativeResumeArgs(cli, resumeSessionId));
     else if (openingMessage) argv.push('--', openingMessage);
     return argv;
   }
@@ -78,7 +81,7 @@ export function buildSuperArgv({ mode, profile, openingMessage, resumeSessionId 
     const argv = [entry ?? 'agy'];
     if (model) argv.push('--model', model);
     if (effort) argv.push('--effort', effort);
-    if (mode === 'resume') argv.push('--conversation', resumeSessionId);
+    if (mode === 'resume') argv.push(...nativeResumeArgs(cli, resumeSessionId));
     else if (openingMessage) argv.push('--prompt-interactive', openingMessage);
     return argv;
   }
@@ -93,11 +96,21 @@ export function buildSuperArgv({ mode, profile, openingMessage, resumeSessionId 
 
 async function defaultSuperLauncher(spec, commands) {
   if (!commands) throw new CommandError('herdr-unavailable', 'Herdr commands are required to launch Super');
-  const envPairs = Object.entries(spec.env).map(([key, value]) => `${key}=${value}`);
-  const argv = envPairs.length ? ['/usr/bin/env', ...envPairs, ...spec.argv] : spec.argv;
-  const started = await commands.hc('run', '--bg', '--no-parent', '--no-notify', '--name', 'loom-super', '--cwd', spec.cwd,
-    '--label', 'loom.role=super', '--', ...argv);
+  const envArgs = Object.entries(spec.env).filter(([, value]) => value == null).flatMap(([key]) => ['-u', key]);
+  const envPairs = Object.entries(spec.env).filter(([, value]) => value != null).map(([key, value]) => `${key}=${value}`);
+  const argv = [...envArgs, ...envPairs].length ? ['/usr/bin/env', ...envArgs, ...envPairs, ...spec.argv] : spec.argv;
+  const started = await launchTerminal(commands.hc, { argv, cwd: spec.cwd, name: 'loom-super', labels: { 'loom.role': 'super' } });
   const terminal = await commands.hc('get', started.address);
+  if (spec.signal?.aborted && terminal?.state === 'live') {
+    await closeTerminal(commands.hc, async () => {
+      const current = await commands.hc('get', started.address);
+      if (current?.created_ms !== terminal.created_ms || current?.name !== terminal.name) {
+        throw new CommandError('not-ready', 'Super terminal ownership changed');
+      }
+      return current;
+    });
+    throw new CommandError('resume-timeout', 'Super startup was cancelled');
+  }
   if (terminal?.state !== 'live') throw new CommandError('not-ready', 'Super terminal exited during startup');
   return { hcAddress: terminal.address, sessionId: spec.resumeSessionId ?? null, ready: true };
 }
@@ -134,7 +147,6 @@ export function formatSuperChooseText(result) {
 export async function superUp(options = {}, deps = {}) {
   const env = deps.env ?? process.env;
   const now = deps.now ?? Date.now;
-  const ccpBridge = deps.ccpBridge ?? createClaudeCcpBridge();
   const readyTimeoutMs = options.readyTimeoutMs ?? deps.readyTimeoutMs ?? defaultSuperReadyTimeoutMs;
   if (options.resume && options.fresh) {
     throw new CommandError('invalid-arguments', 'Specify at most one of --resume or --fresh');
@@ -215,6 +227,15 @@ export async function superUp(options = {}, deps = {}) {
   }
 
   const launchImpl = deps.launcher ?? (spec => defaultSuperLauncher(spec, commands));
+  const launchClaude = request => {
+    const { entry, sessionId, openingMessage } = request;
+    const { argv } = claudeLaunch({ ...request, prompt: openingMessage, allowNativeQuestions: false,
+      extraArgs: [...(sessionId ? nativeResumeArgs('claude', sessionId) : []), '--prompt-suggestions', 'off'] });
+    return launchImpl({ ...request, resumeSessionId: sessionId, mode: sessionId ? 'resume' : 'fresh',
+      argv: [entry, ...argv.slice(1)], env: { ...superLaunchEnv(request, env), ...claudeEnvironment(entry) } });
+  };
+  const ccpBridge = deps.ccpBridge ?? createClaudeCcpBridge({ ready: true,
+    launchSuper: launchClaude, resumeSuper: launchClaude });
 
   async function launchFresh(extra = {}) {
     const cli = options.cli ?? config.cli ?? previous?.cli ?? 'codex';

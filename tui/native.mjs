@@ -1,3 +1,4 @@
+import { observesSession } from '../lib/agent-session/lib/lifecycle.mjs';
 import { isClaudeEndTurn, isClaudeStopSummary, isClaudeTranscriptEnd } from '../adapters/claude/parse.mjs';
 import { completedClaudeTurns, provesClaudeTurnEnd } from '../relay/sources.mjs';
 import { lstat, realpath } from 'node:fs/promises';
@@ -146,12 +147,9 @@ export function nativeState(provider, { hookSink, evidenceRoot, cwd, sessionId, 
           }
         }
       }
-      // 续接模块使用，阶段④随续接模块重做
       let verifiedEnds;
       for (const row of await readTranscript(transcript)) {
-        if (row.isSidechain || row.parent_tool_use_id || row.parentToolUseId ||
-            row.sessionId && row.sessionId !== sessionId ||
-            resumedAt !== undefined && !(Date.parse(row.timestamp ?? row.created_at) >= resumedAt)) continue;
+        if (!observesSession(row, sessionId, resumedAt)) continue;
         const endByHc = provider.id === 'claude' && includeEndTurn && isClaudeEndTurn(row);
         const closure = provider.id === 'claude' && (endByHc || isClaudeTranscriptEnd(row) || isClaudeStopSummary(row));
         if (closure) {

@@ -4,6 +4,5 @@
 
 `openNativeTui()` resolves Codex/Antigravity from their absolute path or a standard installation directory and starts `tui/loom-pty` under hc. Per user ruling (2026-11-27), Claude must always launch through its CCP entry (`/Users/sun/.local/bin/claude`, configurable only to a CCP entry via `LOOM_CLAUDE_CCP_BIN`; direct native binaries are refused with `ccp-required`) without hook injection, relying on Claude's session transcript for turn boundaries, delivery confirmation, and context usage. Use `LOOM_CODEX_BIN` or `LOOM_AGY_BIN` for other non-Claude locations. The pane runs independently of loomd. Its launch records associate the control socket, native event sink, request book, and exit record with the process incarnation. A failed wrapper before native launch can leave a plain hc pane for a human. The transport and fallback reason appear in Loom receipts.
 
-The wrapped host exposes `restart()` after hc confirms the old process ended. An optional `resume` UUID selects the exact provider session. The replacement receives a new incarnation, hook sink, and request book. A supervising caller can persist the new binding and decide how to reconcile unresolved deliveries from the predecessor.
 
 Use `boundTranscript: false` to scope evidence reads to the specified state directory. Antigravity records hook activity directly from the payload in this mode.

@@ -1,6 +1,8 @@
 import * as observe from '@botiverse/oar/observe';
 import { agyAuthEvidence } from './agy-auth.mjs';
 import { writableAgent } from '../lib/agent-state/state.mjs';
+import { openOarSession } from '../lib/agent-session/lib/lifecycle.mjs';
+import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';
 import { createOarObserver } from '../lib/agent-state/oar.mjs';
 import { accountTime, parseClaudeRateLimitEvent } from '../adapters/accounts/passive.mjs';
 import { approval, choice, codexPrompt, promptDetails } from '../adapters/prompt-state.mjs';
@@ -98,7 +100,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
       eventPath(project, row.addr).replace(/\.jsonl$/, `.${randomUUID()}.agy.log`);
     launchArgs = [host || login ? '--sandbox=false' : '--sandbox', '--log-file', agyLog];
   } else if (row.cli === 'claude') {
-    Object.assign(env, { OAR_CLAUDE_BIN: executable ?? nativeClaude(), CLAUDE_CODE_ENTRYPOINT: 'loom', DISABLE_AUTOUPDATER: '1' });
+    Object.assign(env, claudeEnvironment(executable));
     if (account) env[claudeSecureStorageConfigDir] = null;
     // Even an explicit ~/.claude selects a separate Keychain namespace. The
     // resolved directory in isolated still supplies the host write boundary.
@@ -151,7 +153,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     if (row.cli === 'codex') launchArgs.push(...codexDeveloperArgs(row.memory?.indexText));
     await beforeLaunch?.();
     if (row.role === 'worker' && executable) recordWorkerExecutable(project, row, executable, 'launch');
-    const session = await runtime.session(installation, { cwd, model, effort, env: { ...env, ...providerEnv }, launchArgs,
+    const session = await openOarSession(runtime, installation, { cwd, model, effort, env: { ...env, ...providerEnv }, launchArgs,
       ...(row.cli === 'claude' && row.memory?.indexText && { appendSystemPrompt: row.memory.indexText }),
       ...(row.cli === 'claude' && !questions && { disallowedTools: ['AskUserQuestion'] }),
       ...(row.cli === 'codex' && { endTurnProcessesOnAbort: true }), ...(resume ? { resume } : {}) });

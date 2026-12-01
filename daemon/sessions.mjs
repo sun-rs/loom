@@ -12,7 +12,6 @@ import { deliveryId, messageIdPattern, payloadDigest } from '../inbox/message.mj
 import claude from '../adapters/claude/index.mjs';
 import { hcStatus } from '../adapters/hc-status.mjs';
 import { nativeClaude } from './executables.mjs';
-import { claudeRecoveryProfile, claudeRecoveryProof, requiresClaudeRecoveryProof } from './claude-recovery.mjs';
 import { recordLifecycle } from '../handover/index.mjs';
 import { generateBrief } from '../handover/brief.mjs';
 import { extractOutstanding, firstActions } from '../handover/outstanding.mjs';
@@ -31,7 +30,8 @@ import { attachCodexHolder, pipeTransport, useCodexHolder } from './codex-holder
 import { managedCliPath, releaseId, releaseRoot, upgradeState } from './release.mjs';
 import { projectMemoryPrompt, workerMemoryPrompt } from '../memory/project.mjs';
 import { sessionMemoryBinding } from './memory-injection.mjs';
-import { disposeSession, withDeadline } from './session-close.mjs';
+import { closeOarSession, closeTerminal, sessionDeadline } from '../lib/agent-session/lib/lifecycle.mjs';
+import { resumeDeliveryEvidence } from '../lib/agent-session/lib/resume-deliveries.mjs';
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { markSuperCleanExit, resolveAccountDir } from './global-registry.mjs';
 import { freshHandoffCommand, nativeResumeCapability } from './resume-capabilities.mjs';
@@ -876,7 +876,6 @@ export function ownedSessions(project, index, report, {
     const job = { row, ...(prompt !== undefined && { firstId: randomUUID(), prompt }),
       ...(resumeSession === undefined && { roleSkillVersion }), gate, requested, deny, release: releaseId(),
       accountDir: cli === 'agy' ? configuredAgyAccount(project).configDir : resolveAccountDir(cli),
-      ...(requiresClaudeRecoveryProof(row) && { claudeRecoveryProfile: claudeRecoveryProfile(cwd) }),
       ...(resumeSession && { resumeNativeId: resumeSession }),
       ...(actor && jobs.has(actor.addr) && { sender: targetBinding(actor) }),
       ...(row.role === 'worker' && { isolatedWorkerHome: workerTier !== 'host', workerTier }),
@@ -1016,7 +1015,7 @@ export function ownedSessions(project, index, report, {
       return trackOar(project, row, session, error => report(error.message), undefined, undefined,
         { ...accountCallbacks, binding: accountOptions({ ...row, sessionId: session.id }) });
     } catch (error) {
-      await disposeSession(session).catch(failure => report(failure.message));
+      await closeOarSession(session).catch(failure => report(failure.message));
       throw error;
     }
   }
@@ -1335,7 +1334,7 @@ export function ownedSessions(project, index, report, {
             await refreshOpenCodeProof(runtime, row);
             const exit = runtime.rows.findLast(event => ['exited', 'released'].includes(event.type) && event.streamId === runtime.streamId);
             if (exit || runtime.endedAt != null) {
-              try { if (!runtime.hosted) await disposeSession(runtime.session); }
+              try { if (!runtime.hosted) await closeOarSession(runtime.session); }
               catch (error) { report(`${addr} dispose: ${error.message}`); }
               finally { runtime.unsubscribe?.(); running.delete(addr); }
               row = job.retention?.releasing ? released(job, row, exit?.at ?? runtime.endedAt) :
@@ -1432,7 +1431,7 @@ export function ownedSessions(project, index, report, {
     } });
     try {
       if (runtime.hosted) await runtime.close({ idleStream: view.streamId });
-      else await disposeSession(runtime.session);
+      else await closeOarSession(runtime.session);
     } catch (error) {
       if (error.kind === 'status_mismatch') setRetention(job, { releasing: undefined, idleSince: undefined });
       throw error;
@@ -1484,7 +1483,7 @@ export function ownedSessions(project, index, report, {
         await refreshAccounts(job, row, { transcript: runtime.transcriptPath, runtime });
       } else if (runtime?.session) {
         runtime.suspend?.();
-        await disposeSession(runtime.session);
+        await closeOarSession(runtime.session);
       }
       runtime?.unsubscribe?.();
     } catch (error) {
@@ -1566,25 +1565,16 @@ export function ownedSessions(project, index, report, {
     }
     enforceDeny({ cli: row.cli, model: row.model, effort: row.effort }, readPolicy(project, { optional: true }).deny ?? []);
 
-    if (row.cli === 'claude') {
-      checkClaudeLaunch(row.backend, options.entry ?? job.launchEntry);
-      if (requiresClaudeRecoveryProof(row) && (!claudeRecoveryProof(row, job) ||
-          options.cliVersion !== undefined && options.cliVersion !== job.claudeRecoveryProfile.version)) {
-        const freshCommand = freshHandoffCommand(project, row, job);
-        throw Object.assign(new ErrorCode('resume-unsupported', `Claude CCP recovery requires a verified idle session. ${freshCommand}`),
-          { freshCommand });
-      }
-    } else {
-      const cap = nativeResumeCapability({
-        cli: row.cli, backend: row.backend, sessionId: row.sessionId,
-        cliVersion: options.cliVersion ?? job.cliVersion, project, row, job,
-      });
-      if (!cap.supported) {
-        throw Object.assign(
-          new ErrorCode(cap.status === 'not-ready' ? 'not-ready' : 'resume-unsupported', `${cap.reason}。改用交接单新开：${cap.freshCommand}`),
-          { freshCommand: cap.freshCommand },
-        );
-      }
+    if (row.cli === 'claude') checkClaudeLaunch(row.backend, options.entry ?? job.launchEntry);
+    const cap = nativeResumeCapability({
+      cli: row.cli, backend: row.backend, sessionId: row.sessionId,
+      cliVersion: options.cliVersion ?? job.cliVersion, project, row, job,
+    });
+    if (!cap.supported) {
+      throw Object.assign(
+        new ErrorCode(cap.status === 'not-ready' ? 'not-ready' : 'resume-unsupported', `${cap.reason}。改用交接单新开：${cap.freshCommand}`),
+        { freshCommand: cap.freshCommand },
+      );
     }
 
     const hostGrant = hostResume ? hostGrants.prepare({ ...row, task: options.hostTask ?? row.task }, false, { cardOnly: true }) :
@@ -1615,9 +1605,6 @@ export function ownedSessions(project, index, report, {
       delete job.retention.resuming;
     }
     job.resumingExplicit = true;
-    if (requiresClaudeRecoveryProof(row)) {
-      job.claudeRecovery = { after: Date.now(), facts: options.recoveryFacts(row) };
-    }
     if (row.backend === 'tui') {
       job.resumeNativeId = row.sessionId;
       job.resumeGeneration = (job.resumes?.length ?? 0) + 1;
@@ -1628,7 +1615,7 @@ export function ownedSessions(project, index, report, {
 
     let activated;
     try {
-      activated = await withDeadline(activate(job, mail), timeoutMs,
+      activated = await sessionDeadline(activate(job, mail), timeoutMs,
         `Session ${row.addr} resume did not become ready within ${timeoutMs}ms`, 'resume-timeout');
       if (!activated || activated.endedAt !== null) {
         throw new ErrorCode('not-ready', `Resumed session ${row.addr} exited during startup`);
@@ -1639,13 +1626,12 @@ export function ownedSessions(project, index, report, {
     } catch (error) {
       const live = running.get(row.addr);
       if (live) {
-        try { if (live.hosted) await live.close(); else await disposeSession(live.session); }
+        try { if (live.hosted) await live.close(); else await closeOarSession(live.session); }
         catch (cleanup) { report(`${row.addr} resume rollback: ${cleanup.message}`); }
         finally { live.unsubscribe?.(); running.delete(row.addr); }
       }
       if (row.backend === 'tui') {
-        const pane = await getPane(job, reopened).catch(() => undefined);
-        if (pane && !completedPane(pane)) await terminalCall(job, 'kill', pane.address).catch(() => {});
+        await closeTerminal(terminalCall.bind(null, job), () => getPane(job, reopened)).catch(() => {});
       }
       releaseHostReservation(job);
       restored.delete(row.addr);
@@ -1659,22 +1645,10 @@ export function ownedSessions(project, index, report, {
     }
 
     const journal = priorClaudeEvents ?? events(row.addr);
-    const confirmedIds = new Set();
-    for (const event of journal) {
-      if (event.inputId) confirmedIds.add(event.inputId);
-      if (event.deliveryId) confirmedIds.add(event.deliveryId);
-      if (typeof event.prompt === 'string') {
-        const parsed = deliveryId(event.prompt);
-        if (parsed) confirmedIds.add(parsed);
-      }
-      if (Array.isArray(event.inputIds)) for (const id of event.inputIds) confirmedIds.add(id);
-    }
-    const hadNativeTurns = confirmedIds.size > 0 ||
-      journal.some(event => ['turn-start', 'turn-end', 'input-received'].includes(event.type) ||
-        ['UserPromptSubmit', 'Stop', 'PreInvocation'].includes(event.hook_event_name)) ||
-      mail.messages.some(message => message.target?.addr === row.addr && Boolean(message.received));
+    const evidence = resumeDeliveryEvidence(journal, deliveryId);
+    evidence.hadNativeTurns ||= mail.messages.some(message => message.target?.addr === row.addr && Boolean(message.received));
     const binding = { ...targetBinding(activated), sessionId: activated.sessionId };
-    const replay = mail.replayForResume(row.addr, binding, { firstId: job.firstId, confirmedIds, hadNativeTurns });
+    const replay = mail.replayForResume(row.addr, binding, { firstId: job.firstId, ...evidence });
     delete job.resumeNativeId;
     delete job.resumingExplicit;
     (job.resumes ??= []).push({ at: Date.now(), by: 'super', sessionId: activated.sessionId, previousEndedAt });
@@ -1720,15 +1694,12 @@ export function ownedSessions(project, index, report, {
         endedAt = (await runtime.close()).endedAt;
         await refreshAccounts(job, row, { transcript: runtime.transcriptPath, runtime });
       }
-      else if (runtime?.session) await disposeSession(runtime.session);
+      else if (runtime?.session) await closeOarSession(runtime.session);
       else endedAt = runtime?.endedAt;
       runtime?.unsubscribe?.();
       running.delete(row.addr);
     } else if (row.backend === 'tui') {
-      const terminal = await getPane(job, row);
-      if (terminal && !completedPane(terminal)) await terminalCall(job, 'kill', terminal.address);
-      const closed = terminal && await getPane(job, row);
-      if (closed && !completedPane(closed)) throw new ErrorCode('not-ready', 'hc has not confirmed pane exit');
+      const closed = await closeTerminal(terminalCall.bind(null, job), () => getPane(job, row));
       endedAt = closed?.finished_ms;
     }
     if (row.backend === 'tui' && row.pane) row = await refreshTui(job, row);
@@ -1744,7 +1715,7 @@ export function ownedSessions(project, index, report, {
     await Promise.allSettled([...running.entries()].filter(([, runtime]) => runtime.unsubscribe).map(async ([addr, runtime]) => {
       try {
         runtime.suspend();
-        await disposeSession(runtime.session);
+        await closeOarSession(runtime.session);
       } catch (error) { report(`${addr}: ${error.message}`); }
       finally { runtime.unsubscribe(); }
     }));

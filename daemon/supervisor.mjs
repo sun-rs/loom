@@ -2762,7 +2762,19 @@ export function createSupervisor(project, {
           throw new CommandError('forbidden', 'Only authenticated Super can resolve a project decision');
         }
         const by = rpcActor?.addr ?? 'user';
-        if (item.stage === 'state-gate') throw new CommandError('not-ready', 'Supply the missing transition evidence');
+        if (item.stage === 'state-gate') {
+          const gatePresent = currentGate(project, item.subject) || mail.messages.some(message =>
+            item.id === 'gate:' + message.id && message.gateId && (message.gateProject ?? project) === project);
+          if (!reminders.migratedGate(item.id) || gatePresent) {
+            throw new CommandError('not-ready', 'Supply the missing transition evidence');
+          }
+          if (!external && rpcActor?.role !== 'super') {
+            throw new CommandError('forbidden', 'Only authenticated Super can close an orphaned migrated gate');
+          }
+          const todo = reminders.finishMigratedGate(item.id, external ? 'external-super' : by, reason.trim(), now());
+          if (!todo) throw new CommandError('not-found', 'Missing archived todo');
+          return { todo };
+        }
         if (item.stage === 'upgrade-delivery' && item.resolvedAt == null) {
           throw new CommandError('not-ready', 'Resolve this delivery with loom admin delivery');
         }

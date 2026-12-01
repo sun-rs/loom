@@ -11,6 +11,7 @@ import { recordWorkerExecutable } from './worker-executables.mjs';
 import { eventPath, readText, writeState } from './io.mjs';
 import { codexEnvironmentArgs, runtimeDirectory } from '../cli/project.mjs';
 import { codexHomeEnvironment } from './codex-launch.mjs';
+import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';
 import { allowNativeQuestions } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
 import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
@@ -90,8 +91,8 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     allowNativeQuestions: allowNativeQuestions(project, row.role), toolGuard: Boolean(env.LOOM_SENIOR_TOOL_LOG),
     autoTrustWorkspace: job.autoTrustWorkspace, ...(controller && { controllerPath: controllerFile(project) }),
     stateDir: join(project, '.project', 'pty'),
-    ...(row.cli === 'claude' && { env: { ...env, DISABLE_AUTOUPDATER: '1' },
-      authMode: job.authMode, unset: [...guardUnset, 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDECODE'] }),
+    ...(row.cli === 'claude' && { env: { ...env, ...claudeEnvironment(command) },
+      authMode: job.authMode, unset: [...guardUnset, 'CLAUDECODE'] }),
     ...(row.cli === 'agy' && job.agyAuthLog && { extraArgs: ['--log-file', job.agyAuthLog] }),
     ...(row.cli === 'codex' && { extraArgs: ['--disable', 'memories', ...codexEnvironmentArgs(codexToolsEnv), ...codexFastArgs(job.fast)] }),
   });

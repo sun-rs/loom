@@ -17,6 +17,8 @@ export function readReminderView(project) {
 export function projectReminders(project, delivery, {
   resolveOwner, ownerName, ownerFor, isResultDelivery, notifySuper, report, config,
 }) {
+  const archive = join(runtimeDirectory(project), 'todos.json');
+  const archivedRows = () => JSON.parse(readText(archive, '[]'));
   let instance;
   const legacy = new Map();
   const publicId = new Map();
@@ -53,10 +55,15 @@ export function projectReminders(project, delivery, {
       legacy.set(id, item.id);
       publicId.set(item.id, id);
     }
-    const source = JSON.parse(readText(join(runtimeDirectory(project), 'todos.json'), '[]'));
-    for (const row of source) {
-      previous.set(row.id, { kind: row.kind, subject: row.subject, stage: row.stage });
-      if (row.resolvedAt != null || legacy.has(row.id) || row.project !== project) continue;
+    for (const row of archivedRows()) {
+      if (row.project !== project) continue;
+      const existing = legacy.get(row.id);
+      previous.set(row.id, archiveMetadata(row));
+      if (row.resolvedAt != null) {
+        if (existing && instance.show(existing)?.closedAt == null) instance.done(existing, row.resolution);
+        continue;
+      }
+      if (existing) continue;
       const stageStartedAt = row.stageEnteredAt ?? row.createdAt;
       const dueAt = stageStartedAt + (row.dueMs ?? (previousDeadlines[row.kind] ?? 30) * minute);
       const migrated = instance.add({ owner: row.owner, type: 'migrated', stage: migrationStage + row.id,
@@ -64,6 +71,15 @@ export function projectReminders(project, delivery, {
       legacy.set(row.id, migrated.id);
       publicId.set(migrated.id, row.id);
     }
+  }
+
+  function archiveMetadata({ kind, subject, stage, resolvedAt, resolvedBy, resolution }) {
+    return { kind, subject, stage, ...(resolvedAt != null && { resolvedAt, resolvedBy, resolution }) };
+  }
+
+  function migratedGate(id) {
+    const row = legacy.has(id) && previous.get(id);
+    return id.startsWith('gate:') && row?.kind === 'gate' && row.stage === 'state-gate';
   }
 
   function submit(input) {
@@ -109,6 +125,21 @@ export function projectReminders(project, delivery, {
     },
     done(id, reason) {
       const result = instance.done(legacy.get(id) ?? id, reason);
+      checkpoint();
+      return display(result);
+    },
+    migratedGate,
+    finishMigratedGate(id, by, reason, at) {
+      const rows = archivedRows();
+      const row = rows.find(item => item.id === id && item.project === project);
+      if (!row || !migratedGate(id)) return;
+      if (row.resolvedAt == null) {
+        Object.assign(row, { resolvedAt: at, resolvedBy: by, resolution: reason });
+        writeState(archive, JSON.stringify(rows) + '\n');
+      }
+      previous.set(id, archiveMetadata(row));
+      const item = lookup(id);
+      const result = item.closedAt == null ? instance.done(item.id, row.resolution) : item;
       checkpoint();
       return display(result);
     },
