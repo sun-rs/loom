@@ -23,6 +23,7 @@
 - macOS 受限无头 worker 由补丁后的 `openOar` 启动，实测 OAR 启动的 agy ACP 进程收到同一槽的四项变量和 `--gemini-dir`。唯一模型输入为「只回复 OK」，原生会话正常结束并恰好回复 `OK`。ACP 主进程日志只有启动、worker 及运行诊断，子进程诊断也没有可提取的账号名，因此此入口的独立日志账号核验欠缺。
 - 本项目的 `.project/loomd/` 已加入 host 写授权保护清单。授权申请、签发及启动复核拒绝覆盖该目录、父目录、正下方文件和符号链接别名，包含 `host-grants.json`、投递 SQLite 和提醒 SQLite。受限运行的 Seatbelt 也使用同一清单。显式 `--unconfined` 在外层 Seatbelt 之外执行，适用的是授权路径检查。
 - 环境回归和授权回归都先在基线上触发失败。最终受影响测试两批分别为 121 项和 22 项通过，`npm run lint` 检查 449 个文件通过，`git diff --check` 通过。
+- 追加 2 将 `daemon/hardening.test.mjs` 纳入受影响测试。五个 agy 夹具各补了一条指向临时目录的绝对 `configDir` 账号记录，原断言全部通过。hardening 共 83 项，77 项通过，6 项失败，与下方记录的基线失败逐项一致。其余受影响测试通过 342 项，其中 `daemon/account-wiring.test.mjs` 的进程在合跑时未退出，终止后用 `--test-force-exit` 单独复跑，6 项全部通过。
 
 ## 清理
 

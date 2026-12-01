@@ -122,7 +122,13 @@ function fixtureProject(t, options = {}) {
     JSON.stringify(new URL('../tasks/PROTO-HARDEN-0/fixtures/native.mjs', import.meta.url).href) + ');\n', { mode: 0o700 });
   for (const dir of ['codex-local', 'xdg-config', 'xdg-data']) mkdirSync(join(project, dir));
   mkdirSync(join(project, '.project'));
-  write('.project/policy.json', { preferred: [], deny: [], delivery: { coalesceMs: 0 } });
+  const policy = { preferred: [], deny: [], delivery: { coalesceMs: 0 } };
+  if (options.agyAccount) {
+    const configDir = join(home, '.gemini', 'antigravity-cli');
+    mkdirSync(configDir, { recursive: true });
+    policy.accounts = { profiles: [{ cli: 'agy', accountRef: 'fixture-agy', configDir, models: ['fixture'] }] };
+  }
+  write('.project/policy.json', policy);
   Object.assign(fixtureEnv, { HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     LOOM_CODEX_BIN: codex, LOOM_AGY_BIN: agy,
     OAR_CODEX_BIN: codex, OAR_ANTIGRAVITY_BIN: agy, CODEX_HOME: join(project, 'codex-local'),
@@ -319,7 +325,7 @@ test('Worker native provider probes and launches record a canonical CLI path', {
 
 test('real ACP text chunks without a final boundary produce an UNCONFIRMED wave wakeup',
   { timeout: 25_000, skip: nestedSeatbeltLimited }, async t => {
-  const f = fixtureProject(t);
+  const f = fixtureProject(t, { agyAccount: true });
   await f.start();
   const leader = await f.spawn('leader', 'LEADER', { mode: 'tui' });
   await f.waitMail(leader.deliveryId);
@@ -390,7 +396,7 @@ test('new OpenCode headless Worker passes a final question denial to OAR', async
 
 test('agy host worker bypasses sandbox-exec under --unconfined grant and keeps it under default grant',
   { timeout: 25_000, skip: process.platform !== 'darwin' || nestedSeatbeltLimited }, async t => {
-  const f = fixtureProject(t);
+  const f = fixtureProject(t, { agyAccount: true });
   f.write('agy-host-probes.json', true);
   await f.start();
   await f.rpc('grant', { target: 'AGY-CONFINED', tier: 'host', reason: 'Fixture confined' });
@@ -412,7 +418,7 @@ test('agy host worker bypasses sandbox-exec under --unconfined grant and keeps i
 
 test('headless agy tiers launch with the recorded 1.5.18 ACP flags',
   { timeout: 25_000, skip: nestedSeatbeltLimited }, async t => {
-  const f = fixtureProject(t);
+  const f = fixtureProject(t, { agyAccount: true });
   await f.start();
   await f.rpc('grant', { target: 'host', tier: 'host', reason: 'Fixture' });
   for (const tier of ['host', 'integration', 'sandbox']) {
@@ -426,7 +432,7 @@ test('headless agy tiers launch with the recorded 1.5.18 ACP flags',
 
 test('invariant [idempotency] agy preflight leaves the host grant available for a successful retry',
   { timeout: 25_000, skip: nestedSeatbeltLimited }, async t => {
-  const f = fixtureProject(t);
+  const f = fixtureProject(t, { agyAccount: true });
   const task = 'ACP-PREFLIGHT';
   const spawn = () => f.spawn('worker', task, { cli: 'agy', tier: 'host' });
   const claims = () => f.read('.project/loomd/host-grants.json').grants[0].claims;
@@ -444,7 +450,7 @@ test('invariant [idempotency] agy preflight leaves the host grant available for 
 
 test('invariant [persistence] a failed native host startup releases its reservation and cannot use a replacement grant',
   { timeout: 25_000, skip: nestedSeatbeltLimited }, async t => {
-  const f = fixtureProject(t);
+  const f = fixtureProject(t, { agyAccount: true });
   const task = 'ACP-FAILED-START';
   const spawn = () => f.spawn('worker', task, { cli: 'agy', tier: 'host' });
   const grant = () => f.rpc('grant', { target: task, tier: 'host', reason: 'Fixture' });
