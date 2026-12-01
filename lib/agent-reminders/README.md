@@ -58,11 +58,13 @@ reminders.close();
 | --- | --- |
 | `add({owner, subject, dueAt?, delayMs?, type?, stage?, stageStartedAt?, dedupeKey?})` | 同步登记开放待办。传绝对 `dueAt` 或相对 `delayMs`，二选一。类型和环节默认 `scheduled` 和「等待期限」。同负责人、类型及去重键合并，加计数并保留首条事项和期限。去重键默认事项文本。 |
 | `done(id, reason)` | 同步结案并保存理由。重复调用返回原结案，下次可用相同事项创建新待办。 |
-| `list({limit = 8, offset = 0}?)` | 返回 `{count, overdue, items}`。只列开放待办，按期限排序。事项最多 48 字符，行只含 `id, owner, subject, type, dueAt, count`。`limit: 0` 可只取计数。 |
+| `list({limit = 8, offset = 0}?)` | 返回 `{count, overdue, items}`。开放待办按期限排序，事项最多 48 字符。行含 `id, owner, subject, type, dueAt, count`，适用时附 `resetsAt`、`silencedAt` 和 `silenceReason`。`limit: 0` 可只取计数。 |
 | `show(id)` | 读取完整待办，包括环节、创建和环节开始时间、期限、计数、提醒进度、状态，以及适用的结案时间和理由。未知 ID 返回 `null`。 |
 | `history({limit = 8, offset = 0}?)` | 显式读取已结待办，返回 `{count, items}`，按结案时间倒序。两个分页接口的单页上限都是 100。 |
 | `onDeliveryEvent(event)` | 由投递模块的回调同步调用。写入失败会向上传递，投递模块可重放。同一投递事件 ID 只处理一次。 |
-| `onEvent(event)` | 创建实例时传入的本地观察回调。事件为 `due`、`reminded`、`escalated`、`closed`，带 `id, owner, at`。入队及升级事件另带 `target, deliveryId`，结案事件带 `reason`。 |
+| `updateQuota(id, {subject, resetsAt})` | 更新已开放的 `account-low-water` 事项及重置时间，保留 ID、期限和提醒进度。 |
+| `refreshQuota()` | 通知调度器重新读取宿主提供的额度和排队状态。 |
+| `onEvent(event)` | 本地观察事件包括 `due`、`reminded`、`escalated`、`silenced`、`closed`，带 `id, owner, at`。入队及升级另带 `target, deliveryId`，静默和结案另带 `reason`。 |
 | `close()` | 退订状态、停止调度、释放 SQLite。 |
 
 时间戳和间隔使用毫秒。待办状态为 `open` 或 `done`。本地观察回调在写入后执行，适合更新界面。`onError` 可接收回调、状态对账或提醒入队异常，默认发进程警告。
@@ -86,10 +88,17 @@ reminders.close();
 
 1. 到期时产生 `due`。同一调度批次按收件地址合并，正文最多列三项，附其余条数。
 2. SQLite 先保存批次，再调用 `delivery.send`。入队成功后记录 `reminded` 或 `escalated`。重启时先查批次投递 ID，续接未提交的提醒进度。入队调用失败默认每秒重试一次，可设 `sendRetryMs`。
-3. 首次提醒后按 `repeatMs` 中的间隔重发，默认 15、30、60 分钟。每次间隔从成功入队时算起。耗尽后，若 `escalation` 配置了上级地址，在 `escalateAfterMs` 后升级一次。升级等待默认使用最后一个退避间隔，空退避表时默认 60 分钟。
-4. 事项由办理人或来源对账结案。结案终止后续调度。已入队的消息仍由投递模块处理。达到提醒或升级上限的未结事项仍可在 TUI 查看和办理。
+3. 首次提醒后按 `repeatMs` 中的间隔重发，默认 10、30、90 分钟。每档从上次成功入队时算起。若配置了 `escalation` 且仍有次数预算，重发结束后等待 `escalateAfterMs` 再升级一次。升级等待默认使用最后一个退避间隔，空退避表时默认 60 分钟。
+4. `maxReminders` 接受正整数或以待办类型为键的对象，键 `default` 用作回退。首报、重发和升级均占一次额度。默认曲线最多 4 次，有升级对象时最多 5 次。旧的自定义 `repeatMs` 仍按原序列执行。
+5. 达上限时记录 `silencedAt`、`silenceReason: 'max-reminders'`，并清除下一次提醒时间。未结事项仍可查看和办理。已入队的消息由投递模块处理。
 
 待办、结案、自动信号去重和提醒批次随 `reminders.sqlite` 保存。提醒模块自身产生的投递使用 `agent-reminders:` ID 前缀，来源处理会跳过这类消息，避免循环。
+
+## 额度暂停
+
+`quotaMaxReminders` 默认 2 次，同时受 `maxReminders` 和 `repeatMs` 约束。额度事项到期首报，后续提醒取退避时间与已知 `resetsAt` 中较晚者。宿主按账号暂停事件创建 `account-low-water` 待办，水位变化调用 `updateQuota`，确认恢复时调用 `done`。
+
+`quotaFor(target, owner)` 可为长排队或结果等待返回 `{resetsAt, owner?}`，表示暂停和可选收件角色。返回 `null` 表示确认目标账号已恢复，相关额度待办自动结案。返回 `undefined` 保留已记录的额度状态。宿主也可通过 `quotaQueue()` 提供尚未进入投递模块的暂停队列消息，字段含 `id, pauseId, target, sender, queuedAt`，超过 `quotaQueueMs`（默认 10 分钟）后生成长排队待办。
 
 ## 送达后的状态观察
 

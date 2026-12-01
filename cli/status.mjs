@@ -532,7 +532,8 @@ export function printStatusSection(section, result, write = console.log) {
   const format = {
     deliveries: row => [row.id, row.status, row.role, row.target, row.reason, row.waitingForWritable?.missing,
       Number.isFinite(row.ageMs) && `${Math.floor(row.ageMs / 60_000)}m`],
-    todos: row => [row.id, row.owner, row.resolvedAt != null ? 'resolved' : row.overdue && 'overdue', row.text ?? row.subject],
+    todos: row => [row.id, row.owner, row.resolvedAt != null ? 'resolved' : row.overdue && 'overdue',
+      row.resolvedAt == null && row.silenceReason === 'max-reminders' && '提醒已达上限', row.text ?? row.subject],
     roles: row => [row.addr, row.role, row.cli, row.state, row.stateSince != null && new Date(row.stateSince).toISOString(), row.reason, row.offline && 'offline', row.limitation, row.agyAuth && 'account ' + row.agyAuth, row.task, row.authMode, row.rules?.state, row.rules?.ruleVersion,
       row.rules?.rulingsVersion, ...(row.pathWarnings ?? []).map(warning => warning.reason)],
   }[section];

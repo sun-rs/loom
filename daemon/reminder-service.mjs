@@ -95,17 +95,19 @@ export function projectReminders(project, delivery, {
   }
 
   function submit(input) {
-    const target = resolveOwner(input.target);
     const notices = [];
+    let quotaNotice = false;
     const text = input.text.split('\n').map(line => {
       const match = /^([0-9a-f]{16}) (.*)$/.exec(line);
       const item = match && instance.show(match[1]);
       if (!item) return line;
-      if ((item.type?.startsWith('monitor-') || item.type === 'account-low-water')) notices.push(item.subject);
+      if (item.quota || item.type?.startsWith('monitor-')) notices.push(item.subject);
+      quotaNotice ||= Boolean(item.quota);
       const age = Math.max(0, Math.floor((Date.now() - item.stageStartedAt) / minute));
       const label = item.type === 'migrated' ? '历史待办' : '待办';
       return `${item.id} · ${item.type} · ${age}m · ${label} · ${match[2]}`;
     }).join('\n');
+    const target = resolveOwner(input.target, quotaNotice);
     if (target) return delivery.sendRaw({ ...input, target, text });
     if (input.target === 'super' && notifySuper && notices.length) {
       notifySuper({ id: input.id, at: Date.now(), text: notices.join(' · ') });
@@ -136,6 +138,10 @@ export function projectReminders(project, delivery, {
       }
     },
     onDeliveryEvent: event => instance?.onDeliveryEvent(event),
+    refreshQuota: () => instance?.refreshQuota(),
+    updateQuota(id, quota) {
+      if (instance?.updateQuota(id, quota)) checkpoint();
+    },
     add({ subject, owner, kind, dueMs, dedupeKey }) {
       const result = instance.add({ subject, owner, type: kind, delayMs: dueMs, dedupeKey });
       checkpoint();

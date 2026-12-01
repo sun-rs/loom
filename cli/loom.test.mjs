@@ -695,6 +695,11 @@ test('R69 quiet status has four or five lines including its offline todo hygiene
     assert.match(f.cli('status', '--section', 'roles', ...format).stdout, limitation);
   }
   assert.match(f.cli('status', '--section', 'todos').stdout, /offline-todo/);
+  writeFileSync(join(runtime, 'reminder-view.json'), JSON.stringify({ count: 1, overdue: 1,
+    items: [{ id: 'silenced-todo', owner: 'leader', overdue: true, subject: 'Quota pause',
+      silencedAt: now, silenceReason: 'max-reminders' }] }));
+  assert.match(f.cli('status', '--section', 'todos').stdout, /silenced-todo.*提醒已达上限/);
+  assert.equal(f.run(0, 'status', '--section', 'todos', '--json').todos[0].silencedAt, now);
   writeFileSync(join(runtime, 'notifications.json'), JSON.stringify([{ id: 'offline-decision', project: f.cwd,
     type: 'needs-decision', text: 'Decide offline', at: now }]));
   assert.match(f.cli('status').stdout, /^Decisions · needs decision 1.*super/m);

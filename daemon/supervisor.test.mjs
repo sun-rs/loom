@@ -4877,7 +4877,7 @@ test('loomd 重启后默认 15 分钟刷新并更新项目账号快照', async t
 
 test('逐 CLI 水位暂停派活并提醒高级角色和 Super，到账后恢复', async t => {
   let at = Date.now();
-  const f = fixture(t, { now: () => at });
+  const f = fixture(t, { now: () => at, deliveryOptions: { longQueueMs: 1 }, reminderOptions: { repeatMs: [50] } });
   f.policy({ accounts: { autoRefresh: { enabled: false }, lowWaterPercent: 0, lowWaterByCli: { agy: 3 } } });
   const d = f.daemon();
   const { session: leader } = await f.spawn(d, 'leader', 'QUOTA-LEADER', undefined, { cli: 'agy' });
@@ -4890,12 +4890,18 @@ test('逐 CLI 水位暂停派活并提醒高级角色和 Super，到账后恢复
     used_percent: used, observed_at: new Date(++at).toISOString(), resets_at: reset,
   }] }, { storageDir: join(f.project, '.project/loomd'), now: () => at });
   await d.tick();
+  await d.handle('send', { target: leader.addr, mode: 'queue', text: '额度暂停前排入工作' }, auditor.addr);
   await inject(97);
   for (let i = 0; i < 5; i++) { await d.tick(); await nextTurn(); }
   await assert.rejects(d.handle('send', { target: leader.addr, mode: 'queue', text: '新增工作' }), { code: 'account-low-water' });
   await assert.rejects(f.spawn(d, 'worker', 'QUOTA-WORKER', leader.addr, { cli: 'agy' }), { code: 'account-low-water' });
-  const notices = (await d.handle('todo', { action: 'list' })).todos.filter(row => row.kind === 'account-low-water');
+  const todos = (await d.handle('todo', { action: 'list' })).todos;
+  const notices = todos.filter(row => row.kind === 'account-low-water');
   assert.deepEqual(notices.map(row => row.owner).sort(), ['auditor', 'super']);
+  const queue = todos.find(row => row.kind === 'long-queue');
+  assert.equal(queue.resetsAt, Date.parse(reset));
+  assert.ok(f.prompts.some(({ addr, input }) => addr !== leader.addr &&
+    input.includes('目标账号额度耗尽') && input.includes(reset)));
   for (const row of [auditor, superRole]) {
     assert.ok(f.prompts.some(({ addr, input }) => addr === row.addr && input.includes('已暂停派活') && input.includes(reset)));
   }
@@ -4905,14 +4911,16 @@ test('逐 CLI 水位暂停派活并提醒高级角色和 Super，到账后恢复
     await nextTurn();
     const updated = (await d.handle('todo', { action: 'list' })).todos.filter(row => row.kind === 'account-low-water');
     assert.deepEqual(updated.map(row => row.id), notices.map(row => row.id));
-    assert.ok(updated.every(row => row.subject.includes(remaining) && row.reminders === 1));
+    assert.ok(updated.every(row => row.subject.includes(remaining) && row.reminders === 1 &&
+      row.nextReminderAt === Date.parse(reset)));
   }
-  assert.equal(f.prompts.filter(({ input }) => input.includes('已暂停派活')).length, 2);
+  assert.equal(f.prompts.filter(({ input }) => input.includes('账号剩余额度')).length, 2);
   const stillLive = (await d.handle('state', { target: leader.addr })).state;
   assert.notEqual(stillLive, 'exited');
   await inject(20);
   await d.tick();
   assert.equal((await d.handle('todo', { action: 'list' })).todos.some(row => row.kind === 'account-low-water'), false);
+  assert.ok((await d.handle('todo', { action: 'show', subject: queue.id })).todo.resolvedAt != null);
   assert.ok((await d.handle('send', { target: leader.addr, mode: 'queue', text: '恢复派活' })).id);
 });
 

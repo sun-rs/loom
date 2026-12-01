@@ -1,6 +1,6 @@
 import { lifecycleService, rosterRows } from './lifecycle-service.mjs';
 import { accountSettings, codexAccountBinding, projectAccounts } from '../lib/account-runtime/index.mjs';
-import { accountDispatch } from '../lib/account-runtime/dispatch.mjs';
+import { quotaReminders } from './quota-reminders.mjs';
 import { agyAccountSwitch } from '../lib/account-runtime/switch-agy.mjs';
 import { configuredAgyAccount } from './worker-environment.mjs';
 import { writeWorkerHandoff } from './worker-handoff.mjs';
@@ -186,9 +186,9 @@ export function createSupervisor(project, {
         if (row.id === 'decision:' + row.subject) notifications.resolve(row.subject, fields);
       }
     },
-    resolveOwner(owner) {
+    resolveOwner(owner, quotaNotice) {
       const row = reminderOwner(owner);
-      return row && row.endedAt == null && sessions.deliveryAddress(row);
+      return row && row.endedAt == null && (!quotaNotice || !quota.low(row)) && sessions.deliveryAddress(row);
     },
     ownerName: owner => reminderOwner(owner)?.role === 'worker' ? owner : reminderOwner(owner)?.role ?? owner,
     ownerFor(source) {
@@ -204,6 +204,19 @@ export function createSupervisor(project, {
       (message.waveBatch || message.continuationBatch) && sessions.rowFor(message.target.addr)?.role === 'leader'),
     report, config: {
       ...reminderOptions,
+      quotaFor(target, owner) {
+        const row = reminderOwner(target);
+        if (!row || row.endedAt != null) return;
+        const pause = quota.pause(row);
+        if (!pause || !owner) return pause;
+        const recipient = [owner, 'leader', 'auditor'].find(role => {
+          const candidate = reminderOwner(role);
+          return candidate?.endedAt === null && !quota.low(candidate);
+        });
+        return { ...pause, owner: recipient ?? 'super' };
+      },
+      quotaQueueMs: deliveryOptions?.longQueueMs || policy.delivery?.workingQueueMs || defaultWorkingQueueMs,
+      quotaQueue: quotaQueuedMessages,
       monitor: {
         ...reminderOptions.monitor,
         isEnded: addr => sessions.deliveryRow(addr)?.endedAt != null,
@@ -221,8 +234,18 @@ export function createSupervisor(project, {
       notifications.add({ ...event, type: 'delivery-health', project, externalOnly: true });
     },
   });
-  const quota = accountDispatch(project, { read: accounts.read, settings: () => accountSettings(project),
+  const quota = quotaReminders(project, { read: accounts.read, settings: () => accountSettings(project),
     binding: boundAccount, rows: sessions.rows, reminders });
+  function quotaQueuedMessages() {
+    if (!quota.hasPausedAccounts()) return [];
+    return mail.messages.flatMap(message => {
+      if (message.phase !== 'queued' || message.combinedInto || heldDelivery(message)) return [];
+      const row = sessions.rowFor(message.target.addr);
+      const pause = row?.endedAt === null && quota.low(row);
+      return pause ? [{ id: message.id, pauseId: pause.id, queuedAt: message.createdAt,
+        target: sessions.deliveryAddress(row), sender: message.from?.addr ?? 'loom' }] : [];
+    });
+  }
   const agySwitch = agyAccountSwitch(project, {
     rows: sessions.rows, jobs: sessions.jobs,
     ready: async (row, job) => isReleased(job) ||
@@ -257,11 +280,16 @@ export function createSupervisor(project, {
       return successor;
     },
   });
+  function refreshQuota(settings) {
+    quota.refresh([...['claude', 'opencode'].map(cli => ({ cli, accountRef: 'default' })), codexBinding, ...settings.profiles]);
+  }
+
   function activateDelivery() {
     delivery.activate();
     reminders.activate(new Map(notifications.list(project, false, true)
       .filter(event => event.type === 'needs-decision' && event.resolvedAt != null)
       .map(event => ['decision:' + event.id, event])));
+    refreshQuota(accountSettings(project));
   }
 
   function todoList(filters) {
@@ -2176,7 +2204,7 @@ export function createSupervisor(project, {
     codexBinding = await codexAccountBinding(accountOptions.env ?? process.env, accountOptions).catch(() => codexBinding);
     await accounts.flush();
     const settings = accountSettings(project);
-    quota.refresh([...['claude', 'opencode'].map(cli => ({ cli, accountRef: 'default' })), codexBinding, ...settings.profiles]);
+    refreshQuota(settings);
     accounts.auto(settings);
     await agySwitch.advance().catch(error => report('agy 切换等待处理 · ' + (error.code ?? 'launch-failed')));
     for (const job of sessions.jobs.values()) {
