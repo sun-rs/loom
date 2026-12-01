@@ -13,6 +13,12 @@ export function projectDelivery(project, sessions, { onEvent, longQueueMs, confi
     subscribe(listener) {
       const aliases = new Map();
       const published = new Map();
+      const remove = event => {
+        const { address } = event;
+        listener({ ...event, address: aliases.get(address) ?? address });
+        aliases.delete(address);
+        published.delete(address);
+      };
       const publish = row => {
         const mapped = sessions.deliveryStatus(row);
         if (mapped) {
@@ -21,24 +27,23 @@ export function projectDelivery(project, sessions, { onEvent, longQueueMs, confi
           published.set(row.address, key);
           aliases.set(row.address, mapped.address);
           listener({ type: 'status', row: mapped });
-        } else if (aliases.has(row.address)) {
-          listener({ type: 'removed', address: aliases.get(row.address) });
-          aliases.delete(row.address);
-          published.delete(row.address);
+        } else if (aliases.has(row.address)) remove({ type: 'removed', address: row.address });
+      };
+      const refresh = () => {
+        sessions.deliverySnapshot().filter(row => row.source !== 'hc' || agent.hcOnline()).forEach(publish);
+        for (const [address, target] of aliases) {
+          // A stopped provider can vanish from the snapshot without publishing a final frame.
+          if (sessions.deliveryRow(target)?.endedAt != null) remove({ type: 'removed', address });
         }
       };
-      const refresh = () => sessions.deliverySnapshot().filter(row => row.source !== 'hc' || agent.hcOnline()).forEach(publish);
       subscribers.add(refresh);
       const unsubscribe = agent.subscribe(event => {
         if (event.type === 'snapshot') {
           refresh();
           if (agent.hcOnline()) listener({ type: 'connected', source: 'hc' });
         } else if (event.type === 'status') publish(event.row);
-        else if (event.type === 'removed') {
-          listener({ ...event, address: aliases.get(event.address) ?? event.address });
-          aliases.delete(event.address);
-          published.delete(event.address);
-        } else {
+        else if (event.type === 'removed') remove(event);
+        else {
           if (event.type === 'disconnected') published.clear();
           listener(event);
         }

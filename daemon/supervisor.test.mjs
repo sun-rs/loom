@@ -25,6 +25,7 @@ import { printStatusSummary } from '../cli/status-summary.mjs';
 import { createAgentState } from '../lib/agent-state/index.mjs';
 import { agentStateDirectory } from './agent-status.mjs';
 import { createSupervisor } from './supervisor.mjs';
+import { projectDelivery } from './delivery-service.mjs';
 import { hostWorkerEnvironment } from './host-worker.mjs';
 import { projectIndex, socketPath } from '../cli/project.mjs';
 import { readArtifacts } from '../cli/artifacts.mjs';
@@ -990,6 +991,29 @@ test('agent-state reports working and blocked alongside existing watch stuck not
   const { notifications } = await d.handle('notifications', { history: true });
   assert.equal(notifications.filter(event => event.addr === leader.addr && event.type === 'target-awaiting-user').length, 1);
   assert(notifications.some(event => event.id === 'legacy-watch' && event.type === 'stuck'));
+});
+
+test('the delivery observer retires a confirmed stopped role without dropping a temporarily offline role', () => {
+  const target = { address: 't1', source: 'hc', state: 'blocked', kind: 'question', seq: 1 };
+  let observed = [target];
+  const session = { addr: 'worker', endedAt: null };
+  const delivery = projectDelivery('/fixture', {
+    agentState: { hcOnline: () => true, subscribe(listener) { listener({ type: 'snapshot' }); return () => {}; } },
+    deliverySnapshot: () => observed,
+    deliveryStatus: row => ({ ...row, address: session.addr }),
+    deliveryRow: address => address === session.addr ? session : undefined,
+  });
+  const events = [];
+  const unsubscribe = delivery.state.subscribe(event => events.push(event));
+  assert.equal(events[0].row.kind, 'question');
+  observed = [];
+  delivery.setDispatchGate(() => false);
+  assert.equal(events.some(event => event.type === 'removed'), false);
+  session.endedAt = Date.now();
+  delivery.setDispatchGate(() => false);
+  delivery.setDispatchGate(() => false);
+  assert.deepEqual(events.filter(event => event.type === 'removed'), [{ type: 'removed', address: session.addr }]);
+  unsubscribe();
 });
 
 test('agent-state startup blocker notice uses the reported reason and start time', async t => {
@@ -2959,9 +2983,16 @@ test('delivered workers release by Leader or TTL and resume Codex, agy, Claude a
   await d.tick();
   // The result has landed natively but the next daemon scan has yet to run.
   assert.equal((await release(codex)).state, 'offline');
-  for (let i = 0; i < 3; i++) await d.tick();
-  const retained = (await state(agy)).retention;
-  assert(retained.remainingMs > 0);
+  let retained;
+  const ttlWorkers = [agy, claude, opencode];
+  for (let i = 0; i < 12; i++) {
+    await d.tick();
+    retained = await Promise.all(ttlWorkers.map(async worker => (await state(worker)).retention));
+    if (retained.every(item => item.eligible && item.idleSince != null)) break;
+  }
+  assert(retained.every(item => item.eligible && item.idleSince != null), 'all results are received before advancing TTL');
+  assert(retained[0].remainingMs > 0);
+  assert(retained[2].remainingMs > 0);
   advance = 61_000;
   await d.tick();
   assert.equal((await state(agy)).state, 'offline');
