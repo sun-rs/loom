@@ -1,8 +1,8 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createAgentState } from '../../../agent-state/index.mjs';
-import { readReply } from '../../../agent-state/transcript.mjs';
+import { createAgentState } from '../../../lib/agent-state/index.mjs';
+import { readReply } from '../../../lib/agent-state/transcript.mjs';
 import { agentStateDirectory } from '../../../daemon/agent-status.mjs';
 import { main } from '../../../daemon/main.mjs';
 import { eventPath } from '../../../daemon/io.mjs';

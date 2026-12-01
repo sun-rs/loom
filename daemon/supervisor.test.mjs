@@ -22,7 +22,7 @@ import { estimateTokens } from '../lib/token-budget.mjs';
 import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { writeMemory } from '../memory/project.mjs';
 import { printStatusSummary } from '../cli/status-summary.mjs';
-import { createAgentState } from '../agent-state/index.mjs';
+import { createAgentState } from '../lib/agent-state/index.mjs';
 import { agentStateDirectory } from './agent-status.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { hostWorkerEnvironment } from './host-worker.mjs';

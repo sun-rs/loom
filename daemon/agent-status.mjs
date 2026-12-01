@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { readAgentState } from '../agent-state/index.mjs';
+import { readAgentState } from '../lib/agent-state/index.mjs';
 import { runtimeDirectory } from '../cli/project.mjs';
 
 export const agentStateDirectory = project => join(runtimeDirectory(project), 'agent-state');

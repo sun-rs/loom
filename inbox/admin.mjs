@@ -1,5 +1,5 @@
 import { CommandError } from '../cli/sessions.mjs';
-import { writableAgent } from '../agent-state/state.mjs';
+import { writableAgent } from '../lib/agent-state/state.mjs';
 import { messageIdPattern } from './message.mjs';
 import { readInbox } from './store.mjs';
 

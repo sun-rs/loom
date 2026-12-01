@@ -2,7 +2,7 @@ import { promptKind } from '../adapters/prompt-state.mjs';
 import { randomUUID } from 'node:crypto';
 import { openStore } from './store.mjs';
 import { refusals } from './tui.mjs';
-import { writableAgent } from '../agent-state/state.mjs';
+import { writableAgent } from '../lib/agent-state/state.mjs';
 import { checksDeliveryIntegrity, combinedDeliveryText, deliveryFailed, gateVerdict, payloadDigest, receiptFields, replyConclusion, wireText } from './message.mjs';
 import { replyForDelivery } from './reply-file.mjs';
 import { defaultReplyBytes } from '../cli/policy.mjs';

@@ -6,7 +6,7 @@ import { isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:pa
 import { CommandError as ErrorCode, resolveTarget } from '../cli/sessions.mjs';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { roles, rotatingRoles } from '../index/index.mjs';
-import { writableAgent } from '../agent-state/state.mjs';
+import { writableAgent } from '../lib/agent-state/state.mjs';
 import { hc, hcAt, tui, addressPattern } from '../inbox/tui.mjs';
 import { deliveryId, messageIdPattern, payloadDigest, wireText } from '../inbox/message.mjs';
 import claude from '../adapters/claude/index.mjs';

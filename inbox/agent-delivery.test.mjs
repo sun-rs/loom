@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { createAgentState } from '../agent-state/index.mjs';
+import { createAgentState } from '../lib/agent-state/index.mjs';
 import { inbox } from './engine.mjs';
 import { wireText } from './message.mjs';
 import { lookup, publish } from './store.mjs';

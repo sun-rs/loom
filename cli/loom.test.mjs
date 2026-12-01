@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { createAgentState } from '../agent-state/index.mjs';
+import { createAgentState } from '../lib/agent-state/index.mjs';
 import { agentStateDirectory } from '../daemon/agent-status.mjs';
 import { openIndex } from '../index/index.mjs';
 import { readPolicy, spawnProfile } from './policy.mjs';

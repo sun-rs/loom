@@ -2,9 +2,10 @@
 
 收集 HC 管理的 TUI 和 OAR 无头会话状态。包独立于 loom_new 源码，运行时依赖 Node.js 24+、HC 和固定版本的 `@botiverse/oar@0.130.1`。仅使用 OAR 时可设 `hc: false`。
 
+在 Loom 仓库根目录运行模块测试。
+
 ```sh
-npm ci
-npm test
+npm run test:agent-state
 ```
 
 ## 接口

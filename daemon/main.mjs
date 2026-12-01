@@ -7,7 +7,7 @@ import { projectDirectory, projectOption, runtimeDirectory, socketPath } from '.
 import { claimProject } from '../relay/lock.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { maxLine, request } from './rpc.mjs';
-import { createAgentState } from '../agent-state/index.mjs';
+import { createAgentState } from '../lib/agent-state/index.mjs';
 import { agentStateDirectory } from './agent-status.mjs';
 import { projectLayout } from './herdr-layout.mjs';
 import { readText, syncDirectory } from './io.mjs';

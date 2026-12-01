@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { createAgentState } from '../agent-state/index.mjs';
+import { createAgentState } from '../lib/agent-state/index.mjs';
 import { compactStatus, printStatusSummary } from '../cli/status-summary.mjs';
 import { projectIndex } from '../cli/project.mjs';
 import { projectStatus } from '../cli/status.mjs';

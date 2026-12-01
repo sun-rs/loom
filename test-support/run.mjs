@@ -60,7 +60,7 @@ function main() {
     const args = process.argv.slice(2);
     const fromRoot = args[0] === '--project-root';
     if (fromRoot) args.shift();
-    // Discover root tests, including agent-state/test, from the same root as targeted paths.
+    // Discover all tests from the project root, including lib/agent-state/test.
     const cwd = fromRoot ? fileURLToPath(new URL('../', import.meta.url)) : process.cwd();
     const child = spawnSync(process.execPath, ['--test', ...args], { cwd, env, stdio: 'inherit' });
     const violations = join(root, 'spawn-violations');

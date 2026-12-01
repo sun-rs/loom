@@ -1,6 +1,6 @@
 import { deliveryFailed, isBlockedReply, replyConclusion } from '../inbox/message.mjs';
 import { reportedContext } from '../cli/state.mjs';
-import { writableAgent } from '../agent-state/state.mjs';
+import { writableAgent } from '../lib/agent-state/state.mjs';
 
 const delivered = message => Boolean(message?.received && !deliveryFailed(message));
 export const workerStallMs = 10 * 60_000;

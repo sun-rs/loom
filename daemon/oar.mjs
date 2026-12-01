@@ -1,7 +1,7 @@
 import * as observe from '@botiverse/oar/observe';
 import { agyAuthEvidence } from './agy-auth.mjs';
-import { writableAgent } from '../agent-state/state.mjs';
-import { createOarObserver } from '../agent-state/oar.mjs';
+import { writableAgent } from '../lib/agent-state/state.mjs';
+import { createOarObserver } from '../lib/agent-state/oar.mjs';
 import { accountTime, parseClaudeRateLimitEvent } from '../adapters/accounts/passive.mjs';
 import { approval, choice, codexPrompt, promptDetails } from '../adapters/prompt-state.mjs';
 import { appendFileSync, constants, lstatSync, realpathSync, rmSync } from 'node:fs';
