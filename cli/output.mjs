@@ -24,9 +24,11 @@ export function commandOutput(invocation) {
       const terminals = typeof body === 'string' && !process.stdout.isTTY ? { stdout: { width: lineWidth(body) } } : {};
       return write(human, { human: body }, terminals);
     },
-    notice(message) {
+    notice(message, { singleLine = false } = {}) {
       if (invocation.mode !== 'json') {
-        write(human, { human: message }, { stdout: terminal(process.stderr) }, process.stderr);
+        const stdout = terminal(process.stderr);
+        if (singleLine) stdout.width = lineWidth(message);
+        write(human, { human: message }, { stdout }, process.stderr);
       }
     },
     document(body) {

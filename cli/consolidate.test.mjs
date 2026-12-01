@@ -511,6 +511,62 @@ test('status summarizes incumbent roles in JSON and quiet human output', async t
   assert.ok(lines(full.stdout).length > lines(short.stdout).length, full.stdout);
 });
 
+test('status outside a Loom project shows registered projects and global quota', async t => {
+  const f = fixture(t);
+  const { registerGlobalProject } = await import('../daemon/global-registry.mjs');
+  const { collect } = await import('../lib/agent-accounts/index.mjs');
+  const offline = join(f.root, 'offline');
+  const offlineRuntime = join(offline, '.project', 'loomd');
+  mkdirSync(offlineRuntime, { recursive: true });
+  registerGlobalProject(offline);
+  registerGlobalProject(f.project);
+  f.responses.set('status', () => ({ sessions: [{ role: 'leader', state: 'busy' }], todoCount: 3,
+    health: { projects: [{ project: f.project, pendingCount: 2 }] } }));
+  const reading = { cli: 'claude', source: 'claude-headless',
+    account_ref: 'default', limit_id: 'claude', bucket: 'primary', used_percent: 10, window_minutes: 300,
+    observed_at: new Date(Date.now()).toISOString(), resets_at: new Date(Date.now() + 60_000).toISOString(),
+  };
+  await collect({ kind: 'observations', payload: [reading] }, { storageDir: f.runtime });
+  await collect({ kind: 'observations', payload: [{ ...reading, used_percent: 99,
+    observed_at: new Date(Date.now() - 120_000).toISOString(),
+  }] }, { storageDir: offlineRuntime });
+  const unrelated = join(f.root, 'unrelated');
+  mkdirSync(join(unrelated, '.git'), { recursive: true });
+  process.chdir(unrelated);
+  const result = await f.run(['status']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /全局/);
+  assert.match(result.stdout, /p · 在线 · leader busy · 待办 3 · 待决 2/);
+  assert.match(result.stdout, /offline · 离线 · 无角色 · 待办 0 · 待决 0/);
+  assert.match(result.stdout, /claude[\s\S]*90%/);
+  assert.doesNotMatch(result.stdout, /unrelated/);
+  const machine = await f.run(['status', '--json']);
+  assert.equal(JSON.parse(machine.stdout).scope, 'global');
+  assert.equal(JSON.parse(machine.stdout).projects.find(row => row.online).pendingDecisions, 2);
+  const accounts = await f.run(['accounts']);
+  assert.match(accounts.stdout, /claude[\s\S]*90%/);
+});
+
+test('account quota blocks show reset and freshness with the old details on --verbose', async t => {
+  const f = fixture(t);
+  const { collect } = await import('../lib/agent-accounts/index.mjs');
+  const observed_at = new Date(Date.now()).toISOString();
+  await collect({ kind: 'observations', payload: [['primary', 300, 10], ['secondary', 10080, 20]].map(([bucket, window_minutes, used_percent]) => ({
+    cli: 'claude', source: 'claude-headless', account_ref: 'default', limit_id: 'claude', bucket, window_minutes,
+    used_percent, observed_at, resets_at: new Date(Date.now() + 3_600_000).toISOString(),
+  })) }, { storageDir: f.runtime });
+  const result = await f.run(['accounts']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /claude\n\s+账号[^\n]+\n\s+5h[^\n]+90%[^\n]+重置[^\n]+\n\s+周[^\n]+80%[^\n]+重置[^\n]+\n\s+数据[^\n]+/u);
+  assert.doesNotMatch(result.stdout, /claude-headless/);
+  const verbose = await f.run(['accounts', '--verbose']);
+  assert.equal(verbose.code, 0, verbose.stderr);
+  assert.match(verbose.stdout, /claude-headless/);
+  const json = await f.run(['accounts', '--json']);
+  const verboseJson = await f.run(['accounts', '--json', '--verbose']);
+  assert.equal(verboseJson.stdout, json.stdout);
+});
+
 test('project scope resolves upward outside and uses the managed project when cwd differs', async t => {
   const f = fixture(t);
   const nested = join(f.project, 'nested');

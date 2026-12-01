@@ -1,13 +1,11 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { lstat, readdir } from 'node:fs/promises';
 import { constants, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchTerminal } from '../lib/agent-session/lib/lifecycle.mjs';
-import { CLAUDE, CLIS, accountName, launchEnvironment, normalizedAgyAccount } from '../lib/agent-session/lib/providers.mjs';
-import { readPrefix, until } from '../lib/agent-session/lib/system.mjs';
+import { CLAUDE, CLIS, launchEnvironment, normalizedAgyAccount } from '../lib/agent-session/lib/providers.mjs';
 import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { withFileLock } from '../lib/accounts/file-lock.mjs';
 import { herdrCommands } from '../daemon/herdr-layout.mjs';
@@ -19,11 +17,12 @@ import { resolveAccounts } from '../lib/accounts/global.mjs';
 import { activeAccount } from '../lib/accounts/profiles.mjs';
 import { CommandError } from './sessions.mjs';
 import { roleEnvironmentKeys } from './launch-environment.mjs';
+import { agyAccountFingerprint, observeAgyAccount } from './launch-verification.mjs';
+import { redactText } from '../lib/agent-accounts/lib/accounts/view.mjs';
 
 export const manualClis = CLIS;
 const userSpace = '用户';
 const paneEntry = fileURLToPath(new URL('./launch-environment.mjs', import.meta.url));
-const agyLogin = /^[IWEF]\d{4} [\d:.]+[ \t]+(\d+)[ \t]+[^\]\r\n]+\][ \t]+(?:OAuth:[ \t]+)?(?:authenticated|logged in|signed in)(?: successfully)? (?:as|with account)[ \t]*[:=]?[ \t]*([\w.+@-]+)(?=[ \t\r]*\n)/gim;
 
 function useCodexHome(account) {
   const env = { ...process.env, HOME: userInfo().homedir };
@@ -69,28 +68,6 @@ async function openUserPane(commands, { cli, cwd, argv }) {
   });
 }
 
-async function reportAgyAccount(directory, pid, since, expected, report, ended) {
-  // agy writes cli-*.log under TMPDIR/log by default. Only accept evidence from this launch.
-  const actual = Number.isSafeInteger(pid) && await until(async () => {
-    const logDir = join(directory, 'log');
-    const info = await lstat(logDir).catch(() => null);
-    const files = info?.isDirectory() ? await readdir(logDir, { withFileTypes: true }).catch(() => []) : [];
-    for (const file of files) {
-      if (!file.isFile() || !/^cli-.*\.log$/.test(file.name)) continue;
-      const path = join(logDir, file.name);
-      const stat = await lstat(path).catch(() => null);
-      if (!stat?.isFile() || stat.birthtimeMs < since) continue;
-      const text = await readPrefix(path, 128 * 1024, { since }).catch(() => '');
-      const account = accountName([...text.matchAll(agyLogin)].findLast(match => Number(match[1]) === pid)?.[2]);
-      if (account) return account;
-    }
-    return ended() ? true : null;
-  }, 10_000, 200);
-  const status = typeof actual !== 'string' ? 'unverified' :
-    normalizedAgyAccount(expected) === normalizedAgyAccount(actual) ? 'verified' : 'mismatch';
-  report(`agy account ${status} (actual ${typeof actual === 'string' ? actual : 'unknown'}, expected ${expected})`);
-}
-
 function approvedClaude(checkEntry) {
   const home = userInfo().homedir;
   const env = { ...process.env, HOME: home };
@@ -121,21 +98,24 @@ export async function launchManualCli({ cli, args }, {
   const since = Date.now();
   if (!process.env.HC_TERMINAL_ID) {
     // The fixed shell program quotes the positional parameters individually. No CLI text is shell source.
-    const paneArgv = ['/bin/sh', '-c', 'exec "$@"', 'loom-cli', process.execPath, paneEntry, ...argv];
+    const verification = cli === 'agy' ? ['--verify-agy', nativeTmp, String(since), agyAccountFingerprint(account.authAccount)] : [];
+    const paneArgv = ['/bin/sh', '-c', 'exec "$@"', 'loom-cli', process.execPath, paneEntry, ...verification, ...argv];
     const commands = await connectHerdr();
     const pane = await openUserPane(commands, { cli, cwd, argv: paneArgv });
-    report(`Started ${cli} in hc terminal ${pane.address} (${userSpace})`);
-    if (cli === 'agy') {
-      const observed = pane.pid ? pane : await Promise.resolve()
-        .then(() => commands.hc('get', pane.address)).catch(() => pane);
-      await reportAgyAccount(nativeTmp, observed?.pid, since, account.authAccount, report, () => observed?.state === 'finished');
-    }
+    const label = redactText(account?.alias ?? account?.accountRef ?? '当前登录');
+    const checking = cli === 'agy' ? ' · 账号核验中，可用 loom accounts 查看' : '';
+    report(`${cli} · ${pane.address} (${userSpace}) · 账号 ${label}${checking}`);
     return 0;
   }
   const child = runForeground(argv, cwd);
   if (cli !== 'agy') return await child;
   let ended = false;
   const running = Promise.resolve(child).finally(() => { ended = true; });
-  const [code] = await Promise.all([running, reportAgyAccount(nativeTmp, child?.pid, since, account.authAccount, report, () => ended)]);
+  const verify = observeAgyAccount(nativeTmp, child?.pid, since, () => ended).then(actual => {
+    if (actual && normalizedAgyAccount(account.authAccount) !== normalizedAgyAccount(actual)) {
+      report(`agy account mismatch (actual ${actual}, expected ${account.authAccount})`);
+    }
+  });
+  const [code] = await Promise.all([running, verify]);
   return code;
 }

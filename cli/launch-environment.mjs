@@ -1,3 +1,6 @@
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
 const roleKeys = [
   'LOOM_PROJECT', 'LOOM_ROLE', 'LOOM_ADDR', 'LOOM_CAPABILITY', 'LOOM_EXTERNAL_SUPER', 'HC_TERMINAL_ID',
   'OAR_SESSION_ID', 'LOOM_BIN', 'LOOM_NODE', 'LOOM_NODE_ROOT', 'LOOM_RELEASE_ID', 'LOOM_SKILL_ROOT', 'LOOM_HOOK_RELEASE', 'LOOM_WORKER_TMP',
@@ -12,6 +15,16 @@ export function roleEnvironmentKeys(env = process.env) {
 if (import.meta.main) {
   // A new pane inherits Herdr's environment, which can differ from the launcher's environment.
   for (const key of roleEnvironmentKeys()) delete process.env[key];
-  const argv = process.argv.slice(2);
+  let argv = process.argv.slice(2);
+  if (argv[0] === '--verify-agy') {
+    const [, directory, since, fingerprint, ...native] = argv;
+    const verifier = fileURLToPath(new URL('./launch-verification.mjs', import.meta.url));
+    // execve preserves this PID. The verifier can report only into the new pane.
+    const child = spawn(process.execPath, [verifier, directory, String(process.pid), since, fingerprint],
+      { stdio: ['ignore', 'ignore', 'inherit'] });
+    child.on('error', () => {});
+    child.unref();
+    argv = native;
+  }
   process.execve(argv[0], argv, process.env);
 }

@@ -4917,10 +4917,17 @@ test('逐 CLI 水位暂停派活并提醒高级角色和 Super，到账后恢复
   assert.equal(f.prompts.filter(({ input }) => input.includes('账号剩余额度')).length, 2);
   const stillLive = (await d.handle('state', { target: leader.addr })).state;
   assert.notEqual(stillLive, 'exited');
+  await collect({ kind: 'incident', payload: [{ cli: 'agy', account_ref: 'fixture-agy',
+    session_id: leader.addr, status: 'quota-wait', observed_at: new Date(++at).toISOString(),
+  }] }, { storageDir: join(f.project, '.project/loomd'), now: () => at });
+  await d.tick();
   await inject(20);
   await d.tick();
   assert.equal((await d.handle('todo', { action: 'list' })).todos.some(row => row.kind === 'account-low-water'), false);
   assert.ok((await d.handle('todo', { action: 'show', subject: queue.id })).todo.resolvedAt != null);
+  const completed = (await d.handle('todo', { action: 'list', all: true })).todos.filter(row => notices.some(notice => notice.id === row.id));
+  assert.equal(completed.length, 2);
+  assert.ok(completed.every(todo => todo.resolvedAt != null && todo.resolution === '额度已恢复'));
   assert.ok((await d.handle('send', { target: leader.addr, mode: 'queue', text: '恢复派活' })).id);
 });
 

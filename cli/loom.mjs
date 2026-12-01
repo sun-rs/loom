@@ -79,7 +79,7 @@ const commands = {
   'global-accounts': { ...projectArgs, ...flags('json', 'apply') },
   accounts: {
     ...projectArgs,
-    ...flags('json', 'refresh', 'offline', 'confirm', 'confirm-source-paused', 'confirm-received'),
+    ...flags('json', 'refresh', 'offline', 'verbose', 'confirm', 'confirm-source-paused', 'confirm-received'),
     ...strings('alias', 'codex-home', 'card', 'from-home', 'from-logins', 'operation-id', 'output'),
     cli: { type: 'string', multiple: true },
   },
@@ -397,7 +397,7 @@ export async function main(argv, manualOptions) {
   if (manualClis.includes(group)) {
     const invocation = parseInvocation(loomManifest, [group]);
     const { notice } = commandOutput(invocation);
-    try { return await launchManualCli({ cli: group, args: rest }, { report: notice, ...manualOptions }); }
+    try { return await launchManualCli({ cli: group, args: rest }, { report: message => notice(message, { singleLine: true }), ...manualOptions }); }
     catch (error) { return reportError(error, [group], invocation, { manual: true }); }
   }
   let selectedRole;
@@ -696,7 +696,8 @@ async function runCommand(routing, output, invocation, fail) {
       output.json(await memoryCommand(directory, positionals, values));
       return 0;
     }
-    const directory = projectDirectory(values.project);
+    const globalOverview = command === 'status' || command === 'accounts' && !positionals.length && !values.json && !values.refresh;
+    const directory = projectDirectory(values.project, undefined, { fallback: !globalOverview });
     let result;
     if (command === 'todo') {
       await todo(directory, values, positionals, output);
@@ -857,14 +858,16 @@ async function runCommand(routing, output, invocation, fail) {
       if (command !== 'accounts' && positionals.length) invalid(argumentMessages[command]?.[0] ?? 'Unexpected positional argument');
       if (command === 'accounts') {
         const {
-          formatAccountsText, formatCodexVaultText, runAccounts, runCodexVaultCommand,
+          formatAccountsText, formatCodexVaultText, parseAccountClis, runAccounts, runCodexVaultCommand,
         } = await import('./accounts.mjs');
+        const { formatAccountOverview, globalAccountView } = await import('./account-overview.mjs');
+        const format = values.verbose ? formatAccountsText : formatAccountOverview;
         if (positionals.length) {
           const { action, result: subResult } = await runCodexVaultCommand(positionals, { ...values, project: directory });
           result = subResult;
           if (!values.json) {
             output.human(action === 'overview'
-              ? formatAccountsText(result)
+              ? format(result)
               : formatCodexVaultText(action, result));
             return 0;
           }
@@ -873,9 +876,14 @@ async function runCommand(routing, output, invocation, fail) {
             return 0;
           }
         } else {
-          result = await runAccounts({ ...values, project: directory });
+          if (directory) result = await runAccounts({ ...values, project: directory });
+          else {
+            const selected = parseAccountClis(values.cli);
+            result = globalAccountView();
+            if (selected) result.accounts = result.accounts.filter(account => selected.includes(account.cli));
+          }
           if (!values.json) {
-            output.human(formatAccountsText(result));
+            output.human(format(result));
             return 0;
           }
         }
@@ -890,6 +898,15 @@ async function runCommand(routing, output, invocation, fail) {
         const { offset, limit } = values;
         if ([offset, limit].some(value => value !== undefined && (view !== 'roster' || !/^\d+$/.test(value)))) {
           invalid('Roster paging requires a nonnegative integer');
+        }
+        if (!directory) {
+          if (section && section !== 'accounts') invalid('Select a Loom project with --project DIR for this status section');
+          const { globalStatus, globalProjectOverview } = await import('./global-status.mjs');
+          const { formatAccountOverview } = await import('./account-overview.mjs');
+          const report = await globalStatus();
+          if (json) return output.json(section ? { ok: true, scope: 'global', accounts: report.accounts } : report);
+          if (!section) output.document(globalProjectOverview(report.projects) + '\n');
+          return output.human('\n全局账号额度\n\n' + formatAccountOverview(report));
         }
         const snapshot = await projectStatus(directory, { all, view,
           ...(offset !== undefined && { offset: Number(offset) }), ...(limit !== undefined && { limit: Number(limit) }) });

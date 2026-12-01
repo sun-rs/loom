@@ -234,7 +234,8 @@ export function createSupervisor(project, {
       notifications.add({ ...event, type: 'delivery-health', project, externalOnly: true });
     },
   });
-  const quota = quotaReminders(project, { read: accounts.read, settings: () => accountSettings(project),
+  const quota = quotaReminders(project, {
+    read: aliases => accounts.read(aliases, { preferLatestQuota: true }), settings: () => accountSettings(project),
     binding: boundAccount, rows: sessions.rows, reminders });
   function quotaQueuedMessages() {
     if (!quota.hasPausedAccounts()) return [];
@@ -2771,7 +2772,9 @@ export function createSupervisor(project, {
           throw new CommandError('forbidden', 'Account refresh requires authenticated Super or a Worker with an active host grant');
         }
         const providers = parseAccountClis(args?.providers ?? args?.clis);
-        return accounts.refresh({ providers, force: !(args?.auto === true || args?.force === false) });
+        const refreshed = await accounts.refresh({ providers, force: !(args?.auto === true || args?.force === false) });
+        refreshQuota(accountSettings(project));
+        return refreshed;
       }
       if (command === 'accounts-switch-agy') {
         if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', '切换 agy 账号需要 Super 授权');

@@ -184,7 +184,7 @@ test('accounts --refresh prints each resolved executable in JSON and text only o
   const run = (...flags) => promisify(execFile)(process.execPath, [
     fileURLToPath(new URL('./loom.mjs', import.meta.url)), 'accounts', '--project', project, ...flags,
   ]);
-  const [json, text, snapshot] = await Promise.all([run('--refresh', '--json'), run('--refresh'), run('--json')]);
+  const [json, text, snapshot] = await Promise.all([run('--refresh', '--json'), run('--refresh', '--verbose'), run('--json')]);
   assert.equal(JSON.parse(snapshot.stdout).resolvedExecutables, undefined);
   await t.test('JSON', () => assert.deepEqual(JSON.parse(json.stdout).resolvedExecutables, expected));
   await t.test('text', () => {
@@ -661,7 +661,7 @@ exit 99
     assert.equal(existsSync(opencodeSentinel), false, 'opencode sentinel must never be called');
 
     // 2. Repeated --cli flags in text mode
-    const refreshText = run(['accounts', '--refresh', '--cli', 'codex', '--cli', 'agy']);
+    const refreshText = run(['accounts', '--refresh', '--verbose', '--cli', 'codex', '--cli', 'agy']);
     assert.ifError(refreshText.error);
     assert.equal(refreshText.status, 0, refreshText.stderr || refreshText.stdout);
     assert.ok(refreshText.stdout.trim().length > 0);
@@ -680,8 +680,8 @@ exit 99
 
     const afterText = run(['accounts']);
     assert.equal(afterText.status, 0, afterText.stderr);
-    assert.match(afterText.stdout, /codex[^\r\n]*42%/);
-    assert.match(afterText.stdout, /agy[^\r\n]*15%/);
+    assert.match(afterText.stdout, /codex\n(?:[^\n]+\n)*?[^\n]*剩余 58%/);
+    assert.match(afterText.stdout, /agy\n(?:[^\n]+\n)*?[^\n]*剩余 85%/);
 
     const statusJson = run(['status', '--json']);
     assert.equal(statusJson.status, 0, statusJson.stderr);

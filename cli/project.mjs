@@ -19,7 +19,7 @@ function canonicalDirectory(path) {
   throw invalid(`Project directory does not exist: ${path}`);
 }
 
-export function projectDirectory(project, cwd = process.cwd()) {
+export function projectDirectory(project, cwd = process.cwd(), { fallback = true } = {}) {
   if (project !== undefined) return canonicalDirectory(project);
   if (process.env.LOOM_PROJECT) return canonicalDirectory(process.env.LOOM_PROJECT);
   const start = realpathSync(cwd);
@@ -27,7 +27,7 @@ export function projectDirectory(project, cwd = process.cwd()) {
   for (let dir = start; ; dir = dirname(dir)) {
     if (exists(join(dir, '.project'))?.isDirectory()) return dir;
     if (!gitRoot && exists(join(dir, '.git'))) gitRoot = dir;
-    if (dir === dirname(dir)) return gitRoot ?? start;
+    if (dir === dirname(dir)) return fallback ? gitRoot ?? start : undefined;
   }
 }
 

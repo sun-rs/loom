@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { execFile } from '../fixtures/test-process.mjs';
 import { foreground } from './launch.mjs';
 import { main } from './loom.mjs';
 
@@ -94,6 +96,51 @@ test('Codex starts a fresh hc terminal in the local 用户 space with the global
   assert.deepEqual(receipt(), { rolePresent: false, argv: ['--project', f.project, ...args] });
 });
 
+test('outside hc AGY returns one receipt before login evidence exists', async t => {
+  const f = fixture(t, false);
+  const commands = [];
+  const code = await main(['agy', '--version'], { ...f.options,
+    runForeground: assert.fail, connectHerdr: async () => ({
+      spaces: async () => [{ id: 'sp-user', name: '用户' }],
+      hc: async (verb, ...argv) => {
+        commands.push(verb);
+        return { address: 'tmanual', name: argv[argv.indexOf('--name') + 1] };
+      },
+    }),
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(commands, ['run']);
+  assert.equal(f.messages.length, 1);
+  assert.match(f.messages[0], /tmanual.*active.*账号核验中.*loom accounts/);
+});
+
+test('outside hc verifies the pane PID and reports a confirmed mismatch only in the pane', async t => {
+  const f = fixture(t, false);
+  env(t, 'TMPDIR', f.cwd);
+  mkdirSync(join(f.cwd, 'log'));
+  writeFileSync(join(f.cwd, 'agy'), `#!${process.execPath}\n` +
+    `const { writeFileSync } = require('node:fs');\n` +
+    `writeFileSync(${JSON.stringify(join(f.cwd, 'log', 'cli-fixture.log'))}, ` +
+    `'I1201 12:17:42.123456   ' + process.pid + ' oauth.go:100] OAuth: Authenticated successfully as other@example.test\\n');\n` +
+    'setTimeout(() => {}, 400);\n', { mode: 0o700 });
+  let pane;
+  const code = await main(['agy'], { ...f.options, runForeground: assert.fail,
+    connectHerdr: async () => ({ spaces: async () => [{ id: 'sp-user', name: '用户' }],
+      hc: async (verb, ...args) => {
+        assert.equal(verb, 'run');
+        const [command, ...argv] = args.slice(args.indexOf('--') + 1);
+        pane = promisify(execFile)(command, argv, { cwd: f.cwd, timeout: 5_000 });
+        return { address: 'tmanual', name: args[args.indexOf('--name') + 1] };
+      },
+    }),
+  });
+  assert.equal(code, 0);
+  assert.equal(f.messages.length, 1);
+  assert.match(f.messages[0], /账号核验中/);
+  const { stderr } = await pane;
+  assert.equal(stderr, 'agy 账号不匹配，请用 loom accounts 核对。\n');
+});
+
 test('agy injects the active profile and reports the launched account mismatch without blocking', async t => {
   const f = fixture(t);
   env(t, 'TMPDIR', f.cwd);
@@ -128,7 +175,7 @@ test('agy forwards conversations, protects the separator, and clears inherited r
     const { rolePresent, argv } = receipt();
     assert.deepEqual({ rolePresent, argv }, { rolePresent: false, argv: input });
   }
-  assert.match(f.messages.join('\n'), /unverified.*actual unknown/);
+  assert.deepEqual(f.messages, []);
   assert.deepEqual(readdirSync(join(f.project, '.project')), ['policy.json']);
 });
 

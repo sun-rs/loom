@@ -152,7 +152,7 @@ test('loomd ingests a Claude headless event, persists it, and loom accounts read
     assert.equal(missing.windows.length, 0);
     assert.equal(missing.unknownReason, '无快照');
   }
-  assert.match(accounts(), /claude[^\r\n]*87%/i);
+  assert.match(accounts(), /claude\n(?:[^\n]+\n)*?[^\n]*剩余 13%/i);
 });
 
 test('loomd persists valid unverified Claude usage and notifies Super', async t => {
