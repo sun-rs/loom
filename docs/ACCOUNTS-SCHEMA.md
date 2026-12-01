@@ -192,7 +192,7 @@
 3. **跨进程 `O_CREAT | O_EXCL` 原子文件锁（C21）**：
    - `daemon/account-refresh/lock.mjs` 按 CLI 创建独占锁文件 `refresh-<cli>.lock`（目录优先级：`lockDir` → `LOOM_ACCOUNT_LOCK_DIR` → `XDG_STATE_HOME`/`XDG_CONFIG_HOME`/`HOME/.loom-account-refresh-locks`）；
    - 支持死进程 PID 检测与 120 秒（`DEFAULT_LOCK_STALE_MS`）过期锁自动清理；
-   - **锁内二次检查**：持锁后先通过 `readLatestObservedAt` 读取项目 `accounts.json` 最新观测，若等待过锁再检查 `observed-<cli>.json`；命中新鲜观测即跳过 CLI 调用并返回 `cooldown / fresh-after-lock`。
+   - **锁内二次检查**：持锁后通过 `readLatestObservedAt` 读取当前项目 `accounts.json` 的最新观测。已有新鲜观测时返回 `fresh / fresh-after-lock` 或 `cooldown / fresh-after-lock`。两个项目共用并发锁、失败退避和停刷状态，各自维护成功快照的冷却。
 4. **指数退避**：
    - 连续失败（`timeout`、`error`、`not-signed-in`、`unsupported` 等非 `cooldown` 结果）按 `15m → 30m → 1h → 2h → 4h` 指数退避（`backoffBaseMs = 15 * 60_000`，`backoffMaxMs = 4 * 60 * 60_000`）；
    - 任一次成功即清零计数与退避窗口；手动 `loom accounts --refresh`（`force: true`）可绕过退避与 15 分钟阈值。

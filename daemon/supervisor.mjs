@@ -2582,7 +2582,9 @@ export function createSupervisor(project, {
           const completed = packet && notifications.list(project, false, true).some(event =>
             gateCompletion(event) && event.gate === packet.gateId &&
             (event.round == null ? event.at >= packet.createdAt : event.round >= gateRound(packet)));
-          if (gatePresent || packetFile?.local.startsWith('.project/gates/') && !completed) {
+          const obsolete = packet && item.id === 'gate:' + packet.id && versionedGate(packet) &&
+            packet.rulingsVersion !== rulingsVersion(project) && !terminalBlock(packet);
+          if (gatePresent || packetFile?.local.startsWith('.project/gates/') && !completed && !obsolete) {
             throw new CommandError('not-ready', 'Supply the missing transition evidence');
           }
           const todo = reminders.finishMigratedGate(item.id, external ? 'external-super' : by, reason.trim(), now());

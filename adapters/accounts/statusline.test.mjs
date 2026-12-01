@@ -4,11 +4,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const claudeFixture = JSON.parse(
-  readFileSync(new URL('./fixtures/claude-passive.json', import.meta.url), 'utf8'),
-).statuslinePayload;
-const agyFixture = JSON.parse(readFileSync(new URL('./fixtures/agy-statusline.json', import.meta.url), 'utf8'));
-const agyFixture1518 = JSON.parse(readFileSync(new URL('./fixtures/agy-statusline-1.5.18.json', import.meta.url), 'utf8'));
+const fixtures = new URL('../../lib/agent-accounts/adapters/accounts/fixtures/', import.meta.url);
+const claudeFixture = JSON.parse(readFileSync(new URL('claude-passive.json', fixtures))).statuslinePayload;
+const agyFixture = JSON.parse(readFileSync(new URL('agy-statusline.json', fixtures)));
+const agyFixture1518 = JSON.parse(readFileSync(new URL('agy-statusline-1.5.18.json', fixtures)));
 
 test('launch-scoped statusline settings for Claude and agy never modify global settings.json', async () => {
   const fakeHome = mkdtempSync(join(tmpdir(), 'loom-acct-sl-home-'));

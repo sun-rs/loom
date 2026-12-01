@@ -139,15 +139,17 @@ function attentionGroups(result, sessions, todos, scope, now) {
 function providerSummaries(accounts, now) {
   return [...Map.groupBy(accounts ?? [], row => row.cli)].map(([cli, rows]) => {
     const active = rows.filter(row => row.active);
-    const windows = (active.length ? active : rows).flatMap(row => row.windows ?? []).filter(window => !window.stale)
-      .map(window => ({ remainingPercent: window.remainingPercent ??
+    const windows = (active.length ? active : rows).flatMap(row => row.windows ?? [])
+      .map(window => ({ stale: window.stale === true, remainingPercent: window.remainingPercent ??
         (Number.isFinite(window.usedPercent) ? 100 - window.usedPercent : undefined), resetsAt: Date.parse(window.resetsAt) }))
+      .filter(window => window.resetsAt > now || !window.stale && !Number.isFinite(window.resetsAt))
       .filter(window => Number.isFinite(window.remainingPercent) || window.resetsAt > now);
-    windows.sort((a, b) => (a.remainingPercent ?? Infinity) - (b.remainingPercent ?? Infinity) ||
+    windows.sort((a, b) => Number(a.stale) - Number(b.stale) ||
+      (a.remainingPercent ?? Infinity) - (b.remainingPercent ?? Infinity) ||
       (a.resetsAt || Infinity) - (b.resetsAt || Infinity));
-    const { remainingPercent, resetsAt } = windows[0] ?? {};
+    const { remainingPercent, resetsAt, stale } = windows[0] ?? {};
     return { cli: brief(cli, 24), ...(Number.isFinite(remainingPercent) && { remainingPercent: Math.round(remainingPercent) }),
-      ...(Number.isFinite(resetsAt) && { resetsAt }) };
+      ...(Number.isFinite(resetsAt) && { resetsAt }), ...(stale && { stale }) };
   });
 }
 
@@ -228,11 +230,11 @@ export function printStatusSummary(result, now, write) {
     [...new Set(rows.map(row => [row.state, row.reason, row.agyAuth && 'account ' + row.agyAuth, row.offline && 'offline'].filter(Boolean).join('/')))].slice(0, 3).join(',')]));
   const roleLine = view.roles.map(row => `${row.role} ${row.count}${roleStatus.has(row.role) ? ' ' + roleStatus.get(row.role) : ''}`).join(' · ');
   lines.push('Roles · ' + brief(roleLine || 'none', 352));
-  if (view.accounts.length) lines.push('Accounts · ' + brief(view.accounts.map(({ cli, remainingPercent, resetsAt }) => {
+  if (view.accounts.length) lines.push('Accounts · ' + brief(view.accounts.map(({ cli, remainingPercent, resetsAt, stale }) => {
     const values = [Number.isFinite(remainingPercent) && `${remainingPercent}% left`,
-      Number.isFinite(resetsAt) && `reset ${duration(resetsAt - now)}`].filter(Boolean);
+      stale && '(stale)', Number.isFinite(resetsAt) && `reset ${duration(resetsAt - now)}`].filter(Boolean);
     return [cli, values.join(' ') || '—'].join(' ');
-  }).join(' · '), 128));
+  }).join(' · '), 160));
   lines.push(`Hygiene · ${orphanProcesses ?? '—'} orphan processes · ${idleWorkers} idle workers · ${todoCount} open todos`,
     `Details · loom status --section ${statusSectionUsage} · todo show · card show · log`);
 

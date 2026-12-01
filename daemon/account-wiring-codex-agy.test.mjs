@@ -16,7 +16,7 @@ import { eventPath } from './io.mjs';
 const fixtures = new URL('../lib/agent-accounts/adapters/accounts/fixtures/', import.meta.url);
 const rollout = readFileSync(new URL('codex-rollout.jsonl', fixtures), 'utf8').trim().split('\n').map(JSON.parse);
 const push = JSON.parse(readFileSync(new URL('codex-app-server-push.json', fixtures), 'utf8'));
-const agy = JSON.parse(readFileSync(new URL('agy-statusline.json', fixtures), 'utf8'));
+const agy = JSON.parse(readFileSync(new URL('agy-statusline-1.5.20.json', fixtures), 'utf8'));
 
 function projectFixture(t) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-passive-wiring-'));
@@ -121,7 +121,7 @@ test('the owned Codex pipe projects pushes once with holder sequence and the fir
 
 test('agy launch settings pass statusline data through loomd into the project account store', async t => {
   const { project, observations } = projectFixture(t);
-  const nativeId = agy.session_id;
+  const nativeId = 'agy-account-wiring';
   const terminalPath = join(project, 'pane.json');
   const argvPath = join(project, 'argv.json');
   const envPath = join(project, 'agy-env.jsonl');
@@ -136,7 +136,7 @@ test('agy launch settings pass statusline data through loomd into the project ac
   const hc = join(project, 'hc-fixture.cjs');
   writeFileSync(substitute, `#!${process.execPath}
 const args = process.argv.slice(2);
-if (args[0] === '--version') console.log('1.5.17');
+if (args[0] === '--version') console.log('1.5.20');
 else if (args[0] === '--help') console.log('Usage of antigravity-cli');
 else if (args.includes('--help')) console.log(${JSON.stringify('  --dangerously-skip-permissions\n  --process-per-session\n  --gemini-dir\n  --sandbox\n  --log-file\n  --add-dir')});
 else {
@@ -204,7 +204,7 @@ console.log(fs.readFileSync(path, 'utf8'));
     { command: 'acp', env: expectedEnv }, { command: '-p', env: expectedEnv },
   ]);
   const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]);
-  const input = JSON.stringify(agy) + '\n';
+  const input = JSON.stringify({ ...agy, session_id: nativeId }) + '\n';
   const run = payload => execFileSync('/bin/sh', ['-c', settings.statusLine.command], {
     cwd: project, env: { HOME: project, PATH: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     input: payload, encoding: 'utf8',
@@ -216,11 +216,11 @@ console.log(fs.readFileSync(path, 'utf8'));
   }) + '\n');
   await daemon.tick();
   const { snapshots } = observations();
-  assert.equal(snapshots.length, 2);
+  assert.equal(snapshots.length, 4);
   assert.ok(snapshots.every(row => row.cli === 'agy' && row.session_id === nativeId && row.source === 'agy-statusline'));
-  assert.deepEqual(snapshots.map(({ model, window_minutes, used_percent }) => [model, window_minutes, used_percent]), [
-    ['Gemini Models', 300, 25.6], ['Gemini Models', 10080, 13.6],
-  ]);
+  assert.deepEqual(Object.fromEntries(snapshots.map(row => [row.limit_id, row.used_percent])), {
+    '3p-5h': 0, '3p-weekly': 0, 'gemini-5h': 8.56, 'gemini-weekly': 2.32,
+  });
 });
 
 test('all agy launch paths reject missing, relative and conflicting account directories before starting agy', async t => {

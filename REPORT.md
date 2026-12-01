@@ -1,3 +1,19 @@
+账号现场三项问题已修复，AGY 1.5.20 额度可入账，状态摘要恢复显示可用证据，三个历史门禁可由外部 Super 结案。
+
+## 现场修复
+
+- **AGY 额度。** 指定的 `hevroncandler434` 槽在 `agy -p /usage --output-format json` 返回 0 个模型回合、0 个令牌和 4 个额度窗口。1.5.20 的 statusLine 使用按桶 ID 索引的 `quota` 对象，包含 `remaining_fraction`、`reset_time` 和 `reset_in_seconds`。按字段白名单截取两个真实输出作为回归夹具，旧版数组形态继续通过测试。候选用独立项目和固定的 1.5.20 二进制再次刷新，成功写入四个额度窗口。初次探针沿用基线环境期间，共享 AGY 可执行文件由 1.5.20 更新为 1.5.21。后续验证使用临时目录中的官方 1.5.20 并设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，候选也为 AGY 探针设置了该变量。 [官方 1.5.20 发布](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.20) · [statusLine 字段文档](https://antigravity.google/docs/cli/statusline/)
+- **摘要。** pilot-2 的 Codex 观测保存了 57% 周额度，观测时间已超过两小时，原摘要把对应窗口过滤掉了。默认 `loom status` 每家显示一条，优先取新鲜窗口中剩余额度最低的一项，必要时显示重置尚未到点的过期观测并标记时效。已过重置点的窗口不进入摘要。对同一份只读副本，基线显示 `codex —`，候选显示 `57% left (stale)` 和重置倒计时。
+- **定时刷新。** 两个 pilot 于 12 月 1 日 16:06–16:07 升级至基线。pilot-cell 在 16:21:43（北京时间）产生了新的主动探针证据并更新 `accounts.json`，pilot-2 的首轮证据仍停在 12:14:29。共享成功时间戳让后到项目误判自己的快照已新鲜。现按各项目快照计算成功冷却，共享互斥锁、失败退避和计费停刷。测试验证两个项目各自落账，以及重启后经过默认 15 分钟自动更新 `accounts.json` 的修改时间。
+- **历史门禁。** 两份原始账本中，三个待办确实已迁移，`not-ready` 来自仍存在的旧门禁包。外部 Super 可关闭已迁移、与门禁包 ID 相同、有可信终结回执且裁决版本已失效的待办。未送达、仍须审查的现行门禁继续拦截。两份完整账本副本经真实 CLI 验证，三个 ID 在基线均返回 `not-ready`，在候选全部结案。回归夹具保留原始项目名、门禁名、轮次、标识符、回执和门禁包。测试运行时仅映射项目根目录。
+
+## 本轮验收
+
+- 分支 `fix/accounts-live`，基线 `2ca40899`，RED `a3437e41`。受影响用例基线 118 通过、1 失败，失败是已迁移 statusLine 夹具的旧路径。候选修复了该路径，130 个用例通过，新增失败 0。两边 lint 通过。未跑全量。
+- 候选完整 `releaseDigest` 为 `35ed005028b6a6d24269b4f913614226c97c6326d6aa80c6a4c408186db07d05`，旧版 `digest` 为 `61da560d0cf521e195119fc3f4a23303f570c758d4af0f60d2ed2c04efb2bfcc`。发布验证使用独立 detached worktree 和 `bin/build-release`，摘要由 `0e426d65` 的 `releaseDigest` 实算并与候选自检核对。
+
+## 上一轮组装记录
+
 账号模块、逐 CLI 水位、手动切号与历史门禁已交付候选，AGY 真机额度与双向切换因认证和现场隔离条件未验收。
 
 ## 提交与候选
