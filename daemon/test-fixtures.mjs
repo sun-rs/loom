@@ -92,10 +92,9 @@ export function serveTestFixtureControl(raw) {
       socket.pause();
       try {
         const request = JSON.parse(data);
-        const table = await processTable();
-        if (process.ppid !== 1 || request.marker !== marker || request.pid !== self.pid ||
-            request.startedAt !== self.startedAt || request.commandFeature !== self.commandFeature ||
-            [...table.values()].some(row => row.ppid === self.pid)) return socket.end('refused\n');
+        const current = (await processTable([self.pid])).get(self.pid);
+        if (current?.ppid !== 1 || request.marker !== marker || request.pid !== self.pid ||
+            request.startedAt !== self.startedAt || request.commandFeature !== self.commandFeature) return socket.end('refused\n');
         socket.end('accepted\n', () => process.exit(0));
       } catch { socket.destroy(); }
     });
