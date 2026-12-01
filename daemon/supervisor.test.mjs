@@ -5075,7 +5075,12 @@ test('only Super can close an orphaned migrated state gate and the closure survi
   const { session: superRole } = await f.spawn(d, 'super', 'TODO-SUPER');
   const { session: leader } = await f.spawn(d, 'leader', 'TODO-LEAD');
   publish(f.project, receivedTodoMessage(todoTarget(superRole), Date.now(), {
+    id: id.slice(5), gateId: archived.subject, gateProject: f.project, gateRound: 1,
+    gatePacket: '.project/gates/archived.md', completion: { noReply: true },
+  }));
+  publish(f.project, receivedTodoMessage(todoTarget(superRole), Date.now(), {
     id: activeId.slice(5), gateId: 'GATE-ACTIVE', gateProject: f.project, gateRound: 1,
+    phase: 'upgrade-held', received: undefined,
   }));
   await d.tick();
   const close = (subject, caller) => d.handle('todo', { action: 'done', subject, reason }, caller);
