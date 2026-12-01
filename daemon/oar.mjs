@@ -393,7 +393,7 @@ export function trackOar(project, row, session, onError, incarnation, onExit, ac
 export function oarSnapshot(runtime, events, ended, agent) {
   const status = runtime?.session.status().value;
   const contextUsage = runtime?.session.contextUsage?.()?.value;
-  const userPrompt = agent === undefined && !ended && !status?.released && runtime?.userPrompt?.();
+  const userPrompt = (agent === undefined || agent?.state === 'blocked') && !ended && !status?.released && runtime?.userPrompt?.();
   const state = ended || status?.released ? 'finished' :
     agent === undefined ? userPrompt?.kind ?? (!status ? 'unknown' : status.kind === 'running' ? 'busy' : 'idle') :
       writableAgent(agent) ? 'idle' : agent?.closed ? 'unknown' : agent?.state === 'working' ? 'busy' : agent?.state ?? 'unknown';

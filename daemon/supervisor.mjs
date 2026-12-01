@@ -1532,7 +1532,8 @@ export function createSupervisor(project, {
           boundary?.type !== 'turn-end' && boundary?.type !== 'compaction_ended') continue;
       const revivedStream = Boolean(view.streamId && job.revivals?.some(item => item.streamId === view.streamId));
       const fallbackAt = !revivedStream && Number.isFinite(resultState.resultAt) ? resultState.resultAt : undefined;
-      const idleSince = workerIdleSince(view, at, job.retention, fallbackAt);
+      const idleSince = !boundary && Number.isFinite(fallbackAt) ? Math.min(at, fallbackAt) :
+        workerIdleSince(view, at, job.retention, fallbackAt);
       const pending = resultState.unconfirmed || resultState.confirmed && !resultState.allReceipts ?
         resultState.pendingWithoutResult : resultState.pending;
       const eligible = Boolean(resultState.confirmed && !pending);

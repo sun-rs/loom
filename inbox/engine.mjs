@@ -395,7 +395,8 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       message.combinedWaves = waves.map(wave => wave.id);
       for (const wave of waves) wave.combinedInto = message.id;
     }
-    message.phase = 'sending';
+    message.phase = 'queued';
+    message.pendingReason = pendingReason(observation);
     if (observation.hostIncarnation) message.hostAttempt = observation.hostIncarnation;
     message.deliveryModule = true;
     message.deliveryPayload = text;

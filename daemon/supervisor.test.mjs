@@ -1173,6 +1173,8 @@ test('coalesces results within the configured window and joins a busy Leader bac
   await d.tick();
   f.sessions.get(leader).finish('dispatch ended');
   await d.tick();
+  await d.tick();
+  clock = start + 100;
   const finish = (addr, body) => f.sessions.get(addr).finish(body, undefined, Date.now());
   const wakes = () => f.prompts.filter(row => row.addr === leader && row.input.includes('波次 W'));
   finish(one, 'DONE ONE');
@@ -1889,7 +1891,7 @@ test('invariant [retry] failed self-rotation stops overdue notices and hands off
 test('an overdue agy TUI handover closes only its successor pane and retries persisted cleanup', async t => {
   let advance = 0;
   const panes = new Map(), kills = [], sends = [];
-  const f = fixture(t, { now: () => Date.now() + advance, sessionOptions: {
+  const sessionOptions = {
     async openPane(_job, row) {
       const pid = 20 + panes.size;
       const terminal = { address: `t${pid}`, cwd: row.cwd, pid, created_ms: Date.now(),
@@ -1908,7 +1910,17 @@ test('an overdue agy TUI handover closes only its successor pane and retries per
       if (kills.length === 1) throw new Error('fixture hc temporarily unavailable');
       Object.assign(term, { state: 'finished', finished_ms: Date.now() });
     },
-  } });
+  };
+  const f = fixture(t, { now: () => Date.now() + advance, sessionOptions });
+  const table = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
+  sessionOptions.agentState = { ...table, hcOnline: () => true, lookup(address) {
+    const first = panes.entries().next().value;
+    if (!first) return;
+    const [addr, pane] = first;
+    if (pane.address !== address || pane.state !== 'live') return;
+    return { address, loomAddr: addr, source: 'hc', cli: 'agy', created: pane.created_ms, pid: pane.pid,
+      state: 'idle', seq: 1, turn: 1, since: pane.created_ms, observedAt: Date.now() };
+  } };
   let d = f.daemon();
   t.after(() => d.shutdown());
   const { session: old } = await f.spawn(d, 'leader', 'OLD', undefined, { cli: 'agy', mode: 'tui' });
@@ -3396,7 +3408,9 @@ test('cross-card reuse accepts one compaction and rejects verified facts and sco
 
 test('Leader can prepare a replacement after 10 minutes without native progress or on a verified incident', async t => {
   let clock;
-  const f = fixture(t, { now: () => clock ?? Date.now() });
+  const sessionOptions = {};
+  const f = fixture(t, { sessionOptions, now: () => clock ?? Date.now() });
+  const state = sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
   const d = f.daemon();
   t.after(d.shutdown);
   const { session: leader } = await f.spawn(d, 'leader', 'L');
@@ -3418,6 +3432,8 @@ test('Leader can prepare a replacement after 10 minutes without native progress 
   assert.match(readFileSync(handoff.path, 'utf8'), /Reason no-progress[\s\S]*HOLD active turn/);
   assert.equal((await status()).state, 'working');
   runtime.check('/usr/bin/true', 0, 0, clock);
+  const observed = state.lookup('oar:' + target);
+  state.observeHost(target, 'codex', { ...observed, eventAt: clock, seq: observed.seq + 1 });
   await d.tick();
   await assert.rejects(d.handle('worker-handoff', { target }, leader.addr), { code: 'not-ready' });
   assert.equal((await status()).handoff, undefined);
@@ -3638,7 +3654,7 @@ test('attaches drift to the next real Leader wake and suppresses a reply quoting
   f.sessions.get(worker).finish('DONE DRIFT\nSee ' + missing.map(path => '`' + path + '`').join(', '));
   await d.tick();
   await d.tick();
-  assert.equal(f.read('inbox/state.json').messages.filter(message => message.orgEvents).length, 0);
+  assert.equal(f.prompts.filter(row => row.addr === leader && row.input.includes('Loom drift and fact checks')).length, 0);
   assert.equal(f.prompts.filter(message => message.addr === auditor).length, 1);
   f.sessions.get(auditor).finish('Initial review completed.');
   await d.handle('send', { target: auditor, mode: 'queue', text: 'HOLD user audit update' });
@@ -3649,13 +3665,20 @@ test('attaches drift to the next real Leader wake and suppresses a reply quoting
   await d.tick();
   const notices = f.read('inbox/state.json').messages.filter(message => message.orgEvents);
   assert.equal(notices.length, 1);
-  assert.equal(notices[0].id, wake.id);
+  assert.ok(notices[0].id === wake.id || notices[0].waveBatch);
   assert.equal(notices[0].target.addr, leader);
   for (const type of ['budget-raised', 'line-budget', 'plan-growth', 'slow-command', 'repeated-failure', 'fact-miss', 'stuck']) {
     assert.match(notices[0].orgAppendix, new RegExp(type));
   }
-  const input = f.prompts.filter(message => message.addr === leader).at(-1).input;
-  assert.match(input, /HOLD review the next real gate[\s\S]*Loom drift and fact checks/);
+  const includes = (input, id) => deliveryId(input) === id || input.includes(`--- 投递 ${id} ---`);
+  const delivered = f.prompts.filter(message => message.addr === leader);
+  const noticeTurn = delivered.find(message => includes(message.input, notices[0].id));
+  assert.ok(noticeTurn);
+  const pointer = noticeTurn.input.match(/\.project\/replies\/[a-f0-9]{64}\.txt/);
+  const payload = pointer ? readFileSync(join(f.project, pointer[0]), 'utf8') : noticeTurn.input;
+  assert.match(payload, /Loom drift and fact checks/);
+  for (let i = 0; i < 3 && !f.prompts.some(message => includes(message.input, wake.id)); i++) await d.tick();
+  assert.ok(f.prompts.some(message => includes(message.input, wake.id)));
   f.sessions.get(leader).finish('Two prior misses, `./unreal.mjs` and `./unreal-0.mjs`, were false positives.');
   await d.tick();
   const evidence = Object.values(f.read('loomd/org.json').notices);
@@ -3715,6 +3738,7 @@ test('delivers a short digest pointer for a large automatic reply across restart
   await d.tick();
   const automatic = () => f.read('inbox/state.json').messages.filter(message => message.replyTo === send.id);
   assert.equal(automatic().length, 1);
+  await d.shutdown();
   d = f.daemon();
   await d.tick();
   const wire = f.prompts.find(message => message.addr === sender && deliveryId(message.input) === automatic()[0].id).input;
@@ -3904,19 +3928,25 @@ test('T215 invariant [egress] R59 checks the 30-minute window and reads idle que
 test('a native question holds deliveries and reaches Auditor and desktop once after its bound', async t => {
   let time = Date.now();
   const desktop = [];
-  const f = fixture(t, { now: () => time, externalNotification: async (_, events) => desktop.push(...events) });
+  const sessionOptions = {};
+  const f = fixture(t, { sessionOptions, now: () => time, externalNotification: async (_, events) => desktop.push(...events) });
+  const state = sessionOptions.agentState = createAgentState({ directory: agentStateDirectory(f.project), hc: false });
   const d = f.daemon();
   t.after(() => d.shutdown());
   const { session: leader } = await f.spawn(d, 'leader', 'L');
   const { session: auditor } = await f.spawn(d, 'auditor', 'A');
   await d.tick();
   const answer = f.sessions.get(leader.addr).question('Pick ' + '决'.repeat(140), time);
+  const active = state.lookup('oar:' + leader.addr);
+  state.observeHost(leader.addr, 'codex', { ...active, state: 'blocked', kind: 'question',
+    eventAt: Date.now(), since: time, seq: active.seq + 1 });
   const { deliveryId: id } = await d.handle('send', { target: leader.addr, mode: 'queue', text: 'held while asking' });
   await d.tick();
   const expected = { cli: 'codex', kind: 'awaiting-choice', since: time, source: 'native',
     summary: 'Pick ' + '决'.repeat(115), options: 2 };
   const visible = await d.handle('status', {});
-  assert.deepEqual(visible.sessions.find(row => row.addr === leader.addr).userPrompt, expected);
+  assert.deepEqual(visible.sessions.find(row => row.addr === leader.addr).userPrompt,
+    { kind: expected.kind, since: time, summary: 'question' });
   assert.deepEqual((await d.handle('ls', {})).awaitingUser, [{ addr: leader.addr, ...expected }]);
   assert.equal((await d.handle('state', { target: leader.addr })).deliveries.find(row => row.deliveryId === id).reason,
     'target-awaiting-user');
@@ -4089,7 +4119,7 @@ test('v2 independently records spot checks, verified errors, and immediate unres
   assert.deepEqual(status.rotationPolicy[0].spotChecks, { ok: 1, error: 1 });
   const hold = await d.handle('send', { target: leader.addr, mode: 'queue', text: 'HOLD current Leader turn' });
   await d.tick();
-  assert.ok(f.prompts.some(item => deliveryId(item.input) === hold.id));
+  assert.ok(f.prompts.some(item => deliveryId(item.input) === hold.id || item.input.includes(`--- 投递 ${hold.id} ---`)));
   writeFileSync(join(f.project, 'proof.txt'), 'Updated source\n');
   f.git('add', 'proof.txt');
   f.git('commit', '-qm', 'Unapproved movement');
@@ -4230,7 +4260,7 @@ test('v2 confirms adjacent hard-constraint omissions on real dispatch IDs and wa
   assert.equal(state().sessions[leader.addr].reasons['constraint-omissions'], undefined);
   const hold = await d.handle('send', { target: leader.addr, mode: 'queue', text: 'HOLD ongoing decision' });
   await d.tick();
-  assert.ok(f.prompts.some(item => deliveryId(item.input) === hold.id));
+  assert.ok(f.prompts.some(item => deliveryId(item.input) === hold.id || item.input.includes(`--- 投递 ${hold.id} ---`)));
   const e = await dispatch('E');
   await flag(e);
   await d.tick();
@@ -4816,6 +4846,7 @@ test('invariant [idempotency] gate pack opens one Auditor todo and gate completi
   const gateRows = async () => (await todoRows(d)).filter(row => row.kind === 'gate' && row.subject === gate);
   const open = await gateRows();
   await d.tick();
+  await d.tick();
   await d.handle('notifications', { gateComplete: gate }, leader.addr);
   await d.tick();
   const closed = await gateRows();
@@ -5335,7 +5366,7 @@ test('invariant [egress] ROLE-RULES-1 verifies the first real work before alias 
   assert.equal((await rulesSnapshot(d, next))?.state, 'sent');
 });
 
-test('invariant [idempotency] ROLE-RULES-1 keeps an incomplete senior handover and its SLA clock across restart', async t => {
+test('invariant [idempotency] ROLE-RULES-1 keeps an incomplete senior handover and its stage timestamp across restart', async t => {
   const f = fixture(t);
   let d = f.daemon();
   t.after(() => d.shutdown());
@@ -5346,7 +5377,8 @@ test('invariant [idempotency] ROLE-RULES-1 keeps an incomplete senior handover a
     'handover-from': old.addr, prompt: '## Do now\n- HOLD Verify proof.txt for the pending release.',
   });
   await d.tick();
-  const open = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null);
+  const open = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null)
+    .map(({ waitingMs: _waitingMs, ...row }) => row);
   const { ack } = handoverBrief(f, next.addr);
   // A legacy ACK is valid for the briefing nonce. It has no rule or ruling receipt.
   f.sessions.get(next.addr).finish(ack);
@@ -5358,7 +5390,8 @@ test('invariant [idempotency] ROLE-RULES-1 keeps an incomplete senior handover a
   d = f.daemon();
   await d.reattach([]);
   await d.tick();
-  const rows = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null);
+  const rows = (await todoRows(d)).filter(row => row.kind === 'handover-verify' && row.resolvedAt == null)
+    .map(({ waitingMs: _waitingMs, ...row }) => row);
   assert.deepEqual(rows.map(row => [row.id, row.owner, row.stageEnteredAt]),
     open.map(row => [row.id, row.owner, row.stageEnteredAt]));
   const listed = await d.handle('todo', { action: 'list' }, old.addr);

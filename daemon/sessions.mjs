@@ -342,7 +342,7 @@ export function ownedSessions(project, index, report, {
     const inspectDelivery = (record, attempt) => {
       const inputId = attempt.inputId;
       const binding = { id: inputId, target: targetBinding(row), attemptAt: attempt.sentAt,
-        received: { sessionId: session.id, streamId: runtime.streamId } };
+        received: { sessionId: attempt.baseline.sessionId, streamId: attempt.baseline.streamId } };
       const observation = { events: events(row.addr), row };
       const native = oarDelivery(binding, observation, { boundOnly: true }) ??
         (!attempt.steering && oarDelivery({ ...binding, id: record.id }, observation, { boundOnly: true }));
