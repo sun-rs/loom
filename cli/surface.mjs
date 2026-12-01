@@ -109,10 +109,12 @@ export function publicHelp(role, advanced = false, group) {
   const lines = visible.map(([name, usage]) =>
     'loom ' + name + (usage ? ' ' + usage.replace(/^(?![<\[-])([^ ]+)/, '<$1>') : ''));
   for (const cli of manualClis.filter(cli => !group || group === cli)) {
-    lines.push(`loom [--project DIR] ${cli} [CLI args…]`);
+    lines.push(`loom ${cli} [--project DIR] [CLI args…]`);
   }
   if (manualClis.includes(group)) {
-    lines.push('Starts a manual session in hc. --project selects accounts. All arguments after the CLI name go to the native command.');
+    lines.push('--project DIR selects accounts when first after the CLI name or before an explicit --.',
+      'Passes all remaining arguments verbatim, including -- and every argument after it.',
+      'Runs in the current hc terminal or creates a terminal in the local space named 用户.');
   }
   if (!role && !group) {
     const publicAliases = Object.keys(obsolete).filter(alias => !['layout', 'handover'].includes(alias));

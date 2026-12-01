@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util';
 import { guidance, legacySpelling, publicHelp, routeCommand } from './surface.mjs';
-import { launchManualCli, manualInvocation } from './launch.mjs';
+import { launchManualCli, manualClis, manualInvocation } from './launch.mjs';
 import { durationMs } from '../lib/worker-tiers.mjs';
 import { memoryCommand } from './memory.mjs';
 import { roles } from '../index/index.mjs';
@@ -430,10 +430,9 @@ function reportError(error, args) {
 }
 
 export async function main(argv, manualOptions) {
-  const manual = manualInvocation(argv);
-  if (manual) {
-    try { return await launchManualCli(manual, manualOptions); }
-    catch (error) { return reportError(error, [manual.cli]); }
+  if (manualClis.includes(argv[0])) {
+    try { return await launchManualCli(manualInvocation(argv), manualOptions); }
+    catch (error) { return reportError(error, [argv[0]]); }
   }
   const [group, ...rest] = argv;
   const advanced = group === '--help-all' || rest.includes('--help-all');

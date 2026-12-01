@@ -33,4 +33,4 @@ R59 现场验收在升级提交后 30 分钟内由 Super 执行 `loom admin upgr
 
 按用户 2026-11-27 裁决，所有 Claude Code 调用必须经 CCP 入口（默认 `/Users/sun/.local/bin/claude`，禁止直接执行 `~/.local/share/claude/versions/*` 或 realpath 绕过，非 CCP 入口由 loomd 硬拒绝 `ccp-required`）。经 CCP 启动的 Claude 不注入 loom hooks/statusLine，loom 改读 `~/.claude/projects/<编码后的 cwd>/<sessionId>.jsonl` 追踪回合、投递与上下文。已结束的常驻 Claude 会话可用 `LOOM_EXTERNAL_SUPER=1 loom role spawn "$ROLE" --project "$PROJECT" --cwd "$PROJECT" --resume-session "$SESSION_ID"` 经 CCP 恢复原会话上下文。
 
-手动会话用 `loom [--project DIR] {agy|claude|codex} [CLI 参数…]`，在 hc 启动，CLI 名之后的参数直接交给原生命令。
+手动会话用 `loom {agy|claude|codex} [--project DIR] [CLI 参数…]`，在 hc 启动，参数规则见 `loom help agy`。
