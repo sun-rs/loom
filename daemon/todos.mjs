@@ -69,6 +69,7 @@ export function projectTodos(project, now) {
 
   return {
     fresh: raw === null,
+    get: id => rows.get(id),
     sync(candidates) {
       const next = new Map(rows);
       collect(candidates, next);

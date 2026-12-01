@@ -55,6 +55,13 @@ export function projectNotifications(project, now = Date.now) {
   const ids = new Set(events.map(event => event.id));
   const desktopRetry = new Map();
   function save() { writeState(path, JSON.stringify(events) + '\n'); }
+  function refresh(id, fields, unresolved = false) {
+    const i = events.findIndex(event => event.id === id);
+    const old = events[i];
+    if (!old || unresolved && old.resolvedAt != null) return;
+    events[i] = { ...old, ...fields };
+    try { save(); } catch (error) { events[i] = old; throw error; }
+  }
   function mark(batch, route) {
     for (const event of batch) { event.pushedAt = now(); event.pushRoute = route; }
     try { save(); } catch (error) {
@@ -78,12 +85,9 @@ export function projectNotifications(project, now = Date.now) {
       delete event.pushRoute;
       try { save(); } catch (error) { Object.assign(event, { pushedAt, pushRoute }); throw error; }
     },
-    refresh(id, fields) {
-      const i = events.findIndex(event => event.id === id);
-      if (i < 0) return;
-      const old = events[i];
-      events[i] = { ...old, ...fields };
-      try { save(); } catch (error) { events[i] = old; throw error; }
+    refresh,
+    resolve(id, fields) {
+      refresh(id, fields, true);
     },
     list(project, take = false, history = false) {
       const pending = events.filter(event => (history || event.takenAt == null && event.resolvedAt == null) && (!project || project === event.project));

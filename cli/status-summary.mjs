@@ -37,6 +37,7 @@ const issueLabels = {
   'held-deliveries': 'held deliveries',
   'stalled-deliveries': 'stalled deliveries',
   'working-queue': '投递排队',
+  'role-error': 'error',
   'overdue-todos': 'overdue todos',
   'stale-rules': 'stale rules',
   'needs-decision': 'needs decision',
@@ -86,7 +87,7 @@ function attentionGroups(result, sessions, todos, scope, now) {
   const decisions = new Map((scope?.pendingDecisions ?? []).map(({ id, since }) => [id,
     { since, owner: 'super', overdue: overdueDecisions.has(id) }]));
   for (const todo of todos) {
-    if (todo.stage === 'upgrade-delivery') continue;
+    if (todo.stage === 'upgrade-delivery' || todo.kind === 'monitor-error') continue;
     const { id } = displayTodo(todo);
     const since = todo.createdAt ?? todo.at;
     if (todo.kind === 'decision') {
@@ -106,8 +107,10 @@ function attentionGroups(result, sessions, todos, scope, now) {
     if (row.rules?.state === 'stale') add('stale-rules', row.addr, row.rules.since ?? at, subject);
     if (row.userPrompt || isDialog(runtime) || isStartupBlocker(runtime)) add('awaiting-user', row.addr, row.userPrompt?.since ?? at, subject);
     const liveness = row.liveness ?? sessionHealth.get(row.addr);
-    const kind = issueKind(row.stateSince != null || runtime === 'unreported' ? runtime : liveness?.status ?? runtime);
-    if (kind) add(kind, row.addr, liveness?.since ?? at, subject);
+    const kind = runtime === 'error' && ['leader', 'auditor'].includes(row.role) ? 'role-error' :
+      issueKind(row.stateSince != null || runtime === 'unreported' ? runtime : liveness?.status ?? runtime);
+    if (kind === 'role-error') add(kind, row.addr, row.stateSince ?? at, roleName(row.role));
+    else if (kind) add(kind, row.addr, liveness?.since ?? at, subject);
     if (row.pathWarnings?.length) add('release-paths', row.addr, at, subject);
     if (row.retention?.releaseTimedOut) add('release-timeouts', row.addr, row.retention.releaseTimeoutAt, subject);
     if (!runningWorker(row) && ['BLOCKED', 'FAILED'].includes(row.lastResultTag)) add('blocked', row.addr, at, subject);

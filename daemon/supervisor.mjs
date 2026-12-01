@@ -175,6 +175,14 @@ export function createSupervisor(project, {
     return sessions.deliveryRow(owner);
   };
   reminders = projectReminders(project, delivery, {
+    obligation: todos.get,
+    settleMigrated(settled) {
+      todos.sync(settled.map(({ row, fields }) => ({ ...row,
+        close: { at: fields.resolvedAt, by: fields.resolvedBy, reason: fields.resolution } })));
+      for (const { row, fields } of settled) {
+        if (row.id === 'decision:' + row.subject) notifications.resolve(row.subject, fields);
+      }
+    },
     resolveOwner(owner) {
       const row = reminderOwner(owner);
       return row && row.endedAt == null && sessions.deliveryAddress(row);
@@ -195,12 +203,14 @@ export function createSupervisor(project, {
       ...reminderOptions,
       monitor: {
         ...reminderOptions.monitor,
+        isEnded: addr => sessions.deliveryRow(addr)?.endedAt != null,
         roles(name) {
           const address = role => {
             const row = liveRole(name, role);
             return row && sessions.deliveryAddress(row);
           };
-          return { leader: address('leader'), auditor: address('auditor'), super: address('super') ?? 'super' };
+          return { leader: address('leader'), auditor: address('auditor'), super: address('super') ?? 'super',
+            recipients: { leader: 'leader', auditor: 'auditor', super: 'super' } };
         },
       },
     },
@@ -246,13 +256,16 @@ export function createSupervisor(project, {
   });
   function activateDelivery() {
     delivery.activate();
-    reminders.activate();
+    reminders.activate(new Map(notifications.list(project, false, true)
+      .filter(event => event.type === 'needs-decision' && event.resolvedAt != null)
+      .map(event => ['decision:' + event.id, event])));
   }
 
   function todoList(filters) {
     const active = reminders.list(filters);
     const known = new Set(active.map(item => item.id));
-    return [...active, ...todos.list(filters).filter(item => item.project === project && !known.has(item.id))];
+    return [...active, ...todos.list(filters).filter(item => item.project === project &&
+      !known.has(item.id) && !reminders.isMigrated(item.id))];
   }
   const hotswapPausedAddrs = new Set();
   const codexVaultEnv = accountOptions.env ?? process.env;
@@ -1716,7 +1729,7 @@ export function createSupervisor(project, {
   }
 
   function recordDecision(event, at, by, reason) {
-    notifications.refresh(event.id, { resolvedAt: at, resolvedBy: by, resolution: reason });
+    notifications.resolve(event.id, { resolvedAt: at, resolvedBy: by, resolution: reason });
     todos.sync([decisionTodo({ ...event, resolvedAt: at, resolvedBy: by, resolution: reason })]);
   }
 
@@ -1931,7 +1944,8 @@ export function createSupervisor(project, {
       ...unresolvedDecisions(events).map(event => decisionTodo(event)),
       ...events.filter(event => event.type === 'super-delivery-reply' ||
         event.type === 'needs-decision' && !event.auditor && event.resolvedAt != null &&
-        ['self-rotation-overdue', 'rotation-retry-exhausted'].includes(event.reason)).map(event => decisionTodo(event)),
+        (todos.get('decision:' + event.id) || ['self-rotation-overdue', 'rotation-retry-exhausted'].includes(event.reason)))
+        .map(event => decisionTodo(event)),
       ...mail.messages.flatMap(message => messageTodos(message, sources)),
       ...[...sessions.jobs.values()].filter(job => job.handoverAck && job.firstId &&
         !mail.messages.some(message => message.id === job.firstId)).map(job => ({
@@ -2567,9 +2581,10 @@ export function createSupervisor(project, {
         if (item.stage === 'upgrade-delivery' && item.resolvedAt == null) {
           throw new CommandError('not-ready', 'Resolve this delivery with loom admin delivery');
         }
-        const todo = reminders.show(item.id) ? reminders.done(item.id, reason.trim()) :
+        const todo = reminders.show(item.id) ? reminders.done(item.id, reason.trim(), by) :
           todos.finish(item.id, by, reason.trim());
-        if (decision) notifications.refresh(item.subject, { resolvedAt: todo.resolvedAt, resolvedBy: by, resolution: reason.trim() });
+        if (decision) notifications.resolve(item.subject, { resolvedAt: todo.resolvedAt,
+          resolvedBy: todo.resolvedBy ?? by, resolution: todo.resolution });
         return { todo };
       }
       if (rpcActor && v2.enabled() && command === 'switch') v2.ruleChange(rpcActor, 'budget');

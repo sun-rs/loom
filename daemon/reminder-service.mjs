@@ -16,6 +16,7 @@ export function readReminderView(project) {
 
 export function projectReminders(project, delivery, {
   resolveOwner, ownerName, ownerFor, isResultDelivery, notifySuper, report, config,
+  obligation = () => undefined, settleMigrated = () => {},
 }) {
   const archive = join(runtimeDirectory(project), 'todos.json');
   const archivedRows = () => JSON.parse(readText(archive, '[]'));
@@ -23,6 +24,7 @@ export function projectReminders(project, delivery, {
   const legacy = new Map();
   const publicId = new Map();
   const previous = new Map();
+  const originals = new Map();
   const rows = (page, filter) => {
     const result = [];
     for (let offset = 0; ; offset += 100) {
@@ -48,19 +50,28 @@ export function projectReminders(project, delivery, {
   const checkpoint = () => writeState(viewPath(project), JSON.stringify(summarize()) + '\n');
   const lookup = id => instance.show(legacy.get(id) ?? id);
 
-  function migrate() {
+  function migrate(decisions) {
     for (const item of [...rows('list', () => true).map(row => instance.show(row.id)), ...rows('history', () => true)]) {
       if (!item.stage.startsWith(migrationStage)) continue;
       const id = item.stage.slice(migrationStage.length);
       legacy.set(id, item.id);
       publicId.set(item.id, id);
     }
+    const settled = [];
     for (const row of archivedRows()) {
       if (row.project !== project) continue;
+      originals.set(row.id, row);
       const existing = legacy.get(row.id);
       previous.set(row.id, archiveMetadata(row));
-      if (row.resolvedAt != null) {
-        if (existing && instance.show(existing)?.closedAt == null) instance.done(existing, row.resolution);
+      const item = existing && instance.show(existing);
+      const source = [row, obligation(row.id), decisions.get(row.id)].find(value => value?.resolvedAt != null);
+      if (source || item?.closedAt != null) {
+        const closed = item?.closedAt != null ? item :
+          item && instance.done(item.id, source.resolution ?? '已结案');
+        const fields = { resolvedAt: source?.resolvedAt ?? closed.closedAt, resolvedBy: source?.resolvedBy,
+          resolution: source?.resolution ?? closed?.reason };
+        previous.set(row.id, { ...archiveMetadata(row), ...fields });
+        settled.push({ row, fields });
         continue;
       }
       if (existing) continue;
@@ -71,6 +82,7 @@ export function projectReminders(project, delivery, {
       legacy.set(row.id, migrated.id);
       publicId.set(migrated.id, row.id);
     }
+    if (settled.length) settleMigrated(settled);
   }
 
   function archiveMetadata({ kind, subject, stage, resolvedAt, resolvedBy, resolution }) {
@@ -103,7 +115,7 @@ export function projectReminders(project, delivery, {
   }
 
   return {
-    activate() {
+    activate(decisions = new Map()) {
       if (instance) return;
       instance = createAgentReminders({
         directory: join(runtimeDirectory(project), 'agent-reminders'), state: delivery.state, sender: 'loom',
@@ -114,8 +126,14 @@ export function projectReminders(project, delivery, {
           if (error.code !== 'reminder-owner-offline') report('待办提醒 ' + (error.code ?? error.message));
         }, ...config,
       });
-      migrate();
-      checkpoint();
+      try {
+        migrate(decisions);
+        checkpoint();
+      } catch (error) {
+        instance.close();
+        instance = undefined;
+        throw error;
+      }
     },
     onDeliveryEvent: event => instance?.onDeliveryEvent(event),
     add({ subject, owner, kind, dueMs, dedupeKey }) {
@@ -123,8 +141,14 @@ export function projectReminders(project, delivery, {
       checkpoint();
       return display(result);
     },
-    done(id, reason) {
+    done(id, reason, by) {
       const result = instance.done(legacy.get(id) ?? id, reason);
+      const row = originals.get(id);
+      if (row && result && previous.get(id).resolvedAt == null) {
+        const fields = { resolvedAt: result.closedAt, resolvedBy: by, resolution: result.reason };
+        settleMigrated([{ row, fields }]);
+        previous.set(id, { ...archiveMetadata(row), ...fields });
+      }
       checkpoint();
       return display(result);
     },
@@ -149,6 +173,7 @@ export function projectReminders(project, delivery, {
       return display(result);
     },
     show: id => display(lookup(id)),
+    isMigrated: id => legacy.has(id),
     list({ owner, overdue, all } = {}) {
       const keep = row => !owner || ownerName(row.owner) === owner;
       const items = rows('list', keep).map(item => display(instance.show(item.id)));

@@ -114,6 +114,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
       monitor: Object.fromEntries(Object.entries({
         shortMs: 'LOOM_MONITOR_SHORT_MS', replyWaitMs: 'LOOM_MONITOR_REPLY_WAIT_MS',
         workingMs: 'LOOM_MONITOR_WORKING_MS', escalateMs: 'LOOM_MONITOR_ESCALATE_MS',
+        queuedErrorMs: 'LOOM_MONITOR_QUEUED_ERROR_MS', errorMs: 'LOOM_MONITOR_ERROR_MS',
       }).flatMap(([key, setting]) => {
         const value = optionalTimeout(setting);
         return value > 0 ? [[key, value]] : [];
