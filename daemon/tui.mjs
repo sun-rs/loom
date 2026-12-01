@@ -52,7 +52,7 @@ export function hookRunner(project, cli) {
 }
 
 export async function openTui(job, row, project, recordTemporary, recordBinding, controller, capabilityPath, statusline = {}, memory) {
-  const account = row.cli === 'agy' ? configuredAgyAccount(project, job.accountDir, job.account?.configDir) : job.account;
+  const account = job.account ?? (row.cli === 'agy' ? configuredAgyAccount(project, job.accountDir) : undefined);
   const worker = row.role === 'worker';
   const command = worker ? nativeWorkerExecutable(row.cli) : row.cli === 'claude' ? nativeClaude() : undefined;
   const hookSink = eventPath(project, row.addr);

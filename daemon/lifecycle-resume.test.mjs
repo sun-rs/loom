@@ -872,3 +872,38 @@ test('invariant [egress] ROLE-RULES-1 Claude recovery requires eligible CCP evid
   assert.deepEqual(f.requests, []);
   assert.equal(existsSync(f.nativeLaunched), false);
 });
+
+test('new roles follow the global Codex profile and native resume compares the recorded home', async t => {
+  const f = restartFixture(t);
+  const table = join(f.root, 'accounts.json');
+  const profiles = ['first', 'next'].map(accountRef => ({
+    cli: 'codex', accountRef, configDir: join(f.root, accountRef), models: ['gpt-6.2-sol'],
+  }));
+  const setActive = accountRef => writeFileSync(table,
+    JSON.stringify({ accounts: { profiles, activeProfiles: { codex: accountRef } } }), { mode: 0o600 });
+  const previous = process.env.LOOM_ACCOUNTS_FILE;
+  process.env.LOOM_ACCOUNTS_FILE = table;
+  t.after(() => previous === undefined ? Reflect.deleteProperty(process.env, 'LOOM_ACCOUNTS_FILE') : process.env.LOOM_ACCOUNTS_FILE = previous);
+  setActive('first');
+  const d = f.startDaemon();
+  t.after(d.shutdown);
+  const spawn = role => d.handle('spawn', {
+    role, cli: 'codex', model: 'gpt-6.2-sol', effort: 'high', mode: 'headless', cwd: f.project, project: f.project, prompt: 'start',
+  });
+  const { session: leader } = await spawn('leader');
+  const stored = addr => f.read(`loomd/sessions/${addr}.json`).accountDir;
+  assert.equal(stored(leader.addr), profiles[0].configDir);
+
+  setActive('next');
+  const { session: auditor } = await spawn('auditor');
+  assert.equal(stored(auditor.addr), profiles[1].configDir);
+  assert.equal(stored(leader.addr), profiles[0].configDir);
+  f.liveSessions.get(leader.addr).crash();
+  await d.tick();
+  await assert.rejects(d.handle('resume', { target: leader.addr }), { code: 'resume-mismatch' });
+
+  setActive('first');
+  const resumed = await d.handle('resume', { target: leader.addr, accountDirs: { codex: f.env.CODEX_HOME } });
+  assert.equal(resumed.resumed, true);
+  assert.equal(stored(leader.addr), profiles[0].configDir);
+});

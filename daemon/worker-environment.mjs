@@ -3,7 +3,9 @@ import { chmodSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from 'no
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { inDirectory } from '../cli/project.mjs';
-import { readPolicy } from '../cli/policy.mjs';
+import { readProjectAccountsConfig } from '../cli/policy.mjs';
+import { activeAccount } from '../lib/accounts/profiles.mjs';
+import { assertNotSharedCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { codexUserHomes } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { readText, writeState } from './io.mjs';
@@ -94,21 +96,31 @@ export function agyLoginEnvironment(accountDir) {
   return { ANTIGRAVITY_APP_DATA_DIR: dir, GEMINI_HOME: geminiHome, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', HOME: home };
 }
 
-export function configuredAgyAccount(project, ...boundDirs) {
-  const { accounts } = readPolicy(project, { optional: true });
-  const profiles = (accounts?.profiles ?? []).filter(profile => profile.cli === 'agy');
-  const ref = accounts?.activeProfiles?.agy;
-  const profile = ref ? profiles.find(row => row.accountRef === ref) : profiles.length === 1 ? profiles[0] : undefined;
-  if (!profile) {
-    throw new CommandError('invalid-account-directory', '请在 accounts.profiles 配置 agy 账号目录，多个账号时指定 accounts.activeProfiles.agy');
+export function requireAgyAccount(accounts) {
+  const profile = activeAccount(accounts, 'agy');
+  if (!profile?.authAccount) {
+    throw new CommandError('invalid-account-directory',
+      'agy requires an account directory and authAccount; set accounts.activeProfiles.agy when several profiles exist');
   }
   const { ANTIGRAVITY_APP_DATA_DIR: configDir } = agyLoginEnvironment(profile.configDir);
+  return { ...profile, configDir };
+}
+
+export function configuredAgyAccount(project, ...boundDirs) {
+  const profile = requireAgyAccount(readProjectAccountsConfig(project));
   for (const dir of boundDirs.filter(dir => dir != null)) {
-    if (agyLoginEnvironment(dir).ANTIGRAVITY_APP_DATA_DIR !== configDir) {
+    if (agyLoginEnvironment(dir).ANTIGRAVITY_APP_DATA_DIR !== profile.configDir) {
       throw new CommandError('invalid-account-directory', 'agy 会话账号目录与项目配置冲突');
     }
   }
-  return { ...profile, configDir };
+  return profile;
+}
+
+export function configuredSessionAccount(project, cli) {
+  if (cli === 'agy') return configuredAgyAccount(project);
+  const account = activeAccount(readProjectAccountsConfig(project), cli);
+  if (account && cli === 'codex') return { ...account, configDir: assertNotSharedCodexHome(account.configDir) };
+  return account;
 }
 
 export function accountEnvironment(cli, account) {
@@ -121,6 +133,7 @@ export function accountEnvironment(cli, account) {
     XDG_CONFIG_HOME: join(configDir, 'config'), XDG_DATA_HOME: join(configDir, 'data'),
     XDG_CACHE_HOME: join(configDir, 'cache'), XDG_STATE_HOME: join(configDir, 'state'),
   };
+  if (cli === 'kimi') return { KIMI_CODE_HOME: configDir };
   return cli === 'codex' ? { CODEX_HOME: configDir } : {};
 }
 
@@ -138,7 +151,7 @@ const shellWord = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
 function credentialPaths(project, row) {
   const env = process.env;
-  const { accounts } = readPolicy(project, { optional: true });
+  const accounts = readProjectAccountsConfig(project);
   const homes = codexUserHomes(env);
   const vaults = [...homes.flatMap(home => [join(home, '.loom', 'accounts', 'codex'), join(home, '.local', 'state', 'loom', 'socket-auth')]),
     env.LOOM_CODEX_VAULT_DIR, ...(env.XDG_STATE_HOME ? [join(env.XDG_STATE_HOME, 'loom', 'socket-auth')] : [])];
@@ -147,7 +160,7 @@ function credentialPaths(project, row) {
     env.LOOM_CODEX_HOME, env.CODEX_HOME, row.codexHome,
     ...(row.cli === 'codex' ? [row.accountDir] : []),
     accounts?.codexAutoSwitch?.codexHome,
-    ...(accounts?.profiles ?? []).filter(profile => profile.cli === 'codex').map(profile => profile.configDir),
+    ...accounts.profiles.filter(profile => profile.cli === 'codex').map(profile => profile.configDir),
   ];
   const paths = new Map();
   for (const [directories, scope] of [[vaults, 'subpath'], [codexHomes, 'literal']]) {

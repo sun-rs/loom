@@ -35,7 +35,7 @@ import { resumeDeliveryEvidence } from '../lib/agent-session/lib/resume-deliveri
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { markSuperCleanExit, resolveAccountDir } from './global-registry.mjs';
 import { claudeEntryProfile, freshHandoffCommand, nativeResumeCapability, needsClaudeRecoveryReview } from './resume-capabilities.mjs';
-import { accountEnvironment, configuredAgyAccount, workerEnvironment } from './worker-environment.mjs';
+import { accountEnvironment, configuredSessionAccount, workerEnvironment } from './worker-environment.mjs';
 import { claudeCompactionEvents, withClaudeTranscriptStops } from '../relay/sources.mjs';
 import { rotationReasonText } from './rotation-policy.mjs';
 import { visibleRoles } from './herdr-layout.mjs';
@@ -875,11 +875,12 @@ export function ownedSessions(project, index, report, {
     }
     const fast = selfHandoff?.inheritFast ? jobs.get(predecessor.addr)?.fast : selected.fast;
     const requestedFast = selfHandoff?.inheritFast ? jobs.get(predecessor.addr)?.fastRequested : fastRequested;
-    const agyAccount = cli === 'agy' ? configuredAgyAccount(project) : undefined;
+    const account = configuredSessionAccount(project, cli);
     const job = { row, ...(prompt !== undefined && { firstId: randomUUID(), prompt }),
       ...(resumeSession === undefined && { roleSkillVersion }), gate, requested, deny, release: releaseId(),
-      accountDir: agyAccount?.configDir ?? resolveAccountDir(cli),
-      ...(agyAccount && { accountRef: agyAccount.accountRef }),
+      accountDir: account?.configDir ?? resolveAccountDir(cli),
+      ...(account && { account, accountRef: account.accountRef }),
+      ...(account && cli === 'codex' && { codexHome: account.configDir }),
       ...(resumeSession && { resumeNativeId: resumeSession }),
       ...(needsClaudeRecoveryReview(row) && { claudeRecoveryProfile: claudeEntryProfile(cwd) }),
       ...(actor && jobs.has(actor.addr) && { sender: targetBinding(actor) }),
@@ -1013,7 +1014,8 @@ export function ownedSessions(project, index, report, {
     const session = await open({ ...row, memory, ...(job.accountDir && { accountDir: job.accountDir }),
       ...(job.fast !== undefined && { fast: job.fast }),
       ...(hostGrant && { hostGrant }) }, project, row.sessionId,
-      job.account ? { env: accountEnvironment(row.cli, job.account), capability: capabilities?.ensureSession(row.addr).token } :
+      job.account && row.cli !== 'agy'
+        ? { env: accountEnvironment(row.cli, job.account), capability: capabilities?.ensureSession(row.addr).token } :
         capabilities?.ensureSession(row.addr).token);
     try {
       if (row.sessionId && session.id !== row.sessionId) throw new Error('OAR resumed a different native session');
@@ -1588,9 +1590,13 @@ export function ownedSessions(project, index, report, {
       throw new ErrorCode('resume-mismatch', `Model mismatch for ${row.addr}: recorded ${row.model}, got ${options.model}`);
     }
     const recordedAccount = job.accountDir ?? resolveAccountDir(row.cli);
-    const requestedAccount = options.accountDir ?? options.accountDirs?.[row.cli];
-    const currentAccount = row.cli === 'agy' ? configuredAgyAccount(project, requestedAccount, job.account?.configDir).configDir :
-      requestedAccount ? resolvePath(requestedAccount) : resolveAccountDir(row.cli);
+    const configured = configuredSessionAccount(project, row.cli);
+    const requestedAccount = options.accountDir ?? (configured ? undefined : options.accountDirs?.[row.cli]);
+    const requested = requestedAccount && resolvePath(requestedAccount);
+    const currentAccount = configured?.configDir ?? requested ?? resolveAccountDir(row.cli);
+    if (configured && requested && resolvePath(configured.configDir) !== requested) {
+      throw new ErrorCode('resume-mismatch', `Account directory mismatch for ${row.addr}: configured ${configured.configDir}, got ${requested}`);
+    }
     if (recordedAccount && currentAccount && resolvePath(recordedAccount) !== resolvePath(currentAccount)) {
       throw new ErrorCode('resume-mismatch', `Account directory mismatch for ${row.addr}: recorded ${recordedAccount}, got ${currentAccount}`);
     }

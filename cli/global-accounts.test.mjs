@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { globalAccountsPath } from '../lib/accounts/global.mjs';
 import { configuredAgyAccount } from '../daemon/worker-environment.mjs';
 import { main } from './loom.mjs';
 
@@ -126,4 +127,53 @@ test('invariant persistence migration preflights both pilots, backs up original 
   const inode = statSync(f.table).ino;
   assert.equal(await run('--apply'), 0);
   assert.equal(statSync(f.table).ino, inode);
+});
+
+test('redacted pilot policies migrate to the original refs and switch new user and project sessions together', async t => {
+  const f = fixture(t);
+  const projects = ['loom-pilot2', 'loom-pilot-cell'].map(name => {
+    const project = join(f.root, name);
+    const snapshot = JSON.parse(readFileSync(new URL(`./fixtures/${name}-accounts.json`, import.meta.url)));
+    const path = f.policy(snapshot.accounts, project);
+    writeFileSync(path, JSON.stringify(snapshot, null, 4) + '\n');
+    return project;
+  });
+  const log = t.mock.method(console, 'log', () => {});
+  assert.equal(await main(['accounts', 'migrate', ...projects, '--apply', '--json']), 0);
+  const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  for (const plan of result.projects) {
+    assert.deepEqual(plan.remainingAccountKeys, []);
+    const { accounts: _formerAccounts, ...nonAccountPolicy } = clone(plan.backup);
+    assert.deepEqual(clone(join(plan.project, '.project', 'policy.json')), nonAccountPolicy);
+  }
+  assert.deepEqual(clone(f.table).accounts.profiles.map(row => [row.accountRef, row.authAccount]), [
+    ['agy-hevroncandler434', 'hevroncandler434'], ['agy-conquer9799', 'conquer9799'],
+  ]);
+  setEnv(t, 'HC_TERMINAL_ID', 'tfixture');
+  for (const ref of ['agy-hevroncandler434', 'agy-conquer9799', 'agy-hevroncandler434']) {
+    assert.equal(await main(['accounts', 'switch', 'agy', ref, '--project', projects[0]]), 0);
+    const profile = configuredAgyAccount(projects[0]);
+    assert.equal(profile.accountRef, ref);
+    assert.equal(configuredAgyAccount(projects[1]).accountRef, ref);
+    assert.equal(await main(['agy', '--version'], {
+      cwd: projects[0], resolveExecutable: () => '/fixture/agy', report: () => {},
+      runForeground(argv) { assert.ok(argv.includes(`ANTIGRAVITY_APP_DATA_DIR=${profile.configDir}`)); return 0; },
+    }), 0);
+  }
+});
+
+test('invariant persistence concurrent switches retain activations for both providers', async t => {
+  const f = fixture(t);
+  const kimi = { cli: 'kimi', accountRef: 'other', configDir: '/fixture/kimi', models: ['model'] };
+  f.global({ profiles: [h, c, kimi], activeProfiles: { agy: 'h' } });
+  t.mock.method(console, 'log', () => {});
+  const switchTo = (cli, ref) => main(['accounts', 'switch', cli, ref, '--project', f.project]);
+  assert.deepEqual(await Promise.all([switchTo('agy', 'c'), switchTo('kimi', 'other')]), [0, 0]);
+  assert.deepEqual(clone(f.table).accounts.activeProfiles, { agy: 'c', kimi: 'other' });
+});
+
+test('native role HOME does not choose the global table path', () => {
+  assert.equal(globalAccountsPath({ HOME: '/native-role-slot' }), join(userInfo().homedir, '.loom', 'accounts.json'));
+  assert.equal(globalAccountsPath({ LOOM_HOME: '/override/root', HOME: '/native-role-slot' }), '/override/root/accounts.json');
+  assert.equal(globalAccountsPath({ LOOM_ACCOUNTS_FILE: '/override/table.json', LOOM_HOME: '/override/root' }), '/override/table.json');
 });

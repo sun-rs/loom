@@ -1,0 +1,107 @@
+{
+  "note": "Redacted pilot policy snapshot",
+  "delivery": {
+    "coalesceMs": 45000
+  },
+  "deny": [
+    {
+      "model": "luna"
+    },
+    {
+      "model": "gpt-6-luna"
+    }
+  ],
+  "drift": {
+    "netLines": null,
+    "budgetRaises": 2,
+    "slowCommandFactor": 2,
+    "slowCommandSamples": 1,
+    "planLines": 120,
+    "repeatedFailures": 2,
+    "factMiss": true,
+    "sampleIntervalMs": 30000,
+    "deferAuditorNotices": true
+  },
+  "roles": {
+    "auditor": {
+      "preferred": [
+        {
+          "cli": "claude",
+          "model": "sonnet",
+          "effort": "high",
+          "mode": "tui"
+        },
+        {
+          "cli": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "mode": "tui"
+        }
+      ]
+    },
+    "leader": {
+      "maxActiveWorkers": 3,
+      "preferred": [
+        {
+          "cli": "agy",
+          "model": "gemini-4-neon",
+          "effort": "medium",
+          "mode": "tui"
+        },
+        {
+          "cli": "claude",
+          "model": "sonnet",
+          "effort": "medium",
+          "mode": "tui"
+        }
+      ]
+    },
+    "worker": {
+      "preferred": [
+        {
+          "cli": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "mode": "headless"
+        },
+        {
+          "cli": "agy",
+          "model": "gemini-4-neon",
+          "effort": "medium",
+          "mode": "headless"
+        },
+        {
+          "cli": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "xhigh",
+          "mode": "headless"
+        }
+      ]
+    }
+  },
+  "accounts": {
+    "profiles": [
+      {
+        "cli": "agy",
+        "accountRef": "agy-hevroncandler434",
+        "authAccount": "hevroncandler434",
+        "models": [
+          "gemini-4-neon"
+        ],
+        "configDir": "/fixture/magpie-agy-bridge/accounts/hevroncandler434/.gemini/antigravity-cli"
+      },
+      {
+        "cli": "agy",
+        "accountRef": "agy-conquer9799",
+        "authAccount": "conquer9799",
+        "models": [
+          "gemini-4-neon"
+        ],
+        "configDir": "/fixture/magpie-agy-bridge/accounts/conquer9799/.gemini/antigravity-cli"
+      }
+    ],
+    "activeProfiles": {
+      "agy": "agy-hevroncandler434"
+    }
+  }
+}

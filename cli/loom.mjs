@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util';
-import { guidance, legacySpelling, publicHelp, routeCommand } from './surface.mjs';
-import { launchManualCli, manualClis, manualInvocation } from './launch.mjs';
+import { guidance, globalAccountsHelp, legacySpelling, publicHelp, routeCommand } from './surface.mjs';
+import { launchManualCli, manualClis } from './launch.mjs';
 import { durationMs } from '../lib/worker-tiers.mjs';
 import { memoryCommand } from './memory.mjs';
 import { roles } from '../index/index.mjs';
@@ -58,11 +58,12 @@ const help = {
   status: ['loom status [--project DIR] [--json] [--all] [--section deliveries|todos|roles|accounts|roster]'],
   pause: ['loom pause --reason TEXT [--project DIR]', 'loom pause --clear [--project DIR]'],
   accounts: [
+    ...globalAccountsHelp,
     'loom accounts [--project DIR] [--json] [--refresh] [--cli CLI[,CLI...]]',
     'loom accounts add codex --from-home DIR [--alias NAME] [--codex-home DIR] [--json]',
     'loom accounts list [codex] [--json]',
-    'loom accounts switch agy <accountRef> [--json]',
-    'loom accounts switch codex <account> [--codex-home DIR] [--json]',
+    'loom admin accounts switch agy <accountRef> [--json]',
+    'loom admin accounts switch codex <account> [--codex-home DIR] [--json]',
     'loom accounts remove codex <account> [--json]',
     'loom accounts codex reset-card consume [account] [--card ID] [--confirm] [--codex-home DIR] [--json]',
     'loom accounts codex magpie import <magpie-id> --from-logins FILE --operation-id UUID --confirm-source-paused [--json]',
@@ -140,6 +141,7 @@ const commands = {
   'worker-handoff': { ...projectArgs, ...strings('wip', 'passed', 'pending', 'reason', 'evidence') },
   status: { ...projectArgs, ...flags('json', 'all'), ...strings('section', 'view', 'offset', 'limit') },
   pause: { ...projectArgs, ...strings('reason'), ...flags('clear') },
+  'global-accounts': { ...projectArgs, ...flags('json', 'apply') },
   accounts: {
     ...projectArgs,
     ...flags('json', 'refresh', 'offline', 'confirm', 'confirm-source-paused', 'confirm-received'),
@@ -416,7 +418,7 @@ function isMagpieCommand(args) {
   return args[offset] === 'accounts' && args[offset + 1] === 'codex' && args[offset + 2] === 'magpie';
 }
 
-function reportError(error, args) {
+function reportError(error, args, { manual = false } = {}) {
   const code = typeof error.code === 'string' && /^[a-z-]+$/.test(error.code) ? error.code : 'unavailable';
   if (isMagpieCommand(args)) {
     const message = code === 'invalid-arguments' ? 'Check arguments with loom admin accounts codex magpie --help.' :
@@ -424,19 +426,23 @@ function reportError(error, args) {
     emit({ ok: false, error: { code, message } });
     return errorExit(code);
   }
-  let project;
-  try { project = projectDirectory(); } catch { project = process.cwd(); }
-  emit({ ok: false, error: { code, message: error.message + guidance(args, code, error.message, project),
+  let hint = '';
+  if (!manual) {
+    let project;
+    try { project = projectDirectory(); } catch { project = process.cwd(); }
+    hint = guidance(args, code, error.message, project);
+  }
+  emit({ ok: false, error: { code, message: error.message + hint,
     ...(error.freshCommand && { freshCommand: error.freshCommand }) } });
   return errorExit(code);
 }
 
 export async function main(argv, manualOptions) {
-  if (manualClis.includes(argv[0])) {
-    try { return await launchManualCli(manualInvocation(argv), manualOptions); }
-    catch (error) { return reportError(error, [argv[0]]); }
-  }
   const [group, ...rest] = argv;
+  if (manualClis.includes(group)) {
+    try { return await launchManualCli({ cli: group, args: rest }, manualOptions); }
+    catch (error) { return reportError(error, [group], { manual: true }); }
+  }
   const advanced = group === '--help-all' || rest.includes('--help-all');
   if (!group || ['help', '--help', '-h', '--help-all'].includes(group) || advanced) {
     const topic = group === 'help' ? rest.filter(arg => arg !== '--help-all').join(' ') : advanced && group !== '--help-all' ? group : undefined;
@@ -455,6 +461,14 @@ export async function main(argv, manualOptions) {
     if (lines.length) { console.log(lines.join('\n')); return 0; }
   }
   try {
+    if (group === 'accounts' && ['switch', 'migrate'].includes(rest[0])) {
+      const { values, positionals } = parse('global-accounts', rest);
+      const { runGlobalAccounts, formatGlobalAccounts } = await import('./global-accounts.mjs');
+      const result = await runGlobalAccounts(positionals, values);
+      if (values.json) emit(result);
+      else console.log(formatGlobalAccounts(result));
+      return 0;
+    }
     const routing = routeCommand(argv);
     if (routing.alias) {
       if (process.env.LOOM_PROJECT && process.env.LOOM_ADDR) {

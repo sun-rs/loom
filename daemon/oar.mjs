@@ -58,7 +58,7 @@ export function checkedTranscript(path, row) {
 
 export async function openOar(row, project, resume, { account, beforeLaunch, codexHome } = {}) {
   if (row.cli === 'agy') {
-    account = configuredAgyAccount(project, row.accountDir, account?.configDir);
+    account ??= configuredAgyAccount(project, row.accountDir);
     row = { ...row, accountDir: account.configDir };
   }
   const providerEnv = accountEnvironment(row.cli, account);

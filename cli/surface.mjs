@@ -2,6 +2,14 @@ import { roles } from '../index/index.mjs';
 import { CommandError } from './sessions.mjs';
 import { manualClis } from './launch.mjs';
 
+// The user account table and the daemon's managed account operations have separate entry points.
+export const globalAccountsHelp = [
+  'loom accounts switch <cli> <accountRef> [--project DIR] [--json]',
+  'loom accounts migrate [PROJECT_DIR …] [--apply] [--json]',
+  'Migration previews agy imports and policy backups by default. Use --apply to write.',
+  'Account table: LOOM_ACCOUNTS_FILE, or accounts.json under LOOM_HOME (default ~/.loom in the real user home).',
+];
+
 const everyone = ['super', 'leader', 'auditor', 'worker'];
 const senior = ['super', 'leader', 'auditor'];
 const leader = ['super', 'leader'];
@@ -110,14 +118,16 @@ export function publicHelp(role, advanced = false, group) {
   const lines = visible.map(([name, usage]) =>
     'loom ' + name + (usage ? ' ' + usage.replace(/^(?![<\[-])([^ ]+)/, '<$1>') : ''));
   for (const cli of manualClis.filter(cli => !group || group === cli)) {
-    lines.push(`loom ${cli} [--project DIR] [CLI args…]`);
+    lines.push(`loom ${cli} [CLI args…]`);
   }
   if (manualClis.includes(group)) {
-    lines.push('--project DIR selects accounts when first after the CLI name or before an explicit --.',
-      'Passes all remaining arguments verbatim, including -- and every argument after it.',
+    lines.push('Passes every argument verbatim to the native CLI, including --help and --.',
+      'Reads the user account table (see loom help accounts).',
       'Runs in the current hc terminal or creates a terminal in the local space named 用户.',
       'Loom clears HC_TERMINAL_ID before launching the CLI, so commands like hc get need an explicit terminal ID.');
   }
+  if (group === 'accounts' || group?.startsWith('accounts ')) lines.push(...globalAccountsHelp);
+  else if (!group) lines.push(...globalAccountsHelp.slice(0, 2));
   if (!role && !group) {
     const publicAliases = Object.keys(obsolete).filter(alias => !['layout', 'handover'].includes(alias));
     lines.push('Compatible spellings:', ...publicAliases.map(alias => 'loom ' + alias));

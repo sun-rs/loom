@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { readPolicy } from '../cli/policy.mjs';
+import { readProjectAccountsConfig } from '../cli/policy.mjs';
 
 const account = '[a-z0-9][a-z0-9_.+-]{0,127}(?:@[a-z0-9][a-z0-9.-]{0,127})?';
 const oauthPrefix = '[IWEF]\\d{4} \\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?[ \\t]+\\d+[ \\t]+[^\\]\\r\\n]+\\][ \\t]+OAuth:[ \\t]+';
@@ -8,12 +8,13 @@ const verifiedLogin = new RegExp(
 const localPart = value => value.toLowerCase().split('@')[0];
 
 export function expectedAgyAccount(project, job) {
-  const { accounts } = readPolicy(project, { optional: true });
-  const profiles = (accounts?.profiles ?? []).filter(profile => profile.cli === 'agy');
+  if (job.account?.authAccount) return job.account.authAccount;
+  const accounts = readProjectAccountsConfig(project);
+  const profiles = accounts.profiles.filter(profile => profile.cli === 'agy');
   const profile = profiles.find(profile => job.account?.accountRef ?
     profile.accountRef === job.account.accountRef : profile.configDir === job.accountDir);
   if (job.account || job.accountDir) return profile?.authAccount;
-  return accounts?.agyAuthAccount;
+  return accounts.agyAuthAccount;
 }
 
 export function agyAuthEvidence(path, expected) {

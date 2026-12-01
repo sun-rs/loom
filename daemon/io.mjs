@@ -1,4 +1,4 @@
-import { constants, closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, truncateSync, writeFileSync } from 'node:fs';
+import { constants, chmodSync, closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -39,9 +39,15 @@ export function syncDirectory(path) {
   try { fsyncSync(dir); } finally { closeSync(dir); }
 }
 
-export function writeState(path, text) {
+export function writeState(path, text, { mode } = {}) {
   const temporary = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, text, { flag: 'wx', mode: 0o600, flush: true });
-  renameSync(temporary, path);
+  try {
+    writeFileSync(temporary, text, { flag: 'wx', mode: mode ?? 0o600, flush: true });
+    if (mode !== undefined) chmodSync(temporary, mode);
+    renameSync(temporary, path);
+  } catch (error) {
+    try { unlinkSync(temporary); } catch { /* Preserve the write error. */ }
+    throw error;
+  }
   syncDirectory(dirname(path));
 }

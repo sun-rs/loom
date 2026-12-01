@@ -55,6 +55,7 @@ function witness(f, cli) {
 
 test('Claude runs in the current hc terminal, uses CCP and forwards the entire native argv', async t => {
   const f = fixture(t);
+  unlinkSync(f.table);
   const home = join(f.cwd, 'slot-home');
   const entry = '/Users/sun/.local/bin/claude';
   env(t, 'HOME', home);
@@ -94,15 +95,19 @@ test('Codex starts a fresh hc terminal in the local 用户 space with the global
 
 test('agy injects the active profile and reports the launched account mismatch without blocking', async t => {
   const f = fixture(t);
+  env(t, 'TMPDIR', f.cwd);
   const code = await main(['agy', '--project', '/x', '--version'], { ...f.options,
     runForeground: argv => {
       assert.ok(argv.includes(`ANTIGRAVITY_APP_DATA_DIR=${f.configDir}`));
       assert.ok(argv.includes(`HOME=${join(f.cwd, 'login')}`));
       assert.ok(argv.includes(`GEMINI_HOME=${join(f.cwd, 'login', '.gemini')}`));
       assert.ok(argv.includes('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1'));
-      const log = argv[argv.indexOf('--log-file') + 1];
-      writeFileSync(log, 'I1201 12:17:42.123456   12345 oauth.go:100] OAuth: Authenticated successfully as actual@example.test\n');
-      return 0;
+      assert.deepEqual(argv.slice(argv.indexOf(join(f.cwd, 'agy')) + 1), ['--project', '/x', '--version']);
+      const logDir = join(f.cwd, 'log');
+      mkdirSync(logDir);
+      const login = (pid, name) => `I1201 12:17:42.123456   ${pid} oauth.go:100] OAuth: Authenticated successfully as ${name}\n`;
+      writeFileSync(join(logDir, 'cli-fixture.log'), login(12345, 'actual@example.test') + login(1, 'unrelated@example.test'));
+      return Object.assign(Promise.resolve(0), { pid: 12345 });
     },
   });
   assert.equal(code, 0);
@@ -120,7 +125,7 @@ test('agy forwards conversations, protects the separator, and clears inherited r
     ['--project', '/x'], ['--help'], args]) {
     assert.equal(await main(['agy', ...input], f.options), 0);
     const { rolePresent, argv } = receipt();
-    assert.deepEqual({ rolePresent, logFlag: argv[0], native: argv.slice(2) }, { rolePresent: false, logFlag: '--log-file', native: input });
+    assert.deepEqual({ rolePresent, argv }, { rolePresent: false, argv: input });
   }
   assert.match(f.messages.join('\n'), /unverified.*actual unknown/);
   assert.deepEqual(readdirSync(join(f.project, '.project')), ['policy.json']);
@@ -135,12 +140,13 @@ test('agy refuses an inactive or incomplete profile and Claude refuses an altern
   assert.notEqual(await main(['agy', '--project', f.project], opts), 0);
   f.global({ ...f.accounts, profiles: [{ ...profiles[1], authAccount: undefined }, profiles[2]] });
   assert.notEqual(await main(['agy', '--project', f.project], opts), 0);
+  unlinkSync(f.table);
   const native = join(f.cwd, 'claude');
   const nativeReceipt = witness(f, 'claude');
   env(t, 'PATH', `${f.cwd}:${process.env.PATH}`);
   env(t, 'LOOM_CLAUDE_CCP_BIN', native);
   assert.notEqual(await main(['claude', '--help'], opts), 0);
-  assert.match(stdout.mock.calls.map(call => call.arguments[0]).join('\n'), /agy.*authAccount/s);
+  assert.match(stdout.mock.calls.map(call => call.arguments[0]).join('\n'), /agy.*authAccount.*ccp-required/s);
   assert.throws(nativeReceipt, { code: 'ENOENT' });
 });
 
@@ -187,3 +193,15 @@ for (const cli of ['opencode', 'kimi']) {
     assert.deepEqual(receipt(), { rolePresent: false, argv: native });
   });
 }
+
+test('Kimi with an active global account receives the native home override', async t => {
+  const f = fixture(t);
+  const configDir = join(f.cwd, 'kimi-home');
+  f.global({ profiles: [{ cli: 'kimi', accountRef: 'primary', configDir, models: ['model'] }],
+    activeProfiles: { kimi: 'primary' } });
+  assert.equal(await main(['kimi', '--version'], { ...f.options, runForeground: argv => {
+    assert.ok(argv.includes(`KIMI_CODE_HOME=${configDir}`));
+    assert.deepEqual(argv.slice(argv.indexOf(join(f.cwd, 'kimi')) + 1), ['--version']);
+    return 0;
+  } }), 0);
+});

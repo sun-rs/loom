@@ -126,11 +126,11 @@ export function createSupervisor(project, {
   let codexBinding = { cli: 'codex', accountRef: 'default' };
   function boundAccount(row, job = sessions.jobs.get(row.addr)) {
     const explicit = (accountOptions.bindSession ?? sessionOptions?.accountBinding)?.(row);
-    const home = row.cli === 'codex' && sessions.sessionCodexHome(row);
-    if (!explicit?.accountRef && home && home === codexBinding.configDir) return codexBinding;
     const ref = job?.account?.accountRef ?? job?.accountRef ?? explicit?.accountRef;
     if (ref) return { ...explicit, cli: row.cli, accountRef: ref };
-    const profiles = policy.accounts?.profiles ?? [];
+    const home = row.cli === 'codex' && sessions.sessionCodexHome(row);
+    if (home && home === codexBinding.configDir) return codexBinding;
+    const { profiles } = accountSettings(project);
     const profile = profiles.find(item => item.cli === row.cli && item.configDir === job?.accountDir);
     if (profile) return { ...explicit, cli: row.cli, accountRef: profile.accountRef };
     if (row.cli === 'agy') return explicit;
@@ -1706,7 +1706,7 @@ export function createSupervisor(project, {
         }
       }
     }
-    if (job.row.cli === 'codex') {
+    if (job.row.cli === 'codex' && !job.account) {
       codexBinding = await codexAccountBinding(accountOptions.env ?? process.env, accountOptions).catch(() => codexBinding);
       if (codexBinding.accountRef !== 'default') job.accountDir = job.codexHome = codexBinding.configDir;
     }
@@ -2159,8 +2159,9 @@ export function createSupervisor(project, {
     if (v2.enabled()) v2.checkProtectedRefs();
     codexBinding = await codexAccountBinding(accountOptions.env ?? process.env, accountOptions).catch(() => codexBinding);
     await accounts.flush();
-    quota.refresh([...['claude', 'opencode'].map(cli => ({ cli, accountRef: 'default' })), codexBinding, ...(policy.accounts?.profiles ?? [])]);
-    accounts.auto(policy.accounts ?? {});
+    const settings = accountSettings(project);
+    quota.refresh([...['claude', 'opencode'].map(cli => ({ cli, accountRef: 'default' })), codexBinding, ...settings.profiles]);
+    accounts.auto(settings);
     await agySwitch.advance().catch(error => report('agy 切换等待处理 · ' + (error.code ?? 'launch-failed')));
     for (const job of sessions.jobs.values()) {
       await retirePredecessor(job).catch(error => report(`handover retirement: ${error.message}`));

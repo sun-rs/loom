@@ -1,3 +1,5 @@
+import { agyAccountName, isObject, validateAccountProfiles, validateActiveProfiles } from '../lib/accounts/profiles.mjs';
+import { resolveAccounts } from '../lib/accounts/global.mjs';
 import { validateRotation } from '../lib/rotation-settings.mjs';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,41 +78,7 @@ function validateProfiles({ preferred = [], deny = [] }) {
   }
 }
 
-const agyAccountName = /^[a-z0-9][a-z0-9_.+-]{0,127}(?:@[a-z0-9][a-z0-9.-]{0,127})?$/i;
-const accountRefPattern = /^[a-z0-9][a-z0-9_.:-]{0,127}$/i;
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isPercent = value => Number.isFinite(value) && value >= 0 && value <= 100;
-
-function validateAccountProfiles(profiles) {
-  if (!Array.isArray(profiles)) throw new Error('Invalid accounts.profiles');
-  const refs = new Set();
-  const directories = new Set();
-  for (const [index, profile] of profiles.entries()) {
-    const field = `accounts.profiles[${index}]`;
-    if (!isObject(profile) || Object.keys(profile).some(key => !['cli', 'accountRef', 'configDir', 'models', 'alias', 'authAccount'].includes(key))) {
-      throw new Error(`Invalid ${field}`);
-    }
-    const { cli, accountRef, configDir, models, alias, authAccount } = profile;
-    if (!providers.includes(cli)) throw new Error(`Invalid ${field}.cli`);
-    if (typeof accountRef !== 'string' || !accountRefPattern.test(accountRef)) throw new Error(`Invalid ${field}.accountRef`);
-    if (typeof configDir !== 'string' || !isAbsolute(configDir) || configDir.includes('\0')) {
-      throw new Error(`Invalid ${field}.configDir`);
-    }
-    if (!Array.isArray(models) || !models.length || !models.every(hasText) || new Set(models).size !== models.length) {
-      throw new Error(`Invalid ${field}.models`);
-    }
-    if (cli === 'agy' ? typeof authAccount !== 'string' || !agyAccountName.test(authAccount) : authAccount !== undefined) {
-      throw new Error(`Invalid ${field}.authAccount`);
-    }
-    if (alias !== undefined && !hasText(alias)) throw new Error(`Invalid ${field}.alias`);
-    const refKey = cli + ':' + accountRef;
-    const directoryKey = cli + ':' + resolve(configDir);
-    if (refs.has(refKey)) throw new Error(`Duplicate ${field}.accountRef`);
-    if (directories.has(directoryKey)) throw new Error(`Duplicate ${field}.configDir`);
-    refs.add(refKey);
-    directories.add(directoryKey);
-  }
-}
 
 function validateCodexAutoSwitch(codexAutoSwitch) {
   if (codexAutoSwitch === undefined) return;
@@ -174,10 +142,7 @@ function validateAccounts(accounts) {
       autoRefresh.intervalMs !== undefined && (!Number.isSafeInteger(autoRefresh.intervalMs) || autoRefresh.intervalMs < 1000))) {
     throw new Error('Invalid accounts.autoRefresh');
   }
-  if (activeProfiles !== undefined && (!isObject(activeProfiles) || Object.entries(activeProfiles)
-    .some(([cli, ref]) => cli !== 'agy' || !profiles?.some(row => row.cli === cli && row.accountRef === ref)))) {
-    throw new Error('Invalid accounts.activeProfiles');
-  }
+  validateActiveProfiles(activeProfiles);
   if (codexAutoSwitch !== undefined) validateCodexAutoSwitch(codexAutoSwitch);
   if (scheduling === undefined) return;
   if (!isObject(scheduling) || Object.keys(scheduling).some(key => !['maxUsedPercent', 'nearResetMs'].includes(key))) {
@@ -194,10 +159,10 @@ function validateAccounts(accounts) {
 
 const warnedReviewerPolicies = new Set();
 
-export function readPolicy(project, { optional = false, warn = console.error } = {}) {
+export function readPolicy(project, { optional = false, warn = console.error, source } = {}) {
   const path = join(project, '.project', 'policy.json');
   try {
-    const source = readText(path, null);
+    source ??= readText(path, null);
     if (source === null && optional) return {};
     if (source === null) throw new Error(`Required project policy is missing. See ${example}`);
     let policy;
@@ -323,12 +288,15 @@ export function readPolicy(project, { optional = false, warn = console.error } =
   }
 }
 
+export const readProjectAccountsConfig = project =>
+  resolveAccounts(readPolicy(project, { optional: true }).accounts);
+
 export const accountWarningPercent = project =>
   readPolicy(project, { optional: true }).accounts?.warningPercent ?? 85;
 
 export function readAccountScheduling(project) {
   const { accounts = {}, accountScheduling = {} } = readPolicy(project, { optional: true });
-  const { profiles = [], scheduling = {} } = accounts;
+  const { profiles, scheduling = {} } = resolveAccounts(accounts);
   const { maxUsedPercent = 85, nearResetMs = 300_000 } = scheduling;
   return { enabled: accountScheduling.enabled === true, profiles, maxUsedPercent, nearResetMs };
 }
@@ -339,7 +307,7 @@ export function readAccountAliases(project, { includeProfiles = true } = {}) {
   try { policy = readPolicy(project, { optional: true }); } catch { return {}; }
   const result = {};
   if (includeProfiles) {
-    for (const profile of policy.accounts?.profiles ?? []) {
+    for (const profile of resolveAccounts(policy.accounts).profiles) {
       if (hasText(profile.alias)) result[`${profile.cli}:${profile.accountRef}`] = profile.alias.trim();
     }
   }
