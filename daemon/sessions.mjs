@@ -328,6 +328,7 @@ export function ownedSessions(project, index, report, {
     if (!state.ready || state.pending || !provesAgyRecovery(state.native, recovery) ||
         (state.host.humanInputAt ?? 0) > state.native.fullyIdleStop) return;
     return {
+      stopAt: state.native.fullyIdleStop,
       async submit({ inputId, prompt }) {
         const receipt = await session.submit({ id: inputId, text: prompt, recovery, generation: state.host.generation, timeoutMs: 0 });
         if (receipt.kind === 'refused' && receipt.code !== 'id-conflict') return 'not-sent';
@@ -360,8 +361,14 @@ export function ownedSessions(project, index, report, {
     const path = row.cli === 'opencode' && row.transcriptPath === eventPath(project, row.addr) ?
       row.transcriptPath + '.native.json' : checkedTranscript(row.transcriptPath, row);
     if (!path) return;
-    return { path, sessionId, complete: Boolean(observed && agentState.hcOnline() &&
-      observed.streamId === attempt.baseline?.streamId && writableAgent(observed) && Date.now() >= attempt.until) };
+    const settled = observed && agentState.hcOnline() && observed.streamId === attempt.baseline?.streamId &&
+      Date.now() >= attempt.until;
+    let complete = Boolean(settled && writableAgent(observed));
+    if (settled && !complete && attempt.manualRetry && expected === sessionId && row.cli === 'agy') {
+      const recovery = await recoverHcTarget(observed);
+      complete = recovery?.stopAt >= attempt.until;
+    }
+    return { path, sessionId, complete };
   }
 
   function deliverySession(address) {

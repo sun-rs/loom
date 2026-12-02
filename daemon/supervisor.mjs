@@ -247,9 +247,13 @@ export function createSupervisor(project, {
             if (target?.endedAt != null) return [];
             const sender = message.from?.addr ?? (message.startup ? target?.parent : undefined) ??
               (message.userDelivery ? 'super' : undefined);
-            const senderRole = sender && reminderOwner(sender)?.role;
+            const senders = [sender, ...(message.resultWorkers ?? []), ...(message.continuationMembers ?? [])
+              .map(id => mail.messages.find(item => item.id === id)?.target.addr)].filter(Boolean).map(addr => {
+              const role = reminderOwner(addr)?.role;
+              return ['leader', 'auditor', 'super'].includes(role) ? role : addr;
+            });
             return [{ id: message.id, project: target?.project ?? project, target: message.target.addr, role: target?.role,
-              sender: ['leader', 'auditor', 'super'].includes(senderRole) ? senderRole : sender, since, reason }];
+              senders, since, reason }];
           });
         },
         roles(name) {
