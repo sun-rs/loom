@@ -216,29 +216,54 @@ test('runAccounts without --refresh reads cached snapshots only and never invoke
 test('loom accounts shows full Codex emails in text without generated Magpie references', async t => {
   const home = mkdtempSync(join(tmpdir(), 'codex-email-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { registerGlobalProject } = await import('../daemon/global-registry.mjs');
   const { FileVaultStorage } = await import('../lib/accounts/codex-vault/index.mjs');
+  const { createAccountStore } = await import('../lib/agent-accounts/daemon/accounts.mjs');
   const vaultDir = join(home, 'vault');
   const project = join(home, 'project');
-  mkdirSync(project);
+  const table = join(home, 'profiles.json');
+  const storageDir = join(project, '.project', 'loomd');
+  mkdirSync(storageDir, { recursive: true });
   const vault = new FileVaultStorage({ vaultDir });
   const emails = ['codex.primary', 'codex.secondary'].map(name => name + '@example.test');
   const accounts = emails.map((_, index) => ({ id: `fixture-${index}`, accountMasked: 'c***@example.test',
     alias: index === 0 ? 'magpie-0123456789abcdef01234567' : null, active: index === 0 }));
+  const profiles = accounts.map(({ id, alias }) => ({ cli: 'codex', accountRef: id,
+    ...(alias && { alias }), configDir: join(home, id), models: ['gpt-6.2-sol'] }));
+  writeFileSync(table, JSON.stringify({ accounts: { profiles, activeProfiles: { codex: accounts[0].id } } }), { mode: 0o600 });
+  createAccountStore(storageDir).observe(accounts.map(({ id, accountMasked, active }, index) => ({
+    cli: 'codex', account_ref: id, masked_account: accountMasked, active, source: 'codex-wham-direct',
+    limit_id: 'codex', bucket: 'primary', scope: 'account', window_minutes: 300, used_percent: [12, 59][index],
+    observed_at: new Date().toISOString(),
+  })));
   for (const [index, { id }] of accounts.entries()) {
     const payload = Buffer.from(JSON.stringify({ email: emails[index] })).toString('base64url');
     await vault.writeAccountAuthAtomic(id, JSON.stringify({ tokens: { account_id: id, id_token: `fixture.${payload}.fixture` } }));
   }
   accounts.push({ id: 'fixture-legacy', accountMasked: 'l***@example.test', alias: 'magpie-abcdef0123456789abcdef01' });
   await vault.writeIndexAtomic({ version: 1, accounts });
+  const env = { ...process.env, HOME: home, LOOM_PROJECT: '', LOOM_CODEX_VAULT_DIR: vaultDir,
+    LOOM_ACCOUNTS_FILE: table, LOOM_GLOBAL_DIR: join(home, 'global') };
+  registerGlobalProject(project, {}, env);
   const run = (...flags) => promisify(execFile)(process.execPath, [
     fileURLToPath(new URL('./loom.mjs', import.meta.url)), 'accounts', ...flags,
-  ], { cwd: home, env: { ...process.env, HOME: home, LOOM_PROJECT: '', LOOM_CODEX_VAULT_DIR: vaultDir } });
-  for (const flags of [[], ['--project', project], ['--project', project, '--verbose'], ['list', 'codex']]) {
+  ], { cwd: home, env });
+  for (const flags of [[], ['--project', project], ['--project', project, '--verbose']]) {
     const { stdout } = await run(...flags);
     assert.doesNotMatch(stdout, /magpie-[\da-f]+/i);
-    for (const email of emails) assert.ok(stdout.includes(email));
     assert.match(stdout, /l\*\*\*@example\.test/);
+    const rows = stdout.split(flags.includes('--verbose') ? '\n' : '\n\n').filter(row => row.startsWith('codex'));
+    assert.equal(rows.length, 3, stdout);
+    assert.equal(rows.filter(row => row.includes('使用中')).length, 1);
+    for (const [index, email] of emails.entries()) {
+      const block = rows.find(row => row.includes(email));
+      assert.ok(block, stdout);
+      assert.ok(block.includes(`剩余 ${[88, 41][index]}%`), block);
+    }
   }
+  const listed = (await run('list', 'codex')).stdout;
+  assert.doesNotMatch(listed, /magpie-[\da-f]+/i);
+  for (const email of emails) assert.ok(listed.includes(email));
   const { stdout } = await run('--project', project, '--json');
   for (const email of emails) assert.ok(!stdout.includes(email));
   assert.match(stdout, /c\*\*\*@example\.test/);
