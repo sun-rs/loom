@@ -107,6 +107,43 @@ test('whole-project completion closes history until a running role or newer sess
   await assert.rejects(read({}), { code: 'history-closed' });
 });
 
+test('invariant [persistence] completing a reopened project with the same summary survives restart', async t => {
+  const { createSupervisor } = await import('./supervisor.mjs');
+  const { projectIndex } = await import('../cli/project.mjs');
+  const { mkdirSync } = await import('node:fs');
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'loom-activity-reclose-')));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const history = join(project, 'history');
+  mkdirSync(history, { mode: 0o700 });
+  const marker = join(history, 'closed');
+  let time = 1_000;
+  const service = () => createSupervisor(project, { now: () => time, report() {},
+    activityOptions: { storeRoot: join(history, 'private') } });
+  let daemon = service();
+  t.after(() => daemon.shutdown());
+  const completion = () => daemon.handle('notifications', { complete: 'fixture complete' }, undefined, { external: true });
+  const completions = async () => (await daemon.handle('notifications', { history: true })).notifications
+    .filter(event => event.type === 'project-completed');
+  await assert.rejects(completion(), { code: 'notification-pending' });
+  await daemon.shutdown();
+  const addr = 'oar-00000000-0000-4000-8000-000000000001';
+  projectIndex(project).register({ addr, role: 'worker', backend: 'headless', cli: 'codex', project,
+    cwd: project, startedAt: 2_000, endedAt: 2_500 });
+  time = 3_000;
+  daemon = service();
+  assert.ok(!existsSync(marker));
+  await assert.rejects(completion(), { code: 'notification-pending' });
+  assert.ok(existsSync(marker));
+  await daemon.shutdown();
+  time = 4_000;
+  daemon = service();
+  assert.ok(existsSync(marker), 'second completion remains closed after restart');
+  await assert.rejects(completion(), { code: 'notification-pending' });
+  const events = await completions();
+  assert.deepEqual(events.map(event => event.at), [1_000, 3_000], 'retry retains the last completion');
+  assert.notEqual(events[0].id, events[1].id);
+});
+
 test('bound OpenCode OAR tool completion enriches a longer native result by call ID', async t => {
   const { nativeToolSidecars } = await import('./activity-sidecars.mjs');
   const { createProjectActivity } = await import('./activity-history.mjs');
