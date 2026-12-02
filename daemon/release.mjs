@@ -86,7 +86,7 @@ const source = ['adapters', 'bin', 'cli', 'daemon', 'evidence', 'handover', 'inb
 export const includeReleaseEntry = name => !/^\.(?:env|test-|build-)|^\.[\w-]+-test-/i.test(name) &&
   !/^(?:SKILL\.md|skills|auth\.json|memories.*|provider-homes)$/i.test(name);
 
-export function releaseDigest(root, { legacy = false, managedSkills = true } = {}) {
+export function releaseDigest(root, { legacy = false, managedSkills = true, lint = true } = {}) {
   const digest = createHash('sha256');
   function visit(path) {
     const entries = readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'));
@@ -121,5 +121,6 @@ export function releaseDigest(root, { legacy = false, managedSkills = true } = {
     file(join(root, 'docs', 'HEADLESS.md'));
   }
   if (!legacy && existsSync(join(root, 'holder'))) visit(join(root, 'holder'));
+  if (!legacy && lint && existsSync(join(root, 'lint'))) visit(join(root, 'lint'));
   return digest.digest('hex');
 }

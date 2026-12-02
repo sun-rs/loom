@@ -19,8 +19,7 @@ import { changedLines, hitRegions, row, safe, terminalColors, theme, truncate } 
 import { boardLines, boardView, overlayRows, pages } from './status-view.mjs';
 import { healthAlertRows, healthRoleRows, liveHealthAlerts, openTodos, scopeSummary, todoSummary } from './status-health.mjs';
 import { readOfflineHealth } from '../daemon/project-health.mjs';
-import { readProjectTodos } from '../daemon/todos.mjs';
-import { readPolicy } from './policy.mjs';
+import { readOfflineTodos } from '../daemon/reminder-service.mjs';
 
 export { boardLines };
 
@@ -205,7 +204,7 @@ export async function statusTui({ project, once }, { input = process.stdin, outp
         const offlineRelease = snapshots.get(directory)?.board?.release ?? snapshots.get(directory)?.offlineRelease;
         let offlineHealth, offlineTodos;
         try { offlineHealth = readOfflineHealth(directory, now()); } catch {}
-        try { offlineTodos = readProjectTodos(directory, now(), readPolicy(directory, { optional: true }).todoSla); } catch {}
+        try { offlineTodos = readOfflineTodos(directory, now()); } catch {}
         snapshots.set(directory, { offlineHealth, offlineTodos, offlineRelease, offlineAccounts: readProjectAccounts(directory, { now }),
           offlineQueue: await offlineScheduleQueue(directory), error: ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'not-ready'].includes(error.code) ?
           'Waiting for loomd to reconnect.' : error.message });

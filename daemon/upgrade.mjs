@@ -18,9 +18,9 @@ import { daemonAbsent, request } from './rpc.mjs';
 import { hostUUID, readJSON } from './host-control.mjs';
 import { inspectProcess, processTable } from './processes.mjs';
 import { checkHolder } from '../holder/assets.mjs';
-import { hasStoredSessionCapability, socketAuthVersion } from './socket-auth.mjs';
+import { clientCapability, hasStoredSessionCapability, socketAuthVersion } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
-import { finalizeCanaryRollback } from './release-canary.mjs';
+import { deliverCanaryAlert, finalizeCanaryRollback } from './release-canary.mjs';
 
 const exec = promisify(execFile);
 export const daemonProtocol = 1;
@@ -42,28 +42,30 @@ export async function selfCheck(legacyNode) {
   await import('@xterm/headless');
   const { controlProtocol } = await import('../tui/pty-control.mjs');
   const holder = await checkHolder(releaseRoot, { pipes: true });
-  const fullReleaseDigest = releaseDigest(releaseRoot);
-  // The pre-pin verifier expects the digest through holder assets. The full
-  // digest is carried in its handoff record to verify managed skills as well.
+  const compatibleDigest = releaseDigest(releaseRoot, { lint: false });
+  // Older verifiers read releaseDigest and carry the extended digest through
+  // to a successor without interpreting it.
   return { root: releaseRoot, digest: releaseDigest(releaseRoot, { legacy: true }),
-    releaseDigest: legacyNode ? releaseDigest(releaseRoot, { managedSkills: false }) : fullReleaseDigest,
+    releaseDigest: legacyNode ? releaseDigest(releaseRoot, { managedSkills: false, lint: false }) : compatibleDigest,
+    lintReleaseDigest: releaseDigest(releaseRoot),
     legacyPeerAuth: preparePeerAuth().available,
     daemonProtocol, socketAuthVersion, cliAliases: supportedAliases, hostProtocol, hostProtocols: [...hostProtocols, 3], ptyProtocol: controlProtocol, ptyProtocols: [0, 1, 2, 3],
     defaultTuiProtocol: 3, defaultCodexHostProtocol: 3, holderDigest: holder.digest, attachmentCheck: true, releaseCanary: true, storageVersions, packages,
     platform: process.platform, arch: process.arch, node: legacyNode?.version ?? process.versions.node,
-    nodeRuntime: runningNode(), ...(legacyNode && { legacyNodeRuntime: legacyNode, fullReleaseDigest }) };
+    nodeRuntime: runningNode(), ...(legacyNode && { legacyNodeRuntime: legacyNode, fullReleaseDigest: compatibleDigest }) };
 }
 
 async function verifyRelease(root, recordedNode, env) {
   if (!isAbsolute(root ?? '')) throw new CommandError('invalid-arguments', 'Release path must be absolute');
   root = realpathSync(root);
-  const digest = releaseDigest(root);
+  const digest = releaseDigest(root, { lint: false });
   const node = releaseNode(root, recordedNode);
   const version = nodeVersion(root);
   const { stdout } = await exec(node, [join(root, 'bin/loomd'), '--self-check'],
     { cwd: root, env, timeout: 45_000, maxBuffer: 1024 * 1024 });
   const build = JSON.parse(stdout);
   if (build.root !== root || (build.releaseDigest ?? build.digest) !== digest ||
+      build.lintReleaseDigest !== undefined && build.lintReleaseDigest !== releaseDigest(root) ||
       build.digest !== releaseDigest(root, { legacy: true }) || build.daemonProtocol !== daemonProtocol ||
       build.platform !== process.platform || build.arch !== process.arch ||
       (version ? build.nodeRuntime?.version !== version || build.nodeRuntime?.path !== node :
@@ -113,7 +115,8 @@ function launch(project, entry, args, env = process.env, node = process.execPath
   });
 }
 
-const recordedDigest = build => build?.fullReleaseDigest ?? build?.digest;
+const recordedDigest = build => build?.lintReleaseDigest ?? build?.fullReleaseDigest ?? build?.digest;
+const knownDigests = build => [build.lintReleaseDigest, build.digest, build.legacyDigest];
 
 async function verifyUpgradeBuilds(args, current, active, env) {
   const { previous, currentDigest, rollbackNode } = active;
@@ -128,12 +131,11 @@ async function verifyUpgradeBuilds(args, current, active, env) {
   if (!args.restart && target.root === current.root) {
     throw new CommandError('invalid-arguments', 'Prepare the new build in a different release directory');
   }
-  if (current.digest !== verifiedCurrent.digest || currentDigest &&
-      ![verifiedCurrent.digest, verifiedCurrent.legacyDigest].includes(currentDigest)) {
+  if (current.digest !== recordedDigest(verifiedCurrent) || currentDigest && !knownDigests(verifiedCurrent).includes(currentDigest)) {
     throw new Error('Active release changed since it was verified');
   }
   const previousDigest = recordedDigest(previous);
-  if (args.rollback && previousDigest && ![target.digest, target.legacyDigest].includes(previousDigest)) {
+  if (args.rollback && previousDigest && !knownDigests(target).includes(previousDigest)) {
     throw new Error('Previous release changed since it was verified');
   }
   if (!verifiedCurrent.hostProtocols.includes(target.hostProtocol) || !target.hostProtocols.includes(verifiedCurrent.hostProtocol) ||
@@ -296,7 +298,8 @@ export async function validateHandoff(project, id, recovery) {
       !await liveHandoff(project, id)) {
     throw new Error('Invalid loomd handoff identity');
   }
-  if (!recovery && releaseDigest(releaseRoot) !== (state.target.fullReleaseDigest ?? state.target.releaseDigest ?? state.target.digest)) {
+  const expectedDigest = state.target.lintReleaseDigest ?? state.target.fullReleaseDigest ?? state.target.releaseDigest ?? state.target.digest;
+  if (!recovery && releaseDigest(releaseRoot, { lint: state.target.lintReleaseDigest !== undefined }) !== expectedDigest) {
     throw new Error('Target release changed since self-check');
   }
   const expected = (recovery ? state.current : state.target).nodeRuntime;
@@ -391,7 +394,8 @@ async function handoff(project, id) {
   try {
     candidate = await start(state.target, 'handoff');
     if (!state.restart) {
-      writeState(activeReleaseFile(project), JSON.stringify({ current: state.target, previous: state.current, upgradeId: id }));
+      writeState(activeReleaseFile(project), JSON.stringify({ current: state.target, previous: state.current, upgradeId: id,
+        ...(state.canaryUpgradeId && { canaryUpgradeId: state.canaryUpgradeId }) }));
     }
     save('committed', { pid: candidate.daemon.pid, sessions: candidate.daemon.sessions });
   } catch (error) {
@@ -423,6 +427,18 @@ async function handoff(project, id) {
     if (!nodeVersion(state.target.root)) {
       // Legacy rollback targets do not update their pre-existing launcher.
       installManagedCli(project, { node: state.target.nodeRuntime.path, root: state.target.root });
+    }
+    if (completed.canaryUpgradeId) {
+      // The rollback target may predate canary alerts. Retry through its normal
+      // todo endpoint while this rollback owns the active release.
+      const owns = () => activeRelease(project)?.upgradeId === id;
+      const call = (command, args) => request(project, command, args, { timeout: 2_000,
+        capability: clientCapability(project, { ...process.env, LOOM_EXTERNAL_SUPER: '1' }) });
+      for (let backoff = 1000; owns(); backoff = Math.min(backoff * 2, 30_000)) {
+        try { await deliverCanaryAlert(project, completed.canaryUpgradeId, call, owns); break; }
+        catch (error) { console.error(`Release canary ${completed.canaryUpgradeId} alert: ${error.message}`); }
+        await delay(backoff);
+      }
     }
   }
 }

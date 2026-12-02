@@ -6,7 +6,7 @@ import { projectDirectory } from './project.mjs';
 import { CommandError } from './sessions.mjs';
 
 const seniorToolUsage = [
-  'loom senior-tool --retry DENY-ID --file PATH --lines START-END --reason REASON [--project DIR]',
+  'loom senior-tool --retry DENY-ID --file PATH --lines START-END --reason REASON [--workdir DIR] [--project DIR] -- "command"',
   'loom senior-tool --file PATH --lines START-END [--project DIR] [--reason REASON] -- "command"',
 ].join('\n');
 const tailLines = 40;
@@ -18,7 +18,7 @@ export async function runSeniorTool(args, output) {
   try {
     ({ values } = parseArgs({ args: separator < 0 ? args : args.slice(0, separator),
       options: {
-        project: { type: 'string' }, reason: { type: 'string' }, retry: { type: 'string' },
+        project: { type: 'string' }, reason: { type: 'string' }, retry: { type: 'string' }, workdir: { type: 'string' },
         file: { type: 'string', multiple: true }, lines: { type: 'string', multiple: true },
         json: { type: 'boolean' },
       } }));
@@ -29,13 +29,13 @@ export async function runSeniorTool(args, output) {
   const retryId = values.retry;
   const file = values.file?.length === 1 ? values.file[0] : undefined;
   const lineRange = values.lines?.length === 1 ? values.lines[0] : undefined;
-  if (!file?.trim() || !lineRange?.trim() || (retryId !== undefined ? separator >= 0 || !denialIdPattern.test(retryId) :
-      separator < 0 || args.length !== separator + 2 || !command?.trim())) {
+  if (!file?.trim() || !lineRange?.trim() || (retryId !== undefined && !denialIdPattern.test(retryId)) ||
+      separator < 0 || args.length !== separator + 2 || !command?.trim()) {
     throw new CommandError('invalid-arguments', seniorToolUsage);
   }
   const project = projectDirectory(values.project);
   const reason = values.reason ?? process.env.LOOM_SENIOR_OVERRIDE;
-  const authorized = await request(project, 'senior-override', { command, retryId, reason, file, lines: lineRange });
+  const authorized = await request(project, 'senior-override', { command, retryId, reason, file, lines: lineRange, workdir: values.workdir });
   const child = spawn('/bin/sh', ['-c', authorized.command ?? command], { cwd: authorized.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
   let tail = Buffer.alloc(0);
   let clipped = false;

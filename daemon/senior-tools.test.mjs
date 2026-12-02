@@ -153,7 +153,7 @@ test('tool guard denials return one concise "禁止：<原因>；改为：<允�
   mkdirSync(join(project, '.project/loomd/sessions'), { recursive: true });
   const log = join(project, '.project/loomd/sessions/a.tool-guard.jsonl');
   const cases = [
-    ['Bash', { command: 'npm test -- secret-flag' }],
+    ['Bash', { command: 'npm test -- secret-flag', workdir: 'secret-workdir' }],
     ['Bash', { command: 'git merge candidate-branch' }],
     ['Bash', { command: 'while true; do "$LOOM_BIN" state leader; done' }],
     ['Bash', { command: 'git grep secret-token HEAD' }],
@@ -169,6 +169,10 @@ test('tool guard denials return one concise "禁止：<原因>；改为：<允�
     assert.match(receipt, /^禁止：.+；改为：.+$/);
     assert.equal(receipt.includes('secret-'), false, `must not leak command/path: ${receipt}`);
   }
+  const events = seniorToolEvents(project, 'a');
+  assert.doesNotMatch(JSON.stringify(events), /secret|candidate-branch|\$LOOM_BIN/);
+  assert.match(events[0].key, /^(?:argv|text):[0-9a-f]{64}$/);
+  assert.equal(events[0].category, 'test-build');
 });
 
 test('override target parser enforces a unique project file and line range <= 200', t => {

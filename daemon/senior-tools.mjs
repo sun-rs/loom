@@ -1,10 +1,11 @@
 import { realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { inDirectory, runtimeDirectory } from '../cli/project.mjs';
 import { toolGuardEnabled } from '../cli/policy.mjs';
 import { jsonRows, readText } from './io.mjs';
 import { appendSeniorToolEvent, overrideCommandTargets, rotationToolDenial, seniorShellCategory } from '../lib/senior-tool-guard.mjs';
-import { legacySeniorCommandKey, parseOverrideFile, parseOverrideLines, seniorCommandKey, seniorOverrideReason } from '../lib/senior-command.mjs';
+import { legacySeniorCommandKey, parseOverrideFile, parseOverrideLines, seniorCommandKey, seniorOverrideReason,
+  seniorWorkdirKey } from '../lib/senior-command.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { hasSeniorRedlines, seniorRedline, seniorRedlines } from '../lib/senior-redlines.mjs';
 
@@ -32,7 +33,7 @@ export function seniorToolSummary(project, rows) {
   });
 }
 
-export function authorizeSeniorTool(project, row, { command, retryId, reason, file, lines, workerUnavailable, since, at }) {
+export function authorizeSeniorTool(project, row, { command, retryId, reason, file, lines, workdir, workerUnavailable, since, at }) {
   const reasonText = seniorOverrideReason(reason);
   if (reason !== undefined && !reasonText) {
     throw new CommandError('senior-override-required', 'Explain why you need this command in a short sentence.');
@@ -45,20 +46,27 @@ export function authorizeSeniorTool(project, row, { command, retryId, reason, fi
   const denials = events.filter(event => event.type === 'senior-tool-denied' && event.at >= since);
   const key = seniorCommandKey(command);
   const oldKey = command === undefined ? undefined : legacySeniorCommandKey(command);
-  const previous = retryId ? denials.find(event => event.denyId === retryId && event.command) :
-    denials.findLast(event => event.key && (event.key === key || event.key === oldKey));
+  const requestedCwd = workdir === undefined ? row.cwd : resolve(row.cwd, workdir);
+  const matchesKey = event => event.key && (event.key === key || event.key === oldKey);
+  const previous = retryId ? denials.find(event => event.denyId === retryId) :
+    denials.findLast(event => matchesKey(event) && (!event.workdirKey || event.workdirKey === seniorWorkdirKey(requestedCwd)));
   if (retryId && (!previous || !available(previous))) {
     throw new CommandError('senior-override-needs-denial', 'Use an unused denial ID from this session and gate.');
   }
-  command = previous?.command ?? command;
-  let cwd = row.cwd;
-  if (previous?.cwd) {
+  if (retryId && !command) {
+    throw new CommandError('senior-override-needs-denial', 'Supply the original command after -- to retry this denial.');
+  }
+  if (retryId && !matchesKey(previous)) {
+    throw new CommandError('senior-override-needs-denial', 'Supply the command that matches this denial ID.');
+  }
+  const cwd = workdir === undefined ? previous?.cwd ?? requestedCwd : requestedCwd;
+  if (workdir !== undefined || previous?.cwd || previous?.workdirKey) {
     try {
-      const original = realpathSync(previous.cwd);
-      if (original !== previous.cwd || !inDirectory(project, original) || !statSync(original).isDirectory()) throw new Error();
-      cwd = original;
+      if (!previous || previous.cwd && previous.cwd !== cwd ||
+          previous.workdirKey && previous.workdirKey !== seniorWorkdirKey(cwd) ||
+          realpathSync(cwd) !== cwd || !inDirectory(project, cwd) || !statSync(cwd).isDirectory()) throw new Error();
     } catch {
-      throw new CommandError('senior-override-needs-denial', 'The denial work directory changed. Retry the original tool to get a fresh receipt.');
+      throw new CommandError('senior-override-needs-denial', 'Use the original work directory for this denial.');
     }
   }
   if (hasSeniorRedlines(row.cli, row.role)) {

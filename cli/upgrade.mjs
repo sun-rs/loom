@@ -43,8 +43,11 @@ export async function upgrade(args, { warn = message => console.error(`Warning: 
   if (values.status) {
     const active = activeRelease(project);
     const upgrade = upgradeState(project);
-    const canary = readReleaseCanary(project, upgrade?.canaryUpgradeId ?? active?.upgradeId);
-    if (daemon?.running && daemon.protocol) return { canary, ...await request(project, 'upgrade-status'), ...context };
+    const canary = readReleaseCanary(project, upgrade?.canaryUpgradeId ?? active?.canaryUpgradeId ?? active?.upgradeId);
+    if (daemon?.running && daemon.protocol) {
+      const status = await request(project, 'upgrade-status');
+      return { ...status, canary: status.canary ?? canary, ...context };
+    }
     return { ok: true, ...context, active: active?.current, upgrade, canary,
       sessions: projectIndex(project).query({ endedAt: null }).map(({ addr, backend, sessionId, pane }) =>
         ({ addr, backend, sessionId, pane, status: daemon?.running ? 'legacy' : 'offline' })) };

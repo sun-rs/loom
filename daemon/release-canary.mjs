@@ -158,31 +158,41 @@ export function finalizeCanaryRollback(project, { id, canaryUpgradeId }) {
   if (row?.rollback?.id === id && row.rollback.status === 'rolled-back') saveCanary(project, row);
 }
 
-export function createReleaseCanary(project, { call, rollback, report = console.error }) {
-  const controller = new AbortController();
-  let job, running, retryAt = 0;
-  const save = fields => { job = saveCanary(project, { ...job, ...fields }); };
-  const owns = () => !controller.signal.aborted && activeRelease(project)?.upgradeId === job.upgrade.id;
+export async function deliverCanaryAlert(project, id, call, owns) {
+  const row = readReleaseCanary(project, id);
+  if (!row || row.status !== 'failed' || row.todoId || !owns()) return;
+  const reason = (row.error ?? 'Probe failed').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 300);
+  const subject = `Release canary ${id} failed for ${row.upgrade.target.root}. Check rollback and investigate: ${reason}`;
+  try {
+    const { todos } = await call('todo', { action: 'list', owner: 'super', all: true });
+    const existing = todos.find(todo => todo.kind === 'release-canary' && todo.subject === subject);
+    if (!owns()) return;
+    const todo = existing ?? (await call('todo', { action: 'add', owner: 'super', kind: 'release-canary', due: '1s', subject })).todo;
+    if (owns()) saveCanary(project, { ...readReleaseCanary(project, id), todoId: todo.id, alert: { status: 'sent' } });
+  } catch (error) {
+    const latest = readReleaseCanary(project, id);
+    if (owns() && !latest.todoId) {
+      saveCanary(project, { ...latest, alert: { status: 'pending', lastError: error.message } });
+    }
+    throw error;
+  }
+}
 
-  async function advance() {
-    if (job.status === 'pending') {
-      save({ status: 'running' });
-      const result = await runReleaseCanary(project, job.upgrade, call, controller.signal);
-      if (!owns()) return;
-      save(result);
-    }
-    if (job.status !== 'failed' || !owns()) return;
-    const { id, target } = job.upgrade;
-    if (!job.todoId) {
-      const error = job.error ?? 'Probe failed';
-      const reason = error.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 300);
-      const subject = `Release canary ${id} failed for ${target.root}. Check rollback and investigate: ${reason}`;
-      const { todos } = await call('todo', { action: 'list', owner: 'super', all: true });
-      const existing = todos.find(todo => todo.kind === 'release-canary' && todo.subject === subject);
-      const todo = existing ?? (await call('todo', { action: 'add', owner: 'super', kind: 'release-canary', due: '1s', subject })).todo;
-      if (!owns()) return;
-      save({ todoId: todo.id });
-    }
+const pendingRollback = () => ({ id: randomUUID(), status: 'pending' });
+const pendingAlert = { status: 'pending' };
+
+export function createReleaseCanary(project, { call, rollback, canNotifyRollback = () => true, report = console.error }) {
+  const controller = new AbortController();
+  let job, rollbackOwner, running, rollbackRetryAt = 0, alertRetryAt = 0;
+  const save = fields => { job = saveCanary(project, { ...job, ...fields }); };
+  const owns = () => !controller.signal.aborted && activeRelease(project)?.upgradeId === (rollbackOwner ?? job.upgrade.id);
+  const fail = result => save({ rollback: pendingRollback(), alert: pendingAlert, ...result });
+
+  async function advanceRollback(id) {
+    const latest = upgradeState(project);
+    const attempt = job.rollback;
+    if (attempt.status === 'rolled-back' || latest?.id === attempt.id && ['switching', 'committed'].includes(latest.phase)) return;
+    if (latest?.id === attempt.id && latest.phase === 'failed' && !latest.recoveryPending) save({ rollback: pendingRollback() });
     if (job.interrupted) {
       const cleanup = async () => {
         for (const row of projectIndex(project).query({ task: taskFor(id), endedAt: null })) {
@@ -194,30 +204,59 @@ export function createReleaseCanary(project, { call, rollback, report = console.
       };
       await cleanup().catch(error => report(`Release canary ${id} cleanup: ${error.message}`));
     }
-    if (!owns()) return;
-    const latest = upgradeState(project);
-    const attempt = job.rollback;
-    if (!attempt || latest?.id === attempt.id && latest.phase === 'failed' && !latest.recoveryPending) {
-      save({ rollback: { id: randomUUID(), status: 'pending' } });
+    if (owns()) await rollback(id, job.rollback.id);
+  }
+
+  async function advance() {
+    if (job.status === 'pending') {
+      save({ status: 'running' });
+      const result = await runReleaseCanary(project, job.upgrade, call, controller.signal);
+      if (!owns()) return;
+      if (result.status === 'failed') fail(result);
+      else save(result);
     }
-    await rollback(id, job.rollback.id);
+    if (job.status !== 'failed' || !owns()) return;
+    const { id } = job.upgrade;
+    if (!rollbackOwner && Date.now() >= rollbackRetryAt) {
+      if (!job.rollback || !job.alert && !job.todoId) save({ rollback: job.rollback ?? pendingRollback(),
+        ...(!job.todoId && { alert: job.alert ?? pendingAlert }) });
+      await advanceRollback(id).catch(error => {
+        rollbackRetryAt = Date.now() + 1000;
+        report(`Release canary ${id} rollback: ${error.message}`);
+      });
+    }
+    if (owns() && !job.todoId && Date.now() >= alertRetryAt) {
+      try {
+        if (!rollbackOwner || await canNotifyRollback(rollbackOwner)) await deliverCanaryAlert(project, id, call, owns);
+        else alertRetryAt = Date.now() + 1000;
+      } catch (error) {
+        alertRetryAt = Date.now() + 1000;
+        report(`Release canary ${id} alert: ${error.message}`);
+      }
+      job = readReleaseCanary(project, id);
+    }
   }
 
   return {
-    activate(upgrade, activeId) {
+    activate(upgrade, activeId, canaryUpgradeId) {
+      const rolledBack = canaryUpgradeId ?? (upgrade?.id === activeId && upgrade?.phase === 'committed' && upgrade.canaryUpgradeId);
+      if (rolledBack) {
+        job = readReleaseCanary(project, rolledBack);
+        if (job?.rollback?.id !== activeId) job = undefined;
+        rollbackOwner = activeId;
+        return;
+      }
       const committed = upgrade?.id === activeId && upgrade?.phase === 'committed' && !upgrade.restart && !upgrade.rollback;
       job = readReleaseCanary(project, activeId) ?? (committed && stageReleaseCanary(project, upgrade));
       if (!job) return;
       if (committed && job.upgrade.phase !== 'committed') save({ upgrade });
-      if (job.status === 'running') save({ status: 'failed', interrupted: true, error: 'Daemon stopped while the release canary was running' });
+      if (job.status === 'running') fail({ status: 'failed', interrupted: true, error: 'Daemon stopped while the release canary was running' });
     },
     tick() {
-      if (running || !job || !['pending', 'failed'].includes(job.status) || !owns() || Date.now() < retryAt) return running;
+      if (running || !job || !['pending', 'failed'].includes(job.status) || !owns() ||
+          (rollbackOwner || job.rollback?.status === 'rolled-back') && job.todoId) return running;
       running = advance().catch(error => {
-        if (owns()) {
-          retryAt = Date.now() + 1000;
-          report(`Release canary ${job.upgrade.id}: ${error.message}`);
-        }
+        if (owns()) report(`Release canary ${job.upgrade.id}: ${error.message}`);
       }).finally(() => { running = undefined; });
       return running;
     },

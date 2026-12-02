@@ -468,20 +468,22 @@ test('senior denial receipts bind one exact command and its work directory to th
   const [, id] = /--retry ([a-f0-9-]+)/.exec(receipt);
   const reason = 'verify single file candidate proof line';
   assert.ok(!receipt.includes('proof file.txt'));
-  const args = { retryId: id, reason, file: 'proof file.txt', lines: '1-1' };
+  const args = { retryId: id, command, reason, workdir: cwd, file: 'proof file.txt', lines: '1-1' };
   await assert.rejects(d.handle('senior-override', args, auditor.addr), { code: 'senior-override-needs-denial' });
-  await assert.rejects(d.handle('senior-override', { retryId: id, reason }, leader.addr), { code: 'senior-override-target-required' });
+  await assert.rejects(d.handle('senior-override', { ...args, command: undefined }, leader.addr), { code: 'senior-override-needs-denial' });
+  await assert.rejects(d.handle('senior-override', { ...args, workdir: undefined }, leader.addr), { code: 'senior-override-needs-denial' });
+  await assert.rejects(d.handle('senior-override', { ...args, file: undefined }, leader.addr), { code: 'senior-override-target-required' });
   await assert.rejects(d.handle('senior-override', { ...args, lines: '1-201' }, leader.addr), { code: 'senior-override-range-exceeded' });
   await assert.rejects(d.handle('senior-override', { ...args, file: 'other.txt' }, leader.addr), { code: 'senior-override-target-required' });
-  await assert.rejects(cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', 'probe'),
+  await assert.rejects(cli('senior-tool', '--json', '--retry', id, '--workdir', cwd, '--file', 'proof file.txt', '--lines', '1-1', '--reason', 'probe', '--', command),
     error => JSON.parse(error.stdout).error.code === 'senior-override-required');
-  await assert.rejects(cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--file', 'other.txt', '--lines', '1-1', '--reason', reason),
+  await assert.rejects(cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--file', 'other.txt', '--lines', '1-1', '--reason', reason, '--', command),
     error => JSON.parse(error.stdout).error.code === 'invalid-arguments');
   await assert.rejects(cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason, '--', '/bin/pwd'),
-    error => JSON.parse(error.stdout).error.code === 'invalid-arguments');
+    error => JSON.parse(error.stdout).error.code === 'senior-override-needs-denial');
   const results = await Promise.allSettled([
-    cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason),
-    cli('senior-tool', '--json', '--retry', id, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason),
+    cli('senior-tool', '--json', '--retry', id, '--workdir', cwd, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason, '--', command),
+    cli('senior-tool', '--json', '--retry', id, '--workdir', cwd, '--file', 'proof file.txt', '--lines', '1-1', '--reason', reason, '--', command),
   ]);
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
   const success = results.find(result => result.status === 'fulfilled').value;

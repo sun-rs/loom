@@ -101,6 +101,57 @@ test('daemon restart resumes failed canary rollback and preserves a single Super
   assert.equal(readReleaseCanary(f.project, f.id).rollback.status, 'rolled-back');
 });
 
+for (const failingAction of ['list', 'add']) {
+  test(`canary rolls back before Super todo ${failingAction} and recovers the alert after restart`, async t => {
+    const { createReleaseCanary, finalizeCanaryRollback, readReleaseCanary } = await import('./release-canary.mjs');
+    const f = fixture(t);
+    const upgrade = f.commit();
+    const order = [], todos = [], reports = [];
+    let available = false;
+    const call = async (command, args) => {
+      if (command === 'board') return { roles: [] };
+      if (command === 'spawn') throw new Error('fixture probe failed');
+      order.push(args.action);
+      if (args.action === 'add') todos.push({ ...args, id: 'super-todo' });
+      if (!available && args.action === failingAction) throw new Error('fixture todo unavailable');
+      return { todos, todo: todos[0] };
+    };
+    let rollbackState;
+    const first = createReleaseCanary(f.project, { call, report: message => reports.push(message),
+      async rollback(id, attempt) {
+        order.push('rollback');
+        const failed = readReleaseCanary(f.project, id);
+        assert.equal(failed.status, 'failed');
+        assert.equal(failed.rollback.id, attempt);
+        assert.equal(failed.alert.status, 'pending');
+        rollbackState = { id: attempt, phase: 'committed', rollback: true, canaryUpgradeId: id };
+        writeState(upgradeFile(f.project), JSON.stringify(rollbackState));
+      },
+    });
+    first.activate(upgrade, f.id);
+    await first.tick();
+    first.close();
+    assert.equal(order[0], 'rollback');
+    assert.match(reports[0], /alert.*fixture todo unavailable/);
+    assert.deepEqual(readReleaseCanary(f.project, f.id).alert, { status: 'pending', lastError: 'fixture todo unavailable' });
+
+    finalizeCanaryRollback(f.project, rollbackState);
+    writeState(activeReleaseFile(f.project), JSON.stringify({
+      upgradeId: rollbackState.id, current: upgrade.current, canaryUpgradeId: f.id,
+    }));
+    const restarted = { id: randomUUID(), phase: 'committed', restart: true };
+    writeState(upgradeFile(f.project), JSON.stringify(restarted));
+    available = true;
+    const next = createReleaseCanary(f.project, { call, async rollback() { assert.fail('Rollback repeated'); } });
+    next.activate(restarted, rollbackState.id, f.id);
+    await next.tick();
+    const recovered = readReleaseCanary(f.project, f.id);
+    assert.equal(recovered.rollback.status, 'rolled-back');
+    assert.equal(recovered.todoId, 'super-todo');
+    assert.equal(todos.length, 1);
+  });
+}
+
 test('worker capacity waits for a seat and passes without rolling back a healthy release', async t => {
   const { createReleaseCanary, readReleaseCanary } = await import('./release-canary.mjs');
   const f = fixture(t);

@@ -1,7 +1,8 @@
 import { join } from 'node:path';
-import { runtimeDirectory } from '../cli/project.mjs';
-import { createAgentReminders } from '../lib/agent-reminders/index.mjs';
+import { projectSessions, runtimeDirectory } from '../cli/project.mjs';
+import { createAgentReminders, readAgentReminders } from '../lib/agent-reminders/index.mjs';
 import { readText, writeState } from './io.mjs';
+import { readProjectTodos } from './todos.mjs';
 
 const minute = 60_000;
 const migrationStage = '历史待办 ';
@@ -9,16 +10,52 @@ const previousDeadlines = { decision: 30, delivery: 2, gate: 30, 'card-step': 30
   'host-run': 15, 'expect-reply': 30, 'handover-verify': 10 };
 
 const viewPath = project => join(runtimeDirectory(project), 'reminder-view.json');
+const reminderDirectory = project => join(runtimeDirectory(project), 'agent-reminders');
+const archivePath = project => join(runtimeDirectory(project), 'todos.json');
 
 export function readReminderView(project) {
   return JSON.parse(readText(viewPath(project), 'null'));
+}
+
+function archiveMetadata({ kind, subject, stage, resolvedAt, resolvedBy, resolution }) {
+  return { kind, subject, stage, ...(resolvedAt != null && { resolvedAt, resolvedBy, resolution }) };
+}
+
+function displayReminder(item, project, id, owner, at, archived) {
+  const stageEnteredAt = item.stageStartedAt ?? item.dueAt;
+  const resolvedAt = item.closedAt ?? archived?.resolvedAt;
+  return {
+    ...item, project, id, owner, kind: item.type, text: item.subject, stage: item.stage ?? item.type, stageEnteredAt,
+    waitingMs: Math.max(0, (resolvedAt ?? at) - stageEnteredAt), overdue: resolvedAt == null && item.dueAt <= at,
+    pausedFor: [], escalations: item.escalatedAt ? [{ at: item.escalatedAt, to: item.escalatedTo }] : [],
+    ...(resolvedAt != null && { resolvedAt, resolution: item.reason }),
+    ...archived,
+  };
+}
+
+export function readOfflineTodos(project, at = Date.now()) {
+  const governance = readProjectTodos(project, at)?.filter(row => row.project === project);
+  const reminders = readAgentReminders(reminderDirectory(project));
+  if (!reminders) return governance;
+  const archived = new Map(JSON.parse(readText(archivePath(project), '[]')).filter(row => row.project === project)
+    .map(row => [row.id, archiveMetadata(row)]));
+  const owners = new Map(projectSessions(project).filter(row => row.role !== 'worker')
+    .flatMap(row => [[row.addr, row.role], ['oar:' + row.addr, row.role], ...(row.pane ? [[row.pane, row.role]] : [])]));
+  const rows = reminders.map(item => {
+    const id = item.stage?.startsWith(migrationStage) ? item.stage.slice(migrationStage.length) : item.id;
+    return displayReminder(item, project, id, owners.get(item.owner) ?? item.owner, at, archived.get(id));
+  });
+  const ids = new Set(rows.map(row => row.id));
+  rows.sort((a, b) => (a.resolvedAt != null) - (b.resolvedAt != null) ||
+    (a.resolvedAt != null ? b.resolvedAt - a.resolvedAt : a.dueAt - b.dueAt || a.createdAt - b.createdAt));
+  return [...rows, ...(governance ?? []).filter(row => !ids.has(row.id))];
 }
 
 export function projectReminders(project, delivery, {
   resolveOwner, ownerName, ownerFor, isResultDelivery, notifySuper, report, config,
   obligation = () => undefined, settleMigrated = () => {},
 }) {
-  const archive = join(runtimeDirectory(project), 'todos.json');
+  const archive = archivePath(project);
   const archivedRows = () => JSON.parse(readText(archive, '[]'));
   let instance;
   const legacy = new Map();
@@ -33,16 +70,8 @@ export function projectReminders(project, delivery, {
       if (items.length < 100) return result;
     }
   };
-  const display = item => item && ({
-    ...item, project, id: publicId.get(item.id) ?? item.id, owner: ownerName(item.owner),
-    kind: item.type, text: item.subject, stage: item.stage ?? item.type,
-    stageEnteredAt: item.stageStartedAt ?? item.dueAt, waitingMs: Math.max(0, Date.now() - (item.stageStartedAt ?? item.dueAt)),
-    overdue: item.closedAt == null && item.dueAt <= Date.now(),
-    pausedFor: [],
-    escalations: item.escalatedAt ? [{ at: item.escalatedAt, to: item.escalatedTo }] : [],
-    ...(item.closedAt != null && { resolvedAt: item.closedAt, resolution: item.reason }),
-    ...previous.get(publicId.get(item.id)),
-  });
+  const display = item => item && displayReminder(item, project, publicId.get(item.id) ?? item.id, ownerName(item.owner),
+    Date.now(), previous.get(publicId.get(item.id)));
   const summarize = () => {
     const { count, overdue, items } = instance.list();
     return { count, overdue, items: items.map(item => ({ ...display(item), subject: item.subject, text: item.subject })) };
@@ -85,10 +114,6 @@ export function projectReminders(project, delivery, {
     if (settled.length) settleMigrated(settled);
   }
 
-  function archiveMetadata({ kind, subject, stage, resolvedAt, resolvedBy, resolution }) {
-    return { kind, subject, stage, ...(resolvedAt != null && { resolvedAt, resolvedBy, resolution }) };
-  }
-
   function migratedGate(id) {
     const row = legacy.has(id) && previous.get(id);
     return id.startsWith('gate:') && row?.kind === 'gate' && row.stage === 'state-gate';
@@ -120,7 +145,7 @@ export function projectReminders(project, delivery, {
     activate(decisions = new Map()) {
       if (instance) return;
       instance = createAgentReminders({
-        directory: join(runtimeDirectory(project), 'agent-reminders'), state: delivery.state, sender: 'loom',
+        directory: reminderDirectory(project), state: delivery.state, sender: 'loom',
         delivery: { send: submit, query: delivery.query }, ownerFor, isResultDelivery,
         escalation: { leader: 'super', auditor: 'super' },
         onEvent: () => { if (instance) checkpoint(); },

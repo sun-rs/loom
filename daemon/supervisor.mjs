@@ -3265,11 +3265,13 @@ export function createSupervisor(project, {
       if (command === 'senior-override') {
         const rows = sessions.rows();
         const actor = caller && rows.find(row => row.addr === caller || row.pane === caller);
-        const { command: toolCommand, retryId, reason, file, lines } = args;
-        const hasCommand = retryId === undefined ? validInput(toolCommand) && toolCommand.length <= 16_000 :
-          toolCommand === undefined && typeof retryId === 'string' && denialIdPattern.test(retryId);
-        if (!actor || !senior(actor) || actor.endedAt !== null || !sessions.jobs.has(actor.addr) || !hasCommand) {
-          throw new CommandError('invalid-arguments', 'Use a live Leader or Auditor session and supply one command or a denial ID.');
+        const { command: toolCommand, retryId, reason, file, lines, workdir } = args;
+        const validCommand = validInput(toolCommand) && toolCommand.length <= 16_000;
+        const hasCommand = retryId === undefined ? validCommand :
+          (toolCommand === undefined || validCommand) && typeof retryId === 'string' && denialIdPattern.test(retryId);
+        if (!actor || !senior(actor) || actor.endedAt !== null || !sessions.jobs.has(actor.addr) || !hasCommand ||
+            workdir !== undefined && !validInput(workdir)) {
+          throw new CommandError('invalid-arguments', 'Use a live Leader or Auditor session and supply a command with any denial ID.');
         }
         const at = now();
         const gate = notifications.list(actor.project, false, true).findLast(gateBoundary);
@@ -3278,7 +3280,7 @@ export function createSupervisor(project, {
           rows.some(row => row.role === 'worker' && row.project === actor.project && row.startedAt >= since &&
             (sessions.jobs.get(row.addr)?.exit?.code > 0 || ['silent-hang', 'auth-expired', 'quota-wait'].includes(progress.get(row.addr)?.health?.status))) ||
           stalledDeliveries(mail.messages, at).some(delivery => sessions.rowFor(delivery.target)?.project === actor.project);
-        const permit = authorizeSeniorTool(project, actor, { command: toolCommand, retryId, reason, file, lines, workerUnavailable, since, at });
+        const permit = authorizeSeniorTool(project, actor, { command: toolCommand, retryId, reason, file, lines, workdir, workerUnavailable, since, at });
         if (permit.category) {
           const count = rows.filter(row => row.role === actor.role && row.project === actor.project).flatMap(row => seniorToolEvents(project, row.addr))
             .filter(event => event.type === 'senior-override' && event.at >= since).length;

@@ -17,4 +17,4 @@
 
 ## 重试与回执
 
-agy 与 Claude 共用的高级角色守卫允许读取项目外资料和执行 `shasum`、`diff -rq` 等核验。红线拒绝由 Super 处理。收到带可重试 ID 的旧守卫回执时，可用 `"$LOOM_BIN" grant tool --retry DENY-ID --reason "具体理由"` 并说明原因。loomd 已确认 Worker 或投递故障时可省理由，回执标记 `worker-unavailable`。输出保留最后 40 行。
+agy 与 Claude 共用的高级角色守卫允许读取项目外资料和执行 `shasum`、`diff -rq` 等核验。红线拒绝由 Super 处理。收到可重试的拒绝回执时，用 `"$LOOM_BIN" grant tool --retry DENY-ID --file PATH --lines START-END --reason "具体理由" -- "原命令"`。原工具指定了不同的工作目录时，加 `--workdir DIR`。loomd 已确认 Worker 或投递故障时可省理由，回执标记 `worker-unavailable`。输出保留最后 40 行。

@@ -42,10 +42,11 @@ async function retryPreflight(probe, pause = delay) {
 }
 
 function copyRelease(destination, source = root) {
-  for (const name of ['adapters', 'bin', 'cli', 'daemon', 'evidence', 'handover', 'holder', 'inbox', 'index', 'lib',
+  for (const name of ['adapters', 'bin', 'cli', 'daemon', 'evidence', 'handover', 'holder', 'inbox', 'index', 'lib', 'lint',
     'memory', 'relay', 'runtimes', 'schema', 'tui', 'watch', 'package.json', 'package-lock.json']) {
     const entry = join(source, name);
     // Match the release builder when copying a checkout with the old implementation removed.
+    if (name === 'lint' && !existsSync(entry)) continue;
     if (name === 'memory' && !existsSync(entry)) mkdirSync(join(destination, name), { recursive: true });
     else cpSync(entry, join(destination, name), { recursive: true, filter: path => includeReleaseEntry(basename(path)) });
   }
@@ -57,6 +58,17 @@ function copyRelease(destination, source = root) {
   }
   symlinkSync(join(root, 'node_modules'), join(destination, 'node_modules'));
 }
+
+test('release digest detects lint-only changes while preserving the earlier verifier digest', t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ldigest-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  copyRelease(dir);
+  const before = releaseDigest(dir);
+  const compatible = releaseDigest(dir, { lint: false });
+  writeFileSync(join(dir, 'lint', 'project.mjs'), 'export {};\n');
+  assert.notEqual(releaseDigest(dir), before);
+  assert.equal(releaseDigest(dir, { lint: false }), compatible);
+});
 
 test('release self-check lets a pre-pin daemon hand off to a pinned release with managed skills', { skip: !supported }, async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lpin-')));
@@ -72,7 +84,7 @@ test('release self-check lets a pre-pin daemon hand off to a pinned release with
   // The pre-pin verifier hashes the release sources and holder, with no managed skills.
   const roles = join(candidate, 'skills', 'loom', 'roles');
   renameSync(roles, join(dir, 'roles'));
-  const legacyReleaseDigest = releaseDigest(candidate);
+  const legacyReleaseDigest = releaseDigest(candidate, { lint: false });
   renameSync(join(dir, 'roles'), roles);
   const fullReleaseDigest = releaseDigest(candidate);
   assert.notEqual(fullReleaseDigest, legacyReleaseDigest);
@@ -84,7 +96,8 @@ test('release self-check lets a pre-pin daemon hand off to a pinned release with
   assert.equal(build.nodeRuntime.path, process.execPath);
   assert.equal(build.digest, releaseDigest(candidate, { legacy: true }));
   assert.equal(build.releaseDigest, legacyReleaseDigest);
-  assert.equal(build.fullReleaseDigest, fullReleaseDigest);
+  assert.equal(build.fullReleaseDigest, releaseDigest(candidate, { lint: false }));
+  assert.equal(build.lintReleaseDigest, fullReleaseDigest);
 
   const id = randomUUID();
   const target = { ...build, id: legacyReleaseDigest, digest: legacyReleaseDigest };
@@ -94,11 +107,17 @@ test('release self-check lets a pre-pin daemon hand off to a pinned release with
   writeFileSync(join(runtime, 'upgrade.json'), JSON.stringify({ id, phase: 'switching', target }));
   const { validateHandoff, planUpgrade } = await import(pathToFileURL(join(candidate, 'daemon', 'upgrade.mjs')));
   assert.deepEqual((await validateHandoff(project, id, false)).target, target);
+  const lint = join(candidate, 'lint', 'project.mjs');
+  const source = readFileSync(lint);
+  writeFileSync(lint, 'export {};\n');
+  await assert.rejects(validateHandoff(project, id, false), /Target release changed since self-check/);
+  writeFileSync(lint, source);
 
   projectIndex(project).initialize();
   writeFileSync(join(runtime, 'release.json'), JSON.stringify({ current: target }));
   const plan = await planUpgrade(project, { target: root }, { ...target, digest: fullReleaseDigest }, async () => []);
-  assert.equal(plan.current.digest, fullReleaseDigest);
+  assert.equal(plan.current.digest, build.fullReleaseDigest);
+  assert.equal(plan.current.lintReleaseDigest, fullReleaseDigest);
 
   writeFileSync(join(roles, 'common.md'), 'Changed after self-check');
   await assert.rejects(validateHandoff(project, id, false), /Target release changed since self-check/);
@@ -405,7 +424,7 @@ test('failed verification restores the old writer and a successful upgrade prese
   client.kill('SIGTERM');
   assert.deepEqual(await clientExited, [null, 'SIGTERM']);
   const observed = await until(() => run('upgrade', '--status'), state =>
-    state.active?.root === firstRelease && state.canary?.rollback?.status === 'rolled-back');
+    state.active?.root === firstRelease && state.canary?.rollback?.status === 'rolled-back' && state.canary.todoId);
   assert.equal(observed.canary.upgrade.id, switching.id);
   const { todo } = await run('todo', 'show', observed.canary.todoId, '--json');
   assert.equal(todo.owner, 'super');

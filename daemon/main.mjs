@@ -145,6 +145,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
   let switching = false;
   let activated = false;
   const canary = createReleaseCanary(project, {
+    canNotifyRollback: async id => !await liveHandoff(project, id),
     call: (command, args) => serial(() => {
       if (!canDispatch()) throw new Error('loomd is switching releases');
       return supervisor.handle(command, args, undefined, { external: true });
@@ -180,7 +181,8 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
         void publishHostRelease(project, state).catch(error => console.error(`Host Loom launcher: ${error.message}`));
       }
     }
-    canary.activate(state, activeRelease(project)?.upgradeId);
+    const active = activeRelease(project);
+    canary.activate(state, active?.upgradeId, active?.canaryUpgradeId);
     return activated = true;
   }
   function serial(task) {
@@ -251,7 +253,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
           const upgrade = upgradeState(project);
           const sessions = canDispatch() ? await serial(supervisor.upgradeSessions) : attached ?? [];
           result = { active: { ...active?.current, ...runningRelease }, upgrade, sessions,
-            canary: readReleaseCanary(project, upgrade?.canaryUpgradeId ?? active?.upgradeId) };
+            canary: readReleaseCanary(project, upgrade?.canaryUpgradeId ?? active?.canaryUpgradeId ?? active?.upgradeId) };
         } else if (command === 'upgrade-holder') {
           result = await serial(async () => {
             await authorize();

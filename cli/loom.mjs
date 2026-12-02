@@ -23,8 +23,7 @@ import { messageIdPattern } from '../inbox/message.mjs';
 import { readText } from '../daemon/io.mjs';
 import { readNotifications } from '../daemon/notifications.mjs';
 import { displayTodo } from './status-health.mjs';
-import { readProjectTodos } from '../daemon/todos.mjs';
-import { readPolicy } from './policy.mjs';
+import { readOfflineTodos } from '../daemon/reminder-service.mjs';
 import { indexLine } from '../lib/agent-memory/memory/project.mjs';
 import { legacyMemoryLibrary } from '../lib/project-memory-library.mjs';
 import { join } from 'node:path';
@@ -350,8 +349,8 @@ async function todo(directory, values, positionals, output) {
     catch (error) {
       const olderDaemon = error.code === 'invalid-arguments' && error.message === 'Unknown loomd request';
       if (!olderDaemon && !daemonAbsent(error)) throw error;
-      const stored = readProjectTodos(directory, Date.now(), readPolicy(directory, { optional: true }).todoSla);
-      if (stored) result = { todos: stored.filter(row => row.project === directory) };
+      const stored = readOfflineTodos(directory);
+      if (stored) result = { todos: stored };
       else {
         const notifications = olderDaemon ? (await request(directory, 'notifications', { history: all })).notifications :
           readNotifications(directory).filter(row => all || row.takenAt == null && row.resolvedAt == null);

@@ -6,8 +6,8 @@ import { readText, writeState } from './io.mjs';
 import { readNotifications } from './notifications.mjs';
 import { recoverAllProjects } from './recover.mjs';
 import { unresolvedDecisions } from './idle-alarm.mjs';
-import { readProjectTodos } from './todos.mjs';
-import { readPolicy } from '../cli/policy.mjs';
+import { readOfflineTodos } from './reminder-service.mjs';
+import { daemonAbsent, request } from './rpc.mjs';
 
 export const maxLiveLines = 12;
 export const maxLiveChars = 1500;
@@ -78,6 +78,7 @@ export async function generateSuperLive({ env = process.env, checkDaemon } = {})
   const body = [];
   const pendingDecisions = [];
   let hasTodoTable = false;
+  let overdueCount = 0;
   const unrecoveredSessions = [];
   const rulings = [];
 
@@ -91,12 +92,21 @@ export async function generateSuperLive({ env = process.env, checkDaemon } = {})
 
   for (const rec of recovery.projects) {
     if (rec.missing) continue;
-    let policy;
-    try { policy = readPolicy(rec.project, { optional: true }).todoSla; } catch {}
-    const todos = readProjectTodos(rec.project, Date.now(), policy);
+    let todos;
+    if (rec.daemonRunning) {
+      try {
+        ({ todos } = await request(rec.project, 'todo', { action: 'list', owner: 'super', overdue: true }, { timeout: 2_000 }));
+      } catch (error) {
+        if (!daemonAbsent(error) && error.code !== 'not-ready' &&
+            !(error.code === 'invalid-arguments' && error.message === 'Unknown loomd request')) throw error;
+      }
+    }
+    todos ??= readOfflineTodos(rec.project);
     hasTodoTable ||= todos !== undefined;
     if (todos) {
-      pendingDecisions.push(...todos.filter(item => item.owner === 'super' && item.overdue)
+      const overdue = todos.filter(item => item.owner === 'super' && item.overdue);
+      overdueCount += overdue.length;
+      pendingDecisions.push(...overdue
         .map(item => ({ project: rec.project, id: item.id, text: item.text ?? item.subject, at: item.createdAt })));
     } else {
       pendingDecisions.push(...unresolvedDecisions(readNotifications(rec.project))
@@ -109,7 +119,7 @@ export async function generateSuperLive({ env = process.env, checkDaemon } = {})
     if (ruling) rulings.push(ruling);
   }
 
-  if (hasTodoTable && pendingDecisions.length) body.push(`逾期待办 ${pendingDecisions.length} · loom todo --owner super --overdue`);
+  if (overdueCount) body.push(`逾期待办 ${overdueCount} · loom todo --owner super --overdue`);
   pendingDecisions.sort((a, b) => a.at - b.at);
   for (const item of pendingDecisions.slice(0, 3)) {
     body.push(`待决: [${basename(item.project)}] ${singleLine(item.text, 100)}`);

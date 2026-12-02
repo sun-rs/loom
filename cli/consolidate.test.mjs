@@ -15,6 +15,8 @@ import { main } from './loom.mjs';
 import { projectIndex, projectReceipt, socketPath } from './project.mjs';
 import { publish } from '../inbox/store.mjs';
 import { openJournal } from '../lib/agent-delivery/journal.mjs';
+import { projectReminders } from '../daemon/reminder-service.mjs';
+import { generateSuperLive } from '../daemon/super-live.mjs';
 
 const sha = 'a'.repeat(40);
 const evidence = 'proof.md:2';
@@ -701,6 +703,47 @@ test('todo read supports JSON, owner filtering, and the 20-line human limit with
     assert.notEqual(args.take, true);
     assert.equal(args.decision ?? args.complete ?? args.resolveDecision, undefined);
   }
+});
+
+test('offline todo, board and Super startup read a complete reminder database', async t => {
+  const f = fixture(t);
+  const { registerGlobalProject } = await import('../daemon/global-registry.mjs');
+  registerGlobalProject(f.project);
+  const now = Date.now();
+  writeFileSync(join(f.runtime, 'todos.json'), JSON.stringify([{ id: 'old-todo', project: f.project, owner: 'super',
+    kind: 'manual', subject: 'Migrated reminder', stage: 'pending', createdAt: now - 2_000, dueMs: 1_000 }]));
+  const service = projectReminders(f.project, { state: { subscribe: () => () => {} }, query: () => [] },
+    { resolveOwner: () => undefined, ownerName: owner => owner, report: () => {} });
+  service.activate();
+  const ids = Array.from({ length: 103 }, (_, i) => service.add({
+    owner: 'super', kind: 'manual', subject: 'New reminder ' + i, dueMs: 1_000,
+  }).id);
+  const closed = service.add({ owner: 'super', kind: 'manual', subject: 'Closed reminder', dueMs: 1_000 });
+  service.done(closed.id, 'Fixture closed');
+  service.close();
+  t.mock.method(Date, 'now', () => now + 2_000);
+  f.refuseSocket(Object.assign(new Error('Daemon offline'), { code: 'ENOENT' }));
+
+  const shown = await f.run(['todo', 'show', ids.at(-1), '--json']);
+  assert.equal(shown.code, 0, shown.stderr || shown.stdout);
+  assert.equal(JSON.parse(shown.stdout).todo.subject, 'New reminder 102');
+  const listed = JSON.parse((await f.run(['todo', '--overdue', '--owner', 'super', '--json'])).stdout).todos;
+  assert.deepEqual(new Set(listed.map(item => item.id)), new Set(['old-todo', ...ids]));
+  const all = JSON.parse((await f.run(['todo', '--all', '--json'])).stdout).todos;
+  assert.equal(all.find(item => item.id === closed.id).resolution, 'Fixture closed');
+  const live = await generateSuperLive({ checkDaemon: async () => false });
+  assert.equal(live.pendingDecisions.length, 104);
+  assert.match(live.text, /逾期待办 104/);
+  const offlineBoard = await f.run(['tui', '--once']);
+  assert.equal(offlineBoard.code, 0, offlineBoard.stderr);
+  assert.match(offlineBoard.stdout, /逾期.*历史待办/);
+  f.refuseSocket(undefined);
+  f.responses.set('todo', args => {
+    assert.deepEqual(args, { action: 'list', owner: 'super', overdue: true });
+    return { todos: [{ id: 'online', owner: 'super', overdue: true, subject: 'From current reminders', createdAt: now }] };
+  });
+  const online = await generateSuperLive({ checkDaemon: async () => true });
+  assert.deepEqual(online.pendingDecisions.map(item => item.id), ['online']);
 });
 
 test('status summarizes incumbent roles in JSON and quiet human output', async t => {
