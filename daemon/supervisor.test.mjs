@@ -822,6 +822,13 @@ test('completion without a working Super route exits nonzero and remains retryab
   const recovered = JSON.parse((await complete()).stdout).completion;
   assert.equal(recovered.id, prior.id);
   assert.equal(recovered.pushRoute, superSession.addr);
+  const retried = JSON.parse((await complete()).stdout).completion;
+  const completionIds = f.read('loomd/notifications.json').filter(event => event.type === 'project-completed').map(event => event.id);
+  const deliveredIds = f.read('inbox/state.json').messages.filter(message => message.target.addr === superSession.addr)
+    .flatMap(message => message.projectEvents ?? []).filter(id => completionIds.includes(id));
+  assert.deepEqual({ retried: retried.id, completionIds, deliveredIds }, {
+    retried: prior.id, completionIds: [prior.id], deliveredIds: [prior.id],
+  });
 });
 
 test('an ambiguous old delivery stays quarantined after target exit and restart', async t => {
