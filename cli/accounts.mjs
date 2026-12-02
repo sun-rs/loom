@@ -251,6 +251,8 @@ export async function runAccounts({ project, refresh, cli, providers, includeCod
     includeCodexEmail,
   };
   const vaultEntries = await readVaultCodexEntries(deps, includeCodexEmail);
+  const includeCodexId = includeCodexEmail && vaultEntries.length > 0;
+  const read = () => (deps.readAccounts ?? readProjectAccounts)(project, { now: viewOptions.now, aliases, includeCodexId });
   let refreshUnavailable;
   if (refresh) {
     try {
@@ -261,7 +263,14 @@ export async function runAccounts({ project, refresh, cli, providers, includeCod
       );
       const raw = response && typeof response === 'object' ? response : {};
       const hasAccounts = Array.isArray(raw.accounts);
-      const base = hasAccounts ? raw : { ...(deps.readAccounts ?? readProjectAccounts)(project, { now: viewOptions.now, aliases }), ...raw };
+      const base = hasAccounts ? { ...raw } : { ...read(), ...raw };
+      if (hasAccounts && includeCodexId) {
+        // RPC views omit private account IDs. The daemon has committed the refreshed Codex observations to the local store.
+        const codex = read().accounts?.filter(account => account.cli === 'codex');
+        if (codex?.some(account => account.id)) {
+          base.accounts = [...raw.accounts.filter(account => account.cli !== 'codex'), ...codex];
+        }
+      }
       const view = formatAccountResult(mergeVaultCodexIntoDoc(base, vaultEntries), viewOptions);
       return { ok: raw.ok ?? true, ...view };
     } catch (error) {
@@ -269,15 +278,15 @@ export async function runAccounts({ project, refresh, cli, providers, includeCod
       if (deps.refresh === false) {
         refreshUnavailable = true;
       } else {
-        const offlineResult = await (deps.refresh ?? refreshProjectAccounts)(project, { ...deps, providers: selectedClis, now: viewOptions.now });
-        const snapshot = { ...(deps.readAccounts ?? readProjectAccounts)(project, { now: viewOptions.now, aliases }), ...offlineResult };
+        const offlineResult = await (deps.refresh ?? refreshProjectAccounts)(project, { ...deps, providers: selectedClis, now: viewOptions.now, includeCodexId });
+        const snapshot = { ...read(), ...offlineResult };
         if (!vaultEntries.length) return { ok: true, ...formatAccountResult(snapshot, viewOptions) };
         const view = formatAccountResult(mergeVaultCodexIntoDoc(snapshot, vaultEntries), viewOptions);
         return { ok: true, ...view };
       }
     }
   }
-  const stored = (deps.readAccounts ?? readProjectAccounts)(project, { now: viewOptions.now, aliases });
+  const stored = read();
   const view = formatAccountResult(mergeVaultCodexIntoDoc({
     ...stored,
     ...(refreshUnavailable && { refreshUnavailable }),

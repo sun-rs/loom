@@ -217,8 +217,10 @@ test('loom accounts shows full Codex emails in text without generated Magpie ref
   const home = mkdtempSync(join(tmpdir(), 'codex-email-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const { registerGlobalProject } = await import('../daemon/global-registry.mjs');
+  const { formatAccountResult, readProjectAccounts } = await import('../lib/account-runtime/index.mjs');
   const { FileVaultStorage } = await import('../lib/accounts/codex-vault/index.mjs');
   const { createAccountStore } = await import('../lib/agent-accounts/daemon/accounts.mjs');
+  const { formatAccountsText, runAccounts } = await import('./accounts.mjs');
   const vaultDir = join(home, 'vault');
   const project = join(home, 'project');
   const table = join(home, 'profiles.json');
@@ -248,11 +250,10 @@ test('loom accounts shows full Codex emails in text without generated Magpie ref
   const run = (...flags) => promisify(execFile)(process.execPath, [
     fileURLToPath(new URL('./loom.mjs', import.meta.url)), 'accounts', ...flags,
   ], { cwd: home, env });
-  for (const flags of [[], ['--project', project], ['--project', project, '--verbose']]) {
-    const { stdout } = await run(...flags);
+  function checkRows(stdout, separator) {
     assert.doesNotMatch(stdout, /magpie-[\da-f]+/i);
     assert.match(stdout, /l\*\*\*@example\.test/);
-    const rows = stdout.split(flags.includes('--verbose') ? '\n' : '\n\n').filter(row => row.startsWith('codex'));
+    const rows = stdout.split(separator).filter(row => row.startsWith('codex'));
     assert.equal(rows.length, 3, stdout);
     assert.equal(rows.filter(row => row.includes('使用中')).length, 1);
     for (const [index, email] of emails.entries()) {
@@ -261,11 +262,19 @@ test('loom accounts shows full Codex emails in text without generated Magpie ref
       assert.ok(block.includes(`剩余 ${[88, 41][index]}%`), block);
     }
   }
+  for (const flags of [[], ['--project', project], ['--project', project, '--verbose']]) {
+    checkRows((await run(...flags)).stdout, flags.includes('--verbose') ? '\n' : '\n\n');
+  }
+  const refreshed = await runAccounts({ project, refresh: true, includeCodexEmail: true }, {
+    env, request: async () => formatAccountResult(readProjectAccounts(project)),
+  });
+  checkRows(formatAccountsText(refreshed, { includeCodexEmail: true }), '\n');
   const listed = (await run('list', 'codex')).stdout;
   assert.doesNotMatch(listed, /magpie-[\da-f]+/i);
   for (const email of emails) assert.ok(listed.includes(email));
   const { stdout } = await run('--project', project, '--json');
   for (const email of emails) assert.ok(!stdout.includes(email));
+  assert.doesNotMatch(stdout, /fixture-(?:0|1|legacy)/);
   assert.match(stdout, /c\*\*\*@example\.test/);
 });
 

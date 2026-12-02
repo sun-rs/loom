@@ -14,12 +14,14 @@ export function globalAccountView(projects = listGlobalProjects(), { now = Date.
   const byAlias = new Map(profiles.map(profile => [aliases[profileKey(profile)], profile]));
   const configured = new Set(profiles.map(({ cli }) => cli));
   const groups = new Map(profiles.map(profile => [profileKey(profile), { profile, windows: new Map() }]));
+  const vaultIds = new Set(vaultEntries.map(entry => entry.id));
   for (const { dir } of projects) {
-    for (const account of readProjectAccounts(dir, { now, aliases }).accounts) {
-      const profile = byAlias.get(account.alias);
+    for (const account of readProjectAccounts(dir, { now, aliases, includeCodexId: includeCodexEmail }).accounts) {
+      const accountKey = account.id ? profileKey({ cli: account.cli, accountRef: account.id }) : undefined;
+      const profile = groups.get(accountKey)?.profile ?? byAlias.get(account.alias);
       // A project-local login is not evidence for a different configured user account.
-      if (!profile && configured.has(account.cli)) continue;
-      const key = profile ? profileKey(profile) : account.cli + '/' + (account.accountMasked ?? 'default');
+      if (!profile && configured.has(account.cli) && !(account.id && vaultIds.has(account.id))) continue;
+      const key = profile ? profileKey(profile) : accountKey ?? account.cli + '/' + (account.accountMasked ?? 'default');
       const group = groups.get(key) ?? { windows: new Map() };
       const at = Math.max(observed(account.observedAt), ...account.windows.map(window => observed(window.observedAt)));
       if (!group.account || at > group.at) Object.assign(group, { account, at });
@@ -33,6 +35,7 @@ export function globalAccountView(projects = listGlobalProjects(), { now = Date.
   const accounts = [...groups.values()].map(({ profile, account, windows }) => ({
     ...account, cli: profile?.cli ?? account.cli,
     ...(profile && { alias: profile.alias ?? profile.accountRef, active: activeAccount(settings, profile.cli) === profile }),
+    ...(includeCodexEmail && profile?.cli === 'codex' && { id: profile.accountRef }),
     windows: [...windows.values()],
   }));
   return formatView({ accounts: [...accounts, ...vaultEntries], snapshots: [] }, { now, timeZone, includeCodexEmail });
