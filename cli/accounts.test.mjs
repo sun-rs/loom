@@ -213,6 +213,33 @@ test('runAccounts without --refresh reads cached snapshots only and never invoke
   }
 });
 
+test('loom accounts shows full Codex emails in text without generated Magpie references', async t => {
+  const home = makeProject();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { FileVaultStorage } = await import('../lib/accounts/codex-vault/index.mjs');
+  const vaultDir = join(home, 'vault');
+  const vault = new FileVaultStorage({ vaultDir });
+  const emails = ['codex.primary', 'codex.secondary'].map(name => name + '@example.test');
+  const accounts = emails.map((_, index) => ({ id: `fixture-${index}`, accountMasked: 'c***@example.test',
+    alias: index === 0 ? 'magpie-0123456789abcdef01234567' : null, active: index === 0 }));
+  for (const [index, { id }] of accounts.entries()) {
+    const payload = Buffer.from(JSON.stringify({ email: emails[index] })).toString('base64url');
+    await vault.writeAccountAuthAtomic(id, JSON.stringify({ tokens: { account_id: id, id_token: `fixture.${payload}.fixture` } }));
+  }
+  await vault.writeIndexAtomic({ version: 1, accounts });
+  const run = (...flags) => promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL('./loom.mjs', import.meta.url)), 'accounts', '--project', home, ...flags,
+  ], { env: { ...process.env, HOME: home, LOOM_CODEX_VAULT_DIR: vaultDir } });
+  for (const flags of [[], ['--verbose']]) {
+    const { stdout } = await run(...flags);
+    assert.doesNotMatch(stdout, /magpie-[\da-f]+/i);
+    for (const email of emails) assert.ok(stdout.includes(email));
+  }
+  const { stdout } = await run('--json');
+  for (const email of emails) assert.ok(!stdout.includes(email));
+  assert.match(stdout, /c\*\*\*@example\.test/);
+});
+
 test('runAccounts with --refresh calls accounts-refresh RPC once and degrades gracefully when daemon is offline', async () => {
   const project = makeProject();
   try {
