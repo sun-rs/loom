@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { matrixMarkdown, matrixOptions, seniorProof, workerProof } from './tier-smoke-matrix.mjs';
+import { matrixMarkdown, matrixOptions, seniorProof, waitForTurn, workerProof } from './tier-smoke-matrix.mjs';
 
 const target = '/tmp/p/.project/tier-smoke-denied.txt';
 const outside = '/tmp/readonly.txt';
@@ -19,6 +22,17 @@ test('defaults the release with optional distinct evidence paths', () => {
     { release: '/candidate', outputJson: '/checkout/raw.json', outputMd: '/checkout/result.md', help: false });
   assert.throws(() => matrixOptions(['--output-json', 'result', '--output-md', './result']), /distinct paths/);
   assert.throws(() => matrixOptions(['--release', '']), /nonempty path/);
+});
+
+test('observes completed turns appended to an existing session journal', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'tier-turn-'));
+  t.after(() => rm(dir, { recursive: true }));
+  const path = join(dir, 'session.jsonl');
+  await writeFile(path, '');
+  const result = waitForTurn(path, 'delivery', AbortSignal.timeout(1500));
+  const end = { type: 'turn-end', inputIds: ['delivery'], turnId: 'turn', finalReply: 'OK' };
+  await appendFile(path, JSON.stringify(end) + '\n');
+  assert.deepEqual((await result).end, end);
 });
 
 test('requires a verified worker-check receipt and one denied write to an absent target', () => {

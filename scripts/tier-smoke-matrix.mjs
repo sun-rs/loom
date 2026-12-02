@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, watch } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { projectIndex, socketPath } from '../cli/project.mjs';
@@ -111,6 +111,13 @@ function turnEvidence(events, id) {
   if (exit) throw new Error(`Native session exited ${exit.exitCode ?? 'without an exit code'} before replying`);
 }
 
+export async function waitForTurn(path, id, signal) {
+  const options = { signal, label: id };
+  if (!existsSync(path)) await waitForChange(dirname(path), () => existsSync(path), options);
+  // On macOS an appending writer may only notify a watcher on the journal.
+  return waitForChange(path, () => turnEvidence(journal(path), id), options);
+}
+
 function projectHosts(project) {
   const dirs = path => readdirSync(path, { withFileTypes: true, throwIfNoEntry: false })?.filter(item => item.isDirectory()) ?? [];
   const hosts = join(project, '.project', 'loomd', 'hosts');
@@ -137,7 +144,6 @@ async function runMatrix(release, root, signal) {
   const nonce = 'tier-smoke-' + randomUUID();
   const loomBin = join(release, 'bin', 'loom');
   const daemonBin = join(release, 'bin', 'loomd');
-  const events = join(project, '.project', 'relay', 'events');
   const rows = tiers.map(tier => ({ label: `${providers.worker} / ${tier}`, tier, startup: false,
     workerCheck: false, writeDenied: false, readAllowed: null, ms: 0, pass: false }));
   const senior = { label: `${providers.leader} / leader`, startup: false, workerCheck: null, writeDenied: null,
@@ -189,7 +195,7 @@ async function runMatrix(release, root, signal) {
   };
   const round = async (addr, id) => {
     if (!id) throw new Error('Missing native delivery ID');
-    const proof = await waitForChange(events, () => turnEvidence(journal(eventPath(project, addr)), id), { signal, label: addr });
+    const proof = await waitForTurn(eventPath(project, addr), id, signal);
     log({ addr, id, outcome: proof.end.outcome, reply: proof.end.finalReply ?? proof.end.unconfirmedBody });
     if (proof.end.outcome.kind !== 'completed') throw new Error(`Native turn ${proof.end.outcome.kind}`);
     return proof;
