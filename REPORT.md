@@ -1,12 +1,14 @@
-## CLAUDE-ACCOUNTS-DEV-1-REBASE
+## CLAUDE-ACCOUNTS-DEV-1-REBASE-254B
 
-根据 Auditor 结论，将 `feat/claude-accounts-dev-1` 从 `c2c232965d3d2bf328802b597b1c022687a2f767` 变基到 `main` 的 `74c48fd91fef57e6fc1443838b728c7033b724a4`。在卡面工作树 `/Users/sun/Code/loom-pilot2/.worktrees/CLAUDE-ACCOUNTS-DEV-1` 执行 `loom card check`，退出 0，绑定、分支、基线、空 WIP 和裁决账本摘要均核验通过。变基后的代码候选为 `39ad362e3beddd9528e0323e258e5e41000b5b6f`。审计原件 SHA-256 为 `f1ac1a76fc1d2bff789ccc808930dbd15b8e6df3c04c3a09f3122d1445abbbde`。 [Auditor 结论](/Users/sun/Code/loom-pilot2/.project/audit-claude-accounts-dev-1.md)
+在卡面工作树 `/Users/sun/Code/loom-pilot2/.worktrees/CLAUDE-ACCOUNTS-DEV-1` 执行 `"$LOOM_BIN" card check`，退出 0，核验分支 `feat/claude-accounts-dev-1`、基线 `fce39e3b42ff7a3fe6fb1c475adf093337a665b3`、空 WIP 和裁决账本 SHA-256 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8`。此前用 PATH 入口执行 `loom card check CLAUDE-ACCOUNTS-DEV-1-REBASE-254B`，因多给位置参数返回 `Cannot read properties of undefined (reading 'join')`，退出 1。
 
-`git rebase 74c48fd91fef57e6fc1443838b728c7033b724a4` 逐提交遇到 `cli/launch.test.mjs`、`cli/launch.mjs` 及下列两份清单的 `CONFLICT (content)`。启动代码和测试的导入保留双方所需项。清单在各模块内用 `git ls-files --deduplicate -z -- . ':(exclude)MANIFEST.sha256' | xargs -0 shasum -a 256 --` 按合并后的文件重建，`git rebase --continue` 完成变基。
+`git rebase 254b400deaf806f5bdaff1ad10c68c4c082153cf` 退出 0，16 个提交无文本冲突重放至 `a69d0156905ee40cb02940783bc4d77101bb6315`。`git range-diff eca9f4d4..fce39e3b 254b400d..a69d0156` 的 16 项均为 `=`。用 `git merge-tree --write-tree 254b400d fce39e3b` 独立计算两侧合并树，树 ID 与重放结果一致。重叠文件保留了角色轮换的命令、状态和继任流程，以及 Claude 多账号、Codex 邮箱展示和 CCBaga 独立 Keychain 移植。
+
+按角色名轮换 Claude 时，活动槽切换曾使继任者同时获得前任的槽引用和活动槽的校验结果。原回归检查交接回执、别名切换和前任退出。新增离线断言同时检查继任者保存的槽引用、账号目录、Claude 配置目录和身份摘要均与前任一致。RED `cceea531c74ed70552cf5434fe0df684d3211add` 退出 1，夹具发现继任者的配置目录指向新活动槽。代码候选 `5916f702875270669faeddaedce78e3aae2e4a2e` 在准备继任者时按前任的登记绑定复验身份并沿用槽位，轮换与续接补验退出 0。
 
 ### 合入前仓外同步
 
-补修候选相对 `main` 的 `eca9f4d4` 执行 `git diff --name-status eca9f4d4 HEAD -- lib/agent-accounts lib/agent-cli-render`，退出 0。候选与仓外原件分别执行 `diff -rq`，两次均退出 1 并报告差异。两种比对得出的待同步清单一致，共 12 个文件。Super 在合入前将下列文件从候选同步到对应仓外目录，交付候选由 Leader 接收。
+从卡面工作树执行 `git diff --name-status 254b400d..HEAD -- lib/agent-accounts lib/agent-cli-render`，退出 0，操作和路径与下表逐项相符，共 12 项。Leader 接收候选后立即安排宿主定向复验，再送 `G-CLAUDE-ACCOUNTS-DEV-1` r3。Super 在合入前按下表同步仓外模块。
 
 | 仓内模块 | 仓外目录 | 操作 | 模块内相对路径 |
 | --- | --- | --- | --- |
@@ -20,8 +22,50 @@
 | `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `index.mjs` |
 | `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 新增 | `lib/accounts/claude-identity.mjs` |
 | `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `lib/accounts/view.mjs` |
-| `lib/agent-cli-render` | `/Users/sun/Code/exp-relay/agent-cli-render` | 修改 | `src/loom-manifest.mjs` |
 | `lib/agent-cli-render` | `/Users/sun/Code/exp-relay/agent-cli-render` | 修改 | `MANIFEST.sha256` |
+| `lib/agent-cli-render` | `/Users/sun/Code/exp-relay/agent-cli-render` | 修改 | `src/loom-manifest.mjs` |
+
+### 沙箱验收
+
+以下命令从卡面工作树执行。卡面定向 195 项和轮换、续接补验 7 项均通过，0 失败、0 跳过、0 取消。`npm run lint` 退出 0，检查 522 个文件，0 错误。npm 输出一条 `http-proxy` 环境配置告警。
+
+```sh
+LOOM_WORKER_TMP="$TMPDIR" LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime \
+  bin/loom-node test-support/run.mjs --test-force-exit --test-reporter=tap \
+  'lib/agent-cli-render/test/*.test.mjs' cli/accounts-ccbaga.test.mjs cli/accounts.test.mjs \
+  cli/global-accounts.test.mjs daemon/cli-skill-budget.test.mjs 'lib/agent-accounts/**/*.test.mjs'
+
+LOOM_WORKER_TMP="$TMPDIR" LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime \
+  bin/loom-node test-support/run.mjs --test-force-exit --test-reporter=tap \
+  --test-name-pattern='role-name rotation uses the verified Claude slot' daemon/supervisor.test.mjs
+
+LOOM_WORKER_TMP="$TMPDIR" LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime \
+  bin/loom-node test-support/run.mjs --test-force-exit --test-reporter=tap \
+  --test-name-pattern='role-name rotation uses|auditor self-rotation uses|Claude switch preserves' \
+  daemon/supervisor.test.mjs daemon/lifecycle-resume.test.mjs
+
+npm_config_offline=true npm_config_userconfig=/dev/null \
+  npm_config_cache="$TMPDIR/claude-accounts-dev-1-rebase-254b/npm-cache" \
+  LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime npm run lint
+```
+
+在 `lib/agent-accounts` 和 `lib/agent-cli-render` 各用 `git ls-files --deduplicate -z -- . ':(exclude)MANIFEST.sha256' | xargs -0 shasum -a 256 --` 重算清单。各模块目录的 `shasum -a 256 -c MANIFEST.sha256` 均退出 0，分别为 49/49 和 20/20。清单自身 SHA-256 分别为 `da5127a4780f4064760b946241a26de94557edf73e90c2ba79af3cca2b2a3e8c` 和 `51eb9fd80d53a5e878ef941a4e974e4f6bf14003f57dc25af8df943303a06ae8`。上游轮换模块 `lib/agent-lifecycle` 的清单亦经同一命令验得 33/33。
+
+`git merge-base --is-ancestor 254b400deaf806f5bdaff1ad10c68c4c082153cf HEAD` 和 `git diff --check 254b400d..HEAD` 均退出 0。`git diff --stat 254b400d..HEAD -- skills/loom` 输出为空，R54 +0 B。测试和 lint 使用仅在验收期间链接的 `254b400d` release 依赖。移除链接后 `git status --short` 输出为空。
+
+原件在 `/private/tmp/lw-aec2d4e4-6a6d-4b60-9b6d-eec9c4097a2d/t/claude-accounts-dev-1-rebase-254b/`，含 `rebase.log`、`range-diff.log`、`scoped-tests.tap`、`rotation-red.tap`、`rotation-green.tap`、`lint.log`、三份 `*-shasum.log` 和 `sync-git-diff.log`。
+
+---
+
+## CLAUDE-ACCOUNTS-DEV-1-REBASE
+
+根据 Auditor 结论，将 `feat/claude-accounts-dev-1` 从 `c2c232965d3d2bf328802b597b1c022687a2f767` 变基到 `main` 的 `74c48fd91fef57e6fc1443838b728c7033b724a4`。在卡面工作树 `/Users/sun/Code/loom-pilot2/.worktrees/CLAUDE-ACCOUNTS-DEV-1` 执行 `loom card check`，退出 0，绑定、分支、基线、空 WIP 和裁决账本摘要均核验通过。变基后的代码候选为 `39ad362e3beddd9528e0323e258e5e41000b5b6f`。审计原件 SHA-256 为 `f1ac1a76fc1d2bff789ccc808930dbd15b8e6df3c04c3a09f3122d1445abbbde`。 [Auditor 结论](/Users/sun/Code/loom-pilot2/.project/audit-claude-accounts-dev-1.md)
+
+`git rebase 74c48fd91fef57e6fc1443838b728c7033b724a4` 逐提交遇到 `cli/launch.test.mjs`、`cli/launch.mjs` 及两份模块校验清单的 `CONFLICT (content)`。启动代码和测试的导入保留双方所需项。清单在各模块内用 `git ls-files --deduplicate -z -- . ':(exclude)MANIFEST.sha256' | xargs -0 shasum -a 256 --` 按合并后的文件重建，`git rebase --continue` 完成变基。
+
+### 合入前仓外同步
+
+补修候选相对 `main` 的 `eca9f4d4` 执行 `git diff --name-status eca9f4d4 HEAD -- lib/agent-accounts lib/agent-cli-render`，退出 0。候选与仓外原件分别执行 `diff -rq`，两次均退出 1 并报告差异。两种比对得出的待同步清单一致，12 个文件的路径沿用本报告首节的清单。Super 在合入前进行同步，交付候选由 Leader 接收。
 
 同步验收从卡面工作树执行以下两条命令，以均退出 0 且输出为空为准。CCBaga 显式导入边界按 Super 裁决 `d3fd0752` ②执行。
 
