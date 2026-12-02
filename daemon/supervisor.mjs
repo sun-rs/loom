@@ -3400,9 +3400,13 @@ export function createSupervisor(project, {
           const completing = phase === undefined ? new Set(history.filter(event => event.type === 'audit-finding')
             .map(event => event.phase)) : [phase];
           for (const phase of completing) requireAuditRegressions(history, phase);
-          const id = phase === undefined ? history.find(event => event.type === 'project-completed' &&
-            event.phase === undefined && event.text === args.complete)?.id ?? 'completed:' + batchDeliveryId(name, args.complete) :
-            'completed-phase:' + batchDeliveryId(name, phase);
+          const sameSummary = phase === undefined && history.findLast(event => event.type === 'project-completed' &&
+            event.phase === undefined && event.text === args.complete);
+          const reopened = sameSummary && index.query({ project: name }).some(row => row.startedAt > sameSummary.at);
+          // A retry reuses the notification receipt. A newer session starts a new completion cycle.
+          const id = phase !== undefined ? 'completed-phase:' + batchDeliveryId(name, phase) :
+            sameSummary && !reopened ? sameSummary.id : 'completed:' + batchDeliveryId(name, sameSummary ?
+              `${args.complete}\0${sameSummary.id}` : args.complete);
           const prior = history.find(event => event.id === id);
           if (prior && prior.text !== args.complete) {
             throw new CommandError('id-conflict', `Phase ${phase} already has a different completion (${id})`);

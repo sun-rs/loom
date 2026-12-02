@@ -138,6 +138,7 @@ test('invariant [persistence] completing a reopened project with the same summar
   time = 4_000;
   daemon = service();
   assert.ok(existsSync(marker), 'second completion remains closed after restart');
+  await assert.rejects(daemon.handle('activity-history', { target: addr }), { code: 'history-closed' });
   await assert.rejects(completion(), { code: 'notification-pending' });
   const events = await completions();
   assert.deepEqual(events.map(event => event.at), [1_000, 3_000], 'retry retains the last completion');
