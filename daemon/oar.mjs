@@ -33,7 +33,6 @@ import { allowNativeQuestions, claudeAuthMode, readProjectAccountsConfig } from 
 import { managedEnvironment } from './release.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { integrationPs } from './integration-processes.mjs';
-import { claudeProfiles } from '../lib/accounts/profiles.mjs';
 import { checkClaudeBinding, locateClaudeSlotTranscript } from './claude-slot.mjs';
 import { accountEnvironment, configuredAgyAccount, sandboxNativeWorker, workerEnvironment, workerNativeLogin,
   workerHcEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
@@ -67,7 +66,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     row = { ...row, accountDir: account.configDir };
   }
   if (row.cli === 'claude' && account) {
-    await checkClaudeBinding(claudeProfiles(readProjectAccountsConfig(project)), { ...row, account }, row.cwd);
+    await checkClaudeBinding(readProjectAccountsConfig(project), { ...row, account }, row.cwd);
   }
   const providerEnv = accountEnvironment(row.cli, account, row.claudeConfigDir);
   const runtime = registry.require(row.runtimeId);

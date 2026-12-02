@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { checkClaudeBinding } from '../daemon/claude-slot.mjs';
 import { resolveAccounts } from '../lib/accounts/global.mjs';
 import { selectedClaudeAccount } from '../lib/accounts/profiles.mjs';
 import { main } from './loom.mjs';
@@ -52,7 +53,12 @@ function fixture(t) {
     t.after(() => previous === undefined ? delete process.env[name] : process.env[name] = previous);
   }
   const stdout = [];
-  t.mock.method(process.stdout, 'write', chunk => { stdout.push(String(chunk)); return true; });
+  const write = process.stdout.write.bind(process.stdout);
+  t.mock.method(process.stdout, 'write', (chunk, ...args) => {
+    if (typeof chunk !== 'string' || !chunk.startsWith('{')) return write(chunk, ...args);
+    stdout.push(chunk);
+    return true;
+  });
   const run = async ({ from = vault, ref = 'team-a', id = operation, paused = true } = {}) => {
     const code = await main(['admin', 'accounts', 'claude', 'ccbaga', 'import', identity, '--project', root,
       '--from-vault', from, '--account-ref', ref, '--operation-id', id, '--expected-email', 'team-a@example.test',
@@ -73,6 +79,7 @@ test('invariant [idempotency] CCBaga CLI registers an inactive private slot and 
   const accounts = resolveAccounts();
   assert.deepEqual(accounts.activeProfiles, {});
   assert.equal(selectedClaudeAccount(accounts), undefined);
+  assert.equal(await checkClaudeBinding(accounts, {}, f.root), false);
   const [profile] = accounts.profiles;
   assert.equal(profile.accountRef, 'team-a');
   assert.equal(profile.expectedEmail, 'team-a@example.test');
@@ -87,8 +94,9 @@ test('invariant [idempotency] CCBaga CLI registers an inactive private slot and 
   rmSync(f.vault, { recursive: true });
   assert.deepEqual(await f.run(), first);
   assert.equal((await f.run({ ref: 'team-b' })).result.error.code, 'operation-conflict');
-  assert.equal(await main(['accounts', 'switch', 'claude', 'team-a', '--project', f.root]), 0);
+  assert.equal(await main(['accounts', 'switch', 'claude', 'team-a', '--project', f.root, '--json']), 0);
   assert.equal(selectedClaudeAccount(resolveAccounts()).configDir, profile.configDir);
+  await assert.rejects(checkClaudeBinding(resolveAccounts(), {}, f.root), { code: 'resume-mismatch' });
 });
 
 test('invariant [egress] CCBaga CLI rejects an unpaused, recovering or symlinked source without registering', async t => {
@@ -98,9 +106,15 @@ test('invariant [egress] CCBaga CLI rejects an unpaused, recovering or symlinked
   db.exec("INSERT INTO state VALUES ('recovery', 'private recovery details')");
   db.close();
   assert.equal((await f.run()).result.error.code, 'ccbaga-source-busy');
+  const journal = f.dbPath + '-journal';
+  writeFileSync(journal, 'synthetic incomplete journal', { mode: 0o600 });
+  assert.equal((await f.run()).result.error.code, 'ccbaga-source-busy');
+  rmSync(journal);
   const alias = join(f.root, 'source-link');
   symlinkSync(f.vault, alias);
   assert.equal((await f.run({ from: alias })).result.error.code, 'invalid-ccbaga-source');
+  process.env.LOOM_ACCOUNTS_FILE = join(f.defaultSlot, 'accounts.json');
+  assert.equal((await f.run()).result.error.code, 'unsafe-ccbaga-destination');
   assert.deepEqual(readdirSync(dirname(f.table)), []);
   assert.deepEqual(readdirSync(f.defaultSlot), ['fixture-default-marker']);
 });
@@ -120,5 +134,17 @@ test('invariant [retry] CCBaga CLI rolls back a slot when the account table rena
   assert.equal(attempt.result.error.code, 'ccbaga-import-io');
   assert.equal(existsSync(f.table), false);
   assert.deepEqual(readdirSync(dirname(f.table)), []);
+  const interruptedSlot = join(dirname(f.table), 'claude-ccbaga-' + operation);
+  mkdirSync(interruptedSlot, { mode: 0o700 });
   assert.equal((await f.run()).code, 0);
+  assert.equal(resolveAccounts().profiles[0].configDir, interruptedSlot);
+});
+
+test('CCBaga import preserves a previously implicit Claude selection', async t => {
+  const f = fixture(t);
+  const existing = { cli: 'claude', accountRef: 'existing', configDir: join(f.root, 'existing'), models: ['sonnet'] };
+  writeFileSync(f.table, JSON.stringify({ accounts: { profiles: [existing] } }), { mode: 0o600 });
+  assert.equal((await f.run()).code, 0);
+  assert.deepEqual(selectedClaudeAccount(resolveAccounts()), existing);
+  assert.deepEqual(resolveAccounts().activeProfiles, {});
 });

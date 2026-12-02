@@ -64,3 +64,18 @@
 - `loom accounts switch claude team-b` 原子更新全局默认指针。手工 Claude、独立 Super 和新建项目会话读取适用的指针。在途会话保留启动绑定。登记多个槽位时，新会话需配置 `accounts.activeProfiles.claude`。
 - 启动和探针均经 `/Users/sun/.local/bin/claude`，把 `CLAUDE_CONFIG_DIR` 与 `CLAUDE_SECURESTORAGE_CONFIG_DIR` 设为同一槽位。已登记会话使用 `loom resume` 或 `loom role resume`，会校验原登记、当前身份和原槽 transcript。
 - `loom accounts --refresh --cli claude` 逐槽串行刷新，包括当前未激活的槽位。每槽额度按引用单独保存和显示。目录失效或身份未知、改变时保留上一次好值并标为陈旧。
+
+### 从 CCBaga 登记 Claude 槽位
+
+在获准的外部 Super shell 暂停 CCBaga 的备份、切换和源 Claude 客户端续期，选定一个已识别的身份卡内部 ID。为该次登记保留一个 UUID。
+
+```sh
+LOOM_EXTERNAL_SUPER=1 loom admin accounts claude ccbaga import CCBAGA_ID \
+  --from-vault /absolute/private/identity-vault --account-ref team-a \
+  --operation-id 00000000-0000-4000-8000-000000000001 --confirm-source-paused \
+  --expected-email team-a@example.test --cell-egress cell-east --json
+```
+
+使用 `--expected-identity` 可指定账号 ID 或 `账号ID:组织ID`。同时提供两项身份时，后续身份核验要求两项均匹配。命令在 Loom 账号表的私有目录下登记空槽位，使用默认模型 `sonnet` 并返回 `login-required`。导入保留既有选槽规则和默认指针。同参数、同 UUID 重试返回原回执。
+
+后续获准登录前先验证目标目录由 CCP 正确透传。显式选中档案后，以 `loom claude auth login` 完成原生订阅登录，并通过同槽的 CCP 身份检查后再用于受管会话。CCBaga OAuth、浏览器资料和设置仍由各自的源应用保管。 [数据边界和回滚步骤](research/2026-12-02-claude-accounts-ccbaga-import.md)

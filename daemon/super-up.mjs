@@ -9,7 +9,7 @@ import { claudeEnvironment, codexStartHook, nativeId } from '../lib/agent-sessio
 import { claudeApiEnvKeys, launch as claudeLaunch } from '../adapters/claude/launch.mjs';
 import { absoluteCommand } from '../runtimes/tui/transport.mjs';
 import { resolveAccounts } from '../lib/accounts/global.mjs';
-import { claudeProfiles, selectedClaudeAccount } from '../lib/accounts/profiles.mjs';
+import { selectedClaudeAccount } from '../lib/accounts/profiles.mjs';
 import { checkClaudeBinding, locateClaudeSlotTranscript, proveClaudeSlot } from './claude-slot.mjs';
 import { claudeSlotEnvironment } from '../lib/accounts/claude.mjs';
 import { createClaudeCcpBridge, defaultCcpClaudeEntry, validateCcpClaudeEntry } from './claude-ccp.mjs';
@@ -354,7 +354,7 @@ export async function superUp(options = {}, deps = {}) {
     });
     if (cli === 'claude') {
       const directory = previous.cwd ?? cwd;
-      const registered = await checkClaudeBinding(claudeProfiles(resolveAccounts(undefined, env)), previous, directory, options.accountDir, env);
+      const registered = await checkClaudeBinding(resolveAccounts(undefined, env), previous, directory, options.accountDir, env);
       if (registered) {
         const path = await locateClaudeSlotTranscript({ ...previous, cwd: directory }, accountDir);
         if (!path || previous.transcriptPath && path !== previous.transcriptPath) {

@@ -52,7 +52,7 @@ import { hostGrantRow } from './host-grants.mjs';
 import { agyAuthEvidence, expectedAgyAccount, legacyAgyLaunchDirectory } from './agy-auth.mjs';
 import { boundAgentRow } from './agent-status.mjs';
 import { accountCollector } from '../lib/account-runtime/collection.mjs';
-import { claudeProfiles } from '../lib/accounts/profiles.mjs';
+import { hasClaudeAccountSelection } from '../lib/accounts/profiles.mjs';
 import { roleCore, roleSkillVersion, skillModules } from '../lib/role-skill.mjs';
 
 const runtimeIds = { codex: 'codex', agy: 'antigravity', claude: 'claude', opencode: 'opencode' };
@@ -858,7 +858,7 @@ export function ownedSessions(project, index, report, {
       input.role === 'worker' ? { ...input, workerCaller: caller ?? null } : input, addr => routeParent(addr)?.addr, occupies);
     const { cli, mode, model, effort } = selected;
     if (cli === 'claude') {
-      if (resumeSession && (claudeProfiles(readProjectAccountsConfig(project)).length ||
+      if (resumeSession && (hasClaudeAccountSelection(readProjectAccountsConfig(project)) ||
           rows().some(row => row.cli === 'claude' && row.sessionId === resumeSession))) {
         throw new ErrorCode('resume-mismatch', 'Use loom resume for Claude sessions with a registered account');
       }

@@ -8,7 +8,7 @@ import { locate } from '../adapters/claude/locate.mjs';
 import { readProjectAccountsConfig } from '../cli/policy.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { claudeSlotEnvironment, requireClaudeSlotDirectory } from '../lib/accounts/claude.mjs';
-import { claudeProfiles } from '../lib/accounts/profiles.mjs';
+import { claudeProfiles, hasClaudeAccountSelection } from '../lib/accounts/profiles.mjs';
 import { claudeStatusIdentity, expectsClaudeIdentity, matchesClaudeIdentity } from '../lib/agent-accounts/lib/accounts/claude-identity.mjs';
 import { nativeClaude } from './executables.mjs';
 
@@ -31,14 +31,14 @@ export async function proveClaudeSlot(profile, cwd, env = process.env) {
   return createHash('sha256').update(JSON.stringify(evidence)).digest('hex');
 }
 
-export async function checkClaudeBinding(profiles, job, cwd, requestedDir, env) {
+export async function checkClaudeBinding(accounts, job, cwd, requestedDir, env) {
   const ref = job.account?.accountRef ?? job.accountRef;
   const recorded = job.accountDir;
   if (requestedDir != null && resolve(requestedDir) !== recorded) {
     throw mismatch('Requested directory differs from the recorded Claude slot');
   }
-  if (!ref && !profiles.length) return false;
-  const account = profiles.find(item => item.accountRef === ref);
+  if (!ref && !hasClaudeAccountSelection(accounts)) return false;
+  const account = claudeProfiles(accounts).find(item => item.accountRef === ref);
   if (!account || account.configDir !== recorded || !job.claudeIdentity) {
     throw mismatch('The recorded Claude slot is missing, unverified or has been rebound');
   }
@@ -65,7 +65,7 @@ export async function locateClaudeSlotTranscript(row, configDir) {
 }
 
 export async function checkClaudeResume(project, row, job, requestedDir) {
-  const registered = await checkClaudeBinding(claudeProfiles(readProjectAccountsConfig(project)), job, row.cwd, requestedDir);
+  const registered = await checkClaudeBinding(readProjectAccountsConfig(project), job, row.cwd, requestedDir);
   if (!registered) return false;
   const path = await locateClaudeSlotTranscript(row, job.accountDir);
   if (!path || path !== row.transcriptPath) throw mismatch('The recorded Claude transcript is unavailable in its original slot');

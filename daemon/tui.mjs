@@ -19,7 +19,6 @@ import { accountEnvironment, configuredAgyAccount, workerCodexArgs, workerEnviro
   workerProviderEnvironment, workerTemporary } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { checkClaudeBinding } from './claude-slot.mjs';
-import { claudeProfiles } from '../lib/accounts/profiles.mjs';
 import { statuslinePath } from '../lib/account-runtime/collection.mjs';
 import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { codexDaemonControlSocket } from '../lib/accounts/codex-vault/codex-daemon.mjs';
@@ -60,7 +59,7 @@ export function hookRunner(project, cli) {
 export async function openTui(job, row, project, recordTemporary, recordBinding, controller, capabilityPath, statusline = {}, memory) {
   const account = job.account ?? (row.cli === 'agy' ? configuredAgyAccount(project, job.accountDir) : undefined);
   if (row.cli === 'claude' && account) {
-    await checkClaudeBinding(claudeProfiles(readProjectAccountsConfig(project)), job, row.cwd);
+    await checkClaudeBinding(readProjectAccountsConfig(project), job, row.cwd);
   }
   const worker = row.role === 'worker';
   const command = worker ? nativeWorkerExecutable(row.cli) : row.cli === 'claude' ? nativeClaude() : undefined;

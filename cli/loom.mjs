@@ -405,12 +405,13 @@ function reportError(error, args, invocation, { manual = false, role } = {}) {
   const exitCode = errorExit(code);
   let message = error.message;
   const magpie = isMagpieCommand(args);
+  const ccbaga = invocation.entry.dispatch === 'claude-ccbaga-import';
   if (magpie) {
     if (code === 'invalid-arguments') message = 'Check arguments with loom admin accounts codex magpie --help.';
     if (code === 'unavailable') message = 'Magpie handoff could not reach its local service.';
   }
   if (invocation.mode === 'json') {
-    if (!magpie) {
+    if (!magpie && !ccbaga) {
       let project;
       try { project = projectDirectory(); } catch { project = process.cwd(); }
       message += legacyJsonHint(args, code, message, project);
@@ -474,6 +475,20 @@ export async function main(argv, manualOptions) {
       const current = parseInvocation(loomManifest, argv, { role: role() });
       if (invocation.mode === 'json') return fail(new CommandError('invalid-arguments', current.error.message));
       return commandOutput(current).error(current.error, current.exitCode);
+    }
+    if (invocation.entry.dispatch === 'claude-ccbaga-import') {
+      if (invocation.kind === 'error') invalid('Check arguments with loom admin accounts claude ccbaga import --help.');
+      if (process.env.LOOM_ADDR || process.env.LOOM_EXTERNAL_SUPER !== '1') {
+        throw new CommandError('forbidden', 'CCBaga registration requires an external Super shell');
+      }
+      const { runClaudeCcbagaImport } = await import('./accounts.mjs');
+      const { readPolicy } = await import('./policy.mjs');
+      const { positionals, values } = invocation;
+      const projectAccounts = readPolicy(projectDirectory(values.project), { optional: true }).accounts;
+      const result = await runClaudeCcbagaImport(positionals, values, projectAccounts);
+      if (values.json) output.json(result);
+      else output.human(`claude · ${result.accountRef} · ${result.configDir} · ${result.status} · ${result.operationId}`);
+      return 0;
     }
     if (group === 'accounts' && ['switch', 'migrate'].includes(rest[0])) {
       const { values, positionals } = parse('global-accounts', rest);
