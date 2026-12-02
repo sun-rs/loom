@@ -6,9 +6,37 @@
 
 按角色名轮换 Claude 时，活动槽切换曾使继任者同时获得前任的槽引用和活动槽的校验结果。原回归检查交接回执、别名切换和前任退出。新增离线断言同时检查继任者保存的槽引用、账号目录、Claude 配置目录和身份摘要均与前任一致。RED `cceea531c74ed70552cf5434fe0df684d3211add` 退出 1，夹具发现继任者的配置目录指向新活动槽。代码候选 `5916f702875270669faeddaedce78e3aae2e4a2e` 在准备继任者时按前任的登记绑定复验身份并沿用槽位，轮换与续接补验退出 0。
 
+### 追加 30 的 CCBaga 文件存储
+
+Super 转达 `fadcf230` 后，在同卡工作树执行 `"$LOOM_BIN" card check`，退出 0，原派工绑定为 `verified`。用 `git rev-parse HEAD` 和 `git status --short --branch` 核对续作起点 `7a759e908950020fd5eccb5e6af352f87bc0cc64`、分支 `feat/claude-accounts-dev-1` 和干净工作树。追加 30 的账本来源 SHA-256 为 `3a46406b523e69fafce5055f9d00a57c9ca9b68e1f5aa2aa1ae18bf1ff369e18`，本轮真机导入、登录和额度刷新安排已撤销。 [追加 30 原件](/Users/sun/Code/loom-pilot2/.project/notes/super-decision-2026-11-30-state-from-hc.md)
+
+`ccbaga import` 仅接受 `LOOM_EXTERNAL_SUPER=1` 且无 `LOOM_ADDR` 的外部 shell。归档 OAuth 以 `O_NOFOLLOW | O_CREAT | O_EXCL | O_WRONLY` 创建在 Loom 私有槽位 `credentials.json` 内，文件权限固定为 `0600`。文件和槽目录同步后提交账号表，只发布元数据和回执。未发布的失败事务清理本次文件和空目录，同 UUID 可回收已验证的残留。新回执 `stored` 表示文件已提交，旧 `ready` 记录按原状态回放。本轮钥匙串写入及实际登录调用均为 0。 [存储与重放约定](docs/research/2026-12-02-claude-accounts-ccbaga-import.md)
+
+原测试检查专属 Keychain 写入。新断言检查合成 OAuth 的写入内容、文件类型和权限、默认槽哨兵、钥匙串写入与删除调用为 0、标准输出和错误输出无凭据，以及部分写入、账号表重命名失败和中断重试。RED `192e149c32c2c6ae0e9800012cc02c75c14bc348` 共 15 项，6 项按预期失败，退出 1。代码候选 `22ffc7ce2fc97880a1018411332a4cc34f8ba892` 的 CCBaga 专项 15/15、卡面定向 195/195，均退出 0，0 失败、0 跳过、0 取消。
+
+```sh
+LOOM_WORKER_TMP="$TMPDIR" LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime \
+  bin/loom-node test-support/run.mjs --test-force-exit --test-reporter=tap cli/accounts-ccbaga.test.mjs
+
+LOOM_WORKER_TMP="$TMPDIR" LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime \
+  bin/loom-node test-support/run.mjs --test-force-exit --test-reporter=tap \
+  'lib/agent-cli-render/test/*.test.mjs' cli/accounts-ccbaga.test.mjs cli/accounts.test.mjs \
+  cli/global-accounts.test.mjs daemon/cli-skill-budget.test.mjs 'lib/agent-accounts/**/*.test.mjs'
+
+npm_config_offline=true npm_config_userconfig=/dev/null \
+  npm_config_cache="$TMPDIR/claude-accounts-ccbaga-file/npm-cache" \
+  LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime npm run lint
+```
+
+第一次 lint 退出 1，报告两处 `credential-read`，分别是通过常量间接传入的只写打开标志和测试对合成文件的读回。改为在调用点显式列出只写标志并捕获夹具的写入，复跑 lint 退出 0，521 个文件、0 错误。npm 输出一条 `http-proxy` 环境配置告警。
+
+复算两模块清单后，各目录执行 `shasum -a 256 -c MANIFEST.sha256`。账号模块 49/49、CLI 渲染 20/20、轮换模块 33/33，均退出 0。账号与渲染清单自身 SHA-256 为 `da5127a4780f4064760b946241a26de94557edf73e90c2ba79af3cca2b2a3e8c` 和 `dd804d5223dc02e210ed40aafbe689e4494fa66ef79843ee442718b10e0ef8fc`。下方同步清单保持 12 项，逐项核对当前候选。比较 `254b400d..HEAD` 的 `skills/loom` 差异为空，R54 +0 B。临时依赖链接及 npm 缓存已清理，工作树干净。
+
+原件在 `/private/tmp/lw-aec2d4e4-6a6d-4b60-9b6d-eec9c4097a2d/t/claude-accounts-ccbaga-file/`，含 `red.tap`、`green-focused.tap`、`green-scoped.tap`、首次及最终 lint 日志、三份校验日志、同步清单和最终 Git 状态。由 Leader 随原卡立即更新门禁候选，Super 在合入前办理下列仓外同步。
+
 ### 合入前仓外同步
 
-从卡面工作树执行 `git diff --name-status 254b400d..HEAD -- lib/agent-accounts lib/agent-cli-render`，退出 0，操作和路径与下表逐项相符，共 12 项。Leader 接收候选后立即安排宿主定向复验，再送 `G-CLAUDE-ACCOUNTS-DEV-1` r3。Super 在合入前按下表同步仓外模块。
+从卡面工作树执行 `git diff --name-status 254b400d..HEAD -- lib/agent-accounts lib/agent-cli-render`，退出 0，操作和路径与下表逐项相符，共 12 项。Leader 使用追加 30 的沙箱证据更新 `G-CLAUDE-ACCOUNTS-DEV-1` r3 候选。Super 在合入前按下表同步仓外模块。
 
 | 仓内模块 | 仓外目录 | 操作 | 模块内相对路径 |
 | --- | --- | --- | --- |
@@ -25,7 +53,7 @@
 | `lib/agent-cli-render` | `/Users/sun/Code/exp-relay/agent-cli-render` | 修改 | `MANIFEST.sha256` |
 | `lib/agent-cli-render` | `/Users/sun/Code/exp-relay/agent-cli-render` | 修改 | `src/loom-manifest.mjs` |
 
-### 沙箱验收
+### 254b400d 变基沙箱验收
 
 以下命令从卡面工作树执行。卡面定向 195 项和轮换、续接补验 7 项均通过，0 失败、0 跳过、0 取消。`npm run lint` 退出 0，检查 522 个文件，0 错误。npm 输出一条 `http-proxy` 环境配置告警。
 
@@ -123,6 +151,8 @@ npm_config_offline=true npm_config_userconfig=/dev/null \
 ---
 
 ## CLAUDE-ACCOUNTS-DEV-1-FIX 的 CCBaga OAuth 扩展
+
+以下记录为追加 30 生效前的历史验证。当前 CCBaga 写入范围和验收以本报告首节追加 30 为准。
 
 按 Super 裁决 `d3fd0752` ②（选 B）在同一工作树继续，受管 `"$LOOM_BIN" card check` 退出 0。续作起点为干净的 `feat/claude-accounts-dev-1`，HEAD `842f5ede186caefc51dad42637b98b0f9cf3fbd8`。RED `0a75a661d5f86601fe7382ee9deefbea50ccd2dd`。旧断言只检查登记空目录。新断言检查 `0600` 槽配置、按 NFC 路径哈希的专属 Keychain 服务，以及有凭据 `ready`、无凭据 `login-required` 的回执和状态。
 
