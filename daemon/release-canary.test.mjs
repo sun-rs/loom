@@ -39,7 +39,9 @@ test('a committed upgrade runs its durable canary with no initiating CLI', async
       if (command === 'todo') return { todos: [], todo: { id: 'super-todo' } };
       assert.fail(command);
     },
-    async rollback() {},
+    async rollback(id, attempt) {
+      writeState(upgradeFile(f.project), JSON.stringify({ id: attempt, phase: 'committed', rollback: true, canaryUpgradeId: id }));
+    },
   });
   daemon.activate(upgrade, f.id);
   await daemon.tick();
@@ -99,6 +101,39 @@ test('daemon restart resumes failed canary rollback and preserves a single Super
   await next.tick();
   assert.equal(todoAdds, 1);
   assert.equal(readReleaseCanary(f.project, f.id).rollback.status, 'rolled-back');
+});
+
+test('a hanging Super todo cannot intercept a retry after the first rollback fails', async t => {
+  const { createReleaseCanary, readReleaseCanary } = await import('./release-canary.mjs');
+  const f = fixture(t);
+  const upgrade = f.commit();
+  const order = [];
+  let alertStarted, releaseAlert;
+  const sawAlert = new Promise(resolve => { alertStarted = resolve; });
+  const blockedAlert = new Promise(resolve => { releaseAlert = resolve; });
+  const daemon = createReleaseCanary(f.project, { report() {}, async call(command, args) {
+    if (command === 'board') return { roles: [] };
+    if (command === 'spawn') throw new Error('fixture probe failed');
+    order.push(args.action);
+    if (args.action === 'list') { alertStarted(); return blockedAlert; }
+    return { todo: { id: 'super-todo' } };
+  }, async rollback(id, attempt) {
+    order.push('rollback');
+    if (order.length === 1) throw new Error('transient rollback failure');
+    writeState(upgradeFile(f.project), JSON.stringify({ id: attempt, phase: 'committed', rollback: true, canaryUpgradeId: id }));
+  } });
+  t.after(() => { daemon.close(); releaseAlert({ todos: [] }); });
+  daemon.activate(upgrade, f.id);
+  await Promise.race([daemon.tick(), sawAlert]);
+  assert.deepEqual(order, ['rollback']);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 2_000);
+  const retry = daemon.tick();
+  await sawAlert;
+  assert.deepEqual(order, ['rollback', 'rollback', 'list']);
+  releaseAlert({ todos: [] });
+  await retry;
+  assert.equal(readReleaseCanary(f.project, f.id).todoId, 'super-todo');
 });
 
 for (const failingAction of ['list', 'add']) {

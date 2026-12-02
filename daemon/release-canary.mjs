@@ -153,14 +153,16 @@ export function stageReleaseCanary(project, upgrade) {
   }
 }
 
-export function finalizeCanaryRollback(project, { id, canaryUpgradeId }) {
+export function finalizeCanaryRollback(project, { id, canaryUpgradeId, phase, finishedAt }) {
   const row = readReleaseCanary(project, canaryUpgradeId);
-  if (row?.rollback?.id === id && row.rollback.status === 'rolled-back') saveCanary(project, row);
+  if (phase === 'committed' && row?.rollback?.id === id) {
+    saveCanary(project, { ...row, rollback: { ...row.rollback, status: 'rolled-back', finishedAt } });
+  }
 }
 
 export async function deliverCanaryAlert(project, id, call, owns) {
   const row = readReleaseCanary(project, id);
-  if (!row || row.status !== 'failed' || row.todoId || !owns()) return;
+  if (row?.status !== 'failed' || row.rollback?.status !== 'rolled-back' || row.todoId || !owns()) return;
   const reason = (row.error ?? 'Probe failed').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 300);
   const subject = `Release canary ${id} failed for ${row.upgrade.target.root}. Check rollback and investigate: ${reason}`;
   try {
@@ -226,6 +228,9 @@ export function createReleaseCanary(project, { call, rollback, canNotifyRollback
       });
     }
     if (owns() && !job.todoId && Date.now() >= alertRetryAt) {
+      job = readReleaseCanary(project, id);
+      // A reminder call may hang. Wait until no rollback attempts remain.
+      if (job.rollback?.status !== 'rolled-back') return;
       try {
         if (!rollbackOwner || await canNotifyRollback(rollbackOwner)) await deliverCanaryAlert(project, id, call, owns);
         else alertRetryAt = Date.now() + 1000;
