@@ -6,12 +6,14 @@ From a clean release checkout, prepare the runtime and the build:
 
 ```sh
 ./bin/install-node
-./bin/build-release
+./bin/build-release --tier-matrix --output-md /absolute/evidence/tier-smoke-matrix.md
 ```
 
 `bin/node-runtime` stores the exact version and the official archive SHA-256 values. `install-node` downloads the corresponding `.tar.xz` and `SHASUMS256.txt` over HTTPS, compares the selected entry with the pinned digest, verifies the archive, and installs it under `~/.loom-cell/runtime/node-<version>/`. macOS arm64 uses `darwin-arm64` and Linux x64 uses `linux-x64`. To check the manifest signature independently, verify `SHASUMS256.txt.sig` against `SHASUMS256.txt` with an isolated keyring containing the release signer's Node.js public key. The signer for this pin is `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356`. [Node.js release signing keys](https://github.com/nodejs/release-keys)
 
 `build-release` runs the bundled npm under the pinned executable, rebuilds `node-pty` with that distribution's headers, and runs the fixture smoke tests. The fixture starts a daemon and a mock native CLI, sends input, tests recovery after a failed handoff and verifies a successful hot upgrade with the same native binding. The build needs a Python 3 interpreter, `make`, and a C/C++ toolchain. The runtime and build commands use process-local environments. For a standalone evaluation or test script, use `./bin/loom-node path/to/script.mjs …`. Managed workers receive the absolute executable in `LOOM_NODE`.
+
+Before submitting a release for review, attach the passing tier matrix Markdown table and the exact candidate Git SHA. `--tier-matrix` runs the live checks after the build and fixture smoke. For a candidate already built, use `npm run release:tier-matrix -- --release /absolute/candidate --output-md /absolute/evidence/tier-smoke-matrix.md`. The matrix uses the operator's existing Codex login and active agy profile, creates a temporary project and daemon, and exits nonzero if a required check fails. Use a short `TMPDIR` path on systems with tight Unix socket path limits. `npm run release:smoke` runs the offline fixtures.
 
 For a running project, send the upgrade through the existing writer:
 

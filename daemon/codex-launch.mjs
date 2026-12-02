@@ -6,6 +6,7 @@ import { codexEnvironmentArgs } from '../cli/project.mjs';
 import { codexFastArgs } from './executables.mjs';
 import { codexNoApproval, codexNoQuestions, workerCodexArgs } from './worker-environment.mjs';
 import { codexMemoryArgs } from '../lib/agent-memory/memory/launch-config.mjs';
+import { eventPath } from './io.mjs';
 
 export function codexHomeEnvironment(row, job) {
   const codexHome = job?.codexHome ?? row?.codexHome;
@@ -31,6 +32,7 @@ export function codexConfiguration(project, row, managed, isolated, { freshHeadl
       row.role === 'worker' ? workerCodexArgs(project, row, isolated) : ['-c', 'sandbox_mode="workspace-write"']),
     ...(host || toolGuardEnabled(project, row.role) ? codexHookArgs([
       process.execPath, fileURLToPath(new URL('../adapters/codex/hook-capture.mjs', import.meta.url)),
+      ...(host ? [eventPath(project, row.addr).replace(/\.jsonl$/, '.host-tools.jsonl')] : []),
     ], { PreToolUse: 'pre_tool_use' }) : []),
     '-c', 'check_for_update_on_startup=false', ...codexEnvironmentArgs({ ...managed, ...toolsEnv }),
     '-c', `projects.${JSON.stringify(row.cwd)}.trust_level="trusted"`];

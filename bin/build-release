@@ -2,6 +2,12 @@
 set -eu
 entry=$(/usr/bin/readlink -f "$0")
 cd "${entry%/*}/.."
+tier_matrix=0
+case "${1:-}" in
+  --tier-matrix) tier_matrix=1; shift ;;
+  '') ;;
+  *) echo 'Usage: bin/build-release [--tier-matrix [--output-json FILE] [--output-md FILE]]' >&2; exit 2 ;;
+esac
 node=$(bin/loom-node -p 'process.execPath')
 node_dir=${node%/bin/node}
 PATH="$node_dir/bin:$PATH"
@@ -12,3 +18,6 @@ npm_dir="$node_dir/lib/node_modules/npm"
 "$node" "$npm_dir/bin/npm-cli.js" ci
 "$node" "$npm_dir/node_modules/node-gyp/bin/node-gyp.js" rebuild --directory "$PWD/node_modules/node-pty" --nodedir "$node_dir"
 "$node" "$npm_dir/bin/npm-cli.js" run release:smoke
+if [ "$tier_matrix" = 1 ]; then
+  "$node" scripts/tier-smoke-matrix.mjs "$@" --release "$PWD"
+fi
