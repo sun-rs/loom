@@ -37,11 +37,6 @@ function validateClaudeEntry(path, { env = process.env, home } = {}) {
   if (target && nativeClaudeVersionsPattern.test(target)) {
     throw executableError('ccp-required', 'Claude entry must route through CCP rather than a direct native version binary');
   }
-  const defaultPath = join(effectiveEnv.HOME || homedir(), '.local', 'bin', 'claude');
-  if (normalized !== defaultPath && !effectiveEnv.LOOM_TEST_FIXTURE_ROOT &&
-      !protectedPath.test(normalized) && !protectedPath.test(target)) {
-    throw executableError('ccp-required', 'Configured LOOM_CLAUDE_CCP_BIN must point to a CCP entry');
-  }
   return normalized;
 }
 

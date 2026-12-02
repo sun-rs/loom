@@ -23,7 +23,7 @@ import { managedHookPath, openCodeExport, openTui, ownedPane, refreshOpenCode } 
 import { tuiHolders } from './tui-holder.mjs';
 import { verifyTuiHolderAttachment } from './tui-holder-attachment.mjs';
 import { recoverNativeDelivery } from './recovery.mjs';
-import { claudeAuthMode, spawnProfile, enforceDeny, readPolicy } from '../cli/policy.mjs';
+import { claudeAuthMode, spawnProfile, enforceDeny, readPolicy, readProjectAccountsConfig } from '../cli/policy.mjs';
 import { headAt, linkTuiInputHead, saveTuiInputHead } from './turn-heads.mjs';
 import { controlTui, wrapperFailedStart } from '../runtimes/tui/transport.mjs';
 import { controlHello, requestControl } from '../tui/pty-control.mjs';
@@ -34,6 +34,7 @@ import { managedCliPath, releaseId, releaseRoot, upgradeState } from './release.
 import { sessionMemoryBinding } from './session-memory-injection.mjs';
 import { closeOarSession, closeTerminal, sessionDeadline } from '../lib/agent-session/lib/lifecycle.mjs';
 import { resumeDeliveryEvidence } from '../lib/agent-session/lib/resume-deliveries.mjs';
+import { checkClaudeResume, locateClaudeSlotTranscript, proveClaudeSlot } from './claude-slot.mjs';
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { markSuperCleanExit, resolveAccountDir } from './global-registry.mjs';
 import { claudeEntryProfile, freshHandoffCommand, nativeResumeCapability, needsClaudeRecoveryReview } from './resume-capabilities.mjs';
@@ -51,6 +52,7 @@ import { hostGrantRow } from './host-grants.mjs';
 import { agyAuthEvidence, expectedAgyAccount, legacyAgyLaunchDirectory } from './agy-auth.mjs';
 import { boundAgentRow } from './agent-status.mjs';
 import { accountCollector } from '../lib/account-runtime/collection.mjs';
+import { claudeProfiles } from '../lib/accounts/profiles.mjs';
 import { roleCore, roleSkillVersion, skillModules } from '../lib/role-skill.mjs';
 
 const runtimeIds = { codex: 'codex', agy: 'antigravity', claude: 'claude', opencode: 'opencode' };
@@ -855,7 +857,16 @@ export function ownedSessions(project, index, report, {
     const { requested, selected, deny, warnings, fastRequested, trustWorkspace } = spawnProfile(project,
       input.role === 'worker' ? { ...input, workerCaller: caller ?? null } : input, addr => routeParent(addr)?.addr, occupies);
     const { cli, mode, model, effort } = selected;
-    if (cli === 'claude') checkClaudeLaunch(mode);
+    if (cli === 'claude') {
+      if (resumeSession && (claudeProfiles(readProjectAccountsConfig(project)).length ||
+          rows().some(row => row.cli === 'claude' && row.sessionId === resumeSession))) {
+        throw new ErrorCode('resume-mismatch', 'Use loom resume for Claude sessions with a registered account');
+      }
+      checkClaudeLaunch(mode);
+    }
+    const account = configuredSessionAccount(project, cli);
+    const claudeConfigDir = cli === 'claude' ? account?.configDir ?? (process.env.CLAUDE_CONFIG_DIR || null) : undefined;
+    const claudeIdentity = cli === 'claude' && account ? await proveClaudeSlot(account, cwd) : undefined;
     if ((integration || workerTier === 'host') && mode !== 'headless') {
       throw new ErrorCode('invalid-arguments', `The ${workerTier} tier requires a headless Worker`);
     }
@@ -937,14 +948,15 @@ export function ownedSessions(project, index, report, {
     }
     const fast = selfHandoff?.inheritFast ? jobs.get(predecessor.addr)?.fast : selected.fast;
     const requestedFast = selfHandoff?.inheritFast ? jobs.get(predecessor.addr)?.fastRequested : fastRequested;
-    const account = configuredSessionAccount(project, cli);
     const job = { row, ...(prompt !== undefined && { firstId: randomUUID(), prompt }),
       ...(resumeSession === undefined && { roleSkillVersion }), gate, requested, deny, release: releaseId(),
       accountDir: account?.configDir ?? resolveAccountDir(cli),
+      ...(cli === 'claude' && { claudeConfigDir, launchEntry: validateCcpClaudeEntry() }),
+      ...(claudeIdentity && { claudeIdentity }),
       ...(account && { account, accountRef: account.accountRef }),
       ...(account && cli === 'codex' && { codexHome: account.configDir }),
       ...(resumeSession && { resumeNativeId: resumeSession }),
-      ...(needsClaudeRecoveryReview(row) && { claudeRecoveryProfile: claudeEntryProfile(cwd) }),
+      ...(needsClaudeRecoveryReview(row) && { claudeRecoveryProfile: claudeEntryProfile(cwd, process.env, claudeConfigDir) }),
       ...(actor && jobs.has(actor.addr) && { sender: targetBinding(actor) }),
       ...(row.role === 'worker' && { isolatedWorkerHome: workerTier !== 'host', workerTier }),
       ...(input['keep-warm'] && { retention: { keepWarm: true } }),
@@ -1155,7 +1167,7 @@ export function ownedSessions(project, index, report, {
       if (!terminal && !job.paneBinding) {
         saveLaunchPaths(job);
         if (row.cli === 'claude') {
-          job.authMode = claudeAuthMode(project, row.role);
+          job.authMode = job.account ? 'subscription' : claudeAuthMode(project, row.role);
           save(job);
         }
         const launch = await memoryInjection?.()?.launch(job, sessionMemoryBinding(row, job));
@@ -1296,14 +1308,16 @@ export function ownedSessions(project, index, report, {
     if (sessionId && (!row.sessionId || row.sessionId === sessionId)) {
       const fallback = binding?.transcript_path ?? binding?.transcriptPath;
       const identity = { ...row, sessionId };
-      const located = checkedTranscript(fallback, identity);
+      const located = row.cli === 'claude' && job.account ?
+        await locateClaudeSlotTranscript(identity, job.account.configDir) : checkedTranscript(fallback, identity);
       const native = row.cli === 'agy' && located ? checkedTranscript(join(located, '..', 'transcript_full.jsonl'), identity) ?? located : located;
       if (row.sessionId !== sessionId || native && row.transcriptPath !== native) {
         row = index.update(row.addr, { sessionId, ...(native && { transcriptPath: native }) });
       }
     }
     if (row.cli === 'claude' && row.sessionId && !row.transcriptPath) {
-      const located = await claude.transcript.locate({ sessionId: row.sessionId, cwd: row.cwd }).catch(() => null);
+      const located = await (job.account ? locateClaudeSlotTranscript(row, job.account.configDir) :
+        claude.transcript.locate({ sessionId: row.sessionId, cwd: row.cwd, configDir: job.claudeConfigDir || undefined })).catch(() => null);
       if (located) {
         let canonical = null;
         try { canonical = checkedTranscript(realpathSync(located), row); }
@@ -1570,6 +1584,7 @@ export function ownedSessions(project, index, report, {
       setRetention(job, { lastContext: undefined, releasedBy: undefined });
       return session;
     }
+    if (row.cli === 'claude') await checkClaudeResume(project, row, job);
     if (!job.retention.resuming) {
       delete job.host;
       delete job.pipeRecovery;
@@ -1677,20 +1692,24 @@ export function ownedSessions(project, index, report, {
     if (options.model !== undefined && row.model && options.model !== row.model) {
       throw new ErrorCode('resume-mismatch', `Model mismatch for ${row.addr}: recorded ${row.model}, got ${options.model}`);
     }
-    const recordedAccount = job.accountDir ?? resolveAccountDir(row.cli);
-    const configured = configuredSessionAccount(project, row.cli);
-    const requestedAccount = options.accountDir ?? (configured ? undefined : options.accountDirs?.[row.cli]);
-    const requested = requestedAccount && resolvePath(requestedAccount);
-    const currentAccount = configured?.configDir ?? requested ?? resolveAccountDir(row.cli);
-    if (configured && requested && resolvePath(configured.configDir) !== requested) {
-      throw new ErrorCode('resume-mismatch', `Account directory mismatch for ${row.addr}: configured ${configured.configDir}, got ${requested}`);
-    }
-    if (recordedAccount && currentAccount && resolvePath(recordedAccount) !== resolvePath(currentAccount)) {
-      throw new ErrorCode('resume-mismatch', `Account directory mismatch for ${row.addr}: recorded ${recordedAccount}, got ${currentAccount}`);
+    if (row.cli === 'claude') checkClaudeLaunch(row.backend, options.entry ?? job.launchEntry);
+    const registeredClaude = row.cli === 'claude' &&
+      await checkClaudeResume(project, row, job, options.accountDir ?? options.accountDirs?.claude);
+    if (!registeredClaude) {
+      const recordedAccount = job.accountDir ?? resolveAccountDir(row.cli);
+      const configured = configuredSessionAccount(project, row.cli);
+      const requestedAccount = options.accountDir ?? (configured ? undefined : options.accountDirs?.[row.cli]);
+      const requested = requestedAccount && resolvePath(requestedAccount);
+      const currentAccount = configured?.configDir ?? requested ?? resolveAccountDir(row.cli);
+      if (configured && requested && resolvePath(configured.configDir) !== requested) {
+        throw new ErrorCode('resume-mismatch', `Account directory mismatch for ${row.addr}: configured ${configured.configDir}, got ${requested}`);
+      }
+      if (recordedAccount && currentAccount && resolvePath(recordedAccount) !== resolvePath(currentAccount)) {
+        throw new ErrorCode('resume-mismatch', `Account directory mismatch for ${row.addr}: recorded ${recordedAccount}, got ${currentAccount}`);
+      }
     }
     enforceDeny({ cli: row.cli, model: row.model, effort: row.effort }, readPolicy(project, { optional: true }).deny ?? []);
 
-    if (row.cli === 'claude') checkClaudeLaunch(row.backend, options.entry ?? job.launchEntry);
     const cap = nativeResumeCapability({
       cli: row.cli, backend: row.backend, sessionId: row.sessionId,
       cliVersion: options.cliVersion ?? job.cliVersion, project, row, job,

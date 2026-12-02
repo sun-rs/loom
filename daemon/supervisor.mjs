@@ -146,6 +146,7 @@ export function createSupervisor(project, {
     const explicit = (accountOptions.bindSession ?? sessionOptions?.accountBinding)?.(row);
     const ref = job?.account?.accountRef ?? job?.accountRef ?? explicit?.accountRef;
     if (ref) return { ...explicit, cli: row.cli, accountRef: ref };
+    if (row.cli === 'claude') return { ...explicit, cli: 'claude', accountRef: 'default' };
     const home = row.cli === 'codex' && sessions.sessionCodexHome(row);
     if (home && home === codexBinding.configDir) return codexBinding;
     const { profiles } = accountSettings(project);

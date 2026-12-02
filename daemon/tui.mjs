@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { projectMessages } from '../adapters/opencode/index.mjs';
 import { hc, hcAt } from '../inbox/tui.mjs';
@@ -12,13 +11,15 @@ import { eventPath, readText, writeState } from './io.mjs';
 import { codexEnvironmentArgs, runtimeDirectory } from '../cli/project.mjs';
 import { codexHomeEnvironment } from './codex-launch.mjs';
 import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';
-import { allowNativeQuestions } from '../cli/policy.mjs';
+import { allowNativeQuestions, readProjectAccountsConfig } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
 import { activityError } from '../lib/activity-view.mjs';
 import { needsActivityWrapper, wrapWorkerActivity } from './activity-boundary.mjs';
-import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, workerCodexArgs, workerEnvironment,
+import { accountEnvironment, configuredAgyAccount, workerCodexArgs, workerEnvironment,
   workerProviderEnvironment, workerTemporary } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
+import { checkClaudeBinding } from './claude-slot.mjs';
+import { claudeProfiles } from '../lib/accounts/profiles.mjs';
 import { statuslinePath } from '../lib/account-runtime/collection.mjs';
 import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { codexDaemonControlSocket } from '../lib/accounts/codex-vault/codex-daemon.mjs';
@@ -58,6 +59,9 @@ export function hookRunner(project, cli) {
 
 export async function openTui(job, row, project, recordTemporary, recordBinding, controller, capabilityPath, statusline = {}, memory) {
   const account = job.account ?? (row.cli === 'agy' ? configuredAgyAccount(project, job.accountDir) : undefined);
+  if (row.cli === 'claude' && account) {
+    await checkClaudeBinding(claudeProfiles(readProjectAccountsConfig(project)), job, row.cwd);
+  }
   const worker = row.role === 'worker';
   const command = worker ? nativeWorkerExecutable(row.cli) : row.cli === 'claude' ? nativeClaude() : undefined;
   if (worker && row.cli === 'claude') {
@@ -66,13 +70,8 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
   const launchCommand = needsActivityWrapper(row) ? wrapWorkerActivity({ TMPDIR: workerTemporary(row).tmp }, command) : command;
   const hookSink = eventPath(project, row.addr);
   const runner = !['opencode', 'claude'].includes(row.cli) && hookRunner(project, row.cli);
-  const defaultClaudeAccountDir = resolve(process.env.HOME || homedir(), '.claude');
-  const accountEnv = job.accountDir ? (
-    row.cli === 'codex' ? { CODEX_HOME: job.accountDir } :
-    row.cli === 'claude' && (process.env.CLAUDE_CONFIG_DIR || resolve(job.accountDir) !== defaultClaudeAccountDir)
-      ? { CLAUDE_CONFIG_DIR: job.accountDir } : {}
-  ) : {};
-  const { [claudeSecureStorageConfigDir]: secureStorage, ...providerEnv } = accountEnvironment(row.cli, account);
+  const accountEnv = row.cli === 'codex' && job.accountDir ? { CODEX_HOME: job.accountDir } : {};
+  const providerEnv = accountEnvironment(row.cli, account, job.claudeConfigDir);
   const codexSeatbelt = worker && row.cli === 'codex' && process.platform === 'darwin';
   const isolated = job.isolatedWorkerHome || codexSeatbelt ? workerEnvironment(row) : undefined;
   const env = { ...managedEnvironment(project, row.addr, row.role),
@@ -86,8 +85,11 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
   const resumeIndex = job.resumeGeneration ?? 0;
   const name = job.herdr?.hcName ?? paneName(row.addr, resumeIndex);
   const guardUnset = ['LOOM_CAPABILITY', 'LOOM_EXTERNAL_SUPER',
+    ...(row.cli === 'claude' && account ? ['CLAUDE_CODE_PROJECT_DIR_NAME'] : []),
     ...(env.LOOM_SENIOR_TOOL_LOG ? [] : ['LOOM_SENIOR_TOOL_LOG', 'LOOM_SENIOR_TOOL_PROJECT'])];
-  if (secureStorage === null) guardUnset.push(claudeSecureStorageConfigDir);
+  for (const [name, value] of Object.entries(providerEnv)) {
+    if (value === null) guardUnset.push(name);
+  }
   const accountStatusline = job.accountStatusline && {
     sinkPath: statuslinePath(project, job.accountStatusline.generation),
     generation: job.accountStatusline.generation,

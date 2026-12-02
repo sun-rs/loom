@@ -3,9 +3,9 @@ import { execFile, execFileSync, spawn, spawnSync, mkdtempSync, registerIntegrat
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os, { homedir, tmpdir, userInfo } from 'node:os';
-import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
-import { test } from 'node:test';
+import { syncBuiltinESMExports } from 'node:module';
+import { beforeEach, test } from 'node:test';
 import { promisify } from 'node:util';
 import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { accountEnvironment, sandboxNativeWorker, workerCodexArgs, workerEnvironment, workerGitWritePaths, workerProviderEnvironment } from './worker-environment.mjs';
@@ -13,6 +13,18 @@ import { hostWriteBoundary } from './host-worker.mjs';
 import { nestedSeatbeltLimited } from './sandbox-test-capability.mjs';
 import { integrationPs, integrationProcessRows } from './integration-processes.mjs';
 import { socketPath } from '../cli/project.mjs';
+
+beforeEach(t => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'worker-os-home-'));
+  const info = userInfo();
+  const mock = t.mock.method(os, 'userInfo', () => ({ ...info, homedir: home }));
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(home, { recursive: true, force: true });
+  });
+});
 
 for (const profile of ['Codex tools', 'native Seatbelt', 'host Seatbelt']) {
   test(`${profile} deny reading default and configured Codex credentials`, { skip: profile === 'host Seatbelt' && process.platform !== 'darwin' }, t => {
@@ -170,6 +182,16 @@ test('integration permits limited worktree process listings and keeps the worker
   t.after(bridge.close);
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)', 'private-fixture-argument']);
   t.after(() => child.kill());
+  const table = join(cwd, 'ps-fixture');
+  writeFileSync(table, `#!/bin/sh
+printf '%s\n' '${child.pid} ${process.pid} ${process.pid} ${process.getuid()} Tue Dec 1 00:00:00 2026 /bin/node'
+`, { mode: 0o700 });
+  const backend = process.env.LOOM_TEST_PS;
+  process.env.LOOM_TEST_PS = table;
+  t.after(() => {
+    if (backend === undefined) delete process.env.LOOM_TEST_PS;
+    else process.env.LOOM_TEST_PS = backend;
+  });
   const run = (...args) => promisify(execFile)(bridge.env.LOOM_TEST_PS, args, { cwd, env: { ...process.env, ...env, ...bridge.env } });
   const { stdout } = await run('-p', String(child.pid), '-o', 'pid=,command=');
   assert.match(stdout, new RegExp(`^${child.pid} .*node`));

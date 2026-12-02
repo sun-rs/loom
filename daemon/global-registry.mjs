@@ -5,7 +5,7 @@ import { providers } from '../cli/policy.mjs';
 import { readText, writeState } from './io.mjs';
 
 const superFields = new Set([
-  'cli', 'model', 'effort', 'entry', 'accountDir', 'sessionId', 'transcriptPath',
+  'cli', 'model', 'effort', 'entry', 'accountDir', 'accountRef', 'claudeIdentity', 'sessionId', 'transcriptPath',
   'hcAddress', 'cwd', 'lastOnlineAt', 'handoffPath', 'cleanExit', 'exitReason', 'ownerId', 'cliVersion', 'resumeOnUp',
 ]);
 const projectFields = new Set(['dir', 'release', 'lastOnlineAt', 'lastShutdown']);
@@ -84,6 +84,8 @@ function normalizeSuper(raw, env) {
     effort: textOrNull(raw.effort, 'super.effort'),
     entry: pathOrNull(raw.entry, 'super.entry'),
     accountDir: pathOrNull(raw.accountDir, 'super.accountDir'),
+    ...(raw.accountRef != null && { accountRef: textOrNull(raw.accountRef, 'super.accountRef') }),
+    ...(raw.claudeIdentity != null && { claudeIdentity: textOrNull(raw.claudeIdentity, 'super.claudeIdentity') }),
     sessionId: textOrNull(raw.sessionId, 'super.sessionId'),
     transcriptPath: pathOrNull(raw.transcriptPath, 'super.transcriptPath'),
     hcAddress: textOrNull(raw.hcAddress, 'super.hcAddress'),

@@ -29,11 +29,13 @@ import { codexConfiguration } from './codex-launch.mjs';
 import { codexRefusal } from './codex-pipe-errors.mjs';
 import { claudeMemoryArgs, codexDeveloperArgs, memoryLaunch } from '../lib/agent-memory/memory/launch-config.mjs';
 import { claudeApiEnvKeys, claudeNetworkEnvKeys } from '../adapters/claude/launch.mjs';
-import { allowNativeQuestions, claudeAuthMode } from '../cli/policy.mjs';
+import { allowNativeQuestions, claudeAuthMode, readProjectAccountsConfig } from '../cli/policy.mjs';
 import { managedEnvironment } from './release.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { integrationPs } from './integration-processes.mjs';
-import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, sandboxNativeWorker, workerEnvironment, workerNativeLogin,
+import { claudeProfiles } from '../lib/accounts/profiles.mjs';
+import { checkClaudeBinding, locateClaudeSlotTranscript } from './claude-slot.mjs';
+import { accountEnvironment, configuredAgyAccount, sandboxNativeWorker, workerEnvironment, workerNativeLogin,
   workerHcEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 
 const registry = createRuntimeRegistry([codexRuntime, antigravityRuntime, opencodeRuntime, claudeRuntime]);
@@ -64,7 +66,10 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     account ??= configuredAgyAccount(project, row.accountDir);
     row = { ...row, accountDir: account.configDir };
   }
-  const providerEnv = accountEnvironment(row.cli, account);
+  if (row.cli === 'claude' && account) {
+    await checkClaudeBinding(claudeProfiles(readProjectAccountsConfig(project)), { ...row, account }, row.cwd);
+  }
+  const providerEnv = accountEnvironment(row.cli, account, row.claudeConfigDir);
   const runtime = registry.require(row.runtimeId);
   const executable = row.cli === 'claude' ? nativeClaude() : row.role === 'worker' ? nativeWorkerExecutable(row.cli) : undefined;
   const managed = managedEnvironment(project, row.addr, row.role);
@@ -72,7 +77,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
   const freshHeadlessWorker = row.role === 'worker' && !resume;
   const isolated = host ? hostWorkerEnvironment(project, row) : workerEnvironment(row);
   if (host) Object.assign(isolated, await workerHcEnvironment(project));
-  const login = host ? undefined : workerNativeLogin(row);
+  const login = host ? undefined : workerNativeLogin({ ...row, account });
   const guard = seniorToolEnvironment(project, row);
   const accountEnv = row.cli === 'codex' && row.accountDir ? { CODEX_HOME: row.accountDir } : {};
   const env = { HC_TERMINAL_ID: null, LOOM_SENIOR_TOOL_LOG: null, LOOM_SENIOR_TOOL_PROJECT: null,
@@ -107,10 +112,8 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     if (['leader', 'auditor', 'super'].includes(row.role)) launchArgs.push('--process-per-session=false');
   } else if (row.cli === 'claude') {
     Object.assign(env, claudeEnvironment(executable));
-    if (account) env[claudeSecureStorageConfigDir] = null;
-    // Even an explicit ~/.claude selects a separate Keychain namespace. The
-    // resolved directory in isolated still supplies the host write boundary.
-    if (host) env.CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR ?? null;
+    Object.assign(env, providerEnv);
+    if (account) env.CLAUDE_CODE_PROJECT_DIR_NAME = null;
     if (row.authMode === 'subscription' || claudeAuthMode(project, row.role) !== 'api-key') {
       for (const key of claudeApiEnvKeys) env[key] = null;
     }
@@ -123,7 +126,6 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     launchArgs = [...claudeMemoryArgs(), ...(Object.keys(claudeSettings).length ? ['--settings', JSON.stringify(claudeSettings)] : [])];
     if (freshHeadlessWorker) launchArgs.push('--permission-prompts=none');
   }
-  const probe = login && row.cli === 'claude' ? { ...env, ...isolated, CLAUDE_CONFIG_DIR: null, GEMINI_HOME: null, ANTIGRAVITY_APP_DATA_DIR: null } : env;
   try {
     if (row.cli === 'agy' && (host || guard.LOOM_SENIOR_TOOL_LOG)) {
       agyWorkspace = stageAgyHooks({ cwd: row.cwd, hookSink: host ? join(isolated.TMPDIR, 'agy-hooks.jsonl') : eventPath(project, row.addr),
@@ -131,7 +133,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
       launchArgs.push('--add-dir', agyWorkspace);
     }
     if (row.role === 'worker' && executable) recordWorkerExecutable(project, row, executable, 'probe');
-    let installation = await runtime.installation({ env: probe });
+    let installation = await runtime.installation({ env });
     if (installation.kind !== 'available') throw new Error(`${row.cli} unavailable: ${installation.reason ?? installation.kind}`);
     if (row.cli === 'opencode') Object.assign(env, memoryLaunch(row.cli, {
       ...row.memory, openCodeConfig: env.OPENCODE_CONFIG_CONTENT ?? process.env.OPENCODE_CONFIG_CONTENT,
@@ -145,7 +147,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
       if (resolveNativeExecutable(installation.command) !== executable) throw new Error('Worker installation changed during probe');
       installation = { ...installation, command: executable };
     }
-    if (row.cli === 'agy') await preflightAgyAcp(installation.command, row.cwd, probe, launchArgs);
+    if (row.cli === 'agy') await preflightAgyAcp(installation.command, row.cwd, env, launchArgs);
     if (host) installation = { ...installation, command: hostWriteBoundary(project, row,
       { ...isolated, ...providerEnv }, installation.command) };
     else if (login) installation = { ...installation, command: sandboxNativeWorker(project, row, { ...isolated, ...login, ...providerEnv }, isolated, installation.command) };
@@ -185,6 +187,9 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
 }
 
 export async function bindOarTranscript(session, row, account) {
+  if (row.cli === 'claude' && account) {
+    return checkedTranscript(await locateClaudeSlotTranscript({ ...row, sessionId: session.id }, account.configDir), row);
+  }
   const reported = checkedTranscript(await session.nativeSessionFile?.(), row);
   if (reported) return reported;
   const configDir = account?.configDir ?? (row.cli === 'agy' ? row.accountDir : undefined);

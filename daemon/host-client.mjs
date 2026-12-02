@@ -10,7 +10,6 @@ import { activeRelease, releaseId, releaseRoot } from './release.mjs';
 import { releaseNode, runningNode } from '../lib/node-runtime.mjs';
 import { claudeApiEnvKeys } from '../adapters/claude/launch.mjs';
 import { claudeAuthMode } from '../cli/policy.mjs';
-import { claudeSecureStorageConfigDir } from './worker-environment.mjs';
 
 const lastExit = path => jsonRows(readText(path)).findLast(event => ['stream-opened', 'exited', 'released'].includes(event.type));
 const unknown = () => Object.assign(new Error('Session host liveness is unknown; preserving the existing host binding'),
@@ -92,7 +91,7 @@ export async function attachHost(project, row, job, save, controller, { stop = f
   if (start && job.host && (job.hostGrant || job.pendingHostGrant)) return { endedAt: Date.now() };
   if (start) {
     boundIdentity = undefined;
-    if (row.cli === 'claude') job.authMode = claudeAuthMode(project, row.role);
+    if (row.cli === 'claude') job.authMode = job.account ? 'subscription' : claudeAuthMode(project, row.role);
     job.host = { incarnation: randomUUID(), release: releaseId(), root: releaseRoot, nodeRuntime: runningNode() };
     const dir = hostDirectory(project, addr, job.host.incarnation);
     const hostGrant = job.pendingHostGrant ?? job.hostGrant;
@@ -101,6 +100,7 @@ export async function attachHost(project, row, job, save, controller, { stop = f
       ...(memory && { memory }),
       ...(row.cli === 'agy' && { verifyAgyAuth: true }),
       ...(job.accountDir && { accountDir: job.accountDir }),
+      ...(row.cli === 'claude' && job.claudeConfigDir !== undefined && { claudeConfigDir: job.claudeConfigDir, claudeIdentity: job.claudeIdentity }),
       ...(job.integration && { integration: true }),
       ...(hostGrant && { hostGrant }),
       ...(job.fast !== undefined && { fast: job.fast }),
@@ -135,10 +135,6 @@ export async function attachHost(project, row, job, save, controller, { stop = f
         job.authMode = 'subscription';
         save(job);
       }
-    }
-    if (row.cli === 'claude' && job.account) {
-      env ??= { ...process.env };
-      delete env[claudeSecureStorageConfigDir];
     }
     if (capabilities) env = { ...(env ?? process.env), LOOM_CAPABILITY: capabilities.ensureSession(addr).token };
     const log = openSync(join(dir, 'host.log'), constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);

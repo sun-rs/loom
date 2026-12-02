@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -5,8 +6,12 @@ import { CommandError } from '../cli/sessions.mjs';
 import { providers } from '../cli/policy.mjs';
 import { launchTerminal, nativeResumeArgs, closeTerminal } from '../lib/agent-session/lib/lifecycle.mjs';
 import { claudeEnvironment, codexStartHook, nativeId } from '../lib/agent-session/lib/providers.mjs';
-import { launch as claudeLaunch } from '../adapters/claude/launch.mjs';
+import { claudeApiEnvKeys, launch as claudeLaunch } from '../adapters/claude/launch.mjs';
 import { absoluteCommand } from '../runtimes/tui/transport.mjs';
+import { resolveAccounts } from '../lib/accounts/global.mjs';
+import { claudeProfiles, selectedClaudeAccount } from '../lib/accounts/profiles.mjs';
+import { checkClaudeBinding, locateClaudeSlotTranscript, proveClaudeSlot } from './claude-slot.mjs';
+import { claudeSlotEnvironment } from '../lib/accounts/claude.mjs';
 import { createClaudeCcpBridge, defaultCcpClaudeEntry, validateCcpClaudeEntry } from './claude-ccp.mjs';
 import {
   markSuperCleanExit, readGlobalRegistry, resolveAccountDir, superConfig,
@@ -62,9 +67,10 @@ function superLaunchEnv(profile, env) {
     ...(env.XDG_STATE_HOME && { XDG_STATE_HOME: env.XDG_STATE_HOME }),
     ...(profile.cli === 'agy' && agyLoginEnvironment(profile.accountDir)),
   };
-  if (profile.accountDir) {
-    if (profile.cli === 'codex') next.CODEX_HOME = profile.accountDir;
-    else if (profile.cli === 'claude') next.CLAUDE_CONFIG_DIR = profile.accountDir;
+  if (profile.accountDir && profile.cli === 'codex') next.CODEX_HOME = profile.accountDir;
+  if (profile.cli === 'claude') {
+    Object.assign(next, claudeSlotEnvironment(profile.accountDir));
+    if (profile.accountRef) for (const key of [...claudeApiEnvKeys, 'CLAUDE_CODE_PROJECT_DIR_NAME']) next[key] = null;
   }
   return next;
 }
@@ -125,7 +131,7 @@ async function defaultSuperLauncher(spec, commands, env) {
       throw new CommandError('resume-timeout', 'Super startup was cancelled');
     }
     if (terminal?.state !== 'live') throw new CommandError('not-ready', 'Super terminal exited during startup');
-    let sessionId = spec.resumeSessionId ?? null;
+    let sessionId = spec.resumeSessionId ?? spec.plannedSessionId ?? null;
     if (directory) {
       const deadline = Date.now() + 8000;
       do {
@@ -255,9 +261,10 @@ export async function superUp(options = {}, deps = {}) {
 
   const launchImpl = deps.launcher ?? (spec => defaultSuperLauncher(spec, commands, env));
   const launchClaude = request => {
-    const { entry, sessionId, openingMessage } = request;
+    const { entry, sessionId, plannedSessionId, openingMessage } = request;
     const { argv } = claudeLaunch({ ...request, prompt: openingMessage, allowNativeQuestions: false,
-      extraArgs: [...(sessionId ? nativeResumeArgs('claude', sessionId) : []), '--prompt-suggestions', 'off'] });
+      extraArgs: [...(sessionId ? nativeResumeArgs('claude', sessionId) : plannedSessionId ? ['--session-id', plannedSessionId] : []),
+        '--prompt-suggestions', 'off'] });
     return launchImpl({ ...request, resumeSessionId: sessionId, mode: sessionId ? 'resume' : 'fresh',
       argv: [entry, ...argv.slice(1)], env: { ...superLaunchEnv(request, env), ...claudeEnvironment(entry) } });
   };
@@ -269,8 +276,15 @@ export async function superUp(options = {}, deps = {}) {
     if (!providers.includes(cli)) throw new CommandError('invalid-arguments', `Unknown CLI: ${cli}`);
     const model = options.model ?? config.model ?? previous?.model ?? null;
     const effort = options.effort ?? config.effort ?? previous?.effort ?? null;
-    const accountDir = cli === 'agy' ? agyLoginEnvironment(options.accountDir ?? config.accountDir).ANTIGRAVITY_APP_DATA_DIR :
-      options.accountDir ? resolve(options.accountDir) : config.accountDir ?? resolveAccountDir(cli, env);
+    const account = cli === 'claude' ? selectedClaudeAccount(resolveAccounts(undefined, env)) : undefined;
+    const configuredDir = options.accountDir ?? config.accountDir;
+    if (account && configuredDir && resolve(configuredDir) !== account.configDir) {
+      throw new CommandError('invalid-account-directory', 'Super account directory differs from the selected Claude slot');
+    }
+    const accountDir = cli === 'agy' ? agyLoginEnvironment(configuredDir).ANTIGRAVITY_APP_DATA_DIR :
+      account?.configDir ?? (configuredDir ? resolve(configuredDir) : resolveAccountDir(cli, env));
+    const claudeIdentity = account ? await proveClaudeSlot(account, cwd, env) : null;
+    const plannedSessionId = account ? randomUUID() : null;
     const entry = await resolveSuperEntry(cli, options.entry ?? config.entry, env);
     const live = await generateSuperLive({ env, checkDaemon: deps.checkDaemon });
     const handoff = readSuperHandoff(env);
@@ -280,7 +294,8 @@ export async function superUp(options = {}, deps = {}) {
     let launched;
     if (cli === 'claude') {
       launched = await ccpBridge.launchSuper({
-        cli, model, effort, entry, accountDir, cwd, openingMessage, live, handoff, env,
+        cli, model, effort, entry, accountDir, accountRef: account?.accountRef,
+        cwd, openingMessage, live, handoff, env, plannedSessionId,
       });
     } else {
       const profile = { cli, model, effort, entry, accountDir, cwd };
@@ -294,7 +309,7 @@ export async function superUp(options = {}, deps = {}) {
       layout = await superLayout(cwd, launched.hcAddress, commands, env);
     }
     const saved = updateSuperRecord({
-      cli, model, effort, entry, accountDir, cwd,
+      cli, model, effort, entry, accountDir, cwd, claudeIdentity, accountRef: account?.accountRef ?? null,
       sessionId: launched?.sessionId ?? null,
       transcriptPath: launched?.transcriptPath ?? null,
       hcAddress: launched?.hcAddress ?? null,
@@ -313,7 +328,8 @@ export async function superUp(options = {}, deps = {}) {
     const model = options.model ?? previous.model;
     const effort = options.effort ?? previous.effort;
     const accountDir = cli === 'agy' ? agyLoginEnvironment(options.accountDir ?? config.accountDir).ANTIGRAVITY_APP_DATA_DIR :
-      options.accountDir ? resolve(options.accountDir) : resolveAccountDir(cli, env);
+      options.accountDir ? resolve(options.accountDir) : cli === 'claude' && previous.accountRef ?
+        previous.accountDir : resolveAccountDir(cli, env);
     const entry = await resolveSuperEntry(cli, options.entry ?? previous.entry, env);
     if (cli !== previous.cli) {
       throw new CommandError('resume-mismatch', `Super CLI mismatch: recorded ${previous.cli}, got ${cli}`);
@@ -337,8 +353,16 @@ export async function superUp(options = {}, deps = {}) {
       row: { role: 'super', cli, sessionId: previous.sessionId },
     });
     if (cli === 'claude') {
+      const directory = previous.cwd ?? cwd;
+      const registered = await checkClaudeBinding(claudeProfiles(resolveAccounts(undefined, env)), previous, directory, options.accountDir, env);
+      if (registered) {
+        const path = await locateClaudeSlotTranscript({ ...previous, cwd: directory }, accountDir);
+        if (!path || previous.transcriptPath && path !== previous.transcriptPath) {
+          throw new CommandError('resume-mismatch', 'The recorded Claude Super transcript is unavailable in its original slot');
+        }
+      }
       const launched = await withReadyTimeout(readyTimeoutMs, signal => ccpBridge.resumeSuper({
-        cli, model, effort, entry, accountDir, cwd: previous.cwd ?? cwd,
+        cli, model, effort, entry, accountDir, accountRef: previous.accountRef, cwd: directory,
         sessionId: previous.sessionId, env, signal,
       }));
       if (commands && launched?.hcAddress) layout = await superLayout(cwd, launched.hcAddress, commands, env);

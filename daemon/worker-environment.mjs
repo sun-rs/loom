@@ -4,7 +4,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { inDirectory, socketPath } from '../cli/project.mjs';
 import { readProjectAccountsConfig } from '../cli/policy.mjs';
-import { activeAccount } from '../lib/accounts/profiles.mjs';
+import { claudeSlotEnvironment, requireClaudeSlotDirectory } from '../lib/accounts/claude.mjs';
+import { activeAccount, selectedClaudeAccount } from '../lib/accounts/profiles.mjs';
 import { assertNotSharedCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { codexUserHomes } from '../lib/accounts/codex-vault/codex-home.mjs';
@@ -85,7 +86,6 @@ export function workerProviderEnvironment(row) {
   return nativeHome ? { [nativeHome[0]]: process.env[nativeHome[0]] || join(homedir(), nativeHome[1]) } : {};
 }
 
-export const claudeSecureStorageConfigDir = 'CLAUDE_SECURESTORAGE_CONFIG_DIR';
 
 export function agyLoginEnvironment(accountDir) {
   if (typeof accountDir !== 'string' || !isAbsolute(accountDir) || /[\x00-\x1f\x7f]/.test(accountDir)) {
@@ -120,17 +120,19 @@ export function configuredAgyAccount(project, ...boundDirs) {
 
 export function configuredSessionAccount(project, cli) {
   if (cli === 'agy') return configuredAgyAccount(project);
-  const account = activeAccount(readProjectAccountsConfig(project), cli);
+  const accounts = readProjectAccountsConfig(project);
+  const account = cli === 'claude' ? selectedClaudeAccount(accounts) : activeAccount(accounts, cli);
+  if (cli === 'claude' && account) requireClaudeSlotDirectory(account.configDir);
   if (account && cli === 'codex') return { ...account, configDir: assertNotSharedCodexHome(account.configDir) };
   return account;
 }
 
-export function accountEnvironment(cli, account) {
+export function accountEnvironment(cli, account, claudeConfigDir = process.env.CLAUDE_CONFIG_DIR) {
   if (cli === 'agy') return agyLoginEnvironment(account?.configDir);
+  if (cli === 'claude') return claudeSlotEnvironment(account?.configDir ?? claudeConfigDir);
   if (!account) return {};
   const configDir = account.configDir ?? (cli === 'codex' ? account.codexHome : undefined);
   if (!configDir) return {};
-  if (cli === 'claude') return { CLAUDE_CONFIG_DIR: configDir, [claudeSecureStorageConfigDir]: null };
   if (cli === 'opencode') return {
     XDG_CONFIG_HOME: join(configDir, 'config'), XDG_DATA_HOME: join(configDir, 'data'),
     XDG_CACHE_HOME: join(configDir, 'cache'), XDG_STATE_HOME: join(configDir, 'state'),
@@ -144,7 +146,7 @@ export function workerNativeLogin(row) {
   // The macOS native login can depend on the original HOME and on whether a
   // config override was present. The actual session runs under Seatbelt.
   if (row.cli === 'claude') return {
-    HOME: homedir(), CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR || null,
+    HOME: homedir(), ...claudeSlotEnvironment(row.account?.configDir ?? process.env.CLAUDE_CONFIG_DIR),
   };
   if (row.cli === 'agy') return agyLoginEnvironment(row.accountDir);
 }

@@ -114,7 +114,7 @@
 账号名可在 `.project/policy.json` 中配置，系统按以下优先级决定 `displayName`：
 
 1. **显式别名（`alias`）优先**：
-   - `.project/policy.json` 的 `accounts.profiles[].alias`：绑定 `cli:accountRef`，由存储层在内部匹配后写入 `account.alias`（不向公开结构暴露原始 `accountRef`）；
+   - `.project/policy.json` 的 `accounts.profiles[].alias`：绑定 `cli:accountRef`，由存储层在内部匹配后写入 `account.alias`（登记的 Claude 槽位在额度视图中另显示 `accountRef`）；
    - `.project/policy.json` 的 `accounts.aliases`：按 `cli:<ref>` → `<ref>` → `cli:<masked>` → `<masked>` → 同 CLI 单账号时的 `<cli>` 依次匹配（支持大小写归一化）。
 2. **邮箱首字母 + 域名打码（`accountMasked`）**：
    - 格式为首字符 + `***@` + 域名（例如 `s***@example.com`），所有文本字段与别名均通过 `redactText` / `redactAccountText` 清理控制字符并脱敏内联邮箱。

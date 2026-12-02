@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { accountVersion, verifiedAccountVersion } from '../lib/agent-accounts/adapters/accounts/versions.mjs';
 import { transcriptFor } from '../cli/sessions.mjs';
 import { provesIdleClaudeSession } from '../lib/agent-session/lib/claude-turn-evidence.mjs';
+import { claudeSlotEnvironment } from '../lib/accounts/claude.mjs';
 import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';
 import { completedClaudeTurns } from '../relay/sources.mjs';
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
@@ -14,10 +15,13 @@ const shellQuote = value => JSON.stringify(String(value));
 const seniors = new Set(['leader', 'auditor', 'super']);
 export const needsClaudeRecoveryReview = row => row.cli === 'claude' && seniors.has(row.role);
 
-export function claudeEntryProfile(cwd, env = process.env) {
+export function claudeEntryProfile(cwd, env = process.env, configDir = env.CLAUDE_CONFIG_DIR) {
   try {
     const entry = nativeClaude({ env });
-    const { CLAUDECODE, ...settings } = { ...env, ...claudeEnvironment(entry) };
+    const settings = { ...env, ...claudeEnvironment(entry), ...claudeSlotEnvironment(configDir) };
+    for (const key of Object.keys(settings)) {
+      if (settings[key] === null) delete settings[key];
+    }
     const output = execFileSync(entry, ['--version'], {
       cwd, env: settings, encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'],
     });
@@ -28,8 +32,9 @@ export function claudeEntryProfile(cwd, env = process.env) {
 
 function claudeRecoveryReady(row, job, env) {
   if (row.backend !== 'tui' || row.endedAt == null || job.claudeRecovery ||
-      job.accountDir !== resolveAccountDir('claude', env)) return false;
-  const profile = claudeEntryProfile(row.cwd, env);
+      !job.account && job.accountDir !== resolveAccountDir('claude', env)) return false;
+  const configDir = job.claudeConfigDir === undefined ? job.account?.configDir : job.claudeConfigDir;
+  const profile = claudeEntryProfile(row.cwd, env, configDir);
   const previous = job.claudeRecoveryProfile;
   if (!profile || !previous || profile.cwd !== row.cwd ||
       profile.entry !== previous.entry || profile.version !== previous.version || profile.cwd !== previous.cwd) return false;

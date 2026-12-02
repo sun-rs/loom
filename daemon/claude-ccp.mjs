@@ -1,23 +1,21 @@
-import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { CommandError } from '../cli/sessions.mjs';
-import { nativeClaudeVersionsPattern } from '../lib/agent-session/lib/providers.mjs';
+import { CLAUDE, nativeClaudeVersionsPattern } from '../lib/agent-session/lib/providers.mjs';
 export { nativeClaudeVersionsPattern } from '../lib/agent-session/lib/providers.mjs';
 
+const validEntryPath = path => typeof path === 'string' && isAbsolute(path) && !/[\x00-\x1f\x7f]/.test(path);
+function fixtureHome(home) {
+  const root = process.env.LOOM_TEST_FIXTURE_ROOT;
+  return root && validEntryPath(home) && !/^(?:\.\.(?:\/|$)|\/)/.test(relative(root, home));
+}
+
 export function defaultCcpClaudeEntry(env = process.env) {
+  const expected = fixtureHome(env.HOME) ? join(env.HOME, '.local', 'bin', 'claude') : CLAUDE;
   const configured = env.LOOM_CLAUDE_CCP_BIN;
-  if (configured !== undefined && configured !== '') {
-    if (typeof configured !== 'string' || !isAbsolute(configured) || /[\x00-\x1f\x7f]/.test(configured) ||
-        nativeClaudeVersionsPattern.test(configured)) {
-      throw new CommandError('ccp-required', 'LOOM_CLAUDE_CCP_BIN must be an absolute CCP entry path');
-    }
-    return resolve(configured);
+  if (configured && (!validEntryPath(configured) || resolve(configured) !== expected)) {
+    throw new CommandError('ccp-required', `LOOM_CLAUDE_CCP_BIN must point to the CCP entry (${expected})`);
   }
-  const home = env.HOME || homedir();
-  if (typeof home !== 'string' || !isAbsolute(home) || /[\x00-\x1f\x7f]/.test(home)) {
-    throw new CommandError('ccp-required', 'HOME must be an absolute path to locate the CCP Claude entry');
-  }
-  return join(home, '.local', 'bin', 'claude');
+  return expected;
 }
 
 export function isCcpClaudeEntry(entry, env = process.env) {

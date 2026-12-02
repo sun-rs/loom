@@ -44,3 +44,14 @@ Codex 的 account/read 使用 refreshToken 为 false。每项直读 GET 最多�
 | daemon/supervisor.mjs:217、daemon/supervisor.mjs:2952 | 宿主调度触发 refresh，board 取 formatView(readSnapshot(...))，原通知通道接 onHalted。启用前把既有 C44 停刷迁到对应 provider 的 refresh-state 文件，保留 halted 和 haltedAt。 |
 | cli/accounts.mjs:425、cli/accounts.mjs:78、cli/status.mjs:116、cli/status-tui.mjs:165、cli/status-accounts.mjs:62 | CLI 保留参数和权限，调用 readSnapshot 与 formatView。TUI 消费 JSON 视图，沿用宿主布局。 |
 | daemon/supervisor.mjs:1606、daemon/supervisor.mjs:1759 | 宿主继续管理调度内部引用、账号变更、卡消费和轮换。 |
+
+### Registered Claude slots
+
+A Claude refresh profile with `registered: true` expects an `accountRef` and
+at least one of `expectedEmail` and `expectedIdentity`. The identity field
+accepts a Claude account ID or an account and organization ID joined by a colon.
+The runner must pin the provider executable and directory to this profile.
+The module checks the subscription identity before and after the usage request,
+serializes probes by provider, and reports the result under `claude:<accountRef>`.
+The store keeps the last good windows and marks them stale after a slot directory
+or identity failure.

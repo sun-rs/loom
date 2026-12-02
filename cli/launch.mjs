@@ -4,6 +4,7 @@ import { statSync } from 'node:fs';
 import { constants, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { claudeApiEnvKeys } from '../adapters/claude/launch.mjs';
 import { launchTerminal } from '../lib/agent-session/lib/lifecycle.mjs';
 import { CLAUDE, CLIS, launchEnvironment, normalizedAgyAccount } from '../lib/agent-session/lib/providers.mjs';
 import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
@@ -14,7 +15,8 @@ import { missingExecutable, resolveClaudeExecutable } from '../daemon/executable
 import { accountEnvironment, requireAgyAccount } from '../daemon/worker-environment.mjs';
 import { absoluteCommand } from '../runtimes/tui/transport.mjs';
 import { resolveAccounts } from '../lib/accounts/global.mjs';
-import { activeAccount } from '../lib/accounts/profiles.mjs';
+import { requireClaudeSlotDirectory } from '../lib/accounts/claude.mjs';
+import { activeAccount, selectedClaudeAccount } from '../lib/accounts/profiles.mjs';
 import { CommandError } from './sessions.mjs';
 import { roleEnvironmentKeys } from './launch-environment.mjs';
 import { agyAccountFingerprint, observeAgyAccount } from './launch-verification.mjs';
@@ -85,12 +87,21 @@ export async function launchManualCli({ cli, args }, {
   connectHerdr = herdrCommands, report = console.error, runForeground = foreground,
 } = {}) {
   const accounts = resolveAccounts();
-  const account = cli === 'agy' ? requireAgyAccount(accounts) : activeAccount(accounts, cli);
+  const account = cli === 'agy' ? requireAgyAccount(accounts) :
+    cli === 'claude' ? selectedClaudeAccount(accounts) : activeAccount(accounts, cli);
+  if (cli === 'claude' && account) {
+    const flags = args.slice(0, args.indexOf('--') < 0 ? args.length : args.indexOf('--'));
+    if (flags.some(arg => /^(?:--resume|--continue|--session-id|--from-pr|--fork-session)(?:=|$)|^-[a-z]*[rc]/.test(arg))) {
+      throw new CommandError('resume-mismatch', 'Use loom resume for Claude sessions with a registered account');
+    }
+    requireClaudeSlotDirectory(account.configDir);
+  }
   const login = cli === 'codex' ? useCodexHome(account) : accountEnvironment(cli, account);
   const binary = cli === 'claude' ? approvedClaude(checkClaudeEntry) : await resolveExecutable(cli);
   const nativeTmp = tmpdir();
   const environment = { ...launchEnvironment(cli, binary, login.ANTIGRAVITY_APP_DATA_DIR), ...login,
-    ...(cli === 'claude' && { HOME: userInfo().homedir }), ...(cli === 'agy' && { TMPDIR: nativeTmp }) };
+    ...(cli === 'claude' && { HOME: userInfo().homedir }),
+    ...(cli === 'claude' && account && Object.fromEntries(claudeApiEnvKeys.map(key => [key, null]))), ...(cli === 'agy' && { TMPDIR: nativeTmp }) };
   const unset = [...roleEnvironmentKeys(),
     ...Object.keys(environment).filter(key => environment[key] === null)].flatMap(key => ['-u', key]);
   const set = Object.entries(environment).flatMap(([key, value]) => value === null ? [] : [`${key}=${value}`]);

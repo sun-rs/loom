@@ -53,6 +53,8 @@ async function withClaudeFrame(t, cliVersion, verify) {
   symlinkSync('/usr/bin/git', join(tools, 'git'));
   const env = {
     HOME: project,
+    LOOM_ACCOUNTS_FILE: join(project, 'fixture-accounts.json'),
+    LOOM_TEST_FIXTURE_ROOT: process.env.LOOM_TEST_FIXTURE_ROOT,
     XDG_CONFIG_HOME: project,
     PATH: tools,
     GIT_CONFIG_GLOBAL: '/dev/null',

@@ -9,6 +9,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { execFile, spawnSync } from '../fixtures/test-process.mjs';
+import { runGlobalAccounts } from '../cli/global-accounts.mjs';
+import { accountEnvironment } from './worker-environment.mjs';
 import { projectIndex, socketPath } from '../cli/project.mjs';
 import { deliveryId, wireText } from '../inbox/message.mjs';
 import { encodeClaudeProjectPaths } from '../adapters/claude/locate.mjs';
@@ -330,17 +332,42 @@ test('loom resume enforces CLI/model/accountDir verification, 120s timeout abort
   assert.equal(f.resumes.length, resumesBefore);
 });
 
-async function claudeResumeFixture(t, { eligible = false } = {}) {
+async function claudeResumeFixture(t, { eligible = false, registered = false } = {}) {
   const f = restartFixture(t);
   const model = 'claude-sonnet-5-5';
   writeFileSync(join(f.project, '.project', 'policy.json'), JSON.stringify({
     preferred: [{ cli: 'claude', model, effort: 'high', mode: 'tui' }],
   }));
+  const slots = ['a', 'b'].map(accountRef => ({
+    cli: 'claude', accountRef, configDir: accountRef === 'a' ? f.env.CLAUDE_CONFIG_DIR : join(f.home, accountRef),
+    models: [model], expectedEmail: accountRef + '@example.test',
+  }));
+  const setIdentity = (slot, email, accountUuid = slot.accountRef) =>
+    writeFileSync(join(slot.configDir, 'status-fixture'), JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email, accountUuid }));
+  if (registered) {
+    const table = join(f.home, 'accounts.json');
+    const previous = process.env.LOOM_ACCOUNTS_FILE;
+    process.env.LOOM_ACCOUNTS_FILE = table;
+    t.after(() => {
+      if (previous === undefined) delete process.env.LOOM_ACCOUNTS_FILE;
+      else process.env.LOOM_ACCOUNTS_FILE = previous;
+    });
+    for (const slot of slots) {
+      mkdirSync(slot.configDir, { recursive: true });
+      setIdentity(slot, slot.expectedEmail);
+    }
+    writeFileSync(table, JSON.stringify({ accounts: { profiles: slots, activeProfiles: { claude: 'a' } } }), { mode: 0o600 });
+  }
   const entry = join(f.home, '.local/bin/claude');
   const native = join(f.home, '.local/share/claude/versions/2.1.331');
   const nativeLaunched = join(f.root, 'native-launched');
   for (const executable of [entry, native]) mkdirSync(dirname(executable), { recursive: true });
-  writeFileSync(entry, '#!/bin/sh\nif [ "$1" = --version ]; then echo "2.1.331 (Claude Code)"; else exit 97; fi\n', { mode: 0o700 });
+  writeFileSync(entry, `#!/bin/sh
+if [ "$1" = --version ]; then echo "2.1.331 (Claude Code)"
+elif [ "$*" = "auth status --json" ] && [ "$CLAUDE_CONFIG_DIR" = "$CLAUDE_SECURESTORAGE_CONFIG_DIR" ]; then
+  /bin/cat "$CLAUDE_CONFIG_DIR/status-fixture"
+else exit 97; fi
+`, { mode: 0o700 });
   writeFileSync(native, `#!${process.execPath}
 import { writeFileSync } from 'node:fs';
 writeFileSync(${JSON.stringify(nativeLaunched)}, '1');
@@ -350,9 +377,9 @@ process.exit(98);
   const launches = [];
   const requests = [];
   const replies = new Map();
-  const sessionId = randomUUID();
+  let sessionId = randomUUID();
   const [encoded] = encodeClaudeProjectPaths(f.project);
-  const transcript = join(f.env.CLAUDE_CONFIG_DIR, 'projects', encoded, sessionId + '.jsonl');
+  let transcript = join(f.env.CLAUDE_CONFIG_DIR, 'projects', encoded, sessionId + '.jsonl');
   const recordTurn = (prompt, reply = 'NOREPLY') => {
     const timestamp = new Date().toISOString();
     const records = [
@@ -364,7 +391,7 @@ process.exit(98);
     mkdirSync(dirname(transcript), { recursive: true });
     appendFileSync(transcript, records.map(record => JSON.stringify({ ...record, sessionId, timestamp, cwd: f.project, version: '2.1.331' }) + '\n').join(''));
   };
-  if (eligible) recordTurn('Verified previous business work.');
+  if (eligible && !registered) recordTurn('Verified previous business work.');
   const idleScreen = readFileSync(new URL('../adapters/claude/fixtures/live-idle.txt', import.meta.url), 'utf8');
   mkdirSync(join(f.project, '.project/relay/events'), { recursive: true });
   const paneFile = join(f.root, 'pane.json');
@@ -407,8 +434,14 @@ process.stdout.write(readFileSync(${JSON.stringify(paneFile)}));
       writeFileSync(paneFile, JSON.stringify(pane));
       const host = await openNativeTui({
         cli: row.cli, cwd: row.cwd, model: row.model, effort: row.effort, name, hcCommand: fakeHc,
-        stateDir: join(f.root, 'pty'), resume: job.resumeNativeId, previous: { transport: 'plain-hc' },
+        stateDir: join(f.root, 'pty'), resume: job.resumeNativeId,
+        ...(registered && { env: accountEnvironment('claude', job.account) }), previous: { transport: 'plain-hc' },
       });
+      if (registered && !job.resumeNativeId) {
+        sessionId = host.sessionId;
+        transcript = join(job.account.configDir, 'projects', encoded, sessionId + '.jsonl');
+        if (eligible) recordTurn('Verified previous business work.');
+      }
       launches.push(JSON.parse(readFileSync(argvFile, 'utf8')));
       owner = row.addr;
       nativeEvent('SessionStart', eligible ? { transcript_path: transcript } : {});
@@ -434,7 +467,8 @@ process.stdout.write(readFileSync(${JSON.stringify(paneFile)}));
   } });
   t.after(() => d.shutdown());
 
-  const { session } = await d.handle('spawn', { role: 'auditor', cwd: f.project, 'resume-session': sessionId });
+  const { session } = await d.handle('spawn', { role: 'auditor', cwd: f.project,
+    ...(registered ? { prompt: 'Continue reviewing the fixture.' } : { 'resume-session': sessionId }) });
   assert.equal(session.sessionId, sessionId);
   const stop = async () => {
     pane.state = 'finished';
@@ -442,7 +476,7 @@ process.stdout.write(readFileSync(${JSON.stringify(paneFile)}));
     await d.tick();
     assert.ok(projectIndex(f.project).query({ addr: session.addr })[0].endedAt);
   };
-  return { ...f, d, session, entry, native, nativeLaunched, launches, requests, stop };
+  return { ...f, d, session, entry, native, nativeLaunched, launches, requests, stop, slots, setIdentity };
 }
 
 async function resumeCli(t, f) {
@@ -923,4 +957,49 @@ test('registering Claude slots cannot confer a binding on a legacy session or ex
   await assert.rejects(f.d.handle('spawn', { role: 'auditor', cwd: f.project, 'resume-session': randomUUID() }),
     { code: 'resume-mismatch' });
   assert.equal(f.launches.length, 1);
+});
+
+test('Claude switch preserves the active job and resume uses the historical verified slot', async t => {
+  const f = await claudeResumeFixture(t, { eligible: true, registered: true });
+  const [a, b] = f.slots;
+  const jobPath = `loomd/sessions/${f.session.addr}.json`;
+  const before = f.read(jobPath);
+  assert.equal(before.accountRef, a.accountRef);
+  assert.equal((await runGlobalAccounts(['switch', 'claude', b.accountRef], { project: f.project })).accountRef, b.accountRef);
+  assert.deepEqual(f.read(jobPath), before);
+  assert.equal(f.launches.length, 1);
+  await f.stop();
+  await assert.rejects(f.d.handle('resume', { target: f.session.addr, accountDir: b.configDir }), { code: 'resume-mismatch' });
+  const result = await f.d.handle('resume', { target: f.session.addr });
+  assert.equal(result.session.sessionId, f.session.sessionId);
+  assert.ok(f.launches.at(-1).includes('CLAUDE_CONFIG_DIR=' + a.configDir));
+  assert.ok(f.launches.at(-1).includes('CLAUDE_SECURESTORAGE_CONFIG_DIR=' + a.configDir));
+  await f.stop();
+  f.setIdentity(a, a.expectedEmail, 'other-account-id');
+  await assert.rejects(f.d.handle('resume', { target: f.session.addr }), { code: 'resume-mismatch' });
+  assert.equal(f.launches.length, 2);
+});
+
+test('standalone Claude Super obeys the global pointer and verifies its recorded slot on resume', async t => {
+  const f = await claudeResumeFixture(t, { eligible: true, registered: true });
+  const [a, b] = f.slots;
+  const launches = [];
+  const deps = { env: { ...f.env, LOOM_ACCOUNTS_FILE: process.env.LOOM_ACCOUNTS_FILE }, herdrOptional: true, checkDaemon: async () => false,
+    launcher: async spec => {
+      launches.push(spec);
+      return { hcAddress: 't-super', sessionId: spec.resumeSessionId ?? spec.plannedSessionId, ready: true };
+    } };
+  const fresh = await superUp({ fresh: true, cli: 'claude', cwd: f.project }, deps);
+  assert.equal(fresh.super.accountRef, a.accountRef);
+  const [bucket] = encodeClaudeProjectPaths(f.project);
+  const transcript = join(a.configDir, 'projects', bucket, fresh.super.sessionId + '.jsonl');
+  writeFileSync(transcript, '');
+  await runGlobalAccounts(['switch', 'claude', b.accountRef], { project: f.project });
+  const resumed = await superUp({ resume: true, cwd: f.project }, deps);
+  assert.equal(resumed.super.sessionId, fresh.super.sessionId);
+  assert.equal(launches.at(-1).env.CLAUDE_CONFIG_DIR, a.configDir);
+  assert.equal(launches.at(-1).env.CLAUDE_SECURESTORAGE_CONFIG_DIR, a.configDir);
+  f.setIdentity(a, b.expectedEmail);
+  await assert.rejects(superUp({ resume: true, cwd: f.project }, deps), { code: 'resume-mismatch' });
+  assert.equal(launches.length, 2);
 });

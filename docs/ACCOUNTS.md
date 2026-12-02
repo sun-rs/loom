@@ -28,4 +28,39 @@
 5. 查看重置卡可以运行 `loom admin accounts codex reset-card consume ACCOUNT_REF --json`。只有改用 `--card CARD_ID --confirm` 才提交消费。真实卡消费需要单独授权。
 6. 回交前切离目标账号和排空会话。运行 `loom admin accounts codex magpie export ACCOUNT_REF --output /absolute/private/new.json --operation-id UUID --json`。接收目录需在同一文件系统且权限为 `0700`。确认 Magpie 接收后，执行 `loom admin accounts codex magpie ack --operation-id UUID --confirm-received --json`，再恢复该账号的 Magpie 续期。中断时先对账并沿用原 UUID 和路径。
 
-Claude 账号使用 CCP 管理。Loom 的 Claude 切换命令会返回 CCP 提示。
+## Claude
+
+在全局账号表 `~/.loom/accounts.json` 的 `accounts.profiles` 中登记槽位。项目策略可覆盖全局默认指针。
+
+```json
+{
+  "accounts": {
+    "profiles": [
+      {
+        "cli": "claude",
+        "accountRef": "team-a",
+        "configDir": "/absolute/private/claude/team-a",
+        "models": ["sonnet"],
+        "expectedEmail": "team-a@example.test",
+        "cellEgress": "cell-east"
+      },
+      {
+        "cli": "claude",
+        "accountRef": "team-b",
+        "configDir": "/absolute/private/claude/team-b",
+        "models": ["sonnet"],
+        "expectedIdentity": "account-uuid:organization-uuid",
+        "cellEgress": "cell-west"
+      }
+    ],
+    "activeProfiles": { "claude": "team-a" }
+  }
+}
+```
+
+- `accountRef` 在 Claude 档案中唯一。保留的 `default` 引用用于未登记的旧默认槽。每个 `configDir` 使用规范绝对路径，目录及其上级和 `projects` 不能是软链接。槽位不能共享目录或相互嵌套。Loom 对路径做 NFC 归一化，用 SHA-256 前八位十六进制字符离线检查 macOS 服务名后缀碰撞。
+- `expectedEmail` 是完整邮箱，比较时忽略大小写。`expectedIdentity` 是 Claude 返回的账号 ID，也可写成 `账号ID:组织ID`。两字段都有时均须匹配。受管会话和额度刷新要求已登记槽提供至少一种可核对的身份。账号表仅保存这些配置元数据。
+- `cellEgress` 是可选配置标识，接受 1–128 位字母、数字或 `_.:-`，首字符须为字母或数字。该字段预留给账号所属 cell，当前仅校验和保存。
+- `loom accounts switch claude team-b` 原子更新全局默认指针。手工 Claude、独立 Super 和新建项目会话读取适用的指针。在途会话保留启动绑定。登记多个槽位时，新会话需配置 `accounts.activeProfiles.claude`。
+- 启动和探针均经 `/Users/sun/.local/bin/claude`，把 `CLAUDE_CONFIG_DIR` 与 `CLAUDE_SECURESTORAGE_CONFIG_DIR` 设为同一槽位。已登记会话使用 `loom resume` 或 `loom role resume`，会校验原登记、当前身份和原槽 transcript。
+- `loom accounts --refresh --cli claude` 逐槽串行刷新，包括当前未激活的槽位。每槽额度按引用单独保存和显示。目录失效或身份未知、改变时保留上一次好值并标为陈旧。
