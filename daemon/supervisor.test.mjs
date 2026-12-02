@@ -4271,6 +4271,24 @@ test('invariant [persistence] ten-minute delivery stalls alert the sender, peer 
   assert.deepEqual(await owners(ids[0]), []);
 });
 
+test('invariant [persistence] a stalled wave result alerts every contributing Worker', async t => {
+  const at = Date.now();
+  const f = fixture(t, { now: () => at });
+  const d = f.daemon();
+  const { session: leader } = await f.spawn(d, 'leader', 'STALL-LEADER', undefined, { prompt: 'HOLD leader' });
+  const id = randomUUID();
+  const resultWorkers = ['fixture-worker-a', 'fixture-worker-b'];
+  const createdAt = at - 159 * 60_000;
+  publish(f.project, { id, target: { ...leader, provider: leader.cli }, phase: 'sending', createdAt,
+    attemptAt: createdAt, stalledAt: createdAt, pendingReason: 'awaiting-native-confirmation',
+    mode: 'queue', waveBatch: 'wave-result', resultWorkers: [...resultWorkers, resultWorkers[0]], text: 'HOLD wave result' });
+  await d.tick();
+  await d.tick();
+  const { todos } = await d.handle('todo', { action: 'list' });
+  const owners = todos.filter(row => row.kind === 'monitor-held-queue' && row.deliveryId === id).map(row => row.owner).sort();
+  assert.deepEqual(owners, ['auditor', ...resultWorkers, 'super']);
+});
+
 test('T215 invariant [egress] R59 checks the 30-minute window and reads idle queue evidence without writes', async t => {
   const minute = 60_000;
   const start = Date.now();
