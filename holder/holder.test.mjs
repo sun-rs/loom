@@ -77,6 +77,20 @@ function candidate(t, bytes) {
   return { path, digest };
 }
 
+test('holder mirrors split OSC 7501 status including BEL and ST', { skip: !supported }, async t => {
+  const h = spawnHolder(t);
+  await h.ready();
+  const fragments = ['\x1b]75', '01;{"app":"antigravity","state":"working"}\x07',
+    '\x1b]7501;{"app":"antigravity","state":"done"}\x1b', '\\'];
+  let expected = 'READY';
+  for (const fragment of fragments) {
+    h.outer.write(fragment);
+    expected += fragment;
+    await until(() => h.output().includes(expected));
+  }
+  assert.equal(h.output(), expected);
+});
+
 test('holder frame codec is bounded and accepts a header and body split at any byte', () => {
   const bytes = Buffer.of(0, 2, 0, 255, 5);
   const encoded = frame(bytes);

@@ -110,7 +110,7 @@ async function setup(t, { afterPaste, firstEnter, announce, hidePart, collapsedS
   let close = await listenControl(socket, bind(), incarnation);
   t.after(() => close());
   const account = (method, params) => requestControl(socket, method, params, incarnation);
-  if (agyWelcome) return { terminal, account, writes, cwd, bookPath, data };
+  if (agyWelcome) return { terminal, account, writes, cwd, bookPath, data, hook, sessionId, draw };
   draw();
   let ready;
   for (let attempt = 0; attempt < 40; attempt++) {
@@ -123,6 +123,24 @@ async function setup(t, { afterPaste, firstEnter, announce, hidePart, collapsedS
     appendTranscript: row => appendFile(transcriptPath, JSON.stringify({ sessionId, cwd, timestamp: new Date().toISOString(), ...row }) + '\n'),
     restartControl: async () => { await close(); close = await listenControl(socket, bind(), incarnation); } };
 }
+
+test('recovery requires an explicit fully idle Stop from this pane lifetime', async t => {
+  const f = await setup(t, { agyWelcome: true });
+  const after = Date.now();
+  const recovery = { sessionId: f.sessionId, after };
+  f.draw();
+  await sleep(300);
+  for (const [receivedAt, fullyIdle] of [[after - 1, true], [after, false]]) {
+    await f.hook({ hook_event_name: 'Stop', receivedAt, fullyIdle });
+    const result = await f.account('submit', { id: randomUUID(), text: 'Queued fixture', recovery, timeoutMs: 0 });
+    assert.equal(result.code, 'recovery-unproven');
+    assert.deepEqual(f.writes, []);
+  }
+  await f.hook({ hook_event_name: 'Stop', fullyIdle: true });
+  const result = await f.account('submit', { id: randomUUID(), text: 'Queued fixture', recovery, timeoutMs: 0 });
+  assert.equal(result.hostReceipt?.accepted, true);
+  assert.equal(f.writes.filter(bytes => bytes === '\r').length, 1);
+});
 
 test('agy welcome without shortcuts delivers the queued compact handover exactly once', async t => {
   const f = await setup(t, { agyWelcome: true });
