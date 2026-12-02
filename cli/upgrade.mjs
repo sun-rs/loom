@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { activeRelease, publishHostRelease, upgradeState } from '../daemon/release.mjs';
 import { checkUpgradeAttachments, checkWorkerUpgrade, liveHandoff } from '../daemon/upgrade.mjs';
-import { crossProjectUpgradeProof } from '../daemon/socket-auth.mjs';
+import { crossProjectUpgradeProof, requireClientProjectScope } from '../daemon/socket-auth.mjs';
 import { projectDirectory, projectIndex, projectReceipt } from './project.mjs';
 import { CommandError } from './sessions.mjs';
 import { startDaemon } from './control.mjs';
@@ -32,6 +32,7 @@ export async function upgrade(args, { warn = message => console.error(`Warning: 
     throw new CommandError('invalid-arguments', upgradeUsage);
   }
   const project = projectDirectory(values.project);
+  if (!values.status && !values.check && !values['post-check']) requireClientProjectScope(project);
   if (values['post-check']) return checkDeliveryQueue(project);
   const context = projectReceipt(project);
   let daemon;

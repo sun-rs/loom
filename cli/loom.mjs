@@ -8,6 +8,7 @@ import { durationMs } from '../lib/worker-tiers.mjs';
 import { memoryCommand } from './memory.mjs';
 import { roles } from '../index/index.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
+import { requireClientProjectScope } from '../daemon/socket-auth.mjs';
 import { control, daemonUsage, grantUsage, startDaemon, workerGrant } from './control.mjs';
 import { checkDeliveryQueue, upgrade, upgradePendingExit, upgradeUsage } from './upgrade.mjs';
 import { history, historyReader, readLocalActivity, waveHistory } from './history.mjs';
@@ -71,7 +72,7 @@ const commands = {
     ...flags('json', 'diff', 'evidence', 'only-failed', 'with-calls', 'all'), ...activityOptions },
   lint: { ...projectArgs, ...flags('json', 'source-only', 'all') },
   'audit-findings': { ...projectArgs, ...strings('id', 'category', 'evidence', 'regression') },
-  state: { ...projectArgs, ...flags('json', 'all') }, stop: projectArgs,
+  state: { ...projectArgs, ...flags('json', 'all') }, stop: { ...projectArgs, ...flags('json') },
   ls: { ...projectArgs, ...flags('json') }, cost: { ...projectArgs, ...flags('json', 'all') },
   assign: { ...projectArgs, ...flags('resume-attempt'), ...strings('reason') },
   keep: { ...projectArgs, ...flags('clear') },
@@ -129,7 +130,9 @@ function rotationProject({ self, target, project, prepare, reason, passive }, po
   if (self) {
     if (!process.env.LOOM_PROJECT) invalid('Self-rotation requires a managed session with LOOM_PROJECT.');
     const own = projectDirectory(process.env.LOOM_PROJECT);
-    if (project !== undefined && projectDirectory(project) !== own) invalid('Self-rotation can only select its own project.');
+    if (project !== undefined && projectDirectory(project) !== own) {
+      throw new CommandError('forbidden', 'Self-rotation can only select its own project.');
+    }
     return own;
   }
   if (target !== 'super' && project === undefined) {
@@ -588,6 +591,7 @@ async function runCommand(routing, output, invocation, fail) {
           return { index: { query: () => rows.map(row => ({ ...row, project: directory })) }, project: directory };
         },
         async queue({ projectDir, from, to, brief }) {
+          requireClientProjectScope(projectDir);
           if (!managedProject(projectDir)) return queueBrief({ projectDir, to, brief });
           try { return await request(projectDir, 'handover', { target: to, from, text: brief }); }
           catch (error) {
@@ -781,6 +785,7 @@ async function runCommand(routing, output, invocation, fail) {
     if (command === 'rotate') {
       const { json, ...args } = values;
       const directory = rotationProject(args, positionals);
+      requireClientProjectScope(directory);
       if (args.self || args.project !== undefined) args.project = directory;
       await reportAlias(routing, output);
       const result = await request(directory, 'rotate', args);
@@ -924,6 +929,7 @@ async function runCommand(routing, output, invocation, fail) {
       }
     } else if (command === 'state' || command === 'stop') {
       if (positionals.length !== 1 || !positionals[0].trim()) invalid(`Expected one ${command} target`);
+      if (command === 'stop') requireClientProjectScope(directory);
       const [target] = positionals;
       const resolveSession = () => resolveTarget(
         projectSessions(directory, values.project !== undefined || Boolean(process.env.LOOM_PROJECT)), target, callerAddress());
@@ -1038,6 +1044,7 @@ async function runCommand(routing, output, invocation, fail) {
         const { sessionMemory } = await import('./status.mjs');
         result = { ok: true, ...projectCost(directory, projectSessions(directory)), memory: await sessionMemory(directory) };
       } else if (command === 'doctor') {
+        if (values.fix || values.prompts) requireClientProjectScope(directory);
         if (values.prompts) {
           const { promptDoctor } = await import('./prompt-doctor.mjs');
           const result = await promptDoctor(directory);

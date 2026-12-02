@@ -3,7 +3,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { inDirectory } from '../cli/project.mjs';
+import { inDirectory, projectDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { canGrantHost } from '../lib/worker-tiers.mjs';
 import { writeState } from './io.mjs';
@@ -42,8 +42,17 @@ function readCapability(path, id) {
   }
 }
 
+const managedIdentity = env => env.LOOM_CAPABILITY !== undefined || Boolean(env.LOOM_ADDR || env.LOOM_ROLE);
+
+export function requireClientProjectScope(project, env = process.env) {
+  const own = env.LOOM_PROJECT;
+  if (managedIdentity(env) && own && own !== project && projectDirectory(own) !== project) {
+    throw new CommandError('forbidden', 'Managed sessions can only manage their own project.');
+  }
+}
+
 export function clientCapability(project, env = process.env) {
-  if (env.LOOM_CAPABILITY !== undefined || env.LOOM_ADDR) {
+  if (managedIdentity(env)) {
     if (env.LOOM_PROJECT === project) return env.LOOM_CAPABILITY;
     return;
   }
@@ -142,13 +151,25 @@ export function socketCapabilities(project, env = process.env) {
 }
 
 const readCommands = new Set(['hello', 'daemon-status', 'upgrade-status', 'board', 'status', 'ls', 'state', 'session-memory', 'gate-show', 'card-evidence', 'rule-status']);
+export function managesProject(command, args) {
+  if (readCommands.has(command) || ['send', 'recover', 'upgrade-plan', 'upgrade-plan-authority'].includes(command)) return false;
+  if (command === 'todo') return !['list', 'show'].includes(args.action);
+  if (command === 'notifications') return Boolean(args.take) ||
+    [args.complete, args.decision, args.resolveDecision, args.gateComplete].some(value => value !== undefined);
+  if (command === 'delivery-admin') return args.action !== 'check';
+  return true;
+}
 const superCommands = new Set(['daemon-stop', 'upgrade', 'upgrade-apply', 'upgrade-holder', 'layout-up', 'layout-adopt',
   'switch', 'recover', 'project-resume', 'resume', 'pause', 'delivery-admin', 'accounts-switch-agy']);
 const memoryCommands = new Set(['mem', 'memory-proposals', 'memory-review', 'memory-index', 'memory-show']);
 export const mayUseLegacyCaller = command => !['delivery-admin', 'accounts-switch-agy'].includes(command) && !manualCodexAction(command) && !memoryCommands.has(command) &&
   (!readCommands.has(command) || command === 'state');
 
-export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan = false } = {}) {
+export function authorizeSocketCommand(command, args, actor, { project, workerUpgradePlan = false } = {}) {
+  if (project !== undefined && managesProject(command, args) && (args.project !== undefined && args.project !== project ||
+      actor && !actor.external && isAbsolute(actor.project ?? '') && actor.project !== project)) {
+    throw new CommandError('forbidden', 'Project management must use the target project’s socket and a capability for that project.');
+  }
   const role = actor?.role;
   let allowed;
   if (command === 'activity-history') {

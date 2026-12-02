@@ -9,6 +9,7 @@ import { CommandError } from './sessions.mjs';
 import { projectDirectory, projectReceipt } from './project.mjs';
 import { providers } from './policy.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
+import { requireClientProjectScope } from '../daemon/socket-auth.mjs';
 import { activeRelease } from '../daemon/release.mjs';
 import { readText } from '../daemon/io.mjs';
 import { releaseNode } from '../lib/node-runtime.mjs';
@@ -34,6 +35,7 @@ function sawExit(pid) {
 }
 
 export async function startDaemon(project, fallback) {
+  requireClientProjectScope(project);
   const current = await status(project);
   if (current.running) return current;
   const metadata = join(project, '.project');
@@ -106,6 +108,7 @@ export async function control(command, args, { cardId } = {}) {
     const [role, suppliedPrompt] = positionals;
     delete values.json;
     const project = projectDirectory(values.project);
+    requireClientProjectScope(project);
     let prompt = suppliedPrompt;
     if (cardId !== undefined) {
       if (values.task !== undefined || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(cardId)) throw invalid('Expected a single card ID');
@@ -152,6 +155,7 @@ export async function control(command, args, { cardId } = {}) {
       values.foreground && action !== 'start') throw invalid(daemonUsage);
   const project = projectDirectory(values.project);
   if (action === 'status') return { ...await status(project), ...projectReceipt(project) };
+  requireClientProjectScope(project);
   if (action === 'restart') {
     const { restartDaemon } = await import('./upgrade.mjs');
     return restartDaemon(project);

@@ -13,7 +13,7 @@
 | 测试孤儿 | `loom admin doctor fixtures` 列出有可信回执、标记、年龄和宿主库存证据的候选。Super 核对后用 `loom admin doctor fixtures --execute ID` 回收指定候选。 |
 | 运行时重启 | 用户用 `loom up` 拉起 Super。Super 用 `loom project recover --all-projects` 盘点，再用 `loom project resume DIR` 启动该项目 loomd 并按计划恢复 Leader 和 Auditor。高级角色在项目内用 `loom worker resume [TASK\|ADDR]` 恢复自己负责的未结卡 Worker，省略目标时处理该层所有合格项。 |
 
-现任 Leader 和 Auditor 用 `"$LOOM_BIN" role rotate self --prepare` 领取自己的交接单路径，写完后用 `"$LOOM_BIN" role rotate self` 提交换班。Super 可用 `loom role rotate <ROLE>` 指定现任 `leader` 或 `auditor`，也可先加 `--prepare`。旧写法 `rotate --self` 和 `rotate --target <ROLE>` 仍兼容，现役入口使用 `role rotate`。
+现任 Leader 和 Auditor 用 `"$LOOM_BIN" role rotate self --prepare` 领取自己的交接单路径，写完后用 `"$LOOM_BIN" role rotate self` 提交换班。Super 可用 `loom role rotate <ROLE> --project <DIR>` 指定现任 `leader` 或 `auditor`，也可先加 `--prepare`。旧写法 `rotate --self` 和 `rotate --target <ROLE> --project <DIR>` 仍兼容，现役入口使用 `role rotate`。
 
 `reconcile` 或 `pending-operation` 表示某次生命周期操作的结果待核。核对名册代次、原生会话和工作树后再处置。`spawn_new` 表示需要按卡面或交接单新开。`retry` 和 `blocked` 返回本次恢复的阻塞原因。
 

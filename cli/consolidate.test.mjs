@@ -206,6 +206,7 @@ test('rotation requires explicit project selection for named project targets', a
     }
   }
   process.chdir(f.root);
+  f.asRole();
   process.env.LOOM_PROJECT = f.root;
   const explicit = await f.run(['role', 'rotate', 'auditor', '--project', f.project]);
   assert.equal(explicit.code, 0);
@@ -225,13 +226,30 @@ test('rotation self is bound to the injected project', async t => {
         call.args.self === true && call.args.project === f.project));
     }
     const other = await f.run([...args, '--project', f.root]);
-    assert.deepEqual([other.code, other.calls], [2, []]);
+    assert.deepEqual([other.code, other.calls], [3, []]);
     assert.match(other.stderr, /own project/);
     f.asRole();
     const outside = await f.run([...args, '--project', f.project]);
     assert.deepEqual([outside.code, outside.calls], [2, []]);
     assert.match(outside.stderr, /LOOM_PROJECT/);
   }
+});
+
+test('cross-project role management is forbidden before CLI dispatch', async t => {
+  const f = fixture(t);
+  const outcomes = [];
+  for (const role of ['leader', 'auditor', 'worker']) {
+    f.asRole(role);
+    process.env.LOOM_PROJECT = f.root;
+    process.env.LOOM_EXTERNAL_SUPER = '1';
+    for (const [action, ...args] of [['rotate', 'leader'], ['stop', 'leader'],
+      ['spawn', 'auditor', '--cwd', f.project, 'Start fixture']]) {
+      const result = await f.run(['role', action, ...args, '--project', f.project, '--json']);
+      outcomes.push([role, action, result.code, JSON.parse(result.stdout).error?.code, result.calls.length]);
+    }
+  }
+  assert.deepEqual(outcomes, ['leader', 'auditor', 'worker'].flatMap(role =>
+    ['rotate', 'stop', 'spawn'].map(action => [role, action, 3, 'forbidden', 0])));
 });
 
 test('rotation super can reach the existing dispatch without a project flag', async t => {

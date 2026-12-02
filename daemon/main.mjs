@@ -16,7 +16,7 @@ import { activeRelease, installManagedCli, nextController, publishHostRelease, r
 import { runningNode } from '../lib/node-runtime.mjs';
 import { beginUpgrade, checkUpgradeAttachments, daemonProtocol, liveHandoff, planUpgrade, selfCheck, upgradePreflight,
   validateHandoff, validateReattachment } from './upgrade.mjs';
-import { authorizeSocketCommand, crossProjectUpgradeWorker, hasStoredSessionCapability, mayUseLegacyCaller,
+import { authorizeSocketCommand, crossProjectUpgradeWorker, hasStoredSessionCapability, mayUseLegacyCaller, requireClientProjectScope,
   signUpgradePlanAuthority, socketCapabilities } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
 import { markProjectShutdown, registerGlobalProject } from './global-registry.mjs';
@@ -69,6 +69,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
     console.log(JSON.stringify(attached));
     return;
   }
+  requireClientProjectScope(project);
   delete process.env.LOOM_CAPABILITY;
   delete process.env.LOOM_EXTERNAL_SUPER;
   const runningRelease = { id: releaseId(), root: releaseRoot, digest: releaseDigest(releaseRoot), nodeRuntime: runningNode() };
@@ -201,7 +202,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
             if (!actor && command === 'send' && capabilities.identify(capability, supervisor.inactiveRotationCaller)) {
               throw Object.assign(new Error('The session does not hold an active Loom capability'), { code: 'permission-denied' });
             }
-            authorizeSocketCommand(command, args, actor, { workerUpgradePlan:
+            authorizeSocketCommand(command, args, actor, { project, workerUpgradePlan:
               Boolean(crossProjectWorker) || command === 'upgrade-plan' && supervisor.workerMayPlanUpgrade(actor) });
           } catch (error) {
             if (error.code === 'permission-denied') await supervisor.auditDeniedCodex(command, args, actor).catch(() => {});

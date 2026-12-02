@@ -337,11 +337,36 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
   });
   await t.test('cross-project upgrade check keeps Worker credentials and candidate execution in scope', async t => {
     const other = join(root, 'q');
-    mkdirSync(other);
+    mkdirSync(join(other, '.project'), { recursive: true });
+    writeFileSync(join(other, '.project/policy.json'), '{"preferred":[],"deny":[]}');
     const child = spawn(process.execPath, [daemon, '--project', other], { cwd: other, env: daemonEnv, stdio: 'ignore' });
     const exited = once(child, 'exit');
     t.after(async () => { child.kill('SIGTERM'); await exited; });
     await until(() => wire(other, 'daemon-status', {}).catch(() => undefined));
+    await t.test('cross-project role management is bound to the destination socket', async () => {
+      const destination = { capability: clientCapability(other, superEnv) };
+      const spawnInput = { ...spawnArgs('leader'), cwd: other, project: other };
+      const commands = { rotate: { target: 'leader', project: other, prepare: true },
+        stop: { target: 'leader', project: other }, spawn: spawnInput };
+      for (const actor of [leader, auditor, worker]) {
+        for (const [command, args] of Object.entries(commands)) {
+          const result = await wire(other, command, args, { capability: actor.token });
+          assert.equal(result.error?.code, 'forbidden', command);
+        }
+      }
+      const wrongScope = await wire(project, 'stop', { target: 'missing-fixture', project: other }, { capability: leader.token });
+      assert.equal(wrongScope.error?.code, 'forbidden');
+      const spawned = await wire(other, 'spawn', spawnInput, destination);
+      assert.equal(spawned.session?.project, other, spawned.error?.message);
+      try {
+        const rotated = await wire(other, 'rotate', commands.rotate, destination);
+        assert.equal(rotated.rotation?.status, 'write-note', rotated.error?.message);
+      } finally {
+        const stopped = await wire(other, 'stop', commands.stop, destination);
+        assert.equal(stopped.addr, spawned.session.addr);
+        assert.ok(Number.isFinite(stopped.endedAt));
+      }
+    });
     const host = await spawnRole('worker', leader.token, { task: unconfinedGrant.target, tier: 'host' });
     const target = join(root, 'candidate');
     for (const name of 'adapters bin cli daemon evidence handover inbox index lib memory relay runtimes schema tui watch'.split(' ')) {
