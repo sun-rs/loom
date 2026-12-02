@@ -1,3 +1,6 @@
+import { nativeToolSidecars } from './activity-sidecars.mjs';
+import { activityJournal } from './activity-history.mjs';
+import { wrapWorkerActivity } from './activity-boundary.mjs';
 import * as observe from '@botiverse/oar/observe';
 import { agyAuthEvidence } from './agy-auth.mjs';
 import { writableAgent } from '../lib/agent-state/state.mjs';
@@ -145,7 +148,8 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     if (row.cli === 'agy') await preflightAgyAcp(installation.command, row.cwd, probe, launchArgs);
     if (host) installation = { ...installation, command: hostWriteBoundary(project, row,
       { ...isolated, ...providerEnv }, installation.command) };
-    if (login) installation = { ...installation, command: sandboxNativeWorker(project, row, { ...isolated, ...login, ...providerEnv }, isolated, installation.command) };
+    else if (login) installation = { ...installation, command: sandboxNativeWorker(project, row, { ...isolated, ...login, ...providerEnv }, isolated, installation.command) };
+    else if (row.role === 'worker') installation = { ...installation, command: wrapWorkerActivity(isolated, installation.command) };
     integration = await integrationPs(row, isolated, managed.PATH);
     if (integration) {
       Object.assign(env, integration.env);
@@ -207,6 +211,28 @@ export function trackOar(project, row, session, onError, incarnation, onExit, ac
   const priorIncident = rows.findLast(event => event.type === 'account-incident' && event.sessionId === session.id)?.incident;
   let accountIncident = priorIncident?.cleared_at ? undefined : priorIncident;
   let unsubscribeRaw;
+  let unsubscribeActivity;
+  let historyJournal;
+  if (session.rawEvents) {
+    try {
+      historyJournal = activityJournal(project, row, onError);
+      if (historyJournal) unsubscribeActivity = session.rawEvents(frame => {
+        if (frame.sessionId !== session.id && !frame.agentPath?.length) return;
+        if (frame.kind === 'frame' && Array.isArray(frame.body?.events) && frame.body.events.length) {
+          const events = frame.body.events.map(event => event.kind === 'user_message' ? {
+            ...event, kind: 'message_ended', role: 'user', messageId: event.nativeMessageId ?? event.inputId,
+            text: event.input,
+          } : event);
+          const sidecars = nativeToolSidecars(row.cli, frame);
+          historyJournal.append({ kind: frame.kind, streamId, seq: frame.seq, receivedAt: frame.receivedAt,
+            agentPath: frame.agentPath, inputId: frame.inputId, body: { events }, ...(sidecars.length && { sidecars }) });
+        } else if (frame.kind === 'request' && frame.direction === 'toApp' && frame.body?.kind === 'native') {
+          historyJournal.append({ kind: frame.kind, streamId, seq: frame.seq, receivedAt: frame.receivedAt,
+            direction: frame.direction, requestId: frame.id, body: { kind: frame.body.kind, type: frame.body.type } });
+        }
+      }, { sessionId: session.id, afterSeq: -1 });
+    } catch { historyJournal?.close(); onError(new Error('Could not start the OAR activity journal')); }
+  }
   let readingRaw = true;
 
   function stopRaw() {
@@ -390,7 +416,9 @@ export function trackOar(project, row, session, onError, incarnation, onExit, ac
   }
   return { session, provider: row.cli, streamId, rows, active: () => active, userPrompt: () => prompts.values().next().value, clearInactive, agentObservation: () => agentObservation,
     agyAuth: expected => agyAuthEvidence(agyAuthLogs.get(session), expected),
-    unsubscribe: () => { statusObserver?.disconnect(); stopRaw(); unsubscribe(); },
+    unsubscribe: () => {
+      statusObserver?.disconnect(); stopRaw(); unsubscribe(); unsubscribeActivity?.(); historyJournal?.close();
+    },
     sampleInputHead: () => { nextHead = headAt(row.cwd); },
     noteAbort: () => {
       const turn = active;

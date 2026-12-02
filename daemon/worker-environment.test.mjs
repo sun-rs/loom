@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync, mkdtempSync, registerIntegrationDirectory } from '../fixtures/test-process.mjs';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir, userInfo } from 'node:os';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os, { homedir, tmpdir, userInfo } from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { sandboxNativeWorker, workerCodexArgs, workerEnvironment, workerGitWritePaths, workerProviderEnvironment } from './worker-environment.mjs';
 import { hostWriteBoundary } from './host-worker.mjs';
 import { nestedSeatbeltLimited } from './sandbox-test-capability.mjs';
@@ -47,6 +49,51 @@ for (const profile of ['Codex tools', 'native Seatbelt', 'host Seatbelt']) {
     assert.equal(workerProviderEnvironment(row).CODEX_HOME, custom.CODEX_HOME);
   });
 }
+
+test('sandbox, integration and host profiles block the shared activity tree', async t => {
+  const { activityStorage } = await import('../lib/activity-paths.mjs');
+  const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-history-boundary-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const cwd = join(project, 'work');
+  const env = { HOME: join(project, 'isolated'), TMPDIR: join(project, 'tmp') };
+  for (const path of [cwd, env.HOME, env.TMPDIR, join(project, '.project')]) mkdirSync(path);
+  const row = { cli: 'codex', addr: `oar-${randomUUID()}`, role: 'worker', cwd };
+  const fixture = process.env.LOOM_TEST_FIXTURE_ROOT;
+  delete process.env.LOOM_TEST_FIXTURE_ROOT;
+  t.after(() => { if (fixture !== undefined) process.env.LOOM_TEST_FIXTURE_ROOT = fixture; });
+  const user = userInfo();
+  const identity = t.mock.method(os, 'userInfo', () => ({ ...user, homedir: env.HOME }));
+  syncBuiltinESMExports();
+  t.after(() => { identity.mock.restore(); syncBuiltinESMExports(); });
+  const root = activityStorage().canonical;
+  for (const integration of [false, true]) {
+    assert.ok(workerCodexArgs(project, { ...row, integration }, env)[3].includes(`${JSON.stringify(root)}="deny"`));
+  }
+  if (process.platform === 'darwin') {
+    mkdirSync(root, { mode: 0o700 });
+    const record = join(root, 'snapshot');
+    const alias = join(cwd, 'alias');
+    writeFileSync(record, 'fixture', { mode: 0o600 });
+    symlinkSync(root, alias);
+    await t.test('kernel denial for host unconfined=false', { skip: nestedSeatbeltLimited }, () => {
+      const path = hostWriteBoundary(project, { ...row, hostGrant: { write: [], unconfined: false } }, env, '/bin/sh');
+      assert.match(readFileSync(path, 'utf8'), /deny file-read\*/);
+      assert.ok(readFileSync(path, 'utf8').includes(JSON.stringify(root)));
+      for (const source of [record, join(alias, 'snapshot')]) {
+        const access = spawnSync(path, ['-c', '/bin/cat "$1"', 'loom-fixture', source], { cwd, encoding: 'utf8' });
+        assert.equal(access.status, 1, access.stderr);
+        assert.match(access.stderr, /Operation not permitted|Permission denied/);
+      }
+    });
+    await t.test('host unconfined=true uses the native executable and keeps the tool guard', () => {
+      const hostGrant = { write: [], unconfined: true };
+      assert.equal(hostWriteBoundary(project, { ...row, hostGrant }, env, '/bin/sh'), '/bin/sh');
+      assert.equal(hostToolDenial('read_file', { path: record }, {
+        LOOM_HOST_GUARD: '1', LOOM_HOST_UNCONFINED: '1', LOOM_HOST_EXPIRES: '9999999999999',
+      }), 'The host grant excludes private activity storage');
+    });
+  }
+});
 
 test('worker launch grants only its worktree Git metadata and private HOME, XDG and socket paths', t => {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-worker-'));

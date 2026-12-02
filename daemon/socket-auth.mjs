@@ -1,3 +1,4 @@
+import { seniorActivityRole } from '../lib/activity-view.mjs';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -150,6 +151,11 @@ export const mayUseLegacyCaller = command => !['delivery-admin', 'accounts-switc
 export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan = false } = {}) {
   const role = actor?.role;
   let allowed;
+  if (command === 'activity-history') {
+    if (args.raw === true && !seniorActivityRole(role)) throw new CommandError('raw-forbidden', 'Raw history requires an authenticated senior role');
+    if (role === 'worker') throw new CommandError('forbidden', `This Loom caller is not authorized for ${command}`);
+    return;
+  }
   if (readCommands.has(command)) return;
   if (command === 'cli-alias') {
     if (actor && !actor.external) return;

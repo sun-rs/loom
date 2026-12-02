@@ -11,6 +11,8 @@ import { codexUserHomes } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { readText, writeState } from './io.mjs';
 import { registerTestFixture } from './test-fixtures.mjs';
 import { projectHcScope } from './herdr-layout.mjs';
+import { activityStorage } from '../lib/activity-paths.mjs';
+import { activitySeatbeltRules } from './activity-boundary.mjs';
 
 const workerAddress = /^(?:oar|loom)-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 const gitOverrides = ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
@@ -223,6 +225,7 @@ export function sandboxNativeWorker(project, row, login, isolated, command) {
     ...(helper ? [`(allow file-write* (literal ${quote(helper)}))`] : []),
     ...writes.map(path => `(allow file-write* (subpath ${quote(path)}))`),
     ...(row.integration ? [`(deny file-write* (subpath ${quote(join(project, '.project'))}) (subpath ${quote(join(row.cwd, '.project'))}))`] : []),
+    ...activitySeatbeltRules(),
   ].join('\n');
   const launch = join(dirname(isolated.HOME), 'native');
   writeState(launch, `#!/bin/sh\nexec /usr/bin/sandbox-exec -p ${shellWord(policy)} ${shellWord(command)} "$@"\n`);
@@ -306,7 +309,7 @@ export function workerCodexArgs(project, row, env) {
   // provider home for authentication, separate from the shell environment.
   const home = homedir();
   const protectedPaths = [
-    ...credentialPaths(project, row).keys(), join(home, '.codex', 'memories'),
+    ...activityStorage().aliases, ...credentialPaths(project, row).keys(), join(home, '.codex', 'memories'),
     join(home, '.claude', '.credentials.json'), join(home, '.claude.json'),
     join(home, '.gemini', 'oauth_creds.json'), join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
     join(home, '.local', 'share', 'opencode', 'auth.json'), join(home, 'Library', 'Keychains'),

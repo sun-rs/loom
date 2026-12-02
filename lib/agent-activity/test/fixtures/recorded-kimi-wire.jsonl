@@ -1,0 +1,4 @@
+{"type":"turn.prompt","agentId":"main","turnId":0,"time":0}
+{"type":"context.append_loop_event","agentId":"main","time":846,"event":{"type":"content.part","turnId":"0","step":1}}
+{"type":"context.append_loop_event","agentId":"main","time":847,"event":{"type":"step.end","turnId":"0","step":1}}
+{"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","time":847}

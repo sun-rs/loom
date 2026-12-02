@@ -1,0 +1,9 @@
+{
+  "name": "agent-activity",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.mjs",
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test --test-reporter=tap test/*.test.mjs" }
+}

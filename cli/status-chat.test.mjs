@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { Duplex, PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { accounts, now } from '../tasks/TUI-STATUS-2/fixtures/board.mjs';
+import { createSupervisor } from '../daemon/supervisor.mjs';
+import { eventPath } from '../daemon/io.mjs';
+import { projectIndex, socketPath } from './project.mjs';
+import { workerViewSource } from './status-chat-source.mjs';
 import { boardView } from './status-view.mjs';
 import { statusTui } from './status-tui.mjs';
 
@@ -93,53 +100,68 @@ test('invariant [egress] Worker tabs use read-only snapshots and sanitize chat, 
   assert.deepEqual(new Set(reads.map(parts => parts.join('/'))), new Set(['/fixture/worker-current', '/fixture/worker-recent']));
 });
 
-test('default source joins relay turns and delivery receipts with bounded read-only input', async t => {
-  const { workerViewSource } = await import('./status-chat-source.mjs');
-  const root = mkdtempSync(join(process.cwd(), '.status-chat-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const events = join(root, '.project', 'relay', 'events');
-  const inbox = join(root, '.project', 'inbox');
-  mkdirSync(events, { recursive: true });
-  mkdirSync(inbox, { recursive: true });
-  const id = '11111111-1111-4111-8111-111111111111';
-  const relay = [{ type: 'turn-start', turnId: 'old', at: 1, ignored: 'x'.repeat(3000) }, { type: 'turn-start', at: 20 },
-    { type: 'input-received', inputId: id }, { type: 'tool_call_started', callId: 'c', tool: 'shell' },
-    { type: 'tool_call_ended', callId: 'c', content: [{ type: 'text', text: 'one\ntwo' }], exitCode: 0 },
-    { type: 'turn-end', at: 24, finalReply: 'DONE fixture result', outcome: { kind: 'completed' } }];
-  const text = relay.map(row => JSON.stringify({ streamId: 's', turnId: 'current', ...row })).join('\n') + '\n{"partial":';
-  const path = join(events, `${worker.addr}.jsonl`);
-  writeFileSync(path, text);
-  writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [{ id, text: 'Fixture dispatch', target: { addr: worker.addr } }] }));
-  const result = await workerViewSource.readTurns(root, worker.addr, { maxBytes: 1024, maxTurns: 1 });
+test('invariant [egress] default chat source reads masked daemon activity with an oversized inbox', async t => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'chat-')));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const daemon = createSupervisor(project, { activityOptions: { storeRoot: join(project, 'private') }, report() {} });
+  t.after(daemon.shutdown);
+  const addr = 'oar-00000000-0000-4000-8000-000000000001';
+  const bind = (address, backend, extra) => projectIndex(project).register({ addr: address, role: 'worker',
+    backend, cli: 'codex', project, cwd: project, startedAt: now - 60_000, endedAt: now, ...extra });
+  bind(addr, 'headless');
+  const path = eventPath(project, addr);
+  mkdirSync(dirname(path), { recursive: true });
+  const events = [
+    { kind: 'turn_active', inputId: 'old' },
+    { kind: 'message_ended', role: 'user', messageId: 'old', inputId: 'old', text: 'Older dispatch' },
+    { kind: 'turn_ended', inputId: 'old', outcome: { kind: 'completed' } },
+    { kind: 'turn_active', inputId: 'current' },
+    { kind: 'message_ended', role: 'user', messageId: 'prompt', inputId: 'current', text: 'Snapshot dispatch' },
+    { kind: 'tool_call_started', callId: 'c', tool: 'shell' },
+    { kind: 'tool_call_ended', callId: 'c', content: 'tool-only\nbody', exitCode: 0 },
+    { kind: 'message_ended', messageId: 'reply', inputId: 'current', text: 'DONE fixture result\nBearer mock-private-value' },
+  ];
+  writeFileSync(path, events.map((event, seq) => JSON.stringify({ ...event, streamId: 's', seq, at: now - 100 + seq }) + '\n').join(''));
+  const native = join(project, 'native.jsonl');
+  bind(recent.addr, 'tui', { transcriptPath: native });
+  const row = (at, payload) => JSON.stringify({ type: 'event_msg', timestamp: new Date(at).toISOString(), payload }) + '\n';
+  writeFileSync(native, row(now - 90_000, { type: 'user_message', message_id: 'old', message: 'Earlier session' }) +
+    row(now - 100, { type: 'user_message', message_id: 'current', message: 'Current native dispatch' }));
+  await daemon.tick();
+  rmSync(path);
+  rmSync(native);
+  const inbox = join(project, '.project', 'inbox', 'state.json');
+  mkdirSync(dirname(inbox), { recursive: true });
+  const oversized = JSON.stringify({ messages: [{ target: { addr }, text: 'Stale inbox dispatch' }], padding: 'x'.repeat(1024 ** 2) });
+  writeFileSync(inbox, oversized);
+  const reads = [];
+  const connect = t.mock.method(net, 'createConnection', address => {
+    assert.equal(address, socketPath(project));
+    const socket = new Duplex({ read() {}, write(body, _encoding, done) {
+      const { command, args } = JSON.parse(body);
+      reads.push({ command, args });
+      daemon.handle(command, args).then(value => {
+        this.push(JSON.stringify({ ok: true, ...value }));
+        this.push(null);
+        done();
+      }, done);
+    } });
+    socket.setTimeout = () => {};
+    queueMicrotask(() => socket.emit('connect'));
+    return socket;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { connect.mock.restore(); syncBuiltinESMExports(); });
+  const result = await workerViewSource.readTurns(project, addr, { maxTurns: 1, raw: true });
+  assert.deepEqual(reads.map(({ command, args }) => [command, args.target, args.workerChatbox, args.kind]),
+    [['activity-history', addr, true, 'messages'], ['activity-history', addr, true, 'tools']]);
+  assert.ok(reads.every(({ args }) => args.raw === undefined));
   assert.equal(result.limited, true);
-  assert.equal(result.turns.length, 1);
-  assert.match(result.turns[0].prompt, /Fixture dispatch/);
-  assert.equal(result.turns[0].reply, 'DONE fixture result');
-  assert.equal(result.turns[0].receipt, 'DONE');
-  assert.deepEqual(result.turns[0].tools, [{ name: 'shell', status: 'completed', exitCode: 0, lines: 2, bytes: 7 }]);
-  symlinkSync(path, join(events, `${recent.addr}.jsonl`));
-  assert.deepEqual((await workerViewSource.readTurns(root, recent.addr)).turns, []);
-  assert.deepEqual((await workerViewSource.readTurns(root, '../worker-current')).turns, []);
-  assert.equal(readFileSync(path, 'utf8'), text);
-});
-
-test('native history stays within the Worker lifetime and joins an existing delivery completion once', async t => {
-  const { workerViewSource } = await import('./status-chat-source.mjs');
-  const root = mkdtempSync(join(process.cwd(), '.status-chat-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const inbox = join(root, '.project', 'inbox');
-  mkdirSync(inbox, { recursive: true });
-  const transcriptPath = join(root, 'worker.jsonl');
-  const row = (time, payload) => JSON.stringify({ type: 'event_msg', timestamp: new Date(time).toISOString(), payload });
-  writeFileSync(transcriptPath, [row(1000, { type: 'task_started', turn_id: 'old' }),
-    row(1100, { type: 'task_complete', turn_id: 'old', last_agent_message: 'Earlier session' }),
-    row(3000, { type: 'task_started', turn_id: 'current' }),
-    row(3500, { type: 'user_message', message: 'Native question' }),
-    row(4000, { type: 'task_complete', turn_id: 'current', last_agent_message: 'DONE native answer' })].join('\n') + '\n');
-  writeFileSync(join(inbox, 'state.json'), JSON.stringify({ messages: [{ id: 'fixture', target: { addr: worker.addr },
-    text: 'Delivery question', createdAt: 2990, completion: { at: 4000, nativeTurnId: 'current', body: 'DONE delivered answer' } }] }));
-  const result = await workerViewSource.readTurns(root, worker.addr, { worker: { ...worker, startedAt: 2000,
-    cli: 'codex', transcriptPath } });
   assert.deepEqual(result.turns.map(({ prompt, reply, receipt }) => [prompt, reply, receipt]),
-    [['Delivery question', 'DONE delivered answer', 'DONE']]);
+    [['Snapshot dispatch', 'DONE fixture result\n[REDACTED]', 'DONE']]);
+  assert.deepEqual(result.turns[0].tools.map(({ name, lines, bytes }) => [name, lines, bytes]), [['shell', 2, 14]]);
+  assert.doesNotMatch(JSON.stringify(result), /tool-only|mock-private-value/);
+  assert.deepEqual((await workerViewSource.readTurns(project, recent.addr)).turns.map(turn => turn.prompt), ['Current native dispatch']);
+  assert.deepEqual((await workerViewSource.readTurns(project, '../worker-current')).turns, []);
+  assert.equal(readFileSync(inbox, 'utf8'), oversized);
 });

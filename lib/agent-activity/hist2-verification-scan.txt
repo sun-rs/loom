@@ -1,0 +1,3 @@
+whole-tree credential shapes: rg exit=1 matching_files=0
+whole-tree network and subprocess entry points: rg exit=1 matching_files=0
+filesystem mutation outside the injected store and tests: rg exit=1 matching_files=0

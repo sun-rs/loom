@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { authorizeSocketCommand } from './socket-auth.mjs';
+
+const day = 86_400_000;
+
+test('activity RPC independently rejects raw for worker, anonymous and unknown roles', () => {
+  for (const actor of [{ addr: 'worker', role: 'worker' }, undefined, { addr: 'other', role: 'other' }]) {
+    assert.throws(() => authorizeSocketCommand('activity-history', { raw: true }, actor), { code: 'raw-forbidden' });
+  }
+  assert.doesNotThrow(() => authorizeSocketCommand('activity-history', { raw: true }, { role: 'leader', addr: 'leader' }));
+  assert.doesNotThrow(() => authorizeSocketCommand('activity-history', {}, undefined));
+  assert.throws(() => authorizeSocketCommand('activity-history', {}, { role: 'worker', addr: 'worker' }), { code: 'forbidden' });
+});
+
+test('invariant [persistence] a slow OAR stream waits for finalization and a complete journal line', async t => {
+  const { createProjectActivity } = await import('./activity-history.mjs');
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'loom-activity-')));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const storeRoot = join(project, 'private');
+  const source = join(project, 'oar.jsonl');
+  const row = { addr: 'oar-example', role: 'worker', backend: 'headless', cli: 'codex', project };
+  let time = Date.UTC(2026, 11, 1);
+  const history = createProjectActivity(project, { storeRoot, now: () => time });
+  const event = (seq, kind, text) => JSON.stringify({ streamId: 'stream', inputId: 'turn', messageId: 'answer', seq, kind, text });
+  writeFileSync(source, event(1, 'text_delta', 'slow ') + '\n');
+  assert.equal(history.ingest(row, source).added, 0);
+  appendFileSync(source, event(2, 'text_delta', 'response') + '\n' + event(3, 'message_ended'));
+  assert.equal(history.ingest(row, source).added, 0);
+  appendFileSync(source, '\n');
+  assert.equal(history.ingest(row, source).added, 1);
+  assert.equal(history.ingest(row, source).added, 0);
+  assert.equal(history.read(row, { view: 'detail', seq: 1 }).content, 'slow response');
+  time += 30 * day;
+  assert.equal(history.prune(row).removed, 1);
+  assert.equal(history.read(row, { view: 'overview' }).recordCount, 0);
+  assert.ok(existsSync(join(storeRoot, 'project')));
+  history.close();
+  assert.ok(!existsSync(join(storeRoot, 'project')));
+  assert.throws(() => history.ingest(row, source), { code: 'history-closed' });
+});
+
+test('whole-project completion deletes history while phase completion keeps it', async t => {
+  const { createSupervisor } = await import('./supervisor.mjs');
+  const { projectIndex } = await import('../cli/project.mjs');
+  const { eventPath } = await import('./io.mjs');
+  const { mkdirSync, symlinkSync } = await import('node:fs');
+  const { dirname } = await import('node:path');
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'loom-activity-close-')));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const storeRoot = join(project, 'private');
+  const addr = 'oar-00000000-0000-4000-8000-000000000001';
+  const daemon = createSupervisor(project, { activityOptions: { storeRoot }, report() {}, externalNotification: () => true });
+  t.after(daemon.shutdown);
+  projectIndex(project).register({ addr, role: 'worker', backend: 'headless', cli: 'codex', project, cwd: project, endedAt: Date.now() });
+  const source = eventPath(project, addr);
+  mkdirSync(dirname(source), { recursive: true });
+  const sample = 'Bearer test-fixture-value';
+  writeFileSync(source, JSON.stringify({ kind: 'message_ended', seq: 1, messageId: 'm', text: sample }) + '\n');
+  await daemon.tick();
+  const read = options => daemon.handle('activity-history', { target: addr, view: 'detail', seq: 1, ...options }, undefined, { external: options.raw === true });
+  assert.equal((await read({})).activity.content, '[REDACTED]');
+  const chat = await read({ workerChatbox: true, view: 'query', kind: 'messages', limit: 1 });
+  assert.equal(chat.activity.items[0].preview, '[REDACTED]');
+  const audit = join(project, 'raw-audit.jsonl');
+  symlinkSync(source, audit);
+  await assert.rejects(read({ raw: true }), { code: 'raw-audit-unavailable' });
+  rmSync(audit);
+  assert.equal((await read({ raw: true })).activity.content, sample);
+  const complete = args => daemon.handle('notifications', { complete: 'fixture', ...args }, undefined, { external: true });
+  const completion = args => complete(args).catch(error => { assert.equal(error.code, 'notification-pending'); });
+  await completion({ phase: 'phase-1' });
+  assert.ok(existsSync(join(storeRoot, 'project')));
+  await completion({});
+  assert.ok(!existsSync(join(storeRoot, 'project')));
+  await assert.rejects(read({}), { code: 'history-closed' });
+});
+
+test('bound OpenCode OAR tool completion enriches a longer native result by call ID', async t => {
+  const { nativeToolSidecars } = await import('./activity-sidecars.mjs');
+  const { createProjectActivity } = await import('./activity-history.mjs');
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'loom-sidecar-')));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const row = { addr: 'worker', role: 'worker', backend: 'headless', cli: 'opencode', project };
+  const history = createProjectActivity(project, { storeRoot: join(project, 'private') });
+  const path = join(project, 'oar.jsonl');
+  const event = { kind: 'tool_call_ended', callId: 'call', content: 'short' };
+  const body = { events: [event], native: { params: { update: { toolCallId: 'call', status: 'completed', rawOutput: 'full native output' } } } };
+  const sidecars = nativeToolSidecars('opencode', { body });
+  assert.deepEqual(sidecars, [{ callId: 'call', content: 'full native output' }]);
+  assert.deepEqual(nativeToolSidecars('opencode', { body: { ...body, events: [{ ...event, callId: 'other' }] } }), []);
+  writeFileSync(path, [
+    { kind: 'tool_call_started', streamId: 'stream', seq: 1, callId: 'call', tool: 'Shell', input: { command: 'pwd' } },
+    { kind: 'frame', streamId: 'stream', seq: 2, body: { events: [event] }, sidecars },
+  ].map(item => JSON.stringify(item) + '\n').join(''));
+  assert.equal(history.ingest(row, path).added, 1);
+  assert.equal(history.read(row, { view: 'detail', seq: 1 }).content, 'full native output');
+});

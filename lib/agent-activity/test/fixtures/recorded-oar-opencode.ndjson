@@ -1,0 +1,6 @@
+{"kind":"frame","seq":11,"receivedAt":1160,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"completed"}}]}}
+{"kind":"request","direction":"toApp","seq":21,"receivedAt":2253,"sessionId":"fixture","agentPath":[],"body":{"kind":"native","type":"session/request_permission"}}
+{"kind":"frame","seq":28,"receivedAt":3701,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"completed"}}]}}
+{"kind":"frame","seq":51,"receivedAt":7150,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"completed"}}]}}
+{"kind":"frame","seq":58,"receivedAt":7964,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"aborted"}}]}}
+{"kind":"frame","seq":77,"receivedAt":10201,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"completed"}}]}}

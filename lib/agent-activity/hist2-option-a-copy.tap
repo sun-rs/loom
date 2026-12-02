@@ -1,0 +1,374 @@
+
+> agent-activity@1.0.0 test
+> node --test --test-reporter=tap test/*.test.mjs
+
+TAP version 13
+# Subtest: codex native evidence, source attribution, summary and unknown channels
+ok 1 - codex native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 9.500041
+  type: 'test'
+  ...
+# Subtest: invariant [egress] codex removes synthesized secrets from summary, slices and cursor
+ok 2 - invariant [egress] codex removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 4.407125
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] codex stores verbatim text and parameters with selective masking at egress
+ok 3 - invariant [persistence] codex stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 67.563666
+  type: 'test'
+  ...
+# Subtest: claude native evidence, source attribution, summary and unknown channels
+ok 4 - claude native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 9.272459
+  type: 'test'
+  ...
+# Subtest: invariant [egress] claude removes synthesized secrets from summary, slices and cursor
+ok 5 - invariant [egress] claude removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 1.733292
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] claude stores verbatim text and parameters with selective masking at egress
+ok 6 - invariant [persistence] claude stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 70.624709
+  type: 'test'
+  ...
+# Subtest: agy native evidence, source attribution, summary and unknown channels
+ok 7 - agy native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 7.505167
+  type: 'test'
+  ...
+# Subtest: invariant [egress] agy removes synthesized secrets from summary, slices and cursor
+ok 8 - invariant [egress] agy removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 4.25475
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] agy stores verbatim text and parameters with selective masking at egress
+ok 9 - invariant [persistence] agy stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 92.267959
+  type: 'test'
+  ...
+# Subtest: opencode native evidence, source attribution, summary and unknown channels
+ok 10 - opencode native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 8.296375
+  type: 'test'
+  ...
+# Subtest: invariant [egress] opencode removes synthesized secrets from summary, slices and cursor
+ok 11 - invariant [egress] opencode removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 4.040875
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] opencode stores verbatim text and parameters with selective masking at egress
+ok 12 - invariant [persistence] opencode stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 51.7585
+  type: 'test'
+  ...
+# Subtest: kimi native evidence, source attribution, summary and unknown channels
+ok 13 - kimi native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 8.297875
+  type: 'test'
+  ...
+# Subtest: invariant [egress] kimi removes synthesized secrets from summary, slices and cursor
+ok 14 - invariant [egress] kimi removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 7.776458
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] kimi stores verbatim text and parameters with selective masking at egress
+ok 15 - invariant [persistence] kimi stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 54.2665
+  type: 'test'
+  ...
+# Subtest: oar native evidence, source attribution, summary and unknown channels
+ok 16 - oar native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 7.704
+  type: 'test'
+  ...
+# Subtest: invariant [egress] oar removes synthesized secrets from summary, slices and cursor
+ok 17 - invariant [egress] oar removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 4.147958
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] oar stores verbatim text and parameters with selective masking at egress
+ok 18 - invariant [persistence] oar stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 54.55575
+  type: 'test'
+  ...
+# Subtest: recorded OAR codex lifecycle replay
+ok 19 - recorded OAR codex lifecycle replay
+  ---
+  duration_ms: 0.380833
+  type: 'test'
+  ...
+# Subtest: recorded OAR claude lifecycle replay
+ok 20 - recorded OAR claude lifecycle replay
+  ---
+  duration_ms: 0.23525
+  type: 'test'
+  ...
+# Subtest: recorded OAR agy lifecycle replay
+ok 21 - recorded OAR agy lifecycle replay
+  ---
+  duration_ms: 0.278416
+  type: 'test'
+  ...
+# Subtest: recorded OAR opencode lifecycle replay
+ok 22 - recorded OAR opencode lifecycle replay
+  ---
+  duration_ms: 0.147416
+  type: 'test'
+  ...
+# Subtest: recorded OAR kimi lifecycle replay
+ok 23 - recorded OAR kimi lifecycle replay
+  ---
+  duration_ms: 0.286542
+  type: 'test'
+  ...
+# Subtest: recorded OAR relay and Kimi wire retain distinct turn timing and unknowns
+ok 24 - recorded OAR relay and Kimi wire retain distinct turn timing and unknowns
+  ---
+  duration_ms: 0.458625
+  type: 'test'
+  ...
+# Subtest: invariant [idempotency] append seeks, partial last row, UTF-8, malformed lines and cursor reuse
+ok 25 - invariant [idempotency] append seeks, partial last row, UTF-8, malformed lines and cursor reuse
+  ---
+  duration_ms: 16.4485
+  type: 'test'
+  ...
+# Subtest: invariant [retry] truncation, inode replacement and in-place rewrite discard stale facts
+ok 26 - invariant [retry] truncation, inode replacement and in-place rewrite discard stale facts
+  ---
+  duration_ms: 20.02525
+  type: 'test'
+  ...
+# Subtest: invariant [retry] short reads and incompatible appends leave the previous cursor intact
+ok 27 - invariant [retry] short reads and incompatible appends leave the previous cursor intact
+  ---
+  duration_ms: 6.314291
+  type: 'test'
+  ...
+# Subtest: bounded ranges, paging and tails preserve the original evidence within the caps
+ok 28 - bounded ranges, paging and tails preserve the original evidence within the caps
+  ---
+  duration_ms: 5.5565
+  type: 'test'
+  ...
+# Subtest: reported work requires execution or confirmed edits, with no guessed result or test totals
+ok 29 - reported work requires execution or confirmed edits, with no guessed result or test totals
+  ---
+  duration_ms: 4.772209
+  type: 'test'
+  ...
+# Subtest: unsupported versions and unknown, oversized or inaccessible sources use bounded errors
+ok 30 - unsupported versions and unknown, oversized or inaccessible sources use bounded errors
+  ---
+  duration_ms: 1.036291
+  type: 'test'
+  ...
+# Subtest: OpenCode rereads changed exports and skips byte reads on unchanged revisions
+ok 31 - OpenCode rereads changed exports and skips byte reads on unchanged revisions
+  ---
+  duration_ms: 0.899584
+  type: 'test'
+  ...
+# Subtest: only confirmed edits are counted, while a Claude end-turn supplies recorded elapsed time
+ok 32 - only confirmed edits are counted, while a Claude end-turn supplies recorded elapsed time
+  ---
+  duration_ms: 4.393625
+  type: 'test'
+  ...
+# Subtest: invariant [egress] argv preserves credential boundaries before rendering and masking
+ok 33 - invariant [egress] argv preserves credential boundaries before rendering and masking
+  ---
+  duration_ms: 10.496792
+  type: 'test'
+  ...
+# Subtest: agy background completion uses the recorded task ID and preserves the call-turn slice
+ok 34 - agy background completion uses the recorded task ID and preserves the call-turn slice
+  ---
+  duration_ms: 13.330375
+  type: 'test'
+  ...
+# Subtest: timeline combines closed turn and time windows, with ordered and separately counted unknown times
+ok 35 - timeline combines closed turn and time windows, with ordered and separately counted unknown times
+  ---
+  duration_ms: 8.064333
+  type: 'test'
+  ...
+# Subtest: invariant [idempotency] page cursors reproduce across instances and bind the complete query and source revision
+ok 36 - invariant [idempotency] page cursors reproduce across instances and bind the complete query and source revision
+  ---
+  duration_ms: 5.431333
+  type: 'test'
+  ...
+# Subtest: project isolation rejects cross-project bindings before I/O and prevents cross-project cursor use
+ok 37 - project isolation rejects cross-project bindings before I/O and prevents cross-project cursor use
+  ---
+  duration_ms: 0.986083
+  type: 'test'
+  ...
+# Subtest: maxBytes measures complete UTF-8 pages and a blocked item can resume without loss
+ok 38 - maxBytes measures complete UTF-8 pages and a blocked item can resume without loss
+  ---
+  duration_ms: 0.905084
+  type: 'test'
+  ...
+# Subtest: OAR sources retain stream, sequence and nested pointer while masking inputs and IDs
+ok 39 - OAR sources retain stream, sequence and nested pointer while masking inputs and IDs
+  ---
+  duration_ms: 0.559208
+  type: 'test'
+  ...
+# Subtest: legacy offset, range and summaries still support unbound sessions
+ok 40 - legacy offset, range and summaries still support unbound sessions
+  ---
+  duration_ms: 0.962042
+  type: 'test'
+  ...
+# Subtest: Kimi legacy wire migration preserves original coordinates and validates versions before replay
+ok 41 - Kimi legacy wire migration preserves original coordinates and validates versions before replay
+  ---
+  duration_ms: 0.895167
+  type: 'test'
+  ...
+# Subtest: gold Codex rollout prefers explicit exits and patch moves over display output
+ok 42 - gold Codex rollout prefers explicit exits and patch moves over display output
+  ---
+  duration_ms: 0.632333
+  type: 'test'
+  ...
+# Subtest: gold Claude result-only user row handles parallel results without borrowing shared exit metadata
+ok 43 - gold Claude result-only user row handles parallel results without borrowing shared exit metadata
+  ---
+  duration_ms: 0.692584
+  type: 'test'
+  ...
+# Subtest: gold OpenCode export retains snapshot pointers and timing across intermediate tool steps
+ok 44 - gold OpenCode export retains snapshot pointers and timing across intermediate tool steps
+  ---
+  duration_ms: 4.691375
+  type: 'test'
+  ...
+# Subtest: gold agy brain USER_REQUEST starts a turn and CHECKPOINT preserves ambiguity and does not assert compaction
+ok 45 - gold agy brain USER_REQUEST starts a turn and CHECKPOINT preserves ambiguity and does not assert compaction
+  ---
+  duration_ms: 4.929584
+  type: 'test'
+  ...
+# Subtest: invariant [retry] project-bound append verifies the old prefix and handles changed middle bytes deterministically
+ok 46 - invariant [retry] project-bound append verifies the old prefix and handles changed middle bytes deterministically
+  ---
+  duration_ms: 14.029125
+  type: 'test'
+  ...
+# Subtest: invariant [egress] bound logical fallback redacts a whole pathname before picking a basename
+ok 47 - invariant [egress] bound logical fallback redacts a whole pathname before picking a basename
+  ---
+  duration_ms: 0.32075
+  type: 'test'
+  ...
+# Subtest: vendored Kimi migrations retain upstream version boundaries and leave source records untouched
+ok 48 - vendored Kimi migrations retain upstream version boundaries and leave source records untouched
+  ---
+  duration_ms: 0.119167
+  type: 'test'
+  ...
+# Subtest: Kimi wire version persists across append and a conflicting header leaves an old index intact
+ok 49 - Kimi wire version persists across append and a conflicting header leaves an old index intact
+  ---
+  duration_ms: 5.29875
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] slow streamed deltas produce exactly one finalized record
+ok 50 - invariant [persistence] slow streamed deltas produce exactly one finalized record
+  ---
+  duration_ms: 92.051292
+  type: 'test'
+  ...
+# Subtest: invariant [idempotency] native UTF-8 half-line does not advance the complete-line watermark
+ok 51 - invariant [idempotency] native UTF-8 half-line does not advance the complete-line watermark
+  ---
+  duration_ms: 132.722833
+  type: 'test'
+  ...
+# Subtest: invariant [retry] OAR primary records merge delayed provider output and child events across restart
+ok 52 - invariant [retry] OAR primary records merge delayed provider output and child events across restart
+  ---
+  duration_ms: 139.197875
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] private snapshots retain original text and recover a damaged tail
+ok 53 - invariant [persistence] private snapshots retain original text and recover a damaged tail
+  ---
+  duration_ms: 159.757333
+  type: 'test'
+  ...
+# Subtest: L0 turn directory, L1 grep and tail, and L2 Unicode line windows stay within serialized budgets
+ok 54 - L0 turn directory, L1 grep and tail, and L2 Unicode line windows stay within serialized budgets
+  ---
+  duration_ms: 78.587875
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] turn end and tool completion settle their own buffers after duplicate frames
+ok 55 - invariant [persistence] turn end and tool completion settle their own buffers after duplicate frames
+  ---
+  duration_ms: 62.443458
+  type: 'test'
+  ...
+# Subtest: invariant [retry] a competing commit cannot overwrite a published revision or skip a sequence
+ok 56 - invariant [retry] a competing commit cannot overwrite a published revision or skip a sequence
+  ---
+  duration_ms: 65.714125
+  type: 'test'
+  ...
+# Subtest: invariant [retry] native replacement preserves earlier turns and OpenCode waits for a complete export
+ok 57 - invariant [retry] native replacement preserves earlier turns and OpenCode waits for a complete export
+  ---
+  duration_ms: 78.91425
+  type: 'test'
+  ...
+# Subtest: L0 pages the turn directory and L2 divides an oversized line without skipping Unicode
+ok 58 - L0 pages the turn directory and L2 divides an oversized line without skipping Unicode
+  ---
+  duration_ms: 39.595709
+  type: 'test'
+  ...
+# Subtest: invariant [egress] package is self-contained and the core only uses scoped local I/O
+ok 59 - invariant [egress] package is self-contained and the core only uses scoped local I/O
+  ---
+  duration_ms: 3.355666
+  type: 'test'
+  ...
+# Subtest: invariant [egress] recorded fixture text is free of credential shapes and email addresses
+ok 60 - invariant [egress] recorded fixture text is free of credential shapes and email addresses
+  ---
+  duration_ms: 0.6905
+  type: 'test'
+  ...
+1..60
+# tests 60
+# suites 0
+# pass 60
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 894.793875

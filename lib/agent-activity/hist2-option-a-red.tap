@@ -1,0 +1,125 @@
+TAP version 13
+# Subtest: invariant [persistence] codex stores verbatim text and parameters with selective masking at egress
+not ok 1 - invariant [persistence] codex stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 58.69775
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:193:3'
+  failureType: 'testCodeFailure'
+  error: 'the snapshot preserves the exact tool output'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:217:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.start (node:internal/test_runner/test:1262:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17)
+  ...
+# Subtest: invariant [persistence] claude stores verbatim text and parameters with selective masking at egress
+not ok 2 - invariant [persistence] claude stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 36.872292
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:193:3'
+  failureType: 'testCodeFailure'
+  error: 'the snapshot preserves the exact tool output'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:217:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+  ...
+# Subtest: invariant [persistence] agy stores verbatim text and parameters with selective masking at egress
+not ok 3 - invariant [persistence] agy stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 35.651959
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:193:3'
+  failureType: 'testCodeFailure'
+  error: 'the snapshot preserves the exact tool output'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:217:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+  ...
+# Subtest: invariant [persistence] opencode stores verbatim text and parameters with selective masking at egress
+not ok 4 - invariant [persistence] opencode stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 35.955917
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:193:3'
+  failureType: 'testCodeFailure'
+  error: 'the snapshot preserves the exact tool output'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:217:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+  ...
+# Subtest: invariant [persistence] kimi stores verbatim text and parameters with selective masking at egress
+not ok 5 - invariant [persistence] kimi stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 36.921
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:193:3'
+  failureType: 'testCodeFailure'
+  error: 'the snapshot preserves the exact tool output'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:217:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+  ...
+# Subtest: invariant [persistence] oar stores verbatim text and parameters with selective masking at egress
+not ok 6 - invariant [persistence] oar stores verbatim text and parameters with selective masking at egress
+  ---
+  duration_ms: 36.017416
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:193:3'
+  failureType: 'testCodeFailure'
+  error: 'the snapshot preserves the exact tool output'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:217:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 0
+# fail 6
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 287.092917

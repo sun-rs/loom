@@ -1,0 +1,194 @@
+
+> agent-activity@1.0.0 test
+> node --test --test-reporter=tap test/*.test.mjs
+
+TAP version 13
+# Subtest: codex native evidence, source attribution, summary and unknown channels
+ok 1 - codex native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 27.687458
+  type: 'test'
+  ...
+# Subtest: invariant [egress] codex removes synthesized secrets from summary, slices and cursor
+ok 2 - invariant [egress] codex removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 35.345292
+  type: 'test'
+  ...
+# Subtest: claude native evidence, source attribution, summary and unknown channels
+ok 3 - claude native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 44.213208
+  type: 'test'
+  ...
+# Subtest: invariant [egress] claude removes synthesized secrets from summary, slices and cursor
+ok 4 - invariant [egress] claude removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 31.862
+  type: 'test'
+  ...
+# Subtest: agy native evidence, source attribution, summary and unknown channels
+ok 5 - agy native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 25.267
+  type: 'test'
+  ...
+# Subtest: invariant [egress] agy removes synthesized secrets from summary, slices and cursor
+ok 6 - invariant [egress] agy removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 54.636625
+  type: 'test'
+  ...
+# Subtest: opencode native evidence, source attribution, summary and unknown channels
+ok 7 - opencode native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 41.129
+  type: 'test'
+  ...
+# Subtest: invariant [egress] opencode removes synthesized secrets from summary, slices and cursor
+ok 8 - invariant [egress] opencode removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 57.783208
+  type: 'test'
+  ...
+# Subtest: kimi native evidence, source attribution, summary and unknown channels
+ok 9 - kimi native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 62.880083
+  type: 'test'
+  ...
+# Subtest: invariant [egress] kimi removes synthesized secrets from summary, slices and cursor
+ok 10 - invariant [egress] kimi removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 31.284334
+  type: 'test'
+  ...
+# Subtest: oar native evidence, source attribution, summary and unknown channels
+ok 11 - oar native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 34.982375
+  type: 'test'
+  ...
+# Subtest: invariant [egress] oar removes synthesized secrets from summary, slices and cursor
+ok 12 - invariant [egress] oar removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 36.470042
+  type: 'test'
+  ...
+# Subtest: recorded OAR codex lifecycle replay
+ok 13 - recorded OAR codex lifecycle replay
+  ---
+  duration_ms: 0.366958
+  type: 'test'
+  ...
+# Subtest: recorded OAR claude lifecycle replay
+ok 14 - recorded OAR claude lifecycle replay
+  ---
+  duration_ms: 0.211
+  type: 'test'
+  ...
+# Subtest: recorded OAR agy lifecycle replay
+ok 15 - recorded OAR agy lifecycle replay
+  ---
+  duration_ms: 0.176458
+  type: 'test'
+  ...
+# Subtest: recorded OAR opencode lifecycle replay
+ok 16 - recorded OAR opencode lifecycle replay
+  ---
+  duration_ms: 0.118167
+  type: 'test'
+  ...
+# Subtest: recorded OAR kimi lifecycle replay
+ok 17 - recorded OAR kimi lifecycle replay
+  ---
+  duration_ms: 0.138584
+  type: 'test'
+  ...
+# Subtest: recorded OAR relay and Kimi wire retain distinct turn timing and unknowns
+ok 18 - recorded OAR relay and Kimi wire retain distinct turn timing and unknowns
+  ---
+  duration_ms: 0.433875
+  type: 'test'
+  ...
+# Subtest: invariant [idempotency] append seeks, partial last row, UTF-8, malformed lines and cursor reuse
+ok 19 - invariant [idempotency] append seeks, partial last row, UTF-8, malformed lines and cursor reuse
+  ---
+  duration_ms: 43.766
+  type: 'test'
+  ...
+# Subtest: invariant [retry] truncation, inode replacement and in-place rewrite discard stale facts
+ok 20 - invariant [retry] truncation, inode replacement and in-place rewrite discard stale facts
+  ---
+  duration_ms: 97.92
+  type: 'test'
+  ...
+# Subtest: invariant [retry] short reads and incompatible appends leave the previous cursor intact
+ok 21 - invariant [retry] short reads and incompatible appends leave the previous cursor intact
+  ---
+  duration_ms: 42.223458
+  type: 'test'
+  ...
+# Subtest: bounded ranges, paging and tails preserve the original evidence within the caps
+ok 22 - bounded ranges, paging and tails preserve the original evidence within the caps
+  ---
+  duration_ms: 24.837667
+  type: 'test'
+  ...
+# Subtest: reported work requires execution or confirmed edits, with no guessed result or test totals
+ok 23 - reported work requires execution or confirmed edits, with no guessed result or test totals
+  ---
+  duration_ms: 28.773917
+  type: 'test'
+  ...
+# Subtest: unsupported versions and unknown, oversized or inaccessible sources use bounded errors
+ok 24 - unsupported versions and unknown, oversized or inaccessible sources use bounded errors
+  ---
+  duration_ms: 32.157709
+  type: 'test'
+  ...
+# Subtest: OpenCode rereads changed exports and skips byte reads on unchanged revisions
+ok 25 - OpenCode rereads changed exports and skips byte reads on unchanged revisions
+  ---
+  duration_ms: 33.964792
+  type: 'test'
+  ...
+# Subtest: only confirmed edits are counted, while a Claude end-turn supplies recorded elapsed time
+ok 26 - only confirmed edits are counted, while a Claude end-turn supplies recorded elapsed time
+  ---
+  duration_ms: 42.697083
+  type: 'test'
+  ...
+# Subtest: invariant [egress] argv preserves credential boundaries before rendering and masking
+ok 27 - invariant [egress] argv preserves credential boundaries before rendering and masking
+  ---
+  duration_ms: 56.344917
+  type: 'test'
+  ...
+# Subtest: agy background completion uses the recorded task ID and preserves the call-turn slice
+ok 28 - agy background completion uses the recorded task ID and preserves the call-turn slice
+  ---
+  duration_ms: 21.145625
+  type: 'test'
+  ...
+# Subtest: invariant [egress] package is self-contained and the core only uses local read-only I/O
+ok 29 - invariant [egress] package is self-contained and the core only uses local read-only I/O
+  ---
+  duration_ms: 3.043875
+  type: 'test'
+  ...
+# Subtest: invariant [egress] recorded fixture text is free of credential shapes and email addresses
+ok 30 - invariant [egress] recorded fixture text is free of credential shapes and email addresses
+  ---
+  duration_ms: 3.035667
+  type: 'test'
+  ...
+1..30
+# tests 30
+# suites 0
+# pass 30
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1165.641625

@@ -1,0 +1,434 @@
+TAP version 13
+# Subtest: codex native evidence, source attribution, summary and unknown channels
+ok 1 - codex native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 24.696375
+  type: 'test'
+  ...
+# Subtest: invariant [egress] codex removes synthesized secrets from summary, slices and cursor
+not ok 2 - invariant [egress] codex removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 6.645792
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:142:3'
+  failureType: 'testCodeFailure'
+  error: 'Unknown evidence category.'
+  code: 'invalid-kind'
+  stack: |-
+    Object.query (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:234:64)
+    hist (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:91:60)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:153:18)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3)
+  ...
+# Subtest: claude native evidence, source attribution, summary and unknown channels
+ok 3 - claude native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 1.45925
+  type: 'test'
+  ...
+# Subtest: invariant [egress] claude removes synthesized secrets from summary, slices and cursor
+not ok 4 - invariant [egress] claude removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 1.868792
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:142:3'
+  failureType: 'testCodeFailure'
+  error: 'Unknown evidence category.'
+  code: 'invalid-kind'
+  stack: |-
+    Object.query (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:234:64)
+    hist (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:91:60)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:153:18)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: agy native evidence, source attribution, summary and unknown channels
+ok 5 - agy native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 4.899417
+  type: 'test'
+  ...
+# Subtest: invariant [egress] agy removes synthesized secrets from summary, slices and cursor
+not ok 6 - invariant [egress] agy removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 7.546333
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:142:3'
+  failureType: 'testCodeFailure'
+  error: 'Unknown evidence category.'
+  code: 'invalid-kind'
+  stack: |-
+    Object.query (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:234:64)
+    hist (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:91:60)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:153:18)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: opencode native evidence, source attribution, summary and unknown channels
+ok 7 - opencode native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 4.022458
+  type: 'test'
+  ...
+# Subtest: invariant [egress] opencode removes synthesized secrets from summary, slices and cursor
+not ok 8 - invariant [egress] opencode removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 3.844875
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:142:3'
+  failureType: 'testCodeFailure'
+  error: 'Unknown evidence category.'
+  code: 'invalid-kind'
+  stack: |-
+    Object.query (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:234:64)
+    hist (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:91:60)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:153:18)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: kimi native evidence, source attribution, summary and unknown channels
+ok 9 - kimi native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 4.103292
+  type: 'test'
+  ...
+# Subtest: invariant [egress] kimi removes synthesized secrets from summary, slices and cursor
+not ok 10 - invariant [egress] kimi removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 1.04575
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:142:3'
+  failureType: 'testCodeFailure'
+  error: 'Unknown evidence category.'
+  code: 'invalid-kind'
+  stack: |-
+    Object.query (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:234:64)
+    hist (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:91:60)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:153:18)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: oar native evidence, source attribution, summary and unknown channels
+ok 11 - oar native evidence, source attribution, summary and unknown channels
+  ---
+  duration_ms: 8.904167
+  type: 'test'
+  ...
+# Subtest: invariant [egress] oar removes synthesized secrets from summary, slices and cursor
+not ok 12 - invariant [egress] oar removes synthesized secrets from summary, slices and cursor
+  ---
+  duration_ms: 5.200875
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:142:3'
+  failureType: 'testCodeFailure'
+  error: 'Unknown evidence category.'
+  code: 'invalid-kind'
+  stack: |-
+    Object.query (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:234:64)
+    hist (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:91:60)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:153:18)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: recorded OAR codex lifecycle replay
+ok 13 - recorded OAR codex lifecycle replay
+  ---
+  duration_ms: 0.628833
+  type: 'test'
+  ...
+# Subtest: recorded OAR claude lifecycle replay
+ok 14 - recorded OAR claude lifecycle replay
+  ---
+  duration_ms: 0.323334
+  type: 'test'
+  ...
+# Subtest: recorded OAR agy lifecycle replay
+ok 15 - recorded OAR agy lifecycle replay
+  ---
+  duration_ms: 0.321291
+  type: 'test'
+  ...
+# Subtest: recorded OAR opencode lifecycle replay
+ok 16 - recorded OAR opencode lifecycle replay
+  ---
+  duration_ms: 0.255041
+  type: 'test'
+  ...
+# Subtest: recorded OAR kimi lifecycle replay
+ok 17 - recorded OAR kimi lifecycle replay
+  ---
+  duration_ms: 0.226375
+  type: 'test'
+  ...
+# Subtest: recorded OAR relay and Kimi wire retain distinct turn timing and unknowns
+ok 18 - recorded OAR relay and Kimi wire retain distinct turn timing and unknowns
+  ---
+  duration_ms: 0.643625
+  type: 'test'
+  ...
+# Subtest: invariant [idempotency] append seeks, partial last row, UTF-8, malformed lines and cursor reuse
+ok 19 - invariant [idempotency] append seeks, partial last row, UTF-8, malformed lines and cursor reuse
+  ---
+  duration_ms: 20.097959
+  type: 'test'
+  ...
+# Subtest: invariant [retry] truncation, inode replacement and in-place rewrite discard stale facts
+ok 20 - invariant [retry] truncation, inode replacement and in-place rewrite discard stale facts
+  ---
+  duration_ms: 9.979334
+  type: 'test'
+  ...
+# Subtest: invariant [retry] short reads and incompatible appends leave the previous cursor intact
+ok 21 - invariant [retry] short reads and incompatible appends leave the previous cursor intact
+  ---
+  duration_ms: 0.876459
+  type: 'test'
+  ...
+# Subtest: bounded ranges, paging and tails preserve the original evidence within the caps
+ok 22 - bounded ranges, paging and tails preserve the original evidence within the caps
+  ---
+  duration_ms: 1.2135
+  type: 'test'
+  ...
+# Subtest: reported work requires execution or confirmed edits, with no guessed result or test totals
+ok 23 - reported work requires execution or confirmed edits, with no guessed result or test totals
+  ---
+  duration_ms: 0.813958
+  type: 'test'
+  ...
+# Subtest: unsupported versions and unknown, oversized or inaccessible sources use bounded errors
+ok 24 - unsupported versions and unknown, oversized or inaccessible sources use bounded errors
+  ---
+  duration_ms: 1.1105
+  type: 'test'
+  ...
+# Subtest: OpenCode rereads changed exports and skips byte reads on unchanged revisions
+ok 25 - OpenCode rereads changed exports and skips byte reads on unchanged revisions
+  ---
+  duration_ms: 0.8715
+  type: 'test'
+  ...
+# Subtest: only confirmed edits are counted, while a Claude end-turn supplies recorded elapsed time
+ok 26 - only confirmed edits are counted, while a Claude end-turn supplies recorded elapsed time
+  ---
+  duration_ms: 0.765042
+  type: 'test'
+  ...
+# Subtest: invariant [egress] argv preserves credential boundaries before rendering and masking
+ok 27 - invariant [egress] argv preserves credential boundaries before rendering and masking
+  ---
+  duration_ms: 1.526708
+  type: 'test'
+  ...
+# Subtest: agy background completion uses the recorded task ID and preserves the call-turn slice
+ok 28 - agy background completion uses the recorded task ID and preserves the call-turn slice
+  ---
+  duration_ms: 1.1015
+  type: 'test'
+  ...
+# Subtest: timeline combines closed turn and time windows, with ordered and separately counted unknown times
+not ok 29 - timeline combines closed turn and time windows, with ordered and separately counted unknown times
+  ---
+  duration_ms: 0.529208
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:400:1'
+  failureType: 'testCodeFailure'
+  error: 'Unknown evidence category.'
+  code: 'invalid-kind'
+  stack: |-
+    Object.query (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:234:64)
+    hist (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:91:60)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:407:16)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [idempotency] page cursors reproduce across instances and bind the complete query and source revision
+not ok 30 - invariant [idempotency] page cursors reproduce across instances and bind the complete query and source revision
+  ---
+  duration_ms: 0.354292
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:427:1'
+  failureType: 'testCodeFailure'
+  error: 'Unknown evidence category.'
+  code: 'invalid-kind'
+  stack: |-
+    Object.query (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:234:64)
+    hist (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:91:60)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:430:17)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: project isolation rejects cross-project bindings before I/O and prevents cross-project cursor use
+not ok 31 - project isolation rejects cross-project bindings before I/O and prevents cross-project cursor use
+  ---
+  duration_ms: 0.730625
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:456:1'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'project-required'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:461:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: maxBytes measures complete UTF-8 pages and a blocked item can resume without loss
+not ok 32 - maxBytes measures complete UTF-8 pages and a blocked item can resume without loss
+  ---
+  duration_ms: 0.381833
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:474:1'
+  failureType: 'testCodeFailure'
+  error: 'Unknown evidence category.'
+  code: 'invalid-kind'
+  stack: |-
+    Object.query (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:234:64)
+    hist (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:91:60)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:479:33)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: OAR sources retain stream, sequence and nested pointer while masking inputs and IDs
+not ok 33 - OAR sources retain stream, sequence and nested pointer while masking inputs and IDs
+  ---
+  duration_ms: 0.968167
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:496:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + '/Users/sun/Code/exp-relay/agent-activity/.activity-test-9dBDVu/transcript'
+    - 'transcript'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'transcript'
+  actual: '/Users/sun/Code/exp-relay/agent-activity/.activity-test-9dBDVu/transcript'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:505:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: legacy offset, range and summaries still support unbound sessions
+ok 34 - legacy offset, range and summaries still support unbound sessions
+  ---
+  duration_ms: 0.70625
+  type: 'test'
+  ...
+# Subtest: Kimi legacy wire migration preserves original coordinates and validates versions before replay
+not ok 35 - Kimi legacy wire migration preserves original coordinates and validates versions before replay
+  ---
+  duration_ms: 0.4725
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:523:1'
+  failureType: 'testCodeFailure'
+  error: "Cannot read properties of undefined (reading 'command')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:534:21)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: gold Codex rollout prefers explicit exits and patch moves over display output
+ok 36 - gold Codex rollout prefers explicit exits and patch moves over display output
+  ---
+  duration_ms: 0.489709
+  type: 'test'
+  ...
+# Subtest: gold Claude result-only user row handles parallel results without borrowing shared exit metadata
+ok 37 - gold Claude result-only user row handles parallel results without borrowing shared exit metadata
+  ---
+  duration_ms: 0.557917
+  type: 'test'
+  ...
+# Subtest: gold OpenCode export retains snapshot pointers and timing across intermediate tool steps
+ok 38 - gold OpenCode export retains snapshot pointers and timing across intermediate tool steps
+  ---
+  duration_ms: 0.735875
+  type: 'test'
+  ...
+# Subtest: gold agy brain USER_REQUEST starts a turn and CHECKPOINT preserves ambiguity and does not assert compaction
+not ok 39 - gold agy brain USER_REQUEST starts a turn and CHECKPOINT preserves ambiguity and does not assert compaction
+  ---
+  duration_ms: 0.573208
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:579:1'
+  failureType: 'testCodeFailure'
+  error: "Cannot read properties of undefined (reading 'exitCode')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/activity.test.mjs:589:21)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+1..39
+# tests 39
+# suites 0
+# pass 26
+# fail 13
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 241.981708

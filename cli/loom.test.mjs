@@ -64,7 +64,7 @@ test('status and cost show transcript metrics and separately measure the bound r
 });
 
 function fixture(t) {
-  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'loom-cli-')));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'cli-')));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const path = join(cwd, 'index.sqlite');
   const index = openIndex(path);
@@ -78,6 +78,23 @@ function fixture(t) {
   const register = (addr, changes = {}) => index.register({ addr, project: cwd, backend: 'tui', cli: 'codex', cwd, ...changes });
   return { cwd, index, env, cli, run, register };
 }
+
+test('loom hist exposes bounded L0, L1 and L2 activity views', t => {
+  const f = fixture(t);
+  f.register('activity', { role: 'leader', transcriptPath: fileURLToPath(file('../adapters/codex/fixtures/experiment/codex.jsonl')) });
+  const history = ['hist', 'activity', '--project', f.cwd, '--json'];
+  const overview = f.run(0, ...history, '--level', 'L0').activity;
+  assert.ok(overview.recordCount > 0);
+  const query = [...history, '--view', 'timeline', '--limit', '1', '--max-bytes', '4096'];
+  const first = f.run(0, ...query).activity;
+  assert.equal(first.items.length, 1);
+  assert.ok(first.nextCursor);
+  const second = f.run(0, ...query, '--cursor', first.nextCursor).activity;
+  assert.ok(second.items[0].loomSeq > first.items[0].loomSeq);
+  const detail = f.run(0, ...history, '--level', 'L2', '--seq', String(first.items[0].loomSeq)).activity;
+  assert.equal(detail.loomSeq, first.items[0].loomSeq);
+  assert.equal(typeof detail.content, 'string');
+});
 
 test('memory search limits count and serialized tokens across title and keyword matches', t => {
   const f = fixture(t);
@@ -245,7 +262,7 @@ test('history pages through older L1 summaries and accepts stable cross-session 
   transcript('t-worker', 0, 13);
   transcript('t-l1', 0, 7, 't-parent');
   transcript('t-l2', 7, 6, 't-l1');
-  const read = (...args) => f.run(0, 'hist', ...args, '--json');
+  const read = (...args) => f.run(0, 'hist', ...args, '--project', f.cwd, '--json');
   const turns = (...args) => read(...args).turns.map(turn => turn.index);
   const latest = read('t-worker');
   assert.deepEqual(latest.turns.map(turn => turn.index), [9, 10, 11, 12, 13]);
