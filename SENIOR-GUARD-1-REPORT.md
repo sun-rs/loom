@@ -1,51 +1,55 @@
-# SENIOR-GUARD-1 交接报告
+# SENIOR-GUARD-1-R2-FIX 交接报告
 
-固定代码 `2c09c719fac72c971501f1c84fbd2394402aaa54` · RED `346925a54c3bb1af4c4fba0375a565eadc7f430a` · 基线 `74c48fd91fef57e6fc1443838b728c7033b724a4`。
+- 基线 `254b400deaf806f5bdaff1ad10c68c4c082153cf`
+- RED `43372e462eeaec1c6a091d39f74bac20d0b2e6b3`
+- GREEN 固定代码 `c95301f89a26c825bec7b843ecb2f01a993c7f82`
+- 分支 `fix/senior-guard-1`。报告单独提交，分支 HEAD 与 GREEN 的差异仅为本报告。
 
-## 基线与范围
+## 入场与变基
 
-- 在 `/Users/sun/Code/loom-pilot2/.worktrees/SENIOR-GUARD-1`、`fix/senior-guard-1` 执行。`loom card check` 由项目受管 CLI 解析，退出 0，回执 `verified`、`mismatches=[]`、WIP `+0/-0`。裁决摘要 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8` 与账本相符。
-- 现场参考为 `/Users/sun/Code/loom-pilot-cell/.project/notes/verdict-rotation-impl-1.md`。`4c79abf6` 和 `68e8d464` 来自旧高级角色命令分类器。后一个回执包含 `shasum` 及只读 `git cat-file`，前一个包含仓外目录查看。旧 `grant tool --file` 的项目内单文件约束无法覆盖该核验。
-- 本分支仍基于卡面指定 SHA。首检时 `main` 指向该 SHA，验收时只读核得 `main` 已前移到 `eca9f4d441d1e7ee6b6713a8daba8f921009b9d4`，`git merge-base --is-ancestor <基线> refs/heads/main` 退出 0。所有代码提交都在隔离分支。
+在 `/Users/sun/Code/loom-pilot2/.worktrees/SENIOR-GUARD-1` 执行全部命令。受管 `loom card check` 退出 0，回执 `verified`、`mismatches=[]`、WIP `+0/-0`。入场 HEAD `d9198e305cc104e8d79829d479175161ed8bddb0` 保存了 R1 的报告和交接记录。`.project/rulings.md` 的 SHA-256 为 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8`，与受管回执一致。
 
-## 实现与证据范围
-
-- `agy-hook.mjs` 和 Claude `hook.mjs` 通过既有 shim 路由到统一守卫。托管 agy 与 Claude Leader/Auditor 的普通工具调用按六条红线判断，仓外读取、`shasum`、`diff -rq` 和只读 Git 核验直接放行。红线覆盖凭据和 Keychain、CCP、Solars、loom_new 已检出 main 工作树写入和 `git push`、已发布 release 写入，以及其他项目 `.project/` 和本项目 `.project/loomd/` 写入。
-- 守卫检查结构化文件路径、可解析的 shell 命令及重定向目标，并检查路径的真实位置。主工作树用既有 Git 元数据查询识别。候选 release 目录可新建，已发布目录可只读核验。现任角色仍可写自己的交接单，换班冻结继续由原状态规则判定。
-- 红线拒绝只记类别。旧授权入口在执行 agy/Claude 高级角色命令前也检查红线。Worker 宿主授权的过期、出站、凭据检查和原有沙箱路径继续生效。Codex/OpenCode 继续使用原高级角色分类器。
-- `skills/loom/references/tools.md` 补齐 `log` 与旧 `hist` 的范围、分页、轮次和波次用法，`lifecycle.md` 与 `admin.md` 补齐自助、指定角色和旧别名。
-- 该守卫在收到 PreToolUse 请求时判断可见的命令和路径。脚本、插件和进程运行后生成的访问目标仍取决于运行时边界。
+- 任务卡 `.project/cards/SENIOR-GUARD-1-R2-FIX.md`，SHA-256 `ee95f71b7ef32fe9edc172b9078e65795e4072d14603416e67ad63a75755688a`。
+- 退回原件 `.project/audit-senior-guard-1-r1.md`，SHA-256 `7ae4cc2a4d7bca1ac99ea15c8f4dfbdafd63c1922ed86e5e8d7bb853b4e00594`。
+- `git rebase 254b400deaf806f5bdaff1ad10c68c4c082153cf` 退出 1，原错误为 `CONFLICT (content): Merge conflict in lib/senior-tool-guard.mjs`。处理后 `GIT_EDITOR=true git rebase --continue` 退出 0。合并保留名册 `rotationReadOnly` 对交接单、换班策略和自助换班的冻结，保留只读 `log` 查询和高水位时的新旧自助入口。`lifecycle.md` 同时保留影子评估、`retiring`、自助和旧别名说明。
 
 ## RED → GREEN
 
-在上述工作树中执行以下命令。测试 runner 将 HOME、临时目录、可执行文件和 Git 配置限制在测试夹具内。测试给守卫传入红线样本，没有执行这些样本命令。依赖从已安装的仓库依赖目录以临时符号链接供给，未运行安装或构建。
+- 两个 Solars 测试树的四个读写断言由未拒绝转为 `solars`。既有断言继续覆盖 `solars` 与 `solars-*`。
+- 六个 shell 调用从未拒绝转为 CCP、Solars、凭据或运行态拒绝。扫描器递归处理 `-c` 命令体，并将脚本和其他位置参数交给路径守卫。原递归写入断言继续拒绝 main 写入。新增允许断言覆盖递归的只读 Git 和 `printf` 的文本参数。
+- 符号链接项目下由两份交接单均拒绝转为允许现任地址的文件，拒绝他人的文件。守卫通过项目路径及其规范路径匹配现任的精确文件名，并继续检查目标的实际位置。
+- 绝对路径 `LOOM_CODEX_VAULT_DIR` 和 `XDG_STATE_HOME/loom/socket-auth` 从未拒绝转为凭据拒绝。同一状态根下的普通目录继续允许读取。
 
-| 阶段 | 实际命令 | 退出与结果 |
+## 沙箱验收
+
+Node 测试由 `test-support/run.mjs` 在卡私有临时目录运行。红线样本作为守卫输入。依赖经临时 `node_modules` 符号链接从已安装的 `254b400d` release 读取。保留 Git hooks。
+
+| 执行 | 退出及结果 | 原始输出文件 |
 | --- | --- | --- |
-| RED，提交产品代码前 | `LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs daemon/senior-tools-redlines.test.mjs` | 1，2 项断言失败。旧守卫拒绝 agy Leader 读仓外 `REPORT.md`，并对 `~/.claude` 返回普通范围拒绝。工具原件 `6298f0`。 |
-| GREEN，(1) | `LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs daemon/senior-tools-redlines.test.mjs daemon/senior-tools.test.mjs lib/host-tool-guard.test.mjs daemon/host-grants.test.mjs runtimes/tui/hook-cwd.test.mjs daemon/claude-ccp.test.mjs` | 0，30 通过、2 跳过。已有 macOS Claude/agy Worker 宿主测试因嵌套 Seatbelt 跳过。 |
-| GREEN，(2) | `LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs daemon/cli-skill-budget.test.mjs cli/loom.test.mjs` | 0，49/49，其中 CLI 技能预算 9/9。 |
-| GREEN，(3) | `LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs --test-name-pattern='Codex host launches without Seatbelt\|agy host worker bypasses' daemon/hardening.test.mjs` | 0，两项均因嵌套 Seatbelt 跳过。 |
-| GREEN，(4) | `LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs --test-name-pattern='senior overrides cap output\|log can combine' daemon/supervisor.test.mjs cli/consolidate.test.mjs` | 0，2/2，既有窄授权与 `log` 组合查询通过。 |
-| lint | `npm run lint` | 0，`Loom lint passed (519 files)`。npm 输出一条 `http-proxy` 环境配置警告。 |
+| RED 单测 | 1，3 通过、4 个新增断言失败 | `SENIOR-GUARD-1-R2-FIX-red.log` |
+| GREEN 单测 | 0，7 通过 | `SENIOR-GUARD-1-R2-FIX-green.log` |
+| 八个定向测试文件 | 0，83 通过、2 跳过 | `SENIOR-GUARD-1-R2-FIX-regression.log` |
+| 影子评估、换班及冻结 | 0，6 通过 | `SENIOR-GUARD-1-R2-FIX-rotation.log` |
+| lint | 0，517 文件通过 | `SENIOR-GUARD-1-R2-FIX-lint.log` |
+| 基线祖先与 R54 | 0，R54 `+0 B` | `SENIOR-GUARD-1-R2-FIX-budget.log` |
 
-GREEN 共 81 通过、0 失败、4 跳过。原始输出在卡私有 `$TMPDIR/SENIOR-GUARD-1-green-{guards,cli,hardening,compat,lint,budget}.log`。未运行全量 `npm test`。
+原件位于卡私有目录 `/private/tmp/lw-789d6b73-8e2f-4ab3-9b75-c40059d62ed9/t`。定向回归合计 89 通过、2 跳过。GREEN 单测的 7 项也在八个定向文件中执行。两个宿主测试因 macOS 不允许嵌套 Seatbelt 而跳过。换班定向输出有临时 `xcrun` 缓存写入被沙箱拒绝的诊断，6 项通过。npm 对现有 `http-proxy` 环境配置发出警告，Loom lint 0 错。
 
-新断言过实际 shim，覆盖 agy/Claude 两个角色的允许与拒绝矩阵。原断言继续覆盖旧高级角色分类、Worker 宿主检查及拒绝日志。补充断言确认不能借旧授权执行 `git push`，以及现任的交接单和 `role rotate self --prepare` 在换班保护状态下仍可使用。
+```sh
+# RED / GREEN 单测
+LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs --test-force-exit daemon/senior-tools-redlines.test.mjs
 
-用 `bin/loom-node` 载入 `lib/role-skill.mjs` 并计算 `Buffer.byteLength(roleCore(role))`，基线和代码候选结果相同。
+# 定向测试
+LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs --test-force-exit daemon/senior-tools-redlines.test.mjs daemon/senior-tools.test.mjs lib/host-tool-guard.test.mjs daemon/host-grants.test.mjs runtimes/tui/hook-cwd.test.mjs daemon/claude-ccp.test.mjs daemon/cli-skill-budget.test.mjs cli/loom.test.mjs
+LOOM_WORKER_TMP="$TMPDIR" bin/loom-node test-support/run.mjs --test-force-exit --test-name-pattern='role-name rotation uses|v2 holds the predecessor read-only|role budget records default shadow rotation' daemon/supervisor.test.mjs
+npm run lint
 
-| 角色 | 基线 B | 候选 B | R54 差值 B |
-| --- | ---: | ---: | ---: |
-| Super | 2470 | 2470 | +0 |
-| Auditor | 2710 | 2710 | +0 |
-| Leader | 2567 | 2567 | +0 |
-| Worker | 2578 | 2578 | +0 |
+git merge-base --is-ancestor 254b400deaf806f5bdaff1ad10c68c4c082153cf HEAD
+git diff 254b400d..HEAD --exit-code -- lib/agent-* skills/loom/roles skills/loom/modules skills/loom/SKILL.md lib/role-skill.mjs
+```
 
-`git diff <基线> --exit-code -- skills/loom/roles skills/loom/modules skills/loom/SKILL.md lib/role-skill.mjs` 退出 0。
+## 交接
 
-## 宿主验收与办理人
-
-- **Super，Claude 宿主验收前**。决定如何为现役 CCP 提供受批准的 PreToolUse 接入。Loom 现役 `adapters/claude/launch.mjs` 与 `tui/providers.mjs` 明确禁用 CCP hook 注入。`runtimes/tui/hook-cwd.test.mjs` 和 `daemon/claude-ccp.test.mjs` 复核了该现状。Claude 的仓库 hook 判定已验证，现役 CCP 会话尚无调用该 hook 的路径。当前 CCP 入口及设置按原授权运行。
-- **Leader，收卡后、送审前**。在宿主机按单路规则用固定代码 SHA 补构建候选 release，重验嵌套 Seatbelt 跳过项，记录候选与实测证据后送 Auditor。构建和发布适用卡面及 R59 授权。
-- **Leader，送审前**。将本报告镜像到 `/Users/sun/Code/loom-pilot2/.project/notes/evidence-senior-guard-1.md`。Worker 执行 `cp -n SENIOR-GUARD-1-REPORT.md /Users/sun/Code/loom-pilot2/.project/notes/evidence-senior-guard-1.md` 退出 1，原错误为 `cp: /Users/sun/Code/loom-pilot2/.project/notes/evidence-senior-guard-1.md: Operation not permitted`。项目 `.project/` 在本沙箱只有读权限。
+- Leader 收卡后、R2 送审前，复验宿主 Seatbelt 跳过项，按授权单路重建候选 release 并核对独立摘要。候选代码以本报告的 GREEN SHA 为准，分支 HEAD 可用于包含本报告的构建。原审计记录了上轮候选及宿主验收原件。
+- Super 在 Claude 宿主验收前决定批准的 CCP PreToolUse 接入。仓库 hook 的判定已有定向证据，现役 CCP 入口依赖既有接入裁决。
+- Leader 在 R2 送审前将报告及证据路径归档到项目笔记。Worker 的沙箱交付范围为本工作树。
