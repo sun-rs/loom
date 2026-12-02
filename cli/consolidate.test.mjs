@@ -796,6 +796,31 @@ test('T215 R2 upgrade post-check invokes only the read-only inbox RPC', async t 
   assert.deepEqual(result.calls.map(({ command, args }) => [command, args]), [['delivery-admin', { action: 'check' }]]);
 });
 
+test('invariant [idempotency] Super dispositions recover synthetic f64ca955 stalled for 159 minutes', async t => {
+  const f = fixture(t);
+  f.asRole('super');
+  const daemon = createSupervisor(f.project, { report: () => {} });
+  t.after(daemon.shutdown);
+  f.responses.set('delivery-admin', args => daemon.handle('delivery-admin', args, undefined, { external: true }));
+  const results = [];
+  for (const [i, action] of ['mark-delivered', 'cancel', 'release'].entries()) {
+    const id = `f64ca955-0000-4000-8000-00000000000${i}`;
+    const createdAt = Date.now() - 159 * 60_000;
+    publish(f.project, { id, target: { addr: 'fixture-leader', provider: 'agy', backend: 'tui' }, phase: 'sending',
+      mode: 'queue', createdAt, stalledAt: createdAt, attemptAt: createdAt, text: 'synthetic stalled delivery',
+      pendingReason: 'awaiting-native-confirmation' });
+    const run = text => f.run(['admin', 'delivery', action, id, '--reason', text, '--json']);
+    const result = await run(reason);
+    results.push([result.code, result.code ? result.stderr + result.stdout : JSON.parse(result.stdout).delivery.status]);
+    if (result.code === 0) assert.equal((await run('duplicate action')).stdout, result.stdout);
+  }
+  assert.deepEqual(results, [[0, 'delivered'], [0, 'cancelled'], [0, 'queued']]);
+  const { messages } = JSON.parse(readFileSync(join(f.project, '.project/inbox/state.json'), 'utf8'));
+  assert.ok(messages.every(row => row.deliveryActions.length === 1 && row.deliveryActions[0].reason === reason));
+  assert.equal(messages[2].attemptAt, undefined);
+  assert.equal(messages[2].stalledAt, undefined);
+});
+
 test('invariant persistence managed alias usage is visible to status without extra delivery', async t => {
   const f = fixture(t);
   let external = 0;

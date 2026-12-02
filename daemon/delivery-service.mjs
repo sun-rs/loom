@@ -86,6 +86,7 @@ export function projectDelivery(project, sessions, { onEvent, longQueueMs, confi
         id: message.id, target: sessions.deliveryAddress(row), sender: message.from?.addr ?? 'loom',
         text: wireText(message.id, text), steer: message.mode === 'steer' && message.urgent === true,
         urgent: message.urgent === true,
+        ...(message.deliveryActions?.at(-1)?.syncJournal && { disposition: message.deliveryActions.length }),
         combine: message.mode === 'queue' && !message.startup && !message.gatePacket &&
           !message.batchId && !message.nextCard && !message.memoryAccess && !message.upgradeHold && !message.workerResume,
       });
@@ -95,6 +96,9 @@ export function projectDelivery(project, sessions, { onEvent, longQueueMs, confi
       return Boolean(row && active?.retarget(id, sessions.deliveryAddress(row)));
     },
     sendRaw: input => active.send({ ...input, combine: false }),
+    applyDisposition(id, { isolatedPayload, ...event }, sequence) {
+      return active?.applyDisposition(id, event, sequence, isolatedPayload && wireText(id, isolatedPayload));
+    },
     query: filter => active?.query(filter) ?? [],
     close() {
       permitted = () => false;

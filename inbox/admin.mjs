@@ -1,12 +1,13 @@
 import { CommandError } from '../cli/sessions.mjs';
 import { writableAgent } from '../lib/agent-state/state.mjs';
-import { messageIdPattern } from './message.mjs';
+import { deliveryFailed, messageIdPattern } from './message.mjs';
 import { readInbox } from './store.mjs';
 
 const minute = 60_000;
 export const heldDelivery = message => message?.phase === 'upgrade-held';
 export const manuallySettled = message => message?.phase === 'cancelled' || message?.received?.manual === true;
 export const releasedDelivery = message => message.deliveryActions?.at(-1)?.action === 'release';
+export const deliveryFinished = message => Boolean(message.received || message.phase === 'received' || deliveryFailed(message));
 
 function initialHoldReason(message, startedAt) {
   if (message.createdAt >= startedAt) return;
@@ -90,11 +91,11 @@ export function deliveryDecision(message, project) {
   return [{ id: `delivery-upgrade:${id}:${message.id}`, kind: 'decision', stage: 'upgrade-delivery', project,
     subject: message.id, owner: 'super', createdAt: at,
     text: `投递 ${message.id} 排队 ${Math.floor(ageMs / minute)}m${reason ? ` · ${reason}` : ''}${blockedBy ? ` · 前序 ${blockedBy}` : ''}。` +
-      '用 loom admin delivery mark-delivered / cancel / release 加此 ID，前两项需 --reason。',
+      '用 loom admin delivery mark-delivered / cancel / release 加此 ID 与 --reason。',
     close: disposition && { at: disposition.at, by: disposition.by, reason: disposition.action } }];
 }
 
-export function disposeDelivery(store, { action, id, reason }, at, by) {
+export function disposeDelivery(store, { action, id, reason }, at, by, delivery) {
   const status = new Map([['mark-delivered', 'delivered'], ['cancel', 'cancelled'], ['release', 'queued']]).get(action);
   if (!status || typeof id !== 'string' || !messageIdPattern.test(id) ||
       (reason !== undefined || action !== 'release') && (typeof reason !== 'string' || !reason.trim() ||
@@ -106,27 +107,46 @@ export function disposeDelivery(store, { action, id, reason }, at, by) {
   const message = store.messages.find(entry => entry.id === id);
   if (!message) throw new CommandError('not-found', 'No delivery with that ID');
   const upgradeId = message.upgradeHold?.id;
-  const retry = message.deliveryActions?.find(event => event.action === action && event.upgradeId === upgradeId);
-  if (retry) return { id, status, action, at: retry.at };
-  if (!['queued', 'upgrade-held'].includes(message.phase) || message.received) {
-    throw new CommandError('state-conflict', 'Delivery is no longer queued');
+  const previousAction = message.deliveryActions?.at(-1);
+  const record = delivery.query({ id })[0];
+  const again = action === 'release' && previousAction?.action === action && reason?.trim() !== previousAction.reason &&
+    message.stalledAt != null && message.stalledAt >= previousAction.at;
+  if (previousAction?.action === action && previousAction.upgradeId === upgradeId && !again) {
+    return { id, status, action, at: previousAction.at };
   }
-  if (action === 'release' && (message.attemptAt != null || message.stopAttemptAt != null)) {
-    throw new CommandError('state-conflict', 'Resolve the existing native write attempt with mark-delivered or cancel');
+  if (deliveryFinished(message) || ['delivered', 'abandoned'].includes(record?.status)) {
+    throw new CommandError('state-conflict', 'Delivery is already terminal');
   }
-  const carrier = message.combinedInto ? store.messages.find(item => item.id === message.combinedInto) : message;
-  if (carrier?.combinedWaves?.length) {
-    const cohort = store.messages.filter(item => item === carrier || carrier.combinedWaves.includes(item.id));
-    if (cohort.some(item => item !== message && (action === 'release' ? manuallySettled(item) : releasedDelivery(item)))) {
-      throw new CommandError('state-conflict', 'Frozen batch members must agree on whether to release the batch');
-    }
+  const attempted = message.attemptAt != null || message.stopAttemptAt != null || record?.attempts?.length ||
+    !['queued', 'upgrade-held'].includes(message.phase) || message.upgradeHold?.reason === 'legacy-write-uncertain';
+  if (action === 'release' && attempted && reason === undefined) {
+    throw new CommandError('invalid-arguments', 'Releasing an attempted delivery requires --reason TEXT');
   }
+  const isolate = action === 'release' && Boolean(message.combinedInto || message.combinedWaves?.length);
   const previous = { ...message };
-  message.deliveryActions = [...message.deliveryActions ?? [], { action, reason: reason?.trim(), at, by, upgradeId,
-    previousPhase: message.phase, previousIssue: message.issue }];
+  message.deliveryActions = [...message.deliveryActions ?? [], { action, reason: reason?.trim() ?? 'Super released queue hold', at, by, upgradeId,
+    syncJournal: true, ...(isolate && { isolatedPayload: message.text }),
+    previousPhase: message.phase, previousIssue: message.issue, previousReason: message.pendingReason,
+    previousAttemptAt: message.attemptAt ?? record?.attempts?.at(-1)?.sentAt, previousStopAttemptAt: message.stopAttemptAt }];
   message.phase = action === 'mark-delivered' ? 'received' : status;
   if (action === 'mark-delivered') message.received = { at, manual: true };
   if (action === 'cancel') { message.refusedAt = at; message.issue = 'cancelled-by-super'; }
+  if (action === 'release') {
+    for (const key of ['attemptAt', 'typedAt', 'hostAttempt', 'stopAttemptAt', 'hostStopAttempt', 'stopKeySent',
+      'stoppedAt', 'issue', 'pendingReason', 'stalledAt', 'refusedAt', 'waitingForWritable', 'providerPendingUntil']) {
+      delete message[key];
+    }
+    if (attempted && message.mode === 'interrupt') message.mode = 'queue';
+    // A frozen carrier may contain messages that Super already disposed of.
+    // An explicit retry sends only the selected envelope.
+    if (isolate) {
+      delete message.combinedInto;
+      delete message.combinedWaves;
+      delete message.wireBody;
+      delete message.payloadDigest;
+      if (message.deliveryModule) message.deliveryPayload = message.text;
+    }
+  }
   try { store.save(); }
   catch (error) {
     for (const field of Object.keys(message)) delete message[field];

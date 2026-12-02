@@ -1053,7 +1053,7 @@ test('invariant [idempotency] the broker surfaces one working queue and blocks u
   assert.equal(lines.filter(line => line.includes(queues[0].text)).length, 1);
   assert.ok(Buffer.byteLength(lines.join('\n')) <= 1024);
   const automatic = (await d.handle('todo', { action: 'list' })).todos.filter(item => item.kind === 'long-queue');
-  assert.equal(automatic.length, 1);
+  assert.equal(automatic.length, 0, 'a long-running turn alone does not age new deliveries');
   observation = { ...observation, state: 'idle', seq: 2 };
   await d.tick();
   await new Promise(resolve => setTimeout(resolve, 120));
@@ -4234,6 +4234,41 @@ test('T215 invariant [persistence] upgrade quarantine and Super dispositions ret
   assert.equal(state().find(item => item.id === mark).deliveryActions.at(-1).reason, 'confirmed out of band');
   assert.equal(state().filter(item => item.upgradeHold && !item.deliveryActions?.length).length, 5);
   assert.equal((await list()).filter(row => row.resolvedAt != null).length, 3);
+});
+
+test('invariant [persistence] ten-minute delivery stalls alert the sender, peer and Super once', async t => {
+  let at = Date.now();
+  const f = fixture(t, { now: () => at });
+  let d = f.daemon();
+  const { session: leader } = await f.spawn(d, 'leader', 'STALL-LEADER', undefined, { prompt: 'HOLD leader' });
+  const { session: auditor } = await f.spawn(d, 'auditor', 'STALL-AUDITOR', undefined, { prompt: 'HOLD auditor' });
+  const cases = [
+    [leader, 'sending', 'awaiting-native-confirmation', 'fixture-sender', ['auditor', 'fixture-sender', 'super']],
+    [auditor, 'upgrade-held', 'waiting-writable', leader.addr, ['leader', 'super']],
+    [leader, 'queued', 'agent-state-working', leader.addr, ['auditor', 'leader', 'super']],
+  ];
+  const ids = cases.map(([target, phase, pendingReason, sender]) => {
+    const id = randomUUID();
+    publish(f.project, { id, createdAt: at, phase, pendingReason, target: { ...target, provider: target.cli },
+      mode: 'queue', from: { addr: sender }, text: 'HOLD stall fixture' });
+    return id;
+  });
+  const owners = async id => (await d.handle('todo', { action: 'list' })).todos
+    .filter(row => row.kind === 'monitor-held-queue' && row.deliveryId === id).map(row => row.owner).sort();
+  at += 600_000;
+  await d.tick();
+  assert.deepEqual(await Promise.all(ids.map(owners)), [[], [], []]);
+  at++;
+  await d.tick();
+  const expected = cases.map(([, , , , recipients]) => recipients);
+  assert.deepEqual(await Promise.all(ids.map(owners)), expected);
+  await d.shutdown();
+  d = f.daemon();
+  await d.tick();
+  assert.deepEqual(await Promise.all(ids.map(owners)), expected);
+  await d.handle('delivery-admin', { action: 'cancel', id: ids[0], reason: 'fixture withdrawn' });
+  await d.tick();
+  assert.deepEqual(await owners(ids[0]), []);
 });
 
 test('T215 invariant [egress] R59 checks the 30-minute window and reads idle queue evidence without writes', async t => {

@@ -29,7 +29,7 @@ import { projectText, readArtifacts, safeName } from '../cli/artifacts.mjs';
 import { reportedContext } from '../cli/state.mjs';
 import { transcriptRows } from '../cli/turns.mjs';
 import { rootEvents, sessionContext } from '../lib/session-context.mjs';
-import { defaultStallMs, defaultWorkingQueueMs, inbox, pendingWork, receipt, stalledDeliveries, stallText, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
+import { defaultStallMs, defaultWorkingQueueMs, inbox, overdueDeliveries, pendingWork, receipt, stalledDeliveries, suppressedReplies, suppressedReplyText } from '../inbox/engine.mjs';
 import { checkUpgradeQueue, deliveryDecision, heldDelivery } from '../inbox/admin.mjs';
 import { conclusoryReply, deliveryFailed, isBlockedReply, messageIdPattern, receiptFields, replyConclusion } from '../inbox/message.mjs';
 import { relay } from '../relay/project.mjs';
@@ -184,7 +184,10 @@ export function createSupervisor(project, {
   const delivery = projectDelivery(project, sessions, {
     ...deliveryOptions,
     onEvent(event) {
-      reminders?.onDeliveryEvent(event);
+      const current = event.record && delivery.query({ id: event.record.id })[0];
+      if (!current?.disposition || current.disposition === event.record.disposition) {
+        reminders?.onDeliveryEvent(event);
+      }
       return deliveryOptions.onEvent?.(event);
     },
   });
@@ -237,6 +240,18 @@ export function createSupervisor(project, {
       monitor: {
         ...reminderOptions.monitor,
         isEnded: addr => sessions.deliveryRow(addr)?.endedAt != null,
+        stalls() {
+          return overdueDeliveries(mail.messages, now(), defaultWorkingQueueMs).flatMap(({ message, since, reason }) => {
+            if (['delivered', 'abandoned'].includes(delivery.query({ id: message.id })[0]?.status)) return [];
+            const target = sessions.rowFor(message.target.addr);
+            if (target?.endedAt != null) return [];
+            const sender = message.from?.addr ?? (message.startup ? target?.parent : undefined) ??
+              (message.userDelivery ? 'super' : undefined);
+            const senderRole = sender && reminderOwner(sender)?.role;
+            return [{ id: message.id, project: target?.project ?? project, target: message.target.addr, role: target?.role,
+              sender: ['leader', 'auditor', 'super'].includes(senderRole) ? senderRole : sender, since, reason }];
+          });
+        },
         roles(name) {
           const address = role => {
             const row = liveRole(name, role);
@@ -304,6 +319,7 @@ export function createSupervisor(project, {
 
   function activateDelivery() {
     delivery.activate();
+    mail.syncDispositions();
     reminders.activate(new Map(notifications.list(project, false, true)
       .filter(event => event.type === 'needs-decision' && event.resolvedAt != null)
       .map(event => ['decision:' + event.id, event])));
@@ -2541,8 +2557,7 @@ export function createSupervisor(project, {
           row && notice.from && parentFor(notice.from) === row.addr && !seenSuppressions.has(notice.id));
         const deliveryLines = [...rotationNotices.map(notice => ({ ...notice,
           text: Buffer.byteLength(notice.text) > 950 ? replyForDelivery(project, notice.text, 500) : notice.text })),
-          ...senderSuppressions.map(notice => ({ text: suppressedReplyText(notice), id: notice.id })),
-          ...senderStalls.map(delivery => ({ text: stallText(delivery) }))];
+          ...senderSuppressions.map(notice => ({ text: suppressedReplyText(notice), id: notice.id }))];
         let deliveryAppendix;
         const visibleIds = new Set();
         if (deliveryLines.length) {
@@ -2673,6 +2688,7 @@ export function createSupervisor(project, {
     const awaitingReceipts = new Set(mail.messages.filter(message =>
       message.expectReply && message.phase === 'sending' && !message.received).map(message => message.target.addr));
     if (awaitingReceipts.size) await mail.observe(awaitingReceipts, now(), policy.delivery?.stallMs ?? uncertainWindow ?? defaultStallMs);
+    reminders.refreshStalls();
     const extraction = projectMemory.tick(policy, mail.messages);
     if (memoryExtractorOptions || !policy.memory?.extractor) await extraction;
     for (const row of sessions.rows()) {
@@ -2852,6 +2868,7 @@ export function createSupervisor(project, {
       if (command === 'card-evidence') return cardEvidence(args);
       if (command === 'delivery-admin') {
         const delivery = mail.disposeDelivery(args, now(), rpcActor?.addr ?? 'super');
+        reminders.refreshStalls();
         todos.sync(messageTodos(mail.messages.find(message => message.id === delivery.id)));
         return { delivery };
       }

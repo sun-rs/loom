@@ -138,6 +138,7 @@ export function projectReminders(project, delivery, {
       }
     },
     onDeliveryEvent: event => instance?.onDeliveryEvent(event),
+    refreshStalls: () => instance?.refreshQuota(),
     refreshQuota: () => instance?.refreshQuota(),
     updateQuota(id, quota) {
       if (instance?.updateQuota(id, quota)) checkpoint();

@@ -6,12 +6,12 @@ import { writableAgent } from '../lib/agent-state/state.mjs';
 import { combinedDeliveryText, deliveryFailed, gateVerdict, receiptFields, replyConclusion, wireText } from './message.mjs';
 import { replyForDelivery } from './reply-file.mjs';
 import { defaultReplyBytes } from '../cli/policy.mjs';
-import { disposeDelivery, heldDelivery, manuallySettled, protectQueuedFollowers, protectUpgradeQueue, queueObservation,
+import { deliveryFinished, disposeDelivery, heldDelivery, manuallySettled, protectQueuedFollowers, protectUpgradeQueue, queueObservation,
   releasedDelivery, upgradeQueueBlockers } from './admin.mjs';
 
 export const defaultStallMs = 120_000;
 export const defaultWorkingQueueMs = 600_000;
-const awaitingDelivery = message => !message.received && !deliveryFailed(message) && !heldDelivery(message);
+const awaitingDelivery = message => !deliveryFinished(message) && !heldDelivery(message);
 export const stalledDelivery = message => awaitingDelivery(message) && message.stalledAt != null;
 
 function deliveryAge(message, at) {
@@ -27,6 +27,16 @@ export function stalledDeliveries(messages, at = Date.now()) {
 
 export const stallText = ({ id, target, reason, ageMs }) =>
   `your message ${id} to ${target} is not received (${reason}, ${Math.floor(ageMs / 1000)}s)`;
+
+export function overdueDeliveries(messages, at, threshold) {
+  return messages.flatMap(message => {
+    if (deliveryFinished(message) || message.idleAlarm || message.deliveryEscalations?.length) return [];
+    const since = releasedDelivery(message) ? message.deliveryActions.at(-1).at : message.createdAt;
+    if (at - since <= threshold) return [];
+    return [{ message, since, reason: message.pendingReason ?? (heldDelivery(message) ? 'upgrade-protected' :
+      message.phase === 'sending' ? 'awaiting-native-confirmation' : 'waiting-writable') }];
+  });
+}
 
 export function suppressedReplies(messages) {
   return messages.flatMap(({ id, from, target, completion, expectReply }) => expectReply && completion?.relay?.status === 'suppressed' ?
@@ -429,7 +439,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       }
     }
     for (const primary of primaries.values()) {
-      if (group.some(wave => wave.combinedInto === primary.id)) continue;
+      if (primary.payloadFrozen || group.some(wave => wave.combinedInto === primary.id)) continue;
       delete primary.combinedWaves;
       changed = true;
     }
@@ -530,7 +540,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         !delivery.active) return;
     const byId = new Map(all.map(message => [message.id, message]));
     const eligible = message => !heldDelivery(message) && (!canDispatchMessage || canDispatchMessage(message)) &&
-      !message.combinedWaves?.some(id => heldDelivery(byId.get(id)) || manuallySettled(byId.get(id)));
+      combinedAllowed(message, id => byId.get(id));
     const queued = group.filter(message => !message.deliveryModule && message.phase === 'queued' && eligible(message));
     const streams = queued.filter(message => message.streamAt != null && !releasedDelivery(message)).sort((a, b) => a.streamAt - b.streamAt);
     const receiving = group.some(message => message.phase === 'sending' || missingCompletion(message));
@@ -587,6 +597,14 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     for (const key of ['active', 'issue', 'refusedAt', 'waitingForWritable']) delete message[key];
   }
 
+  function combinedAllowed(message, find) {
+    return !message.combinedWaves?.some(id => {
+      const member = find(id);
+      return member && (releasedDelivery(member) && member.combinedInto !== message.id ||
+        heldDelivery(member) || manuallySettled(member));
+    });
+  }
+
   async function step(routeTarget, { quotaTarget, beforeDispatch, canDispatch, canDispatchMessage, messageIssue,
     now = Date.now, coalesceMs = 0, decorate } = {}) {
     store.ingest();
@@ -601,7 +619,8 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         item.mode === 'interrupt' && ['stopping', 'stopped'].includes(item.phase));
       return Boolean(message && message.target.addr === record.target.replace(/^oar:/, '') &&
         !deliveryFailed(message) && !heldDelivery(message) && !manuallySettled(message) &&
-        !interrupting && canDispatch?.(message.target) !== false && dispatchAllowed(upgradeQueueBlockers(store))(message));
+        !interrupting && combinedAllowed(message, id => messages.find(item => item.id === id)) &&
+        canDispatch?.(message.target) !== false && dispatchAllowed(upgradeQueueBlockers(store))(message));
     };
     // Stage every currently admitted message before waking the journal so it can
     // combine the eligible queue just before its native send.
@@ -750,8 +769,19 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     catch (error) { Object.assign(message, previous); throw error; }
   }
 
+  function applyDisposition(message) {
+    const sequence = message?.deliveryActions?.length;
+    const event = sequence && message.deliveryActions.at(-1);
+    if (event?.syncJournal) delivery.applyDisposition?.(message.id, event, sequence);
+  }
+
   return { step, observe, routesForTurn, enqueue, refuseQueued, handoverMessages, replayForResume, updateMessage,
     protectUpgradeQueue: upgrade => protectUpgradeQueue(store, upgrade),
-    disposeDelivery: (args, at, by) => disposeDelivery(store, args, at, by),
+    syncDispositions() { messages.forEach(applyDisposition); },
+    disposeDelivery(args, at, by) {
+      const result = disposeDelivery(store, args, at, by, delivery);
+      applyDisposition(messages.find(message => message.id === result.id));
+      return result;
+    },
     rerouteScheduledMessages: (previous, successor) => handoverMessages(previous, successor, true, true), messages };
 }
