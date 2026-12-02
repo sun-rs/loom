@@ -153,6 +153,7 @@ export function authorizeSocketCommand(command, args, actor, { workerUpgradePlan
   let allowed;
   if (command === 'activity-history') {
     if (args.raw === true && !seniorActivityRole(role)) throw new CommandError('raw-forbidden', 'Raw history requires an authenticated senior role');
+    if (role === 'worker') throw new CommandError('forbidden', `This Loom caller is not authorized for ${command}`);
     return;
   }
   if (readCommands.has(command)) return;

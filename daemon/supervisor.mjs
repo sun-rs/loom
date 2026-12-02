@@ -2778,6 +2778,7 @@ export function createSupervisor(project, {
         if (args.raw && !external && !seniorActivityRole(rpcActor?.role)) {
           throw new CommandError('raw-forbidden', 'Raw history requires an authenticated senior role');
         }
+        if (rpcActor?.role === 'worker') throw new CommandError('forbidden', `This Loom caller is not authorized for ${command}`);
         if (typeof args.target !== 'string' || !args.target.trim()) throw new CommandError('invalid-arguments', 'Select an activity history target');
         const chatbox = args.workerChatbox === true;
         const row = chatbox ? sessions.rowFor(args.target) :
