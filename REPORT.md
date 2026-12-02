@@ -23,7 +23,7 @@
 | `lib/agent-cli-render` | `/Users/sun/Code/exp-relay/agent-cli-render` | 修改 | `src/loom-manifest.mjs` |
 | `lib/agent-cli-render` | `/Users/sun/Code/exp-relay/agent-cli-render` | 修改 | `MANIFEST.sha256` |
 
-同步验收从卡面工作树执行以下两条命令，以均退出 0 且输出为空为准。Auditor 提出的 CCBaga 显式导入边界由 Super 在合入前裁决。
+同步验收从卡面工作树执行以下两条命令，以均退出 0 且输出为空为准。CCBaga 显式导入边界按 Super 裁决 `d3fd0752` ②执行。
 
 ```sh
 diff -rq lib/agent-accounts /Users/sun/Code/exp-relay/agent-accounts
@@ -75,6 +75,29 @@ npm_config_offline=true npm_config_userconfig=/dev/null \
 从 `lib/agent-accounts` 按 `git ls-files --deduplicate -z -- . ':(exclude)MANIFEST.sha256' | xargs -0 shasum -a 256 --` 重建清单。两模块分别执行 `shasum -a 256 -c MANIFEST.sha256`，退出 0，49/49 与 20/20 均为 `OK`。清单自身 SHA-256 分别为 `da5127a4780f4064760b946241a26de94557edf73e90c2ba79af3cca2b2a3e8c` 与 `87732fe71e96d3bf89ff9529411a2518012dd73ac4d05282b2d6b9ad4d6e4f78`。本报告首节的同步清单逐项对应 Git 和仓外只读差异，由 Super 合入前同步。`git diff --stat eca9f4d4..HEAD -- skills/loom` 输出为空，R54 +0 B。
 
 原件在 `/private/tmp/lw-5691ddb9-4733-4f11-89d9-15435043a234/t/claude-accounts-fix/`，包括 `codex-red.tap`、`claude-red.tap`、`scoped-green.tap`、`baseline-hot-upgrade.tap`、`vault-green.tap`、`lint.log`、两份 `*-shasum.log`、`sync-git-diff.log` 及两份 `*-external-diff.log`。候选和沙箱偏差随原卡由 Leader 接收。
+
+---
+
+## CLAUDE-ACCOUNTS-DEV-1-FIX 的 CCBaga OAuth 扩展
+
+按 Super 裁决 `d3fd0752` ②（选 B）在同一工作树继续，受管 `"$LOOM_BIN" card check` 退出 0。续作起点为干净的 `feat/claude-accounts-dev-1`，HEAD `842f5ede186caefc51dad42637b98b0f9cf3fbd8`。RED `0a75a661d5f86601fe7382ee9deefbea50ccd2dd`。旧断言只检查登记空目录。新断言检查 `0600` 槽配置、按 NFC 路径哈希的专属 Keychain 服务，以及有凭据 `ready`、无凭据 `login-required` 的回执和状态。
+
+归档通过认证与身份核对后，优先从 manifest 精确匹配的 Keychain 服务取得 OAuth，按需回退到归档内的凭据文件。写入器经 stdin 收取凭据，使用后清零 Buffer。专属条目按本机用户和请求所有权标记提交及回滚。`LOOM_ADDR` 只要存在就拒绝。只有设定 `LOOM_EXTERNAL_SUPER=1` 的外部 shell 可导入。离线夹具覆盖默认项与默认目录守恒、恶意字段与写入错误的输出隔离、重试、幂等和回滚。[导入数据与回滚边界](docs/research/2026-12-02-claude-accounts-ccbaga-import.md)
+
+```sh
+bin/loom-node test-support/run.mjs --test-force-exit --test-reporter=tap cli/accounts-ccbaga.test.mjs
+bin/loom-node test-support/run.mjs --test-force-exit --test-reporter=tap \
+  cli/accounts-ccbaga.test.mjs cli/accounts.test.mjs cli/global-accounts.test.mjs \
+  cli/launch.test.mjs cli/loom.test.mjs daemon/account-wiring.test.mjs lib/agent-cli-render/test/core.test.mjs
+npm_config_offline=true npm_config_userconfig=/dev/null \
+  npm_config_cache="$TMPDIR/claude-ccbaga-slot-restore/npm-cache" npm run lint
+```
+
+首条命令在 RED 退出 1，13 项中 5 项按预期失败。第二条在 GREEN 退出 0，124 通过、0 失败、0 跳过、0 取消，包含 15 项 CCBaga 夹具测试。Lint 检查 515 个文件，0 错，退出 0。Keychain 测试使用注入的离线 mock。原生桥接探针用合成 stdin 验证 JXA 参数、字节输入和 Security 常量，真实 Keychain 写入及 CCP 现场探测仍待授权验收。
+
+两个模块分别执行 `shasum -a 256 -c MANIFEST.sha256`，49/49 和 20/20 均为 `OK`，退出 0。`lib/agent-cli-render/MANIFEST.sha256` 随 CLI 帮助更新而重算，清单自身 SHA-256 为 `14ada588779e049894ce835c8a3742dc919d7fb17b23de79000271aeaa37c0c7`。首节所列 12 项同步路径与 Git 和仓外只读差异一致。`git diff --stat eca9f4d4..HEAD -- skills/loom` 输出为空，R54 +0 B。
+
+原件保存在 `/private/tmp/lw-5691ddb9-4733-4f11-89d9-15435043a234/t/claude-ccbaga-slot-restore/`，含 `red.tap`、`green-scoped.tap`、`lint.log`、`bridge-probe.log`、两份 `*-shasum.log` 和三份同步差异日志。Leader 接收固定候选，Super 在合入前办理仓外模块同步和获准的现场验收。
 
 ---
 

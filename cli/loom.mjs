@@ -478,14 +478,14 @@ export async function main(argv, manualOptions) {
     }
     if (invocation.entry.dispatch === 'claude-ccbaga-import') {
       if (invocation.kind === 'error') invalid('Check arguments with loom admin accounts claude ccbaga import --help.');
-      if (process.env.LOOM_ADDR || process.env.LOOM_EXTERNAL_SUPER !== '1') {
+      if (Object.hasOwn(process.env, 'LOOM_ADDR') || process.env.LOOM_EXTERNAL_SUPER !== '1') {
         throw new CommandError('forbidden', 'CCBaga registration requires an external Super shell');
       }
       const { runClaudeCcbagaImport } = await import('./accounts.mjs');
       const { readPolicy } = await import('./policy.mjs');
       const { positionals, values } = invocation;
       const projectAccounts = readPolicy(projectDirectory(values.project), { optional: true }).accounts;
-      const result = await runClaudeCcbagaImport(positionals, values, projectAccounts);
+      const result = await runClaudeCcbagaImport(positionals, values, projectAccounts, manualOptions?.ccbagaKeychain);
       if (values.json) output.json(result);
       else output.human(`claude · ${result.accountRef} · ${result.configDir} · ${result.status} · ${result.operationId}`);
       return 0;

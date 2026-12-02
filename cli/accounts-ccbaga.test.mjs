@@ -11,6 +11,7 @@ import { checkClaudeBinding } from '../daemon/claude-slot.mjs';
 import { resolveAccounts } from '../lib/accounts/global.mjs';
 import { selectedClaudeAccount } from '../lib/accounts/profiles.mjs';
 import { main } from './loom.mjs';
+import { CommandError } from './sessions.mjs';
 
 const identity = 'a'.repeat(32);
 const generation = 'c'.repeat(32) + '.baga';
@@ -19,6 +20,7 @@ const anotherOperation = '00000000-0000-4000-8000-000000000002';
 const displayName = 'Private fixture label';
 const fixtureSecret = 'synthetic archive OAuth marker';
 const fixtureAccount = { accountUuid: 'account-a', emailAddress: 'Team-A@example.test', organizationUuid: 'org-a' };
+const serviceFor = dir => 'Claude Code-credentials-' + createHash('sha256').update(dir.normalize('NFC')).digest('hex').slice(0, 8);
 
 function tarMember(name, contents, type = '0') {
   const body = Buffer.from(contents);
@@ -50,7 +52,7 @@ function syntheticArchive(key, accountKey, { legacy, manifestId = identity, link
   const longPath = 'data/2/' + 'long'.repeat(27);
   const packed = Buffer.concat([
     tarMember('data/0', JSON.stringify(hasFile ? secret('synthetic file OAuth marker') : {})),
-    tarMember('data/1', JSON.stringify({ oauthAccount: fixtureAccount, primaryApiKey: 'fixture-api-key' })),
+    tarMember('data/1', JSON.stringify({ oauthAccount: { ...fixtureAccount, token: fixtureSecret }, primaryApiKey: 'fixture-api-key' })),
     tarMember('data/2/', '', '5'), tarMember('././@LongLink', longPath + '\0', 'L'),
     tarMember(longPath, randomBytes(70_000), linked ? '2' : '0'),
     tarMember('manifest.json', JSON.stringify(manifest)), Buffer.alloc(1024),
@@ -120,12 +122,18 @@ function fixture(t, options = {}) {
     return true;
   });
   const items = new Map([['Claude Code-credentials', 'default-item-marker']]);
+  const owners = new Map();
   const keychain = {
-    put: t.mock.fn(async (service, bytes) => {
+    put: t.mock.fn(async (service, bytes, owner) => {
+      if (items.has(service)) throw new Error('Fixture item exists');
       items.set(service, JSON.parse(bytes));
-      if (options.failKeychain) throw new Error(fixtureSecret);
+      owners.set(service, owner);
+      if (options.failKeychain && keychain.put.mock.callCount() === 0) throw new CommandError('fixture', fixtureSecret);
     }),
-    remove: t.mock.fn(async service => { items.delete(service); }),
+    remove: t.mock.fn(async (service, owner) => {
+      if (options.failRemove && keychain.remove.mock.callCount() === 0) throw new Error(fixtureSecret);
+      if (owners.get(service) === owner) items.delete(service);
+    }),
   };
   const run = async ({ from = vault, ref = 'team-a', id = operation, paused = true,
     email = 'team-a@example.test', account } = {}) => {
@@ -178,7 +186,7 @@ for (const [credentialSource, token] of [['both', fixtureSecret], ['file', 'synt
     const first = await f.run();
     assert.equal(first.result.status, 'ready');
     const { configDir } = first.result;
-    const service = 'Claude Code-credentials-' + createHash('sha256').update(configDir.normalize('NFC')).digest('hex').slice(0, 8);
+    const service = serviceFor(configDir);
     const [call] = f.keychain.put.mock.calls;
     assert.equal(call.arguments[0], service);
     assert.ok(call.arguments[1].every(byte => byte === 0));
@@ -198,14 +206,38 @@ for (const [credentialSource, token] of [['both', fixtureSecret], ['file', 'synt
 
 test('invariant [egress] CCBaga rejects managed shells including an empty LOOM_ADDR', async t => {
   const f = fixture(t, { credentialSource: 'keychain' });
-  t.after(() => { delete process.env.LOOM_ADDR; });
-  process.env.LOOM_ADDR = '';
-  assert.equal((await f.run()).result.error?.code, 'forbidden');
+  const original = process.env.LOOM_ADDR;
+  t.after(() => original === undefined ? delete process.env.LOOM_ADDR : process.env.LOOM_ADDR = original);
+  for (const address of ['', 'managed-fixture']) {
+    process.env.LOOM_ADDR = address;
+    assert.equal((await f.run()).result.error?.code, 'forbidden');
+  }
   delete process.env.LOOM_ADDR;
   process.env.LOOM_EXTERNAL_SUPER = '0';
   assert.equal((await f.run()).result.error?.code, 'forbidden');
   assert.equal(f.keychain.put.mock.callCount(), 0);
   assert.equal(existsSync(f.table), false);
+});
+
+test('invariant [retry] CCBaga retries its own residue when Keychain rollback was interrupted', async t => {
+  const f = fixture(t, { credentialSource: 'keychain', failKeychain: true, failRemove: true });
+  const slot = join(dirname(f.table), 'claude-ccbaga-' + operation);
+  const service = serviceFor(slot);
+  assert.equal((await f.run()).result.error?.code, 'ccbaga-import-io');
+  assert.ok(f.items.has(service));
+  assert.equal(existsSync(f.table), false);
+  assert.equal((await f.run()).result.status, 'ready');
+  assert.deepEqual(readdirSync(slot), ['.claude.json']);
+  assert.equal(f.keychain.put.mock.callCount(), 2);
+});
+
+test('invariant [persistence] CCBaga preserves a Keychain item owned by a different operation', async t => {
+  const f = fixture(t, { credentialSource: 'keychain' });
+  const service = serviceFor(join(dirname(f.table), 'claude-ccbaga-' + operation));
+  f.items.set(service, 'unrelated-item');
+  assert.equal((await f.run()).result.error?.code, 'ccbaga-import-io');
+  assert.equal(f.items.get(service), 'unrelated-item');
+  assert.deepEqual(readdirSync(dirname(f.table)), []);
 });
 
 test('invariant [retry] CCBaga removes a partial Keychain write without leaking the writer error', async t => {
@@ -272,16 +304,16 @@ test('CCBaga import preserves a previously implicit Claude selection', async t =
 });
 
 test('CCBaga imports a legacy gzip snapshot and compares both requested identity fields', async t => {
-  const f = fixture(t, { legacy: true });
+  const f = fixture(t, { legacy: true, credentialSource: 'file' });
   assert.equal((await f.run({ email: 'wrong@example.test' })).result.error?.code, 'ccbaga-identity-mismatch');
   assert.equal((await f.run({ account: 'account-a:other-org' })).result.error?.code, 'ccbaga-identity-mismatch');
   assert.equal(existsSync(f.table), false);
-  assert.equal((await f.run({ account: 'account-a:org-a' })).code, 0);
+  assert.equal((await f.run({ account: 'account-a:org-a' })).result.status, 'ready');
   assert.equal(resolveAccounts().profiles[0].expectedIdentity, 'account-a:org-a');
 });
 
 test('invariant [egress] CCBaga rejects damaged frames, wrong keys and invalid archive boundaries', async t => {
-  const f = fixture(t);
+  const f = fixture(t, { credentialSource: 'keychain' });
   const initial = readFileSync(f.archive);
   const damaged = Buffer.from(initial);
   damaged[80] ^= 1;
@@ -301,6 +333,7 @@ test('invariant [egress] CCBaga rejects damaged frames, wrong keys and invalid a
   db.close();
   writeFileSync(join(f.vault, 'key.bin'), randomBytes(32));
   assert.equal((await f.run()).result.error?.code, 'invalid-ccbaga-archive');
+  assert.equal(f.keychain.put.mock.callCount(), 0);
 });
 
 for (const [name, options] of [
