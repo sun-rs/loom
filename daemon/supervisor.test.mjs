@@ -175,7 +175,7 @@ function fixture(t, options) {
   return { daemon, spawn, barrier, read, policy, git, sessions, prompts, resumes, project };
 }
 
-for (const scenario of ['normalized acknowledgement', 'verified business turn', 'delivery grace', 'retiring write fence']) {
+for (const scenario of ['normalized acknowledgement', 'verified business turn', 'delivery grace', 'retiring write fence', 'the verified Claude slot']) {
   test(`role-name rotation uses ${scenario}`, async t => {
     let advance = 0;
     let keepOld = false;
@@ -183,12 +183,30 @@ for (const scenario of ['normalized acknowledgement', 'verified business turn', 
     const f = fixture(t, { now: () => Date.now() + advance, beforeDispose(row) {
       if (keepOld && row.addr === old?.addr) throw Object.assign(new Error('Close outcome unknown'), { code: 'close-unknown' });
     } });
+    const claude = scenario === 'the verified Claude slot';
+    const profiles = ['first', 'second'].map(accountRef => ({ cli: 'claude', accountRef,
+      configDir: join(f.project, accountRef), models: ['model'], expectedEmail: accountRef + '@example.test' }));
+    const select = accountRef => f.policy({ accounts: { profiles, activeProfiles: { claude: accountRef } } });
+    if (claude) {
+      const previousHome = process.env.HOME;
+      process.env.HOME = join(f.project, 'home');
+      t.after(() => { process.env.HOME = previousHome; });
+      const entry = join(process.env.HOME, '.local/bin/claude');
+      mkdirSync(dirname(entry), { recursive: true });
+      writeFileSync(entry, `#!/bin/sh
+[ "$*" = "auth status --json" ] || exit 1
+printf '{"loggedIn":true,"authMethod":"claude.ai","email":"%s@example.test"}\\n' "\${CLAUDE_CONFIG_DIR##*/}"
+`, { mode: 0o700 });
+      for (const { configDir } of profiles) mkdirSync(configDir);
+      select('first');
+    }
     const d = f.daemon();
-    ({ session: old } = await f.spawn(d, 'leader', 'OLD', undefined, { prompt: 'HOLD startup' }));
+    ({ session: old } = await f.spawn(d, 'leader', 'OLD', undefined, { prompt: 'HOLD startup', ...(claude && { cli: 'claude' }) }));
     await d.tick();
     f.sessions.get(old.addr).finish('Ready.');
     await d.tick();
     await assert.rejects(d.handle('rotate', { target: 'leader' }, old.addr), { code: 'invalid-arguments' });
+    if (claude) select('second');
     const pending = d.handle('rotate', { target: 'leader' }).catch(error => ({ error }));
     if (scenario === 'delivery grace') advance = 16 * 60_000;
     for (let i = 0; i < 12 && f.sessions.size === 1; i++) {
@@ -197,6 +215,10 @@ for (const scenario of ['normalized acknowledgement', 'verified business turn', 
     }
     assert.equal(f.sessions.size, 2, (await Promise.race([pending, nextTurn()]))?.error?.message);
     const next = [...f.sessions.keys()].find(addr => addr !== old.addr);
+    if (claude) {
+      const [previous, successor] = [old.addr, next].map(addr => f.read(`loomd/sessions/${addr}.json`));
+      for (const key of ['accountRef', 'accountDir', 'claudeConfigDir', 'claudeIdentity']) assert.equal(successor[key], previous[key], key);
+    }
     for (let i = 0; i < 8 && !f.prompts.some(item => item.addr === next); i++) await d.tick();
     const wire = f.prompts.find(item => item.addr === next).input;
     const ack = wire.match(/^HANDOVER-ACK [a-f0-9]+$/m)[0];
