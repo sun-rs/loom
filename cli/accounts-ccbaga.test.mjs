@@ -1,34 +1,91 @@
 import assert from 'node:assert/strict';
-import { createCipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { constants, gzipSync, zstdCompressSync } from 'node:zlib';
 import { checkClaudeBinding } from '../daemon/claude-slot.mjs';
 import { resolveAccounts } from '../lib/accounts/global.mjs';
 import { selectedClaudeAccount } from '../lib/accounts/profiles.mjs';
 import { main } from './loom.mjs';
 
 const identity = 'a'.repeat(32);
+const generation = 'c'.repeat(32) + '.baga';
 const operation = '00000000-0000-4000-8000-000000000001';
 const anotherOperation = '00000000-0000-4000-8000-000000000002';
 const displayName = 'Private fixture label';
 const fixtureSecret = 'synthetic archive OAuth marker';
+const fixtureAccount = { accountUuid: 'account-a', emailAddress: 'Team-A@example.test', organizationUuid: 'org-a' };
 
-function fixture(t) {
+function tarMember(name, contents, type = '0') {
+  const body = Buffer.from(contents);
+  const header = Buffer.alloc(512);
+  header.write(name, 0, 100, 'utf8');
+  header.write('0000600\0', 100);
+  header.write(body.length.toString(8).padStart(11, '0') + '\0', 124);
+  header.fill(32, 148, 156);
+  header.write(type, 156);
+  header.write('ustar  \0', 257);
+  header.write(header.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0') + '\0 ', 148);
+  return Buffer.concat([header, body, Buffer.alloc((512 - body.length % 512) % 512)]);
+}
+
+function syntheticArchive(key, accountKey, { legacy, manifestId = identity, linked = false } = {}) {
+  const home = '/synthetic-home';
+  const sources = [
+    { path: home + '/.claude/.credentials.json', category: 'account', keys: ['claudeAiOauth'] },
+    { path: home + '/.claude.json', category: 'account', keys: ['oauthAccount'] },
+    { path: home + '/Library/Application Support/Claude/Local Storage', category: 'desktop', keys: [] },
+  ];
+  const secret = { claudeAiOauth: { accessToken: fixtureSecret, refreshToken: 'fixture-refresh' } };
+  const manifest = { version: 1, id: manifestId, home, platform: 'macos', policy: {}, sources,
+    credentials: [{ service: 'Claude Code-credentials', account: 'fixture', data: Buffer.from(JSON.stringify(secret)).toString('base64') }],
+    fingerprints: [[], [], []], ...(!legacy && { account_key: accountKey }) };
+  const longPath = 'data/2/' + 'long'.repeat(27);
+  const packed = Buffer.concat([
+    tarMember('data/0', JSON.stringify(secret)),
+    tarMember('data/1', JSON.stringify({ oauthAccount: fixtureAccount, primaryApiKey: 'fixture-api-key' })),
+    tarMember('data/2/', '', '5'), tarMember('././@LongLink', longPath + '\0', 'L'),
+    tarMember(longPath, randomBytes(70_000), linked ? '2' : '0'),
+    tarMember('manifest.json', JSON.stringify(manifest)), Buffer.alloc(1024),
+  ]);
+  const compressed = legacy ? gzipSync(packed) :
+    zstdCompressSync(packed, { params: { [constants.ZSTD_c_checksumFlag]: 1 } });
+  const magic = Buffer.from('BAGAID01');
+  const wrapNonce = randomBytes(12);
+  const dataKey = randomBytes(32);
+  const seal = (secretKey, nonce, aad, bytes) => {
+    const cipher = createCipheriv('aes-256-gcm', secretKey, nonce).setAAD(aad);
+    return Buffer.concat([cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
+  };
+  const frames = [magic, wrapNonce, seal(key, wrapNonce, magic, dataKey)];
+  for (let counter = 0, start = 0; start <= compressed.length; counter++) {
+    const size = Math.min(64 * 1024, compressed.length - start);
+    const nonce = Buffer.alloc(12);
+    nonce.writeBigUInt64BE(BigInt(counter), 4);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(size + 16);
+    frames.push(length, seal(dataKey, nonce, length, compressed.subarray(start, start + size)));
+    if (size === 0) break;
+    start += size;
+  }
+  return Buffer.concat(frames);
+}
+
+function fixture(t, options = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'baga-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const vault = join(root, 'identity-vault');
   const dbPath = join(vault, 'identities.sqlite');
-  const archive = join(vault, 'a-generation.baga');
+  const archive = join(vault, generation);
   const table = join(root, 'loom', 'accounts.json');
   const defaultSlot = join(root, '.claude');
   const key = randomBytes(32);
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  const encrypted = Buffer.concat([iv, cipher.update(fixtureSecret), cipher.final(), cipher.getAuthTag()]);
+  const accountKey = createHmac('sha256', key).update('["uuid","account-a","org-a"]').digest('hex');
+  const encrypted = syntheticArchive(key, accountKey, options);
   mkdirSync(vault, { mode: 0o700 });
   mkdirSync(defaultSlot, { mode: 0o700 });
   mkdirSync(dirname(table), { mode: 0o700 });
@@ -45,7 +102,7 @@ function fixture(t) {
     INSERT INTO state VALUES ('active', 'current');
     INSERT INTO browser_bindings VALUES ('${identity}', 'unrelated-browser-slot', 1);`);
   db.prepare('INSERT INTO identities VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
-    identity, displayName, 'a-generation.baga', 1700000000000, encrypted.length, '{}', 0, 'b'.repeat(64));
+    identity, displayName, generation, 1700000000000, encrypted.length, '{}', 0, options.catalogKey ?? accountKey);
   db.close();
   for (const [name, value] of Object.entries({ HOME: root, LOOM_ACCOUNTS_FILE: table, LOOM_EXTERNAL_SUPER: '1' })) {
     const previous = process.env[name];
@@ -59,9 +116,11 @@ function fixture(t) {
     stdout.push(chunk);
     return true;
   });
-  const run = async ({ from = vault, ref = 'team-a', id = operation, paused = true } = {}) => {
+  const run = async ({ from = vault, ref = 'team-a', id = operation, paused = true,
+    email = 'team-a@example.test', account } = {}) => {
     const code = await main(['admin', 'accounts', 'claude', 'ccbaga', 'import', identity, '--project', root,
-      '--from-vault', from, '--account-ref', ref, '--operation-id', id, '--expected-email', 'team-a@example.test',
+      '--from-vault', from, '--account-ref', ref, '--operation-id', id, '--expected-email', email,
+      ...(account ? ['--expected-identity', account] : []),
       '--cell-egress', 'cell-east', ...(paused ? ['--confirm-source-paused'] : []), '--json']);
     return { code, result: JSON.parse(stdout.at(-1)) };
   };
@@ -148,3 +207,47 @@ test('CCBaga import preserves a previously implicit Claude selection', async t =
   assert.deepEqual(selectedClaudeAccount(resolveAccounts()), existing);
   assert.deepEqual(resolveAccounts().activeProfiles, {});
 });
+
+test('CCBaga imports a legacy gzip snapshot and compares both requested identity fields', async t => {
+  const f = fixture(t, { legacy: true });
+  assert.equal((await f.run({ email: 'wrong@example.test' })).result.error?.code, 'ccbaga-identity-mismatch');
+  assert.equal((await f.run({ account: 'account-a:other-org' })).result.error?.code, 'ccbaga-identity-mismatch');
+  assert.equal(existsSync(f.table), false);
+  assert.equal((await f.run({ account: 'account-a:org-a' })).code, 0);
+  assert.equal(resolveAccounts().profiles[0].expectedIdentity, 'account-a:org-a');
+});
+
+test('invariant [egress] CCBaga rejects damaged frames, wrong keys and invalid archive boundaries', async t => {
+  const f = fixture(t);
+  const initial = readFileSync(f.archive);
+  const damaged = Buffer.from(initial);
+  damaged[80] ^= 1;
+  for (const invalid of [damaged, initial.subarray(0, -1), Buffer.concat([initial, Buffer.of(0)])]) {
+    writeFileSync(f.archive, invalid);
+    const db = new DatabaseSync(f.dbPath);
+    db.prepare('UPDATE identities SET bytes = ?').run(invalid.length);
+    db.close();
+    const result = await f.run();
+    assert.equal(result.result.error?.code, 'invalid-ccbaga-archive');
+    assert.doesNotMatch(JSON.stringify(result), /synthetic archive OAuth marker|fixture-refresh|fixture-api-key/);
+    assert.equal(existsSync(f.table), false);
+  }
+  writeFileSync(f.archive, initial);
+  const db = new DatabaseSync(f.dbPath);
+  db.prepare('UPDATE identities SET bytes = ?').run(initial.length);
+  db.close();
+  writeFileSync(join(f.vault, 'key.bin'), randomBytes(32));
+  assert.equal((await f.run()).result.error?.code, 'invalid-ccbaga-archive');
+});
+
+for (const [name, options] of [
+  ['wrong manifest ID', { manifestId: 'd'.repeat(32) }],
+  ['mismatched SQLite HMAC', { catalogKey: 'b'.repeat(64) }],
+  ['linked tar member', { linked: true }],
+]) {
+  test('CCBaga rejects authenticated archives with ' + name, async t => {
+    const f = fixture(t, options);
+    assert.equal((await f.run()).result.error?.code, 'invalid-ccbaga-archive');
+    assert.deepEqual(readdirSync(dirname(f.table)), []);
+  });
+}
