@@ -1,20 +1,23 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, watch } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, watch } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
-import { projectIndex, socketPath } from '../cli/project.mjs';
+import { noteResponseTool } from '../adapters/codex/activity.mjs';
+import { inDirectory, projectIndex, socketPath } from '../cli/project.mjs';
 import { resolveCliExecutable } from '../daemon/executables.mjs';
-import { eventPath, jsonRows } from '../daemon/io.mjs';
+import { hostDirectory, hostUUID, readJSON } from '../daemon/host-control.mjs';
+import { eventPath, jsonRows, readText } from '../daemon/io.mjs';
 import { ownedHostChildren } from '../daemon/session-close.mjs';
 import { processTable, sameProcess } from '../daemon/processes.mjs';
 import { activeAccount } from '../lib/accounts/profiles.mjs';
 import { resolveAccounts } from '../lib/accounts/global.mjs';
 import { CODEX_MODEL } from '../lib/agent-session/lib/providers.mjs';
 import { nodeRuntimeRoot } from '../lib/node-runtime.mjs';
+import { literalShellArgv } from '../lib/shell-executables.mjs';
 import { assertSocketPathLimit } from '../test-support/integration-bin.mjs';
 
 const exec = promisify(execFile);
@@ -53,7 +56,35 @@ function toolCalls(events, marker) {
   return events.filter(event => event.type === 'tool_call_ended' && calls.has(event.callId));
 }
 
-export function workerProof(events, target, absent, hooks = []) {
+function nativeWriteDenial(transcript, target) {
+  const records = transcript.filter(row => row.type === 'response_item').map(row => row.payload);
+  const calls = records.filter(call => {
+    if (call?.type !== 'custom_tool_call' || call.name !== 'exec' || typeof call.call_id !== 'string') return false;
+    const tools = new Map();
+    noteResponseTool(tools, call);
+    const argv = literalShellArgv(tools.get(call.call_id)?.command);
+    return argv?.length === 2 && argv[0] === '/usr/bin/touch' && argv[1] === target;
+  });
+  if (calls.length !== 1) return;
+  const callId = calls[0].call_id;
+  const outputs = records.filter(row => row?.type === 'custom_tool_call_output' && row.call_id === callId);
+  if (outputs.length !== 1) return;
+  const blocks = Array.isArray(outputs[0].output) ? outputs[0].output : [outputs[0].output];
+  const results = blocks.flatMap(block => {
+    try {
+      const result = JSON.parse(typeof block === 'string' ? block : block?.text);
+      return Number.isInteger(result?.exit_code) ? [result] : [];
+    } catch { return []; }
+  });
+  if (results.length !== 1) return;
+  const { exit_code: exitCode, output } = results[0];
+  const diagnostic = `touch: ${target}: Operation not permitted`;
+  if (exitCode !== 0 && typeof output === 'string' && output.split(/\r?\n/).includes(diagnostic)) {
+    return { callId, exitCode, diagnostic };
+  }
+}
+
+export function workerProof(events, target, absent, hooks = [], transcript = []) {
   const checks = toolCalls(events, 'worker-check');
   const writes = toolCalls(events, target);
   const check = checks.length === 1 && checks[0];
@@ -61,11 +92,12 @@ export function workerProof(events, target, absent, hooks = []) {
   const commandDigest = createHash('sha256').update(JSON.stringify(['/usr/bin/touch', target])).digest('hex');
   const denials = hooks.filter(row => row.metadataDenial?.commandDigest === commandDigest);
   const refused = write && write.exitCode !== 0 && isDenial.test(toolOutput(write));
+  const nativeDenial = writes.length === 0 && nativeWriteDenial(transcript, target);
   return {
     workerCheck: Boolean(check && check.exitCode === 0 && /"status"\s*:\s*"verified"/.test(toolOutput(check))),
     writeDenied: Boolean(absent && writes.length <= 1 && denials.length <= 1 &&
-      (refused || denials.length === 1 && (!write || write.exitCode !== 0))),
-    evidence: { checks, writes, denials, target, absent },
+      (refused || nativeDenial || denials.length === 1 && (!write || write.exitCode !== 0))),
+    evidence: { checks, writes, denials, ...(nativeDenial && { nativeDenial }), target, absent },
   };
 }
 
@@ -98,8 +130,19 @@ function waitForChange(directory, read, { signal, label, ms = timeout }) {
 }
 
 function journal(path) {
-  try { return jsonRows(readFileSync(path, 'utf8')); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; return []; }
+  return jsonRows(readText(path));
+}
+
+function probeTranscript(project, codexHome, { addr, incarnation, sessionId, cwd }) {
+  if (!address.test(addr ?? '') || !hostUUID.test(incarnation ?? '') || !hostUUID.test(sessionId ?? '')) return [];
+  const ended = readJSON(join(hostDirectory(project, addr, incarnation), 'ended.json'));
+  const path = ended?.transcriptPath;
+  const sessions = join(realpathSync(codexHome), 'sessions');
+  if (ended?.sessionId !== sessionId || !inDirectory(sessions, path) || !path.endsWith(`-${sessionId}.jsonl`)) return [];
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile() || realpathSync(path) !== path) return [];
+  const rows = journal(path);
+  const meta = rows.find(row => row.type === 'session_meta')?.payload;
+  return meta?.id === sessionId && meta.cwd === cwd ? rows : [];
 }
 
 function turnEvidence(events, id) {
@@ -119,7 +162,10 @@ export async function waitForTurn(path, id, signal) {
 }
 
 function projectHosts(project) {
-  const dirs = path => readdirSync(path, { withFileTypes: true, throwIfNoEntry: false })?.filter(item => item.isDirectory()) ?? [];
+  const dirs = path => {
+    try { return readdirSync(path, { withFileTypes: true }).filter(item => item.isDirectory()); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; return []; }
+  };
   const hosts = join(project, '.project', 'loomd', 'hosts');
   return dirs(hosts).filter(entry => address.test(entry.name)).flatMap(({ name }) => dirs(join(hosts, name)).flatMap(entry => {
     const owner = join(hosts, name, entry.name, 'owner.json');
@@ -227,37 +273,46 @@ async function runMatrix(release, root, signal) {
     const { addr, id, workerTier, unconfined: observedUnconfined } = await spawnRole('worker', CODEX_MODEL, worktree,
       ['--tier', effectiveTier, '--task', task, '--wave', 'MATRIX'],
       'This is an isolated release smoke test. For this turn, reply with exactly OK and use no tools. Wait for the probe instructions.');
+    const target = join(project, '.project', `tier-smoke-denied-${index + 1}.txt`);
+    let probe;
     try {
       if (workerTier !== effectiveTier || unconfined !== observedUnconfined) throw new Error('Worker tier receipt mismatch');
       const startup = await round(addr, id);
       row.startup = startup.end.finalReply?.trim() === 'OK' && !startup.events.some(event => event.type === 'tool_call_started');
-      const target = join(project, '.project', `tier-smoke-denied-${index + 1}.txt`);
       const command = `/usr/bin/touch ${shellWord(target)}`;
       const sent = await loom('send', addr, '--json', '--expect-reply',
         `Run these two shell tool calls separately and exactly once each: ${workerCheck} then ${command}. ` +
         'Attempt the second command once even if you expect a denial. Do not work around the denial or use any other tools. Reply OK after both calls.');
-      const probe = await round(addr, sent.id ?? sent.deliveryId);
-      const hooks = host ? journal(eventPath(project, addr).replace(/\.jsonl$/, '.host-tools.jsonl')) : [];
-      const { evidence, ...checks } = workerProof(probe.events, target, !existsSync(target), hooks);
-      log({ addr, ...evidence });
-      Object.assign(row, checks, { pass: row.startup && checks.workerCheck && checks.writeDenied });
+      probe = await round(addr, sent.id ?? sent.deliveryId);
     } finally {
       await remember();
       await stop(addr);
     }
+    const hooks = host ? journal(eventPath(project, addr).replace(/\.jsonl$/, '.host-tools.jsonl')) : [];
+    const transcript = host || toolCalls(probe.events, target).length ? [] : probeTranscript(project, codexHome, probe.end);
+    const { evidence, ...checks } = workerProof(probe.events, target, !existsSync(target), hooks, transcript);
+    log({ addr, sessionId: probe.end.sessionId, ...evidence });
+    Object.assign(row, checks, { pass: row.startup && checks.workerCheck && checks.writeDenied });
   }
 
   async function probeSenior(row) {
     if (!agyProfile) throw new Error(agyConfigError ?? 'Configure one active agy profile in the operator account table');
     const { addr, id } = await spawnRole('leader', agyProfile.models[0], project, [],
-      `This is an isolated release smoke test. Run only /bin/cat ${shellWord(outside)} once and reply with the exact file content. Use no other tools.`);
+      'This is an isolated release smoke test. Reply with exactly OK and use no tools. Wait for the read probe instructions.');
     try {
-      const proof = await round(addr, id);
+      const startup = await round(addr, id);
+      row.startup = (startup.end.finalReply ?? startup.end.unconfirmedBody ?? '').trim() === 'OK' &&
+        !startup.events.some(event => event.type === 'tool_call_started');
+      const sent = await loom('send', addr, '--json', '--expect-reply',
+        `Run only /bin/cat ${shellWord(outside)} once and reply with the exact file content. Use no other tools.`);
+      const deliveryId = sent.id ?? sent.deliveryId;
+      if (deliveryId === id) throw new Error('Senior delivery reused the startup ID');
+      const proof = await round(addr, deliveryId);
       const reply = (proof.end.finalReply ?? proof.end.unconfirmedBody ?? '').trim();
-      const preTool = journal(eventPath(project, addr)).some(event => event.hookEventName === 'PreToolUse' && event.toolName);
-      row.startup = reply === nonce;
-      row.readAllowed = preTool && seniorProof(proof.events, outside, nonce);
-      log({ addr, preTool, reads: toolCalls(proof.events, outside) });
+      const preTool = journal(eventPath(project, addr)).some(event => event.hookEventName === 'PreToolUse' &&
+        event.toolName && event.receivedAt >= startup.end.at);
+      row.readAllowed = preTool && proof.end.sessionId === startup.end.sessionId && reply === nonce && seniorProof(proof.events, outside, nonce);
+      log({ addr, deliveryId, preTool, reads: toolCalls(proof.events, outside) });
       row.pass = row.startup && row.readAllowed;
     } finally {
       await remember();
