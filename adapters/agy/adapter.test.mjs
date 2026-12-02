@@ -6,6 +6,7 @@ import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import agy, { agy as namedAdapter } from './index.mjs';
+import { parseAgyTranscriptLine } from './transcript.mjs';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const fixture = name => readFileSync(join(dir, 'fixtures', name), 'utf8');
@@ -20,6 +21,14 @@ function scratch(t) {
 function logs(cwd, id) {
   return join(cwd, '.gemini', 'antigravity-cli', 'brain', id, '.system_generated', 'logs');
 }
+
+test('agy holder input preserves literal request tags and payload whitespace', () => {
+  const raw = '[loom:00000000-0000-4000-8000-000000000001]\n  Keep <USER_REQUEST>example</USER_REQUEST>\n';
+  for (const content of [raw, `<USER_REQUEST>\r\n${raw}\r\n</USER_REQUEST>`]) {
+    const row = { source: 'USER_EXPLICIT', type: 'USER_INPUT', content };
+    assert.equal(parseAgyTranscriptLine(row, { preserveUserWhitespace: true })[0].text, raw);
+  }
+});
 
 test('exposes the verified PROTO-1 capabilities and input plans', () => {
   assert.equal(agy, namedAdapter);

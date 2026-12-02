@@ -2,6 +2,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseAgy } from './lib/parse-agy.mjs';
+import { agyRequestTexts } from '../../lib/agent-state/transcript.mjs';
 
 // Orca b7fd7caa3: src/main/antigravity/antigravity-transcript-import.ts:13-17,54-61.
 const AGY_CONVERSATION_FOLDER = 'antigravity-cli';
@@ -39,15 +40,8 @@ export function locateHookTranscript({ sessionId, cwd, transcriptPath, configDir
   return pair?.find(isFile) ?? null;
 }
 
-// Orca b7fd7caa3: src/shared/agent-hook-listener/transcript-lines.ts:8-17.
 function extractAntigravityUserRequest(content) {
-  const opener = '<USER_REQUEST>';
-  const startIndex = content.indexOf(opener);
-  const bodyStartIndex = startIndex === -1 ? -1 : startIndex + opener.length;
-  const endIndex = bodyStartIndex === -1 ? -1 : content.indexOf('</USER_REQUEST>', bodyStartIndex);
-  const text =
-    bodyStartIndex === -1 || endIndex === -1 ? content : content.slice(bodyStartIndex, endIndex);
-  const trimmed = text.trim();
+  const trimmed = agyRequestTexts(content).at(-1).trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
@@ -60,15 +54,8 @@ export function parseAgyTranscriptLine(row, { preserveUserWhitespace = false } =
     return [{ kind: 'assistant', text: row.content, raw: row }];
   }
   if ((source === 'USER_EXPLICIT' || source === 'USER') && (type === 'USER_INPUT' || type === 'REQUEST')) {
-    const opening = '<USER_REQUEST>';
-    const start = row.content.indexOf(opening);
-    const body = start < 0 ? row.content : row.content.slice(start + opening.length);
-    const closing = '</USER_REQUEST>';
-    const end = preserveUserWhitespace ? body.lastIndexOf(closing) : body.indexOf(closing);
-    const request = end < 0 ? body : body.slice(0, end);
-    let text = request;
-    if (!preserveUserWhitespace) text = request.trim();
-    else if (start >= 0 && end >= 0) text = request.replace(/^\r?\n|\r?\n$/g, '');
+    const request = agyRequestTexts(row.content).at(-1);
+    const text = preserveUserWhitespace ? request : request.trim();
     if (text) return [{ kind: 'user', text, raw: row }];
   }
   return [];
