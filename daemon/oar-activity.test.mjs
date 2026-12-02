@@ -43,7 +43,7 @@ test('invariant [persistence] a slow OAR stream waits for finalization and a com
   assert.throws(() => history.ingest(row, source), { code: 'history-closed' });
 });
 
-test('whole-project completion deletes history while phase completion keeps it', async t => {
+test('whole-project completion closes history until a running role or newer session reopens the project', async t => {
   const { createSupervisor } = await import('./supervisor.mjs');
   const { projectIndex } = await import('../cli/project.mjs');
   const { eventPath } = await import('./io.mjs');
@@ -51,11 +51,17 @@ test('whole-project completion deletes history while phase completion keeps it',
   const { dirname } = await import('node:path');
   const project = realpathSync(mkdtempSync(join(tmpdir(), 'loom-activity-close-')));
   t.after(() => rmSync(project, { recursive: true, force: true }));
-  const storeRoot = join(project, 'private');
+  const storeRoot = join(project, 'history', 'private');
+  const marker = join(dirname(storeRoot), 'closed');
+  mkdirSync(dirname(storeRoot), { mode: 0o700 });
   const addr = 'oar-00000000-0000-4000-8000-000000000001';
-  const daemon = createSupervisor(project, { activityOptions: { storeRoot }, report() {}, externalNotification: () => true });
-  t.after(daemon.shutdown);
-  projectIndex(project).register({ addr, role: 'worker', backend: 'headless', cli: 'codex', project, cwd: project, endedAt: Date.now() });
+  let time = Date.now();
+  const start = () => createSupervisor(project, { activityOptions: { storeRoot }, now: () => time, report() {}, externalNotification: () => true });
+  let daemon = start();
+  t.after(() => daemon.shutdown());
+  const index = projectIndex(project);
+  index.register({ addr, role: 'worker', backend: 'headless', cli: 'codex', project, cwd: project, startedAt: time, endedAt: time });
+  time++;
   const source = eventPath(project, addr);
   mkdirSync(dirname(source), { recursive: true });
   const sample = 'Bearer test-fixture-value';
@@ -65,7 +71,7 @@ test('whole-project completion deletes history while phase completion keeps it',
   assert.equal((await read({})).activity.content, '[REDACTED]');
   const chat = await read({ workerChatbox: true, view: 'query', kind: 'messages', limit: 1 });
   assert.equal(chat.activity.items[0].preview, '[REDACTED]');
-  const audit = join(project, 'raw-audit.jsonl');
+  const audit = join(dirname(storeRoot), 'raw-audit.jsonl');
   symlinkSync(source, audit);
   await assert.rejects(read({ raw: true }), { code: 'raw-audit-unavailable' });
   rmSync(audit);
@@ -77,6 +83,28 @@ test('whole-project completion deletes history while phase completion keeps it',
   await completion({});
   assert.ok(!existsSync(join(storeRoot, 'project')));
   await assert.rejects(read({}), { code: 'history-closed' });
+  await daemon.shutdown();
+  daemon = start();
+  await assert.rejects(read({}), { code: 'history-closed' });
+  await daemon.shutdown();
+  index.update(addr, { startedAt: ++time, endedAt: time });
+  await completionOnRestart();
+  await daemon.shutdown();
+  index.update(addr, { startedAt: time - 2, endedAt: null });
+  writeFileSync(marker, 'closed\n', { mode: 0o600 });
+  await completionOnRestart();
+  await completion({ complete: 'new completion' });
+  assert.ok(existsSync(marker));
+  assert.ok(!existsSync(join(storeRoot, 'project')));
+  await assert.rejects(read({}), { code: 'history-closed' });
+
+  async function completionOnRestart() {
+    daemon = start();
+    assert.equal(existsSync(marker), false, 'startup removes the stale closed marker');
+    await daemon.tick();
+    assert.equal((await read({})).activity.content, '[REDACTED]');
+    assert.equal((await read({ workerChatbox: true })).activity.items[0].preview, '[REDACTED]');
+  }
 });
 
 test('bound OpenCode OAR tool completion enriches a longer native result by call ID', async t => {

@@ -4,13 +4,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 import { promisify } from 'node:util';
 import { opencodeRuntime } from '@botiverse/oar';
 import { projectIndex } from '../cli/project.mjs';
+import { activityStorage } from '../lib/activity-paths.mjs';
+import { providers } from '../tui/providers.mjs';
 import { retainedRecords } from '../handover/index.mjs';
 import { collect } from '../lib/agent-accounts/index.mjs';
 import codex from '../adapters/codex/index.mjs';
@@ -23,6 +25,8 @@ import { processCommand, processTable, sameProcess } from './processes.mjs';
 import { nextController, releaseId } from './release.mjs';
 import { nestedSeatbeltLimited } from './sandbox-test-capability.mjs';
 import { openOar } from './oar.mjs';
+import { openTui } from './tui.mjs';
+import { workerTemporary } from './worker-environment.mjs';
 
 const fixture = path => fileURLToPath(new URL('../tasks/PROTO-HARDEN-0/fixtures/' + path, import.meta.url));
 const repository = fileURLToPath(new URL('..', import.meta.url));
@@ -224,7 +228,7 @@ function fixtureProject(t, options = {}) {
     extraHosts.push({ child, exit });
     return { child, exit };
   }
-  return { project, read, write, lines, mail, waveState, native, deliveries, rpc, launch, start, arm, killed, spawn, send, waitMail, launchHost };
+  return { project, home, read, write, lines, mail, waveState, native, deliveries, rpc, launch, start, arm, killed, spawn, send, waitMail, launchHost };
 }
 
 const perSender = process.env.LOOM_HARDEN_STRESS ? 500 : 12;
@@ -358,6 +362,44 @@ test('Codex host launches without Seatbelt and keeps the host tool guard', { tim
   assert.equal(entry.id, grant.id);
   assert.deepEqual(entry.claims.map(claim => claim.addr), [session.addr]);
 });
+
+test('macOS sandbox Codex Workers start and apply a single Seatbelt profile',
+  { skip: process.platform !== 'darwin', timeout: 30_000 }, async t => {
+    for (const transport of ['OAR', 'holder-pipes', 'TUI']) await t.test(transport, async t => {
+      const f = fixtureProject(t, { env: { LOOM_TEST_CODEX_PIPES: transport === 'holder-pipes' ? '1' : '0' } });
+      assert.equal(dirname(f.home), process.env.LOOM_TEST_FIXTURE_ROOT);
+      const home = process.env.HOME;
+      process.env.HOME = f.home;
+      t.after(() => { process.env.HOME = home; });
+      const activity = activityStorage().canonical;
+      mkdirSync(activity, { mode: 0o700 });
+      writeFileSync(join(activity, 'record'), 'fixture');
+      f.write('codex-seatbelt.json', activity);
+      if (transport === 'TUI') {
+        mkdirSync(join(f.project, '.project', 'loomd'));
+        const binary = process.env.LOOM_CODEX_BIN;
+        process.env.LOOM_CODEX_BIN = join(f.project, 'codex');
+        t.after(() => { if (binary === undefined) delete process.env.LOOM_CODEX_BIN; else process.env.LOOM_CODEX_BIN = binary; });
+        const row = { addr: 'loom-' + randomUUID(), role: 'worker', cli: 'codex', cwd: f.project };
+        const start = providers.codex.start;
+        const stop = new Error('fixture captured launch arguments');
+        let argv;
+        t.mock.method(providers.codex, 'start', options => { ({ argv } = start(options)); throw stop; });
+        await assert.rejects(openTui({ isolatedWorkerHome: true }, row, f.project), stop);
+        assert.equal(existsSync(join(workerTemporary(row).root, 'activity-native')), false);
+        assert.equal(argv.includes('--sandbox'), false);
+        assert.ok(argv.some(arg => arg.startsWith('permissions.') && arg.includes(`${JSON.stringify(activity)}="deny"`)));
+      } else {
+        await f.start();
+        const { session, deliveryId } = await f.spawn('worker', 'SEATBELT', { tier: 'sandbox' });
+        assert.ok(session.sessionId);
+        await f.waitMail(deliveryId);
+        const proof = f.lines('codex-seatbelt.jsonl');
+        assert.deepEqual(proof.map(({ configured, wrapped, status }) => [configured, wrapped, status]), [[true, false, 0]], JSON.stringify(proof));
+        assert.equal(readFileSync(join(activity, 'record'), 'utf8'), 'fixture');
+      }
+    });
+  });
 
 test('a detached Codex Worker resumes its native card with a supplemental host grant', { timeout: 25_000 }, async t => {
   const f = fixtureProject(t);

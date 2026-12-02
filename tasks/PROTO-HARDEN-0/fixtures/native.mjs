@@ -3,9 +3,24 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from '../../../fixtures/test-process.mjs';
+import { spawnSync as spawnSystem } from 'node:child_process';
 
 const cli = basename(process.argv[1]).startsWith('agy') ? 'agy' : 'codex';
 const argv = process.argv.slice(2);
+function probeCodexSeatbelt() {
+  if (!existsSync('codex-seatbelt.json')) return;
+  const activity = JSON.parse(readFileSync('codex-seatbelt.json', 'utf8'));
+  const path = JSON.stringify(activity);
+  const configured = argv.some(arg => arg.startsWith('permissions.') && arg.includes(`${path}="deny"`)) &&
+    !argv.includes('--sandbox');
+  const fixture = JSON.stringify(join(process.cwd(), 'codex-seatbelt.json'));
+  const rules = configured ? `(deny file-read* (subpath ${path}) (literal ${fixture}))(deny file-write* (subpath ${path}))` : '';
+  const { status, stderr } = spawnSystem('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)' + rules, '/bin/sh', '-c',
+    'test -w . && ! /bin/cat "$1" && ! (printf overwritten > "$1")', 'seatbelt', join(activity, 'record')],
+  { encoding: 'utf8', timeout: 5000 });
+  const wrapped = existsSync(join(dirname(process.env.TMPDIR), 'activity-native'));
+  log('codex-seatbelt.jsonl', { configured, wrapped, status, stderr });
+}
 if (cli === 'agy' && argv[0] === 'acp') {
   const help = readFileSync(new URL('../../../adapters/agy/fixtures/agy-1.5.18-acp-help.txt', import.meta.url), 'utf8');
   if (argv[1] === '--help') {
@@ -68,6 +83,7 @@ function codex({ method, id, params }) {
   }
   if (method === 'initialize') return reply(id, { userAgent: 'codex/0.171.0' });
   if (method === 'thread/start' || method === 'thread/resume') {
+    probeCodexSeatbelt();
     if (existsSync('codex-host-probes.json')) {
       const config = argv.flatMap((arg, i) => arg === '-c' ? [argv[i + 1]] : []);
       const sandbox = config.filter(arg => arg.startsWith('sandbox_mode='));
