@@ -107,8 +107,8 @@ function fixture(t) {
     const socket = new EventEmitter();
     socket.setEncoding = socket.setTimeout = () => socket;
     socket.write = async line => {
-      const { command, args, capability } = JSON.parse(line);
-      calls.push({ path, command, args, ...(capability && { capability }) });
+      const { command, args, capability, projectId, managed } = JSON.parse(line);
+      calls.push({ path, command, args, capability, projectId, managed });
       let response;
       try {
         response = { ok: true, ...await dispatch(command, args, capability) };
@@ -132,7 +132,7 @@ function fixture(t) {
   });
 
   function asRole(role) {
-    for (const key of ['LOOM_PROJECT', 'LOOM_ADDR', 'LOOM_CAPABILITY', 'LOOM_ROLE']) delete process.env[key];
+    for (const key of ['LOOM_PROJECT', 'LOOM_PROJECT_ID', 'LOOM_ADDR', 'LOOM_CAPABILITY', 'LOOM_ROLE']) delete process.env[key];
     if (role) Object.assign(process.env, {
       LOOM_PROJECT: project, LOOM_ADDR: addr(role), LOOM_CAPABILITY: `fixture-${role}`, LOOM_ROLE: role,
     });
@@ -274,6 +274,31 @@ test('terminal adoption checks scope and authenticates external Super before lay
   }
 });
 
+test('project-local management entry points check the launch project ID before work', async t => {
+  const f = fixture(t);
+  projectIndex(f.project).register({ addr: 'retired-worker', role: 'worker', project: 'P', cwd: f.project,
+    backend: 'tui', cli: 'codex', startedAt: 1, endedAt: 2 });
+  mockBoundary(t, '../daemon/main.mjs', 'export function main(args) { console.log(JSON.stringify(args)); }');
+  mockBoundary(t, './doctor.mjs', 'export function doctor() { return { ok: true }; }');
+  mockBoundary(t, './prompt-doctor.mjs', 'export function promptDoctor() { return { ok: true }; }');
+  f.asRole('super');
+  const ownId = projectReceipt(f.project).projectId;
+  const otherId = projectReceipt(f.root).projectId;
+  const cases = [
+    ['project', 'up'], ['admin', 'daemon', 'start'], ['internal', 'daemon', 'start', '--foreground'],
+    ['admin', 'doctor', 'fix'], ['doctor', '--prompts'], ['admin', 'accounts', 'refresh', '--json'],
+    ['internal', 'layout', 'adopt', '--leader', 't1', '--auditor', 't2'],
+  ];
+  for (const command of cases) {
+    for (const [project, projectId, exit] of [[f.project, ownId, 0], [f.root, ownId, 3], [f.project, otherId, 3]]) {
+      process.env.LOOM_PROJECT_ID = projectId;
+      const result = await f.run([...command, '--project', project]);
+      assert.equal(result.code, exit, [command.join(' '), result.stderr, result.stdout].join('\n'));
+      if (exit === 3) assert.ok(result.calls.every(call => call.command === 'cli-alias' && call.path === socketPath(f.project)));
+    }
+  }
+});
+
 test('rotation requires explicit project selection for named project targets', async t => {
   const f = fixture(t);
   for (const caller of [undefined, 'super']) {
@@ -310,7 +335,7 @@ test('rotation self is bound to the injected project', async t => {
       const result = await f.run([...args, ...option]);
       assert.equal(result.code, 0);
       assert.ok(result.calls.some(call => call.command === 'rotate' && call.path === socketPath(f.project) &&
-        call.args.self === true && call.args.project === f.project && call.args.projectId === projectId));
+        call.args.self === true && call.args.project === f.project && call.projectId === projectId));
     }
     const other = await f.run([...args, '--project', f.root]);
     assert.deepEqual([other.code, other.calls], [3, []]);

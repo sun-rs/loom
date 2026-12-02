@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { projectText } from '../cli/artifacts.mjs';
+import { projectOwnsSession } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { exclusions, isCredentialPath } from '../evidence/git.mjs';
 import { deliveryFailed, gateVerdict, payloadDigest } from '../inbox/message.mjs';
@@ -75,14 +76,15 @@ export function terminalBlock(message) {
 }
 
 export function signerBlock(project, packet, signer, rowFor) {
-  if (!signer || signer.project !== project || !['super', 'auditor'].includes(signer.role)) return 'conflict';
+  if (!projectOwnsSession(project, signer) || !['super', 'auditor'].includes(signer.role)) return 'conflict';
   const { conflicts = [], assignment } = packet.gateReview ?? {};
   if (!Array.isArray(conflicts)) return 'conflict';
   if (packet.from?.addr === signer.addr || conflicts.some(item => item.addr === signer.addr)) return 'conflict';
   if (!assignment) return conflicts.length || signer.role !== 'auditor' ? 'conflict' : undefined;
   const authority = rowFor(assignment.by);
-  if (authority?.role !== 'super' || authority.project !== project || assignment.to !== signer.addr ||
-      assignment.project !== project || assignment.gate !== packet.gateId || assignment.round !== (packet.gateRound ?? 1) ||
+  if (authority?.role !== 'super' || !projectOwnsSession(project, authority) || assignment.to !== signer.addr ||
+      ![project, packet.gateProject ?? project].includes(assignment.project) ||
+      assignment.gate !== packet.gateId || assignment.round !== (packet.gateRound ?? 1) ||
       assignment.candidate !== packet.gateCandidate || assignment.rulingsVersion !== packet.rulingsVersion ||
       !evidenceFile(project, assignment.evidence)) return 'conflict';
 }

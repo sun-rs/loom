@@ -5,6 +5,7 @@ import { deliveryFailed, messageIdPattern } from '../inbox/message.mjs';
 import { lookup } from '../inbox/store.mjs';
 import { addressPattern } from '../inbox/tui.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
+import { requireClientProjectScope } from '../daemon/socket-auth.mjs';
 import { managedProject, projectDirectory, projectReceipt } from './project.mjs';
 
 const sendUsage = 'loom send <target> [--mode queue|interrupt] [--from ADDR] [--project DIR] [--expect-reply|--wait] "<message>"';
@@ -51,6 +52,7 @@ export async function send(args, invocation) {
       (batch !== undefined || size !== undefined) && (!messageIdPattern.test(batch ?? '') || !/^[1-9]\d*$/.test(size ?? '')) ||
       !text.trim() || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)) invalid(sendUsage);
   const project = projectDirectory(values.project);
+  requireClientProjectScope(project);
   if (!managedProject(project)) {
     if (reason !== undefined || values['next-card']) invalid('Worker dispatch options require a daemon-managed session');
     return { ok: false, error: { code: 'unsupported', message: 'TUI delivery requires a daemon-managed loom-pty session' },

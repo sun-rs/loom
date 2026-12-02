@@ -51,8 +51,11 @@ function sameProject(left, right, cwd) {
 }
 
 export function requireClientProjectScope(project, env = process.env) {
-  if (managedIdentity(env) && !sameProject(env.LOOM_PROJECT, project)) {
-    throw new CommandError('forbidden', 'Managed sessions can only manage their own project.');
+  if (!managedIdentity(env)) return;
+  const root = projectDirectory(project);
+  if (!sameProject(env.LOOM_PROJECT, root) ||
+      env.LOOM_PROJECT_ID !== undefined && env.LOOM_PROJECT_ID !== projectReceipt(root).projectId) {
+    throw new CommandError('forbidden', 'Managed sessions can only manage their own project with its launch project ID.');
   }
 }
 
@@ -156,31 +159,37 @@ export function socketCapabilities(project, env = process.env) {
 }
 
 const readCommands = new Set(['hello', 'daemon-status', 'upgrade-status', 'board', 'status', 'ls', 'state', 'session-memory', 'gate-show', 'card-evidence', 'rule-status']);
-export function managesProject(command, args) {
-  // History keeps project scope so a managed caller cannot become an anonymous reader in another project.
-  if (readCommands.has(command) || ['send', 'recover', 'upgrade-plan', 'upgrade-plan-authority'].includes(command)) return false;
-  if (command === 'todo') return !['list', 'show'].includes(args.action);
-  if (command === 'notifications') return Boolean(args.take) ||
-    [args.complete, args.decision, args.resolveDecision, args.gateComplete].some(value => value !== undefined);
-  if (command === 'delivery-admin') return args.action !== 'check';
-  return true;
-}
 const superCommands = new Set(['daemon-stop', 'upgrade', 'upgrade-apply', 'upgrade-holder', 'layout-up', 'layout-adopt',
   'switch', 'recover', 'project-resume', 'resume', 'pause', 'delivery-admin', 'accounts-switch-agy']);
 const memoryCommands = new Set(['mem', 'memory-proposals', 'memory-review', 'memory-index', 'memory-show']);
+export const projectManagementCommands = Object.freeze([
+  ...[...superCommands].filter(command => command !== 'recover'), ...memoryCommands,
+  'activity-history', 'cli-alias', 'gate-pass', 'gate-reject', 'worker-resume', 'accounts-refresh', 'grant',
+  'spawn', 'gate-pack', 'handover', 'stop', 'escalate', 'todo', 'rotate', 'rotation-policy',
+  'assign', 'keep', 'release', 'audit-findings', 'worker-check', 'worker-handoff', 'senior-override', 'notifications', 'send',
+]);
+const scopedCommands = new Set(projectManagementCommands);
+export function managesProject(command, args) {
+  if (command === 'todo') return !['list', 'show'].includes(args.action);
+  if (command === 'notifications') return Boolean(args.take) ||
+    [args.complete, args.decision, args.resolveDecision, args.gateComplete, args.auditEscalation, args.kind, args.phase]
+      .some(value => value !== undefined);
+  if (command === 'delivery-admin') return args.action !== 'check';
+  // Recovery and the attested upgrade preflight only inspect the destination.
+  return scopedCommands.has(command) || Boolean(manualCodexAction(command));
+}
 export const mayUseLegacyCaller = command => !['delivery-admin', 'accounts-switch-agy'].includes(command) && !manualCodexAction(command) && !memoryCommands.has(command) &&
   (!readCommands.has(command) || command === 'state');
 
-export function authorizeSocketCommand(command, args, actor, { project, authenticatedProject, workerUpgradePlan = false } = {}) {
-  const selfRotation = command === 'rotate' && args.self === true;
-  // A live caller authenticated by this daemon is bound to its canonical root.
-  // The index's project name can still be a legacy label used by rotation state.
-  const actorProject = selfRotation ? authenticatedProject ?? actor?.project : actor?.project;
-  if (project !== undefined && managesProject(command, args) && (
-    args.project !== undefined && !sameProject(args.project, project, project) ||
-    selfRotation && args.projectId !== undefined && args.projectId !== projectReceipt(project).projectId ||
-    actor && !actor.external && !sameProject(actorProject, project, project))) {
-    throw new CommandError('forbidden', 'Project management must use the target project’s socket and a capability for that project.');
+export function authorizeSocketCommand(command, args, actor,
+  { project, requestedProjectId, authenticatedProject, workerUpgradePlan = false } = {}) {
+  if (project !== undefined && managesProject(command, args)) {
+    const { projectId } = projectReceipt(project);
+    if (args.project !== undefined && !sameProject(args.project, project, project) ||
+        [requestedProjectId, args.projectId].some(id => id !== undefined && id !== projectId) ||
+        actor && !actor.external && (authenticatedProject?.project !== project || authenticatedProject.projectId !== projectId)) {
+      throw new CommandError('forbidden', 'Project management must use the target project’s socket and a capability for that project.');
+    }
   }
   const role = actor?.role;
   let allowed;

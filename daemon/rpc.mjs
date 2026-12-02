@@ -1,7 +1,7 @@
 import { connectUnix } from '../lib/unix-socket.mjs';
-import { socketPath } from '../cli/project.mjs';
+import { projectReceipt, socketPath } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
-import { clientCapability, managesProject, requireClientProjectScope } from './socket-auth.mjs';
+import { clientCapability, managedIdentity, managesProject, requireClientProjectScope } from './socket-auth.mjs';
 import { manualCodexAction } from '../lib/accounts/codex-manual.mjs';
 
 export const maxLine = 1024 * 1024;
@@ -10,7 +10,8 @@ export const daemonAbsent = error => ['ENOENT', 'ECONNREFUSED'].includes(error.c
 export async function request(project, command, args = {}, { capability,
   timeout = command === 'rotate' ? 480_000 : (manualCodexAction(command) || ['spawn', 'switch', 'assign', 'send', 'resume', 'project-resume', 'worker-resume', 'accounts-switch-agy'].includes(command)) ? 180_000 :
   ['upgrade-plan', 'upgrade-apply', 'accounts-refresh'].includes(command) ? 60_000 : 30_000 } = {}) {
-  if (managesProject(command, args)) requireClientProjectScope(project);
+  const scoped = managesProject(command, args);
+  if (scoped) requireClientProjectScope(project);
   if (capability === undefined) capability = clientCapability(project);
   return new Promise((resolve, reject) => {
     const socket = connectUnix(socketPath(project));
@@ -19,6 +20,7 @@ export async function request(project, command, args = {}, { capability,
     socket.setTimeout(timeout);
     socket.once('connect', () => socket.write(JSON.stringify({
       command, args, capability, protocol: 1,
+      ...(scoped && { projectId: projectReceipt(project).projectId, ...(managedIdentity(process.env) && { managed: true }) }),
     }) + '\n'));
     socket.on('data', chunk => { body += chunk; });
     socket.once('error', reject);

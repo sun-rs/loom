@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { runtimeDirectory } from '../cli/project.mjs';
+import { projectOwnsSession, runtimeDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { spawnProfile } from '../cli/policy.mjs';
 import { rotatingRoles } from '../index/index.mjs';
@@ -64,8 +64,8 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
         (args.target !== undefined || override) && actor.role !== 'super') {
       throw new CommandError('invalid-arguments', 'A managed Leader or Auditor can rotate itself. Only Super may select a target or override its profile.');
     }
-    const row = args.self === true ? actor : sessions.resolve(args.target, caller);
-    if (!active(row) || actor && row.project !== actor.project) throw new CommandError('not-ready', 'Choose an active Leader or Auditor in this project');
+    const row = args.self === true ? actor : sessions.resolve(args.target, caller, { projectScoped: true });
+    if (!active(row) || !projectOwnsSession(project, row)) throw new CommandError('not-ready', 'Choose an active Leader or Auditor in this project');
     if (args.reason !== undefined && (!validText(args.reason) || Buffer.byteLength(args.reason) > 512 || /[\r\n]/.test(args.reason)) ||
         Object.values(overrides).some(value => !validText(value))) throw new CommandError('invalid-arguments', 'Invalid rotation reason or runtime override');
     const version2 = v2().enabled();

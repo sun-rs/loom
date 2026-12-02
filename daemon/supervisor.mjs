@@ -24,7 +24,7 @@ import { CommandError, readTranscript, resolveTarget, transcriptFor } from '../c
 import { createScheduleQueue } from '../lib/cell/queue.mjs';
 import { supportedAliases } from '../cli/surface.mjs';
 import { cliAliasUsage, recordCliAlias } from '../lib/cli-usage.mjs';
-import { projectIndex, runtimeDirectory } from '../cli/project.mjs';
+import { projectIndex, projectOwnsSession, runtimeDirectory } from '../cli/project.mjs';
 import { projectText, readArtifacts, safeName } from '../cli/artifacts.mjs';
 import { reportedContext } from '../cli/state.mjs';
 import { transcriptRows } from '../cli/turns.mjs';
@@ -121,6 +121,7 @@ export function createSupervisor(project, {
   }
   const index = projectIndex(project);
   index.initialize();
+  const ownsSession = row => projectOwnsSession(project, row);
   const todos = projectTodos(project, now);
   if (todos.fresh) archiveNotifications(project);
   const notifications = projectNotifications(project, now);
@@ -1682,9 +1683,9 @@ export function createSupervisor(project, {
         (reported ? !validInput(evidence) || Buffer.byteLength(evidence) > 2048 : reason !== 'no-progress' || evidence !== undefined)) {
       throw new CommandError('invalid-arguments', 'Use no-progress or a confirmed fabrication/overreach finding with evidence up to 2048 bytes');
     }
-    const row = sessions.resolve(target, caller, { latestTask: true });
+    const row = sessions.resolve(target, caller, { latestTask: true, projectScoped: true });
     const job = sessions.jobs.get(row.addr);
-    if (row.project !== actor.project || row.role !== 'worker' || row.backend !== 'headless' || row.endedAt !== null || !job || job.stopping) {
+    if (row.role !== 'worker' || row.backend !== 'headless' || row.endedAt !== null || !job || job.stopping) {
       throw new CommandError('invalid-arguments', 'Select a live managed headless Worker in your project');
     }
     if (reported) {
@@ -1752,7 +1753,7 @@ export function createSupervisor(project, {
     const conditions = releaseConditions(mail.messages);
     const rows = sessions.rows();
     const approvals = approvedWaves(mail.messages, rows, packet => !versionedGate(packet) ||
-      !gateReceiptBlock(packet.gateProject, packet, gateActor));
+      !gateReceiptBlock(project, packet, gateActor));
     const at = now();
     for (const row of rows) {
       const job = sessions.jobs.get(row.addr);
@@ -1961,7 +1962,7 @@ export function createSupervisor(project, {
     const actor = caller && sessions.rows().find(row => row.addr === caller || row.pane === caller);
     if (args.role === 'auditor' && actor &&
         (actor.endedAt !== null || actor.role !== 'super' &&
-          !(actor.role === 'leader' && sessions.rowFor(args['handover-from'])?.project === actor.project))) {
+          !(actor.role === 'leader' && ownsSession(sessions.rowFor(args['handover-from']))))) {
       throw new CommandError('invalid-arguments', 'Auditor startup requires Super or a Leader supervising succession');
     }
     await projectMemory.prepareLibrary();
@@ -2124,18 +2125,22 @@ export function createSupervisor(project, {
   }
 
   const gateActor = addr => sessions.rowFor(addr);
+  const projectAlias = () => {
+    const names = new Set(sessions.rows().filter(ownsSession).map(row => row.project));
+    return names.size === 1 ? names.values().next().value : project;
+  };
   const currentGate = (name, gate) => mail.messages.filter(message => matchesGate(message, name, gate))
     .reduce((latest, message) => !latest || gateRound(message) >= gateRound(latest) ? message : latest, undefined);
   const versionedGate = packet => typeof packet?.rulingsVersion === 'string';
   const baseHead = name => stateGateGit(name, ['rev-parse', '--verify', 'refs/heads/main']) ??
     stateGateGit(name, ['rev-parse', '--verify', 'HEAD']);
 
-  function authorizeReview(name, packet, candidate, approval = candidate !== undefined) {
+  function authorizeReview(packet, candidate, approval = candidate !== undefined) {
     if (!packet) throw new CommandError('permission-denied', 'A received Auditor approval for this exact gate and SHA is required');
     const verdict = gateVerdict(packet.completion?.body);
     const reason = candidate !== undefined && packet.gateCandidate !== candidate ? 'revision' :
-      gateReceiptBlock(name, packet, gateActor) ??
-      (approval && packet.gateBase && packet.gateBase !== baseHead(name) ? 'base' : undefined);
+      gateReceiptBlock(project, packet, gateActor) ??
+      (approval && packet.gateBase && packet.gateBase !== baseHead(project) ? 'base' : undefined);
     if (reason) {
       mail.updateMessage(packet, { gateBlockReason: reason });
       todos.sync(todoSources());
@@ -2238,7 +2243,7 @@ export function createSupervisor(project, {
         done.relay?.status !== 'suppressed' && (!done.outcome || done.outcome.kind === 'completed') &&
         ['PASS', 'APPROVE', 'REJECT', 'BLOCKED'].includes(conclusion?.tag);
       const blocker = message.gateBlockReason ??
-        (versionedGate(message) ? gateReceiptBlock(scope.project, message, gateActor) :
+        (versionedGate(message) ? gateReceiptBlock(project, message, gateActor) :
           done?.unconfirmed ? 'terminal' : undefined);
       const signed = message.gateSignOff && message.gateSignOff.bodyDigest === done?.bodyDigest;
       const replied = verdict && (!versionedGate(message) || (signed || gateVerdict(done?.body) === 'REJECT') && !blocker) ?
@@ -2813,8 +2818,8 @@ export function createSupervisor(project, {
         if (typeof args.target !== 'string' || !args.target.trim()) throw new CommandError('invalid-arguments', 'Select an activity history target');
         const chatbox = args.workerChatbox === true;
         const row = chatbox ? sessions.rowFor(args.target) :
-          resolveTarget(sessions.rows().filter(row => row.project === project), args.target, caller);
-        if (!row || row.project !== project || chatbox && row.role !== 'worker') {
+          resolveTarget(sessions.rows().filter(ownsSession), args.target);
+        if (!ownsSession(row) || chatbox && row.role !== 'worker') {
           throw new CommandError('not-found', 'No matching activity session in this project');
         }
         const tools = chatbox && args.kind === 'tools';
@@ -2856,7 +2861,7 @@ export function createSupervisor(project, {
           }
           verifiedRuling = id;
         }
-        const result = v2.admin(args, rpcActor, external);
+        const result = v2.admin(external ? { ...args, project: projectAlias() } : args, rpcActor, external);
         if (verifiedRuling) todos.finish(verifiedRuling, rpcActor?.addr ?? 'user', 'verified');
         if ((external || rpcActor?.role === 'super') && ['ruling', 'rule-change'].includes(args.action)) {
           return { ...result, handoffReminder: superHandoffReminder() };
@@ -2881,7 +2886,7 @@ export function createSupervisor(project, {
       }
       if (['gate-show', 'gate-pass', 'gate-reject'].includes(command)) {
         if (!gateId.test(args.gate ?? '')) throw new CommandError('invalid-arguments', 'Expected a gate ID');
-        const packet = currentGate(project, args.gate);
+        const packet = currentGate(rpcActor?.project ?? projectAlias(), args.gate) ?? currentGate(project, args.gate);
         if (!packet) throw new CommandError('not-found', 'No gate with that ID');
         const { gateId: gate, gateCandidate: candidate, gateBase: base, rulingsVersion: version } = packet;
         if (command === 'gate-show') return { gate, round: gateRound(packet), base, candidate,
@@ -2892,7 +2897,7 @@ export function createSupervisor(project, {
           throw new CommandError('permission-denied', 'An assigned independent signer is required');
         }
         if (command === 'gate-pass') {
-          authorizeReview(project, packet, args.candidate, true);
+          authorizeReview(packet, args.candidate, true);
           recordGateSignOff(packet);
           return { gate, round: gateRound(packet), candidate, verdict: gateVerdict(packet.completion.body) };
         }
@@ -3003,22 +3008,21 @@ export function createSupervisor(project, {
       if (command === 'spawn' || command === 'resume') {
         try {
           if (command === 'spawn') return await spawnSession(args, caller);
+          const target = sessions.resolve(args.target, caller, { projectScoped: true });
           let hostTask;
           if (args.tier !== undefined) {
             if (args.tier !== 'host') throw new CommandError('invalid-arguments', 'Resume only supports --tier host');
-            const row = sessions.rowFor(args.target) ?? sessions.resolve(args.target, caller);
-            const job = sessions.jobs.get(row.addr);
+            const job = sessions.jobs.get(target.addr);
             if (!external && rpcActor?.role !== 'super' &&
-                (rpcActor?.role !== 'leader' || row.project !== rpcActor.project || parentFor(row.parent) !== rpcActor.addr)) {
+                (rpcActor?.role !== 'leader' || parentFor(target.parent) !== rpcActor.addr)) {
               throw new CommandError('forbidden', 'Leader can only restart its own Worker with a host grant');
             }
-            if (!job || row.role !== 'worker') throw new CommandError('not-ready', 'Host resume requires a managed Worker');
-            hostTask = cardRow(job, currentCard(row, job)).task;
+            if (!job || target.role !== 'worker') throw new CommandError('not-ready', 'Host resume requires a managed Worker');
+            hostTask = cardRow(job, currentCard(target, job)).task;
             recordHostCardEnds();
           }
-          const target = sessions.rowFor(args.target) ?? sessions.resolve(args.target, caller);
           quota.assert(target);
-          return await sessions.resumeSession(args.target, { ...args, hostTask, recoveryFacts: v2.repositoryFacts }, mail);
+          return await sessions.resumeSession(target.addr, { ...args, hostTask, recoveryFacts: v2.repositoryFacts }, mail);
         } catch (error) {
           if (error.code === 'ccp-required') {
             const name = rpcActor?.project ?? sessions.rowFor(args.target)?.project ?? project;
@@ -3040,9 +3044,8 @@ export function createSupervisor(project, {
         const report = await recoverProject(project, { liveStatus });
         const expected = new Set(report.sessions.map(row => row.addr));
         const factsFor = lifecycleWorkerFacts();
-        const rows = sessions.rows().filter(row => expected.has(row.addr) && sessions.jobs.has(row.addr) &&
+        const rows = sessions.rows().filter(row => ownsSession(row) && expected.has(row.addr) && sessions.jobs.has(row.addr) &&
           (senior ? ['leader', 'auditor'].includes(row.role) : row.role === 'worker' && factsFor(row, sessions.jobs.get(row.addr)).cardUnfinished &&
-            (external || row.project === rpcActor.project) &&
             (external || rpcActor.role === 'super' || parentFor(row.parent) === rpcActor.addr)) &&
           (args.target === undefined || args.target === row.addr || args.target === row.task));
         return { recovery: await lifecycle.recover(rows, senior ? 'senior' : 'worker') };
@@ -3184,12 +3187,12 @@ export function createSupervisor(project, {
       if (command === 'session-memory') return { memory: await sessions.sessionMemory() };
       if (command === 'rotate') {
         if (!roleRotationTarget(args)) return rotation.request(args, caller, external);
-        if (!(external || rpcActor?.role === 'super') || rpcActor && rpcActor.project !== project ||
+        if (!(external || rpcActor?.role === 'super') || rpcActor && !ownsSession(rpcActor) ||
             args.project !== undefined && args.project !== project) {
           throw new CommandError('invalid-arguments', 'Only Super may rotate a named role in this project');
         }
-        const row = sessions.resolve(args.target, caller);
-        if (row.project !== project || !sessions.lifecycleAttached(row) || !row.sessionId) {
+        const row = sessions.resolve(args.target, caller, { projectScoped: true });
+        if (!sessions.lifecycleAttached(row) || !row.sessionId) {
           throw new CommandError('not-ready', 'Choose an attached role in this project with a verified native session');
         }
         if (v2.enabled()) return rotation.request(args, caller, external, witnessedRotationNote(row));
@@ -3237,7 +3240,7 @@ export function createSupervisor(project, {
             releasedAt: details.retention.releasedAt ?? worker.releasedAt } : worker;
         });
         const gates = gateBoard(mail.messages, events, roleFor, packet => packet.gateBlockReason ??
-          (versionedGate(packet) ? gateReceiptBlock(packet.gateProject, packet, gateActor) : undefined));
+          (versionedGate(packet) ? gateReceiptBlock(project, packet, gateActor) : undefined));
         const delivery = deliveryBoard(mail.messages, observations, now());
         return {
           layout: readLayout(project),
@@ -3297,7 +3300,7 @@ export function createSupervisor(project, {
           notifyProfile(actor?.project ?? (names.size === 1 ? names.values().next().value : project), actor?.addr, warnings);
           return { role, selected, ...(fastRequested !== undefined && { fastRequested }), warnings };
         }
-        const old = sessions.resolve(role, caller);
+        const old = sessions.resolve(role, caller, { projectScoped: true });
         return spawnSession({ role, cwd: old.cwd, 'handover-from': old.addr, profileChoice: to, defaultMode: old.backend,
           prompt: '## Do now\n- Reconcile the in-flight work with the current repository and identify the next card to advance.' }, caller);
       }
@@ -3305,7 +3308,8 @@ export function createSupervisor(project, {
         const rows = sessions.rows();
         const names = new Set(rows.map(row => row.project));
         const actor = caller && rows.find(row => row.addr === caller || row.pane === caller);
-        const name = args.project ?? actor?.project ?? (names.size <= 1 ? (names.values().next().value ?? project) : undefined);
+        const name = args.project !== undefined && args.project !== project ? args.project :
+          actor?.project ?? (names.size <= 1 ? (names.values().next().value ?? project) : args.project);
         if (actor && name !== actor.project) throw new CommandError('forbidden', 'Choose your own project');
         if (command === 'audit-findings') {
           if (!name || !names.has(name) && name !== project) {
@@ -3356,11 +3360,11 @@ export function createSupervisor(project, {
             return { gate, round, reused: true, path: existing.gatePacket, ...(existing.gateFullPath && { fullPath: existing.gateFullPath }),
               ...(red && { wakeQueued: false, evidencePath: red.evidencePath }), ...receiptFor(existing) };
           }
-          const version = rulingsVersion(name);
+          const version = rulingsVersion(project);
           const priorReview = rounds.sort((a, b) => gateRound(a) - gateRound(b)).at(-1);
           const conflicts = [...(priorReview?.gateReview?.conflicts ?? [])];
           const assignment = Boolean(args.reviewer || args.conflict);
-          if (assignment && (!(rpcActor?.role === 'super') || !evidenceFile(name, args.evidence))) {
+          if (assignment && (!(rpcActor?.role === 'super') || !evidenceFile(project, args.evidence))) {
             throw new CommandError('permission-denied', 'Super must provide evidence for an independent assignment');
           }
           if (args.conflict) {
@@ -3457,7 +3461,7 @@ export function createSupervisor(project, {
           requireAuditRegressions(notifications.list(name, false, true), gate);
           const packet = currentGate(name, gate);
           if (args.candidate !== undefined && !v2.enabled()) throw new CommandError('invalid-arguments', '--candidate requires rotation v2');
-          if (packet || args.candidate !== undefined) authorizeReview(name, packet, args.candidate);
+          if (packet || args.candidate !== undefined) authorizeReview(packet, args.candidate);
           if (args.candidate !== undefined) {
             recordGateSignOff(packet);
             v2.authorizeGate(name, gate, args.candidate, { base: packet.gateBase, round: gateRound(packet),
@@ -3560,7 +3564,8 @@ export function createSupervisor(project, {
         }
       }
       let row;
-      try { row = sessions.resolve(args.target, caller, { latestTask: ['send', 'keep', 'assign', 'release'].includes(command) }); }
+      try { row = sessions.resolve(args.target, caller, { projectScoped: command !== 'state',
+        latestTask: ['send', 'keep', 'assign', 'release'].includes(command) }); }
       catch (error) {
         if (toSuper && error.code === 'not-found') return recordSuperInbox(args, rpcActor);
         throw error;
@@ -3569,7 +3574,7 @@ export function createSupervisor(project, {
         const job = sessions.jobs.get(row.addr);
         const actor = caller && sessions.rows().find(item => item.addr === caller || item.pane === caller);
         if (!job || row.role !== 'worker' || row.backend === 'tui' && command !== 'keep' ||
-            caller && (!actor || actor.endedAt !== null || actor.project !== row.project ||
+            caller && (!actor || actor.endedAt !== null ||
                actor.role !== 'super' && (actor.role !== 'leader' || parentFor(row.parent) !== actor.addr))) {
           throw new CommandError('invalid-arguments', 'Expected a worker in the Leader’s project');
         }
@@ -3611,10 +3616,10 @@ export function createSupervisor(project, {
         const old = sessions.rowFor(args.from);
         if (!validInput(args.text)) throw new CommandError('invalid-arguments', 'Handover brief is required');
         const actor = caller && sessions.rows().find(item => item.addr === caller || item.pane === caller);
-        if (actor?.role === 'leader' && (row.project !== actor.project || row.role !== 'auditor' && old?.addr !== actor.addr)) {
+        if (actor?.role === 'leader' && row.role !== 'auditor' && old?.addr !== actor.addr) {
           throw new CommandError('forbidden', 'Leader can hand over itself or its project Auditor');
         }
-        if (row.role === 'auditor' && actor && (actor.endedAt !== null || actor.project !== row.project ||
+        if (row.role === 'auditor' && actor && (actor.endedAt !== null ||
             !['leader', 'super'].includes(actor.role))) {
           throw new CommandError('invalid-arguments', 'Auditor succession requires Super or the project Leader');
         }
@@ -3658,7 +3663,7 @@ export function createSupervisor(project, {
       if (command === 'stop') {
         const actor = sessions.liveCaller(caller);
         if (actor?.role === 'leader' && row.addr !== actor.addr && (row.role !== 'worker' ||
-            row.project !== actor.project || sessions.routeParent(row.parent)?.addr !== actor.addr)) {
+            sessions.routeParent(row.parent)?.addr !== actor.addr)) {
           throw new CommandError('forbidden', 'Leader can only stop itself or its own Workers');
         }
         const job = sessions.jobs.get(row.addr);
@@ -3726,7 +3731,7 @@ export function createSupervisor(project, {
         throw new CommandError('not-ready', 'This Worker is awaiting closure. Use its report or handoff sheet to start a successor.');
       }
       if (args.batch) {
-        if (from?.role !== 'leader' || row.role !== 'worker' || from.project !== row.project) {
+        if (from?.role !== 'leader' || row.role !== 'worker') {
           throw new CommandError('invalid-arguments', 'Continuation batches require a Leader and workers in the same project');
         }
         const members = mail.messages.filter(message => message.batchId === args.batch);
@@ -3759,7 +3764,7 @@ export function createSupervisor(project, {
         throw new CommandError('unsupported', 'Runtime cannot guard the requested turn at interrupt submission');
       }
       if (args.nextCard) {
-        if (from?.role !== 'leader' || from.project !== successor.project || effectiveMode !== 'queue') {
+        if (from?.role !== 'leader' || effectiveMode !== 'queue') {
           throw new CommandError('invalid-arguments', 'Next-card dispatch requires a Leader queuing work in this project');
         }
         await requireNextCardReuse(successor);
@@ -3775,7 +3780,7 @@ export function createSupervisor(project, {
       if (effectiveMode === 'interrupt' && !active) throw new CommandError('not-ready', 'interrupt requires an active turn');
       const mode = effectiveMode === 'steer' && target.backend === 'tui' && active ?
         'steer' : sessions.requestedMode(target, effectiveMode, active);
-      const continuation = mode === 'queue' && from?.role === 'leader' && row.role === 'worker' && from.project === row.project;
+      const continuation = mode === 'queue' && from?.role === 'leader' && row.role === 'worker';
       const lastWorkerReply = continuation && !args.nextCard &&
         deliveries(row.addr).findLast(item => item.completion?.body)?.completion.body;
       const rejected = continuation && /^(?:REJECT|REJECTED)$/.test(replyConclusion(args.text).tag ?? '');

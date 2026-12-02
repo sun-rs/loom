@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { historyReader } from '../cli/history.mjs';
-import { runtimeDirectory } from '../cli/project.mjs';
+import { projectOwnsSession, runtimeDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { turnTools } from '../cli/turns.mjs';
 import { projectDocument } from '../handover/organization.mjs';
@@ -43,8 +43,8 @@ export function createProjectMemory(project, { sessions, now, options = {}, prov
 
   function callerBinding(row) {
     const binding = sessionMemoryBinding(row, sessions.jobs.get(row?.addr));
-    if (!binding || row.endedAt !== null) throw new CommandError('forbidden', 'Memory access is forbidden');
-    return binding;
+    if (!binding || row.endedAt !== null || !projectOwnsSession(project, row)) throw new CommandError('forbidden', 'Memory access is forbidden');
+    return { ...binding, project };
   }
 
   async function prepareLibrary() {

@@ -1,5 +1,6 @@
 import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { projectOwnsSession } from '../cli/project.mjs';
 import { createActivity, openActivityFile } from '../lib/agent-activity/index.mjs';
 import { activityProjectPath, privateActivityDirectory } from '../lib/activity-paths.mjs';
 import { activityError, activitySession, activityView, nativeActivitySource } from '../lib/activity-view.mjs';
@@ -119,7 +120,7 @@ export function createProjectActivity(project, { now = Date.now, storeRoot, onEr
     return store;
   }
   function descriptor(row, path) {
-    if (row.project !== project) throw activityError('project-mismatch', 'Activity session belongs to another project');
+    if (!projectOwnsSession(project, row)) throw activityError('project-mismatch', 'Activity session belongs to another project');
     return activitySession(project, row, path, isHeadlessWorker(row) ? 'oar' : row.cli);
   }
   function ingest(row, path) {
@@ -151,7 +152,7 @@ export function createProjectActivity(project, { now = Date.now, storeRoot, onEr
       const due = now() >= nextPrune;
       nextPrune = due ? now() + day : nextPrune;
       for (const row of rows) {
-        if (row.project !== project || row.role !== 'worker' && row.role !== 'super' && row.role !== 'leader' && row.role !== 'auditor') continue;
+        if (!projectOwnsSession(project, row) || row.role !== 'worker' && row.role !== 'super' && row.role !== 'leader' && row.role !== 'auditor') continue;
         if (due) {
           try { if (lstatSync(root, { throwIfNoEntry: false })) prune(row); }
           catch (error) { onError(error.code ?? 'activity-prune'); }

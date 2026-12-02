@@ -3,6 +3,7 @@ import { formatView } from '../lib/agent-accounts/index.mjs';
 import { displayEmail, isMagpieAccountRef } from '../lib/agent-accounts/lib/accounts/view.mjs';
 import { formatAccountResult, readProjectAccounts, refreshProjectAccounts } from '../lib/account-runtime/index.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
+import { requireClientProjectScope } from '../daemon/socket-auth.mjs';
 import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
 import { readAccountAliases } from './policy.mjs';
 import { CommandError } from './sessions.mjs';
@@ -239,6 +240,7 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
 }
 
 export async function runAccounts({ project, refresh, cli, providers, includeCodexEmail = false }, deps = {}) {
+  if (refresh) requireClientProjectScope(project, deps.env ?? process.env);
   const selectedClis = parseAccountClis(cli ?? providers);
   const aliases = {
     ...(typeof project === 'string' ? readAccountAliases(project, { includeProfiles: false }) : {}),

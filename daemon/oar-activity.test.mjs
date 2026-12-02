@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, lstatSync, mkdtempSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { projectReceipt } from '../cli/project.mjs';
 import { authorizeSocketCommand, requireClientProjectScope } from './socket-auth.mjs';
 
 const day = 86_400_000;
@@ -23,10 +24,11 @@ test('activity history keeps project scope for managed callers', t => {
     rmSync(project, { recursive: true, force: true });
     rmSync(other, { recursive: true, force: true });
   });
-  const leader = { role: 'leader', project };
+  const leader = { role: 'leader', project: 'P' };
+  const authenticatedProject = projectReceipt(project);
   for (const raw of [false, true]) {
-    assert.throws(() => authorizeSocketCommand('activity-history', { raw }, leader, { project: other }), { code: 'forbidden' });
-    assert.doesNotThrow(() => authorizeSocketCommand('activity-history', { raw }, leader, { project }));
+    assert.throws(() => authorizeSocketCommand('activity-history', { raw }, leader, { project: other, authenticatedProject }), { code: 'forbidden' });
+    assert.doesNotThrow(() => authorizeSocketCommand('activity-history', { raw }, leader, { project, authenticatedProject }));
     assert.doesNotThrow(() => authorizeSocketCommand('activity-history', { raw }, { role: 'super', external: true }, { project: other }));
   }
   assert.throws(() => requireClientProjectScope(other, { LOOM_PROJECT: project, LOOM_ROLE: 'leader' }), { code: 'forbidden' });
@@ -38,11 +40,12 @@ test('invariant [persistence] a slow OAR stream waits for finalization and a com
   t.after(() => rmSync(project, { recursive: true, force: true }));
   const storeRoot = join(project, 'private');
   const source = join(project, 'oar.jsonl');
-  const row = { addr: 'oar-example', role: 'worker', backend: 'headless', cli: 'codex', project };
+  const row = { addr: 'oar-example', role: 'worker', backend: 'headless', cli: 'codex', project: 'P', cwd: project };
   let time = Date.UTC(2026, 11, 1);
   const history = createProjectActivity(project, { storeRoot, now: () => time });
   const event = (seq, kind, text) => JSON.stringify({ streamId: 'stream', inputId: 'turn', messageId: 'answer', seq, kind, text });
   writeFileSync(source, event(1, 'text_delta', 'slow ') + '\n');
+  assert.throws(() => history.ingest({ ...row, cwd: tmpdir() }, source), { code: 'project-mismatch' });
   assert.equal(history.ingest(row, source).added, 0);
   appendFileSync(source, event(2, 'text_delta', 'response') + '\n' + event(3, 'message_ended'));
   assert.equal(history.ingest(row, source).added, 0);

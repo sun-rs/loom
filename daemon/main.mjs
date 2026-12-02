@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { projectDirectory, projectOption, runtimeDirectory, socketPath } from '../cli/project.mjs';
+import { projectDirectory, projectOption, projectReceipt, runtimeDirectory, socketPath } from '../cli/project.mjs';
 import { claimProject } from '../relay/lock.mjs';
 import { roleRotationTarget } from './self-rotation.mjs';
 import { createSupervisor } from './supervisor.mjs';
@@ -70,6 +70,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
     return;
   }
   requireClientProjectScope(project);
+  const projectIdentity = projectReceipt(project);
   delete process.env.LOOM_CAPABILITY;
   delete process.env.LOOM_EXTERNAL_SUPER;
   const runningRelease = { id: releaseId(), root: releaseRoot, digest: releaseDigest(releaseRoot), nodeRuntime: runningNode() };
@@ -187,26 +188,30 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
       }) + '\n'));
 
       async function serve() {
-        const { command, args = {}, capability, protocol } = JSON.parse(data);
+        const { command, args = {}, capability, protocol, projectId: requestedProjectId, managed } = JSON.parse(data);
         if (protocol !== undefined && protocol !== daemonProtocol) throw new Error('Unsupported loomd protocol');
         if (typeof command !== 'string' || !args || typeof args !== 'object' || Array.isArray(args)) {
           throw Object.assign(new Error('Expected a loomd command and an argument object'), { code: 'invalid-arguments' });
         }
+        const scoped = managesProject(command, args);
         const authorize = async crossProjectWorker => {
           let actor = capabilities.identify(capability, supervisor.liveCaller);
           if (!actor && !crossProjectWorker && capability === undefined && legacy.size && mayUseLegacyCaller(command)) {
             actor = await supervisor.legacyPeerCaller(peers.ancestors(socket), legacy);
           }
           // Both local authentication paths resolve a live session owned by this daemon.
-          const authenticatedProject = actor && !actor.external ? project : undefined;
+          const authenticatedProject = actor && !actor.external ? projectIdentity : undefined;
           actor ??= crossProjectWorker;
           try {
             if (!actor && command === 'send' && capabilities.identify(capability, supervisor.inactiveRotationCaller)) {
               throw Object.assign(new Error('The session does not hold an active Loom capability'), { code: 'permission-denied' });
             }
-            authorizeSocketCommand(command, args, actor, { project, authenticatedProject, workerUpgradePlan:
+            authorizeSocketCommand(command, args, actor, { project, requestedProjectId, authenticatedProject, workerUpgradePlan:
               Boolean(crossProjectWorker) || command === 'upgrade-plan' && supervisor.workerMayPlanUpgrade(actor) });
-            if (args.project !== undefined && managesProject(command, args)) args.project = project;
+            if (scoped && !actor && (managed === true || capability !== undefined)) {
+              throw Object.assign(new Error('The caller is not authenticated for this project'), { code: 'forbidden' });
+            }
+            if (args.project !== undefined && scoped) args.project = project;
           } catch (error) {
             if (error.code === 'permission-denied') await supervisor.auditDeniedCodex(command, args, actor).catch(() => {});
             if (error.code === 'forbidden') await supervisor.auditDeniedCodex(command, args, actor);

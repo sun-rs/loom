@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { CommandError as ErrorCode, resolveTarget } from '../cli/sessions.mjs';
-import { runtimeDirectory } from '../cli/project.mjs';
+import { projectOwnsSession, runtimeDirectory } from '../cli/project.mjs';
 import { roles, rotatingRoles } from '../index/index.mjs';
 import { writableAgent } from '../lib/agent-state/state.mjs';
 import { hc, hcAt, tui, addressPattern } from '../inbox/tui.mjs';
@@ -781,17 +781,18 @@ export function ownedSessions(project, index, report, {
     return stop(old);
   }
 
-  function resolve(target, caller, { latestTask = false } = {}) {
-    const sessions = rows();
+  function resolve(target, caller, { latestTask = false, projectScoped = false } = {}) {
+    const sessions = projectScoped ? rows().filter(row => projectOwnsSession(project, row)) : rows();
     const actor = caller && sessions.find(row => row.pane === caller || row.addr === caller);
+    const eligible = row => projectScoped || !actor || actor.project === row.project;
     const exact = sessions.find(row => row.pane === target || row.addr === target);
     if (exact) return exact;
     if (latestTask && !roles.includes(target)) {
-      const attempts = sessions.filter(row => row.role === 'worker' && row.task === target && (!actor || actor.project === row.project));
-      if (attempts.length && new Set(attempts.map(row => row.project)).size === 1) return attempts.at(-1);
+      const attempts = sessions.filter(row => row.role === 'worker' && row.task === target && eligible(row));
+      if (attempts.length && (projectScoped || new Set(attempts.map(row => row.project)).size === 1)) return attempts.at(-1);
     }
-    if (!rotatingRoles.includes(target) && target !== 'super') return resolveTarget(sessions, target, actor?.addr);
-    const live = sessions.filter(row => row.role === target && row.endedAt === null && (!actor || actor.project === row.project) &&
+    if (!rotatingRoles.includes(target) && target !== 'super') return resolveTarget(sessions, target, projectScoped ? undefined : actor?.addr);
+    const live = sessions.filter(row => row.role === target && row.endedAt === null && eligible(row) &&
       !awaitingBrief(jobs.get(row.addr)) && !jobs.get(row.addr)?.stopping && !jobs.get(row.addr)?.handoverFailure &&
       routeParent(row.addr)?.addr === row.addr);
     if (!live.length) throw new ErrorCode('not-found', `No live session matches ${target}`);

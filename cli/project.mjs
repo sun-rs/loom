@@ -53,13 +53,20 @@ export const socketPath = project => join(project, '.project', 'loomd.sock');
 export const projectIndex = project => openIndex(join(project, '.project', 'index.sqlite'));
 const queryIndex = project => managedProject(project) ? projectIndex(project) : index;
 
+export function projectOwnsSession(directory, row) {
+  if (!row) return false;
+  if (row.project === directory) return true;
+  if (!isAbsolute(row.project ?? '')) {
+    if (!inDirectory(directory, row.cwd)) return false;
+    try { return inDirectory(directory, realpathSync.native(row.cwd)); }
+    catch (error) { return row.endedAt != null && error.code === 'ENOENT'; }
+  }
+  try { return realpathSync.native(row.project) === directory; }
+  catch { return false; }
+}
+
 export function projectSessions(directory, scoped = true, db = queryIndex(directory), filters) {
   const rows = db.query(filters);
   if (!scoped || managedProject(directory)) return rows;
-  return rows.filter(row => {
-    if (row.project === directory) return true;
-    if (!isAbsolute(row.project)) return inDirectory(directory, row.cwd);
-    try { return realpathSync(row.project) === directory; }
-    catch { return false; }
-  });
+  return rows.filter(row => projectOwnsSession(directory, row));
 }

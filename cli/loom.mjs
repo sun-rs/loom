@@ -650,6 +650,7 @@ async function runCommand(routing, output, invocation, fail) {
         const [action, dir] = positionals;
         if (!['up', 'resume'].includes(action) || positionals.length > 2 || dir && values.project !== undefined) invalid(argumentMessages.project[0]);
         const project = projectDirectory(dir ?? values.project);
+        requireClientProjectScope(project);
         if (action === 'up') output.json(await runProjectUp(project));
         else {
           const { requireSuperCaller } = await import('../daemon/recover.mjs');
@@ -710,6 +711,7 @@ async function runCommand(routing, output, invocation, fail) {
         const timeoutMs = values['timeout-ms'] === undefined ? undefined : positiveNumber(values['timeout-ms']);
         if (values['timeout-ms'] !== undefined && timeoutMs === undefined) invalid('Expected a positive integer for --timeout-ms');
         const project = projectDirectory(values.project);
+        requireClientProjectScope(project);
         const { resolveAccountDir } = await import('../daemon/global-registry.mjs');
         const accountDirs = {
           codex: resolveAccountDir('codex'), agy: resolveAccountDir('agy'),
@@ -802,13 +804,7 @@ async function runCommand(routing, output, invocation, fail) {
       const directory = rotationProject(args, positionals);
       requireClientProjectScope(directory);
       const receipt = projectReceipt(directory);
-      if (args.self) {
-        const injectedId = process.env.LOOM_PROJECT_ID;
-        if (injectedId !== undefined && injectedId !== receipt.projectId) {
-          throw new CommandError('forbidden', 'Self-rotation project ID does not match the launch project.');
-        }
-        Object.assign(args, receipt);
-      } else if (args.project !== undefined) args.project = directory;
+      if (args.self || args.project !== undefined) args.project = directory;
       await reportAlias(routing, output);
       const result = await request(directory, 'rotate', args);
       const action = result.rotation?.action;

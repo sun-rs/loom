@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { inDirectory, projectIndex, projectReceipt, socketPath } from '../cli/project.mjs';
 import { connectUnix } from '../lib/unix-socket.mjs';
 import { authorizeSocketCommand, clientCapability, crossProjectUpgradeProof, mayUseLegacyCaller, requireClientProjectScope,
-  socketCapabilities } from './socket-auth.mjs';
+  managesProject, projectManagementCommands, socketCapabilities } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { lookup, publish } from '../inbox/store.mjs';
@@ -33,6 +33,62 @@ test('project scope rejects managed identities with a missing or invalid source'
     }
   }
   assert.throws(() => authorizeSocketCommand('layout-adopt', {}, { role: 'super' }, { project }), { code: 'forbidden' });
+});
+
+test('every project management route accepts its authenticated root with a legacy index name and rejects foreign scope', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ld-pair-')));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const local = projectReceipt(join(root, 'p'));
+  const foreign = projectReceipt(join(root, 'q'));
+  mkdirSync(local.project);
+  mkdirSync(foreign.project);
+  const cases = [
+    ['rotate', 'leader', { self: true, prepare: true }], ['rotate', 'super', { target: 'leader' }],
+    ['rotation-policy', 'super', { action: 'scope' }], ['stop', 'leader'], ['spawn', 'leader', { role: 'worker' }],
+    ['assign', 'leader'], ['release', 'leader'], ['keep', 'leader'],
+    ...['queue', 'steer', 'interrupt'].map(mode => ['send', 'leader', { mode }]),
+    ['grant', 'leader', { request: true }], ['grant', 'super', { standing: true }], ['grant', 'super', { revoke: 'fixture' }],
+    ['handover', 'leader'], ['layout-adopt', 'super'], ['layout-up', 'super'], ['cli-alias', 'leader'],
+    ['switch', 'super'], ['resume', 'super'], ['resume', 'leader', { tier: 'host' }],
+    ['project-resume', 'super'], ['worker-resume', 'leader'], ['pause', 'super'], ['pause', 'super', { clear: true }],
+    ['worker-check', 'worker'], ['worker-handoff', 'worker'], ['worker-handoff', 'leader', { target: 'task' }], ['senior-override', 'auditor'],
+    ['gate-pack', 'leader'], ['gate-pass', 'auditor'], ['gate-reject', 'auditor'], ['escalate', 'leader'],
+    ['audit-findings', 'auditor', { id: 'fixture' }], ['todo', 'worker', { action: 'add' }], ['todo', 'worker', { action: 'done' }],
+    ...['take', 'complete', 'decision', 'gateComplete', 'resolveDecision'].map(key => ['notifications', 'super', { [key]: true }]),
+    ['notifications', 'auditor', { decision: 'fixture', auditEscalation: 'blocking-disagreement' }],
+    ['mem', 'leader', { action: 'write' }], ['mem', 'leader', { action: 'update' }], ['mem', 'leader', { action: 'invalidate' }],
+    ['memory-proposals', 'auditor', { decision: 'approve' }], ['memory-review', 'auditor', { decision: 'reject' }],
+    ['memory-index', 'super'], ['memory-show', 'super'], ['activity-history', 'leader', { raw: true }],
+    ...['daemon-stop', 'upgrade', 'upgrade-apply', 'upgrade-holder', 'accounts-switch-agy', 'accounts.codexHotswap',
+      'accounts-codex-hotswap', 'accounts.codexAdd', 'accounts.codexRemove', 'accounts.codexReset',
+      'accounts.codexMagpieImport', 'accounts.codexMagpieReconcile', 'accounts.codexMagpieExport', 'accounts.codexMagpieAck']
+      .map(command => [command, 'super']),
+    ['accounts-refresh', 'super'], ...['mark-delivered', 'cancel', 'release'].map(action => ['delivery-admin', 'super', { action }]),
+  ];
+  assert.deepEqual(new Set(cases.map(([command]) => command).filter(command => !command.startsWith('accounts.codex') &&
+    command !== 'accounts-codex-hotswap')), new Set(projectManagementCommands));
+  for (const [command, args] of [['send', { mode: 'queue' }], ['stop', {}]]) {
+    assert.throws(() => authorizeSocketCommand(command, args, { role: 'leader', project: local.project }, { project: local.project }),
+      { code: 'forbidden' });
+  }
+  for (const [command, args] of [['recover', {}], ['upgrade-plan', {}], ['upgrade-plan-authority', {}], ['status', {}],
+    ['todo', { action: 'list' }], ['notifications', { history: true }], ['delivery-admin', { action: 'check' }]]) {
+    assert.equal(managesProject(command, args), false);
+  }
+  for (const [command, role, args = {}] of cases) {
+    await t.test(command + (Object.keys(args).length ? ' ' + JSON.stringify(args) : ''), () => {
+      const actor = { role, addr: 'fixture-' + role, project: 'P' };
+      assert.equal(managesProject(command, args), true);
+      assert.doesNotThrow(() => authorizeSocketCommand(command, { ...args, ...local }, actor,
+        { project: local.project, authenticatedProject: local }));
+      assert.throws(() => authorizeSocketCommand(command, { ...args, ...foreign }, actor,
+        { project: foreign.project, authenticatedProject: local }), { code: 'forbidden' });
+      assert.throws(() => authorizeSocketCommand(command, { ...args, ...foreign }, actor,
+        { project: local.project, authenticatedProject: local }), { code: 'forbidden' });
+      assert.throws(() => authorizeSocketCommand(command, { ...args, ...local, projectId: foreign.projectId }, actor,
+        { project: local.project, authenticatedProject: local }), { code: 'forbidden' });
+    });
+  }
 });
 
 test('real CLI and daemon use one rule scope for equivalent project paths', async t => {
@@ -66,7 +122,20 @@ test('real CLI and daemon use one rule scope for equivalent project paths', asyn
   assert.equal((await scope('..')).error?.code, 'forbidden');
 });
 
-test('a launched Leader can prepare self-rotation with an old project name in the index', async t => {
+function simulatedUserHome(root) {
+  const file = join(root, 'fixture-user.mjs');
+  writeFileSync(file, `
+    import os from 'node:os';
+    import { syncBuiltinESMExports } from 'node:module';
+    const userInfo = os.userInfo;
+    os.homedir = () => process.env.HOME;
+    os.userInfo = options => ({ ...userInfo(options), homedir: process.env.HOME });
+    syncBuiltinESMExports();
+  `);
+  return file;
+}
+
+test('a launched Leader can manage its Workers with an old project name in the index', async t => {
   for (const oldIndex of [false, true]) {
     await t.test(oldIndex ? 'old project name' : 'empty index', async t => {
       const root = realpathSync(mkdtempSync(join(tmpdir(), 'lr-')));
@@ -74,38 +143,56 @@ test('a launched Leader can prepare self-rotation with an old project name in th
       const metadata = join(project, '.project');
       const codex = join(root, 'codex');
       const probe = join(project, 'self-rotation.json');
+      const workspace = join(project, 'w');
       mkdirSync(metadata, { recursive: true });
       const env = { HOME: root, TMPDIR: root, PATH: process.env.PATH, XDG_STATE_HOME: join(root, 'state'),
         CODEX_HOME: join(root, 'cx'), LOOM_CODEX_BIN: codex, OAR_CODEX_BIN: codex, LOOM_WORKER_TMP: root,
         LOOM_HERDR_LAYOUT: '0', LOOM_DESKTOP_NOTIFY: '0' };
       mkdirSync(env.CODEX_HOME);
+      const git = (...args) => exec('/usr/bin/git', args, { cwd: project, env });
+      await git('init', '-q');
+      await git('-c', 'user.name=Loom Fixture', '-c', 'user.email=loom@invalid', 'commit', '--allow-empty', '-qm', 'Fixture');
+      await git('worktree', 'add', '-qb', 'fixture-worker', workspace);
       writeFileSync(join(metadata, 'policy.json'), JSON.stringify({ deny: [], preferred: [], accounts: { autoRefresh: { enabled: false } } }));
       if (oldIndex) projectIndex(project).register({ addr: 't21', role: 'worker', project: 'P', cwd: project, backend: 'tui',
         cli: 'codex', startedAt: 1, endedAt: 2 });
       const native = new URL('../tasks/PROTO-HARDEN-0/fixtures/native.mjs', import.meta.url);
       writeFileSync(codex, '#!' + process.execPath + '\n' + `
-        import { existsSync, renameSync, writeFileSync } from 'node:fs';
+        import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
         import { execFile } from 'node:child_process';
-        if (process.env.LOOM_ADDR && process.argv.includes('app-server')) {
-          const timer = setInterval(() => {
+        if (process.env.LOOM_ROLE === 'leader' && process.argv.includes('app-server')) {
+          const run = (...args) => new Promise(resolve => execFile(process.env.LOOM_BIN, args, (error, stdout) => {
+            const result = JSON.parse(stdout);
+            resolve({ exit: error?.code ?? 0, result: result.error?.code ?? result.rotation?.status ?? 'ok',
+              addr: result.session?.addr ?? result.rotation?.addr ?? result.addr, projectId: result.projectId,
+              message: result.error?.message });
+          }));
+          const timer = setInterval(async () => {
             if (!existsSync('start-probe')) return;
             clearInterval(timer);
-            execFile(process.env.LOOM_BIN, ['role', 'rotate', 'self', '--prepare', '--json'], (error, stdout) => {
-              writeFileSync('self-rotation.tmp', JSON.stringify({ exit: error?.code ?? 0,
-                project: process.env.LOOM_PROJECT, projectId: process.env.LOOM_PROJECT_ID, reply: JSON.parse(stdout) }));
-              renameSync('self-rotation.tmp', 'self-rotation.json');
-            });
+            const worker = readFileSync('start-probe', 'utf8');
+            const rotate = await run('role', 'rotate', 'self', '--prepare', '--json');
+            const send = await run('send', process.env.LOOM_ADDR, 'Same-project delivery', '--json');
+            const keep = await run('card', 'keep', worker);
+            const stop = await run('role', 'stop', worker, '--json');
+            const spawn = await run('role', 'spawn', 'worker', '--task', 'NEW', '--wave', 'W', '--cwd', ${JSON.stringify(workspace)},
+              '--cli', 'codex', '--mode', 'headless', '--model', 'fixture', '--effort', 'high', 'start', '--json');
+            writeFileSync('self-rotation.tmp', JSON.stringify({ project: process.env.LOOM_PROJECT,
+              projectId: process.env.LOOM_PROJECT_ID, rotate, send, keep, stop, spawn }));
+            renameSync('self-rotation.tmp', 'self-rotation.json');
           }, 25);
         }
         await import(${JSON.stringify(native.href)});
       `, { mode: 0o700 });
-      const child = spawn(process.execPath, [daemon, '--project', project], { cwd: project, env, stdio: 'ignore' });
+      const daemonEnv = { ...env, NODE_OPTIONS: `--import=${JSON.stringify(simulatedUserHome(root))}` };
+      const child = spawn(process.execPath, [daemon, '--project', project], { cwd: project, env: daemonEnv, stdio: 'ignore' });
       const exited = once(child, 'exit');
       const run = (...args) => exec(process.execPath, [cli, ...args, '--project', project],
         { cwd: project, env: { ...env, LOOM_EXTERNAL_SUPER: '1' }, timeout: 30_000 });
-      let leader;
       t.after(async () => {
-        try { if (leader) await run('role', 'stop', leader.addr, '--json'); }
+        try {
+          for (const { addr } of projectIndex(project).query({ endedAt: null }).reverse()) await run('role', 'stop', addr, '--json');
+        }
         finally {
           child.kill('SIGTERM');
           await exited;
@@ -115,16 +202,25 @@ test('a launched Leader can prepare self-rotation with an old project name in th
       await until(() => wire(project, 'daemon-status', {}).catch(() => undefined));
       const { stdout } = await run('role', 'spawn', 'leader', '--cwd', project, '--cli', 'codex', '--mode', 'headless',
         '--model', 'fixture', '--effort', 'high', 'start', '--json');
-      leader = JSON.parse(stdout).session;
+      const leader = JSON.parse(stdout).session;
       assert.equal(leader.project, oldIndex ? 'P' : project);
-      writeFileSync(join(project, 'start-probe'), '');
+      const named = JSON.parse((await run('role', 'rotate', 'leader', '--prepare', '--json')).stdout);
+      assert.equal(named.rotation?.status, 'write-note');
+      const worker = JSON.parse((await run('role', 'spawn', 'worker', '--cwd', workspace, '--task', 'OLD', '--wave', 'W',
+        '--parent', leader.addr, '--cli', 'codex', '--mode', 'headless', '--model', 'fixture', '--effort', 'high', 'start', '--json')).stdout).session;
+      assert.equal(worker.parent, leader.addr);
+      writeFileSync(join(project, 'start-probe'), worker.addr);
       const result = await until(() => existsSync(probe) && JSON.parse(readFileSync(probe, 'utf8')));
       assert.equal(result.project, project);
-      assert.equal(result.exit, 0, JSON.stringify(result.reply));
       assert.equal(result.projectId, projectReceipt(project).projectId);
-      assert.equal(result.reply.projectId, result.projectId);
-      assert.equal(result.reply.rotation.status, 'write-note');
-      assert.equal(result.reply.rotation.addr, leader.addr);
+      assert.deepEqual(result.rotate, { exit: 0, result: 'write-note', addr: leader.addr, projectId: result.projectId });
+      for (const action of ['send', 'keep', 'stop', 'spawn']) {
+        assert.equal(result[action].exit, 0, JSON.stringify({ action, ...result[action] }));
+      }
+      assert.equal(result.send.addr, leader.addr);
+      for (const action of ['keep', 'stop']) assert.equal(result[action].addr, worker.addr);
+      assert.ok(result.spawn.addr && result.spawn.addr !== worker.addr);
+      assert.equal(projectIndex(project).query({ addr: result.spawn.addr })[0].parent, leader.addr);
       assert.equal(projectIndex(project).query({ addr: leader.addr })[0].project, leader.project);
     });
   }
@@ -302,16 +398,7 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
     await import(${JSON.stringify(native.href)});
   `, { mode: 0o700 });
   // Keep both home lookups used by Worker credential policy inside this fixture.
-  const simulatedUser = join(root, 'fixture-user.mjs');
-  writeFileSync(simulatedUser, `
-    import os from 'node:os';
-    import { syncBuiltinESMExports } from 'node:module';
-    const userInfo = os.userInfo;
-    os.homedir = () => process.env.HOME;
-    os.userInfo = options => ({ ...userInfo(options), homedir: process.env.HOME });
-    syncBuiltinESMExports();
-  `);
-  const daemonEnv = { ...env, NODE_OPTIONS: `--import=${JSON.stringify(simulatedUser)}` };
+  const daemonEnv = { ...env, NODE_OPTIONS: `--import=${JSON.stringify(simulatedUserHome(root))}` };
   const child = spawn(process.execPath, [daemon, '--project', project], { cwd: project, env: daemonEnv, stdio: 'ignore' });
   const exited = once(child, 'exit');
   let external;
@@ -484,6 +571,18 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
       const spawned = await wire(other, 'spawn', spawnInput, destination);
       assert.equal(spawned.session?.project, other, spawned.error?.message);
       try {
+        for (const mode of ['queue', 'steer', 'interrupt']) {
+          const sent = await wire(other, 'send', { mode, target: spawned.session.addr, text: 'Foreign scope' },
+            { capability: leader.token, projectId: destinationProject.projectId });
+          assert.equal(sent.error?.code, 'forbidden', mode);
+        }
+        const missingBearer = await wire(other, 'send', { mode: 'queue', target: spawned.session.addr, text: 'Managed caller' },
+          { managed: true, projectId: destinationProject.projectId });
+        assert.equal(missingBearer.error?.code, 'forbidden');
+        await assert.rejects(exec(process.execPath, [cli, 'send', spawned.session.addr, 'Foreign scope', '--json', '--project', other],
+          { cwd: project, env: { ...env, LOOM_PROJECT: project, LOOM_PROJECT_ID: own.projectId,
+            LOOM_ROLE: 'leader', LOOM_ADDR: leader.addr, LOOM_CAPABILITY: leader.token } }),
+        error => error.code === 3 && JSON.parse(error.stdout).error.code === 'forbidden');
         const rotated = await wire(other, 'rotate', commands.rotate, destination);
         assert.equal(rotated.rotation?.status, 'write-note', rotated.error?.message);
       } finally {

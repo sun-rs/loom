@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { execFile, mkdtempSync } from '../fixtures/test-process.mjs';
 import { projectCost } from '../cli/cost.mjs';
-import { projectSessions, runtimeDirectory, socketPath } from '../cli/project.mjs';
+import { projectIndex, projectSessions, runtimeDirectory, socketPath } from '../cli/project.mjs';
 import { deliveryId, payloadDigest } from '../inbox/message.mjs';
 import { createAccess } from '../lib/agent-memory/memory/access.mjs';
 import { itemPath, renderEntry } from '../lib/agent-memory/memory/format.mjs';
@@ -57,13 +57,15 @@ const classifySensitive = text => ({
   spans: [...text.matchAll(new RegExp(syntheticSecret, 'g'))]
     .map(({ index }) => ({ start: index, end: index + syntheticSecret.length })),
 });
-async function fixture(t, { proposals = [], ...memoryOptions } = {}) {
+async function fixture(t, { proposals = [], legacyProjectName, ...memoryOptions } = {}) {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'lmw-'));
   const write = (path, body) => writeFileSync(join(project, path), body);
   const read = path => readFileSync(join(project, path), 'utf8');
   mkdirSync(join(project, '.project'));
   write('.project/policy.json', JSON.stringify({ preferred: [], deny: [], delivery: { coalesceMs: 0 } }));
   write('proof.txt', 'Signed manifest fixture\n');
+  if (legacyProjectName) projectIndex(project).register({ addr: 'retired-worker', role: 'worker', project: legacyProjectName,
+    cwd: project, backend: 'tui', cli: 'codex', startedAt: 1, endedAt: 2 });
   if (proposals.length) {
     mkdirSync(join(project, '.project', 'loomd'));
     writeFileSync(extractorStatePath(project), JSON.stringify({ ...readExtractorState(project),
@@ -176,12 +178,14 @@ test('subprocesses inherit temporary HOME and Git global config', async () => {
     'JSON.stringify([process.env.HOME, process.env.GIT_CONFIG_GLOBAL])']);
   assert.deepEqual(JSON.parse(stdout), [isolatedHome, join(isolatedHome, '.gitconfig')]);
 });
-test('5a · daemon restart preserves v1 item and receipt, with project-local reads and writes', async t => {
-  const a = await fixture(t), b = await fixture(t);
+test('5a · daemon restart preserves v1 item and receipt, with project-local reads and writes through a legacy index', async t => {
+  const a = await fixture(t, { legacyProjectName: 'P' }), b = await fixture(t);
   const alice = await a.spawn('auditor'), bob = await b.spawn('auditor');
   const entry = draft('perproject manifest');
   const requestId = randomUUID();
   const { item, receipt } = await put(a, alice, entry, requestId);
+  assert.equal(projectIndex(a.project).query({ addr: alice })[0].project, 'P');
+  assert.equal(item.project, a.project);
   assert.equal(item.revision, 1);
   assert.equal(receipt.requestId, requestId);
   await a.restart();
