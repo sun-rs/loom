@@ -934,16 +934,17 @@ async function runCommand(routing, output, invocation, fail) {
       if (command !== 'accounts' && positionals.length) invalid(argumentMessages[command]?.[0] ?? 'Unexpected positional argument');
       if (command === 'accounts') {
         const {
-          formatAccountsText, formatCodexVaultText, parseAccountClis, runAccounts, runCodexVaultCommand,
+          formatAccountsText, formatCodexVaultText, parseAccountClis, readVaultCodexEntries, runAccounts, runCodexVaultCommand,
         } = await import('./accounts.mjs');
         const { formatAccountOverview, globalAccountView } = await import('./account-overview.mjs');
+        const includeCodexEmail = !values.json;
         const format = values.verbose ? formatAccountsText : formatAccountOverview;
         if (positionals.length) {
-          const { action, result: subResult } = await runCodexVaultCommand(positionals, { ...values, project: directory });
+          const { action, result: subResult } = await runCodexVaultCommand(positionals, { ...values, project: directory, includeCodexEmail });
           result = subResult;
           if (!values.json) {
             output.human(action === 'overview'
-              ? format(result)
+              ? format(result, { includeCodexEmail })
               : formatCodexVaultText(action, result));
             return 0;
           }
@@ -952,14 +953,16 @@ async function runCommand(routing, output, invocation, fail) {
             return 0;
           }
         } else {
-          if (directory) result = await runAccounts({ ...values, project: directory });
+          if (directory) result = await runAccounts({ ...values, project: directory, includeCodexEmail });
           else {
             const selected = parseAccountClis(values.cli);
-            result = globalAccountView();
+            const vaultEntries = includeCodexEmail && (!selected || selected.includes('codex'))
+              ? await readVaultCodexEntries(undefined, true) : [];
+            result = globalAccountView(undefined, { vaultEntries, includeCodexEmail });
             if (selected) result.accounts = result.accounts.filter(account => selected.includes(account.cli));
           }
           if (!values.json) {
-            output.human(format(result));
+            output.human(format(result, { includeCodexEmail }));
             return 0;
           }
         }

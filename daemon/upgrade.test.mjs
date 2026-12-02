@@ -4,7 +4,7 @@ import { anchorUpgradeProcesses } from '../fixtures/upgrade-spawn.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
@@ -107,14 +107,15 @@ test('release self-check lets a pre-pin daemon hand off to a pinned release with
 test('prompt smoke distinguishes a missing Claude entry from a wrapper with unrecognized output', async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'l-smoke-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const entry = join(dir, 'ccp', 'claude');
+  const entry = join(dir, '.local', 'bin', 'claude');
   const probe = () => exec(process.execPath, [join(root, 'bin', 'loom'), 'admin', 'doctor', '--prompts', '--project', dir], {
-    env: { ...process.env, LOOM_CLAUDE_CCP_BIN: entry, LOOM_CLAUDE_BIN: entry,
+    env: { ...process.env, HOME: dir, LOOM_TEST_FIXTURE_ROOT: process.env.LOOM_TEST_FIXTURE_ROOT ?? dir,
+      LOOM_CLAUDE_CCP_BIN: entry, LOOM_CLAUDE_BIN: entry,
       LOOM_CODEX_BIN: entry, LOOM_AGY_BIN: entry, LOOM_OPENCODE_BIN: entry + '-missing' },
   }).catch(error => { if (error.code === 1 && error.stdout) return error; throw error; });
   const claude = async () => JSON.parse((await probe()).stdout).providers.find(item => item.cli === 'claude');
   assert.deepEqual(await claude(), { cli: 'claude', status: 'unavailable', diagnostic: 'missing' });
-  mkdirSync(join(dir, 'ccp'));
+  mkdirSync(dirname(entry), { recursive: true });
   writeFileSync(entry, '#!/bin/sh\n[ "$1" = --version ] || exit 42\nprintf "CCP wrapper\n"\n', { mode: 0o700 });
   const wrapper = await claude();
   assert.deepEqual([wrapper.status, wrapper.diagnostic, wrapper.binary], ['unavailable', 'version-unrecognized', entry]);

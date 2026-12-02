@@ -7,7 +7,7 @@ import { quotaViewOptions } from '../lib/agent-accounts/quota.mjs';
 
 const observed = value => Date.parse(value ?? '') || 0;
 
-export function globalAccountView(projects = listGlobalProjects(), { now = Date.now, timeZone } = {}) {
+export function globalAccountView(projects = listGlobalProjects(), { now = Date.now, timeZone, vaultEntries = [], includeCodexEmail = false } = {}) {
   const settings = resolveAccounts();
   const { profiles } = settings;
   const { aliases } = quotaViewOptions(profiles);
@@ -35,7 +35,7 @@ export function globalAccountView(projects = listGlobalProjects(), { now = Date.
     ...(profile && { alias: profile.alias ?? profile.accountRef, active: activeAccount(settings, profile.cli) === profile }),
     windows: [...windows.values()],
   }));
-  return formatView({ accounts, snapshots: [] }, { now, timeZone });
+  return formatView({ accounts: [...accounts, ...vaultEntries], snapshots: [] }, { now, timeZone, includeCodexEmail });
 }
 
 const namedWindow = (window, minutes, kind) => window.windowMinutes === minutes || window.kind === kind;
@@ -58,7 +58,7 @@ export function formatAccountOverview({ accounts = [], snapshotUnavailable }) {
     const newest = observations.reduce((latest, window) =>
       !latest || observed(window.observedAt) > observed(latest.observedAt) ? window : latest, undefined);
     const freshness = newest ? `${newest.stale ? '已过期' : '新鲜'} · ${newest.observedAbsolute ?? newest.observedAt}` : observedAbsolute ?? '暂无快照';
-    const name = alias ?? accountMasked ?? displayName ?? '未知';
+    const name = account.accountEmail ?? alias ?? accountMasked ?? displayName ?? '未知';
     const fiveHour = windows.filter(window => namedWindow(window, 300, '5h'));
     const weekly = windows.filter(window => namedWindow(window, 10080, 'weekly'));
     const other = windows.filter(window => !fiveHour.includes(window) && !weekly.includes(window));

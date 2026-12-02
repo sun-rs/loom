@@ -1,5 +1,6 @@
 import { redactAccountText, refreshAccountSources } from '../lib/agent-accounts/daemon/accounts.mjs';
 import { formatView } from '../lib/agent-accounts/index.mjs';
+import { displayEmail, isMagpieAccountRef } from '../lib/agent-accounts/lib/accounts/view.mjs';
 import { formatAccountResult, readProjectAccounts, refreshProjectAccounts } from '../lib/account-runtime/index.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
@@ -64,15 +65,16 @@ export function formatAccountsText(data, options) {
 }
 export { accountSummaryLines } from '../lib/agent-accounts/cli/accounts.mjs';
 
-async function readVaultCodexEntries(deps = {}) {
+export async function readVaultCodexEntries(deps = {}, includeEmail = false) {
   try {
     const vault = deps.codexVault ?? createCodexVault({ env: deps.env ?? process.env, lockDir: deps.lockDir });
-    const list = await vault.listAccounts();
+    const list = await vault.listAccounts({ includeEmail });
     return list.map(item => ({
       cli: 'codex',
       id: item.id,
       alias: item.alias ?? null,
       accountMasked: item.accountMasked ?? null,
+      ...(includeEmail && item.accountEmail && { accountEmail: item.accountEmail }),
       plan: item.plan ?? null,
       active: Boolean(item.active),
       vaultActive: Boolean(item.active),
@@ -108,14 +110,14 @@ export function formatCodexVaultText(action, result) {
     if (!accounts.length) {
       return 'codex · 暂无已存档账号（运行 loom accounts add codex 添加）';
     }
-    return accounts.map(acc => label(
-      'codex',
-      acc.plan ?? '套餐未知',
-      acc.alias ?? acc.accountMasked ?? acc.id,
-      acc.alias && acc.accountMasked ? `(${acc.accountMasked})` : null,
-      acc.active ? '使用中' : '已存档',
-      `gen ${acc.generation ?? 1}`,
-    )).join('\n');
+    return accounts.map(acc => {
+      const alias = isMagpieAccountRef(acc.alias) ? null : acc.alias;
+      const id = isMagpieAccountRef(acc.id) ? null : acc.id;
+      const identity = displayEmail(acc.accountEmail) ?? label(alias ?? acc.accountMasked ?? id ?? '账号未知',
+        alias && acc.accountMasked && `(${acc.accountMasked})`);
+      return [label('codex', acc.plan ?? '套餐未知'), identity,
+        label(acc.active ? '使用中' : '已存档', `gen ${acc.generation ?? 1}`)].join(' · ');
+    }).join('\n');
   }
   if (action === 'add') {
     const acc = result.account;
@@ -181,10 +183,10 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
     }
     if (cli === 'codex') {
       const vault = deps.codexVault ?? createCodexVault({ env, codexHome });
-      const accounts = await vault.listAccounts();
+      const accounts = await vault.listAccounts({ includeEmail: values.includeCodexEmail });
       return { action: 'list', result: { ok: true, cli: 'codex', codexHome: vault.codexHome, accounts } };
     }
-    const overview = await runAccounts({ project: values.project, refresh: false }, deps);
+    const overview = await runAccounts({ project: values.project, refresh: false, includeCodexEmail: values.includeCodexEmail }, deps);
     return { action: 'overview', result: overview };
   }
 
@@ -236,7 +238,7 @@ export async function runCodexVaultCommand(positionals, values = {}, deps = {}) 
   );
 }
 
-export async function runAccounts({ project, refresh, cli, providers }, deps = {}) {
+export async function runAccounts({ project, refresh, cli, providers, includeCodexEmail = false }, deps = {}) {
   const selectedClis = parseAccountClis(cli ?? providers);
   const aliases = {
     ...(typeof project === 'string' ? readAccountAliases(project, { includeProfiles: false }) : {}),
@@ -246,8 +248,9 @@ export async function runAccounts({ project, refresh, cli, providers }, deps = {
     now: deps.now ?? Date.now,
     timeZone: deps.timeZone,
     aliases,
+    includeCodexEmail,
   };
-  const vaultEntries = await readVaultCodexEntries(deps);
+  const vaultEntries = await readVaultCodexEntries(deps, includeCodexEmail);
   let refreshUnavailable;
   if (refresh) {
     try {

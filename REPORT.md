@@ -6,12 +6,13 @@
 
 ### 合入前仓外同步
 
-`main` 的两份模块副本与仓外原件分别执行 `diff -rq` 均退出 0。变基后的候选与 `main` 执行 `git diff --name-status 74c48fd91fef57e6fc1443838b728c7033b724a4 HEAD -- lib/agent-accounts lib/agent-cli-render`，退出 0。候选与仓外原件分别执行 `diff -rq`，两次均退出 1 并报告差异。两种比对得出的待同步清单一致，共 11 个文件。Super 在合入前将下列文件从候选同步到对应仓外目录，交付候选由 Leader 接收。
+补修候选相对 `main` 的 `eca9f4d4` 执行 `git diff --name-status eca9f4d4 HEAD -- lib/agent-accounts lib/agent-cli-render`，退出 0。候选与仓外原件分别执行 `diff -rq`，两次均退出 1 并报告差异。两种比对得出的待同步清单一致，共 12 个文件。Super 在合入前将下列文件从候选同步到对应仓外目录，交付候选由 Leader 接收。
 
 | 仓内模块 | 仓外目录 | 操作 | 模块内相对路径 |
 | --- | --- | --- | --- |
 | `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `MANIFEST.sha256` |
 | `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `README.md` |
+| `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `cli/accounts.mjs` |
 | `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `daemon/account-refresh.mjs` |
 | `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `daemon/account-refresh.test.mjs` |
 | `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `daemon/account-refresh/providers.mjs` |
@@ -50,6 +51,33 @@ npm_config_offline=true npm_config_userconfig=/dev/null \
 
 ---
 
+## CLAUDE-ACCOUNTS-DEV-1-FIX
+
+卡面工作树 `/Users/sun/Code/loom-pilot2/.worktrees/CLAUDE-ACCOUNTS-DEV-1` 的 `"$LOOM_BIN" card check` 退出 0，核验基线 `54bfcc0617dfcde77032c356b23a6db9fd2f7132`、分支 `feat/claude-accounts-dev-1` 和空 WIP。Super 补充 `889fd5e9` 的 RED 提交为 `798ef6693237cc9b130b11e9976084e76321fb79`。同一测试入口加 `--test-name-pattern="loom accounts shows full Codex emails" cli/accounts.test.mjs`，退出 1，原文本输出将自动生成的 `magpie-…` 写入账号行。
+
+入口夹具的 RED 用同一入口加 `--test-name-pattern="prompt smoke distinguishes a missing Claude entry" daemon/upgrade.test.mjs`，退出 1，原路径收到 `entry-unavailable`。将合成文件移到测试 HOME 的 `.local/bin/claude` 后，原有的 `missing`、`version-unrecognized` 和包装器诊断断言均通过。
+
+项目、全局、详细和 Codex 存档列表的本地文本优先显示已归档账号的完整邮箱。没有可用邮箱时，文本回退到自定义别名或脱敏身份，自动生成的 Magpie 编号从账号行隐藏。JSON 维持原脱敏契约。CLI 回归使用同一掩码的两个合成邮箱和一个缺少归档的历史账号，覆盖完整邮箱、可选别名和回退。
+
+```sh
+bin/loom-node test-support/run.mjs --test-force-exit --test-reporter=tap \
+  daemon/upgrade.test.mjs lib/agent-accounts/lib/accounts/view.test.mjs \
+  lib/agent-accounts/cli/accounts.test.mjs cli/accounts.test.mjs cli/global-accounts.test.mjs
+bin/loom-node test-support/run.mjs --test-force-exit --test-reporter=tap \
+  --test-name-pattern="parseCodexAuth|imports read-only into a private archive|import replay uses the same terminal result" \
+  lib/accounts/codex-vault.test.mjs lib/accounts/codex-magpie-handoff.test.mjs
+npm_config_offline=true npm_config_userconfig=/dev/null \
+  npm_config_cache="$TMPDIR/claude-accounts-fix/npm-cache" npm run lint
+```
+
+卡面五文件共 63 项，62 通过、1 失败、0 跳过、0 取消，退出 1。两项卡面回归均通过。唯一失败为 `live legacy rights, Worker TTL and Status TUI survive an authenticated hot upgrade`，执行 `bin/loom spawn worker …` 时沙箱返回 `EPERM: operation not permitted, lstat '/Users/sun/.loom/accounts/codex'`。在卡私有临时目录解包 `git archive 54bfcc0617dfcde77032c356b23a6db9fd2f7132`，同一测试入口加 `--test-name-pattern="live legacy rights, Worker TTL and Status TUI" daemon/upgrade.test.mjs` 单独复跑，1 项失败、退出 1，报相同错误。Codex 归档与 Magpie 定向补验另有 4 项通过、0 失败，退出 0。Lint 检查 514 个文件，0 错，退出 0。
+
+从 `lib/agent-accounts` 按 `git ls-files --deduplicate -z -- . ':(exclude)MANIFEST.sha256' | xargs -0 shasum -a 256 --` 重建清单。两模块分别执行 `shasum -a 256 -c MANIFEST.sha256`，退出 0，49/49 与 20/20 均为 `OK`。清单自身 SHA-256 分别为 `da5127a4780f4064760b946241a26de94557edf73e90c2ba79af3cca2b2a3e8c` 与 `87732fe71e96d3bf89ff9529411a2518012dd73ac4d05282b2d6b9ad4d6e4f78`。本报告首节的同步清单逐项对应 Git 和仓外只读差异，由 Super 合入前同步。`git diff --stat eca9f4d4..HEAD -- skills/loom` 输出为空，R54 +0 B。
+
+原件在 `/private/tmp/lw-5691ddb9-4733-4f11-89d9-15435043a234/t/claude-accounts-fix/`，包括 `codex-red.tap`、`claude-red.tap`、`scoped-green.tap`、`baseline-hot-upgrade.tap`、`vault-green.tap`、`lint.log`、两份 `*-shasum.log`、`sync-git-diff.log` 及两份 `*-external-diff.log`。候选和沙箱偏差随原卡由 Leader 接收。
+
+---
+
 CLAUDE-ACCOUNTS-DEV-1-CCBAGA 已按 0.2.50 源码补齐归档认证与离线槽位导入，后续认证走 CCP。
 
 ## CLAUDE-ACCOUNTS-DEV-1-CCBAGA 源码补验
@@ -73,7 +101,7 @@ LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime bin/loom-node test-support/run.mjs 
   cli/launch.test.mjs daemon/lifecycle-resume.test.mjs
 ```
 
-Leader 接收代码候选和报告。Super 在获准合入前按本报告首节的清单同步 `lib/agent-accounts` 的 9 个文件及 `lib/agent-cli-render` 的 2 个文件。真机透传和登录仍属后续获准验收。
+Leader 接收代码候选和报告。Super 在获准合入前按本报告首节的清单同步 `lib/agent-accounts` 的 10 个文件及 `lib/agent-cli-render` 的 2 个文件。真机透传和登录仍属后续获准验收。
 
 ---
 

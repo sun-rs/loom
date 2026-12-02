@@ -214,10 +214,12 @@ test('runAccounts without --refresh reads cached snapshots only and never invoke
 });
 
 test('loom accounts shows full Codex emails in text without generated Magpie references', async t => {
-  const home = makeProject();
+  const home = mkdtempSync(join(tmpdir(), 'codex-email-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const { FileVaultStorage } = await import('../lib/accounts/codex-vault/index.mjs');
   const vaultDir = join(home, 'vault');
+  const project = join(home, 'project');
+  mkdirSync(project);
   const vault = new FileVaultStorage({ vaultDir });
   const emails = ['codex.primary', 'codex.secondary'].map(name => name + '@example.test');
   const accounts = emails.map((_, index) => ({ id: `fixture-${index}`, accountMasked: 'c***@example.test',
@@ -226,16 +228,18 @@ test('loom accounts shows full Codex emails in text without generated Magpie ref
     const payload = Buffer.from(JSON.stringify({ email: emails[index] })).toString('base64url');
     await vault.writeAccountAuthAtomic(id, JSON.stringify({ tokens: { account_id: id, id_token: `fixture.${payload}.fixture` } }));
   }
+  accounts.push({ id: 'fixture-legacy', accountMasked: 'l***@example.test', alias: 'magpie-abcdef0123456789abcdef01' });
   await vault.writeIndexAtomic({ version: 1, accounts });
   const run = (...flags) => promisify(execFile)(process.execPath, [
-    fileURLToPath(new URL('./loom.mjs', import.meta.url)), 'accounts', '--project', home, ...flags,
-  ], { env: { ...process.env, HOME: home, LOOM_CODEX_VAULT_DIR: vaultDir } });
-  for (const flags of [[], ['--verbose']]) {
+    fileURLToPath(new URL('./loom.mjs', import.meta.url)), 'accounts', ...flags,
+  ], { cwd: home, env: { ...process.env, HOME: home, LOOM_PROJECT: '', LOOM_CODEX_VAULT_DIR: vaultDir } });
+  for (const flags of [[], ['--project', project], ['--project', project, '--verbose'], ['list', 'codex']]) {
     const { stdout } = await run(...flags);
     assert.doesNotMatch(stdout, /magpie-[\da-f]+/i);
     for (const email of emails) assert.ok(stdout.includes(email));
+    assert.match(stdout, /l\*\*\*@example\.test/);
   }
-  const { stdout } = await run('--json');
+  const { stdout } = await run('--project', project, '--json');
   for (const email of emails) assert.ok(!stdout.includes(email));
   assert.match(stdout, /c\*\*\*@example\.test/);
 });
