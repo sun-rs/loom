@@ -8,6 +8,11 @@ import test from 'node:test';
 import { publish, readInbox } from '../inbox/store.mjs';
 import { auditorWakeSource } from './routing.mjs';
 import { inbox } from '../inbox/engine.mjs';
+import { wireText } from '../inbox/message.mjs';
+import { tui } from '../inbox/tui.mjs';
+import { readReply } from '../lib/agent-state/transcript.mjs';
+import { projectDelivery } from './delivery-service.mjs';
+import { oarDelivery } from './oar.mjs';
 import { projectReminders, readReminderView } from './reminder-service.mjs';
 
 function projectFor(t) {
@@ -57,6 +62,99 @@ test('历史在途投递有据则记原回执，未知尝试隔离，解除后�
   await mail.step();
   assert.deepEqual([...admitted.keys()], [ids[0], ids[3]]);
   assert.equal(saved(ids[3]).text, '历史正文 3');
+});
+
+for (const received of [true, false]) {
+  test(received ? 'invariant [idempotency] legacy release settles a late native receipt without a second write' :
+    'invariant [retry] legacy release keeps the hold until a bound receipt or explicit drop exists', async t => {
+    const project = projectFor(t);
+    const at = Date.now();
+    const attemptAt = at - 159 * 60_000;
+    const id = randomUUID();
+    const row = { addr: 'fixture-leader', sessionId: randomUUID(), cli: 'codex', backend: 'headless', endedAt: null };
+    const target = { addr: row.addr, backend: row.backend, provider: row.cli, createdAt: 1 };
+    const agent = { address: `oar:${row.addr}`, sessionId: row.sessionId, streamId: 'fixture-stream',
+      source: 'oar', cli: row.cli, state: 'idle', seq: 1, observedAt: at };
+    const native = { inputId: id, at: attemptAt + 1, sessionId: row.sessionId, streamId: agent.streamId,
+      turnId: randomUUID() };
+    const events = [];
+    const inputs = received ? [id] : [];
+    const delivery = projectDelivery(project, {
+      agentState: { hcOnline: () => false, subscribe(listener) {
+        listener({ type: 'status', row: agent });
+        return () => {};
+      } },
+      deliveryStatus: row => row, deliverySnapshot: () => [agent], deliveryRow: () => row,
+      deliveryAddress: () => agent.address, deliveryReply: () => null, deliveryTranscript: () => undefined,
+      deliverySession: () => ({ id: row.sessionId, records: () => [], prompt(_, { inputId }) {
+        inputs.push(inputId);
+        return { kind: 'accepted' };
+      } }),
+    });
+    delivery.activate();
+    t.after(() => delivery.close());
+    const transport = { inspect: async () => ({ state: 'idle', row, agent, streamId: agent.streamId, events }),
+      nativeDelivery: (message, observation) => oarDelivery(message, observation, { boundOnly: true }) };
+    const open = () => inbox(project, transport, undefined, { delivery });
+    let mail = open();
+    publish(project, { id, target, text: 'Legacy task', createdAt: attemptAt, attemptAt, mode: 'queue', phase: 'sending' });
+    await mail.step();
+    const saved = () => readInbox(project).messages.find(message => message.id === id);
+    assert.equal(saved().upgradeHold.reason, 'legacy-write-uncertain');
+    assert.deepEqual(delivery.query({ id }), []);
+    const release = (reason = 'check original input') => mail.disposeDelivery({ action: 'release', id, reason }, at, 'super');
+    if (!received) {
+      events.push({ ...native, type: 'input-received', streamId: 'unrelated-stream' });
+      await assert.rejects(async () => release(), { code: 'delivery-unconfirmed' });
+      assert.equal(saved().phase, 'upgrade-held');
+      assert.equal(saved().attemptAt, attemptAt);
+      assert.deepEqual(inputs, []);
+    }
+    events.push({ ...native, type: received ? 'input-received' : 'input-dropped' });
+    const result = await release();
+    await mail.step();
+    await nextTurn();
+    if (received) {
+      assert.deepEqual(inputs, [id]);
+      assert.equal(result.status, 'delivered');
+      assert.equal(saved().phase, 'received');
+      assert.deepEqual(saved().received, { at: native.at, sessionId: native.sessionId, turnId: native.turnId,
+        streamId: native.streamId, inputId: id, recovered: true });
+      assert.deepEqual(delivery.query({ id }), []);
+    } else {
+      assert.equal(result.status, 'queued');
+      assert.equal(inputs.length, 1);
+      assert.notEqual(inputs[0], id);
+    }
+    mail = open();
+    assert.deepEqual(await release('duplicate command'), result);
+    assert.deepEqual(saved().deliveryActions.map(({ reason }) => reason), ['check original input']);
+  });
+}
+
+test('legacy release accepts a bound agy input before a reply or OSC status', async t => {
+  const project = projectFor(t);
+  const attemptAt = Date.now() - 159 * 60_000;
+  const id = randomUUID();
+  const sessionId = randomUUID();
+  const transcriptPath = join(project, 'fixture-transcript.jsonl');
+  const target = { addr: 'fixture-leader', provider: 'agy', backend: 'tui', cwd: project, createdAt: 1, sessionId, transcriptPath };
+  const transport = tui(async () => ({ address: target.addr, cwd: project, created_ms: 1, state: 'live' }), undefined, {
+    lookup: () => ({ address: target.addr, state: null }),
+    readReply: (_, { path, ...criteria }) => readReply('agy', path, criteria),
+  });
+  const delivery = { active: true, setDispatchGate() {}, query: () => [], send: () => assert.fail('legacy input already arrived') };
+  const mail = inbox(project, transport, undefined, { delivery });
+  const text = 'Legacy agy task';
+  writeFileSync(transcriptPath, '');
+  publish(project, { id, target, text, createdAt: attemptAt, attemptAt, mode: 'queue', phase: 'sending' });
+  await mail.step();
+  assert.equal(readInbox(project).messages[0].upgradeHold.reason, 'legacy-write-uncertain');
+  writeFileSync(transcriptPath, JSON.stringify({ timestamp: attemptAt + 1, source: 'USER_EXPLICIT', type: 'USER_INPUT',
+    step_index: 4, content: wireText(id, text) }) + '\n');
+  const result = await mail.disposeDelivery({ action: 'release', id, reason: 'inspect late agy input' }, Date.now(), 'super');
+  assert.equal(result.status, 'delivered');
+  assert.equal(readInbox(project).messages[0].received.inputId, id);
 });
 
 test('旧逾期待办保留原 ID 和期限，独立提醒只含安全摘要，重启可结案', async t => {
