@@ -1,3 +1,73 @@
+CLAUDE-ACCOUNTS-DEV-1 已交付 Claude 多账号槽位、CCP 启动、历史续接和逐槽额度闭锁，并通过离线验收。
+
+## CLAUDE-ACCOUNTS-DEV-1
+
+- 工作树 `/Users/sun/Code/loom-pilot2/.worktrees/CLAUDE-ACCOUNTS-DEV-1`，分支 `feat/claude-accounts-dev-1`。基线 `982bec1987d3e4c33ebfde8031fb74b8886cf9fc`，RED `fbe3f7c1f3690de4faa4811ad2afe1d975f339ff`，已验收的代码提交 `2d36dfde2a0e51deef9f87b0952a69e2d6001d7b`。本报告单独提交。
+- 首检执行 `"$LOOM_BIN" card check`，退出 4，原错误为 `Card check cannot reach loomd.sock (EPERM).` 按卡面授权，`git rev-parse HEAD`、`git status --short` 和 `git branch --show-current` 退出 0，确认基线、干净工作树和指定分支。裁决账本 SHA-256 为 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8`。调研原件为 `docs/research/2026-12-02-claude-accounts.md`，提交 `efae37ba6688db6eed13aa8ed5a17072e1f0001f`。
+
+### 账号表与行为
+
+| 项目 | 交付 |
+| --- | --- |
+| 全局表与项目策略 | 支持多条 `cli: "claude"` 档案。每条记录保留 `accountRef`、`configDir`、`models` 和可选的 `alias`。保留 `default` 引用给未登记的旧默认槽。合并全局与项目策略后再次校验。 |
+| 槽位与离线碰撞检查 | 规范绝对路径。拒绝目录和父路径软链接、共享或嵌套槽位，以及软链接的 `projects`。以 NFC 路径的 SHA-256 前八位检查 macOS Keychain 服务名后缀碰撞。夹具路径的碰撞值为 `c7b05540`。 |
+| 身份 | `expectedEmail` 为完整邮箱，忽略大小写。`expectedIdentity` 为账号 ID 或 `账号ID:组织ID`。两字段都设置时均需匹配。受管会话保存该槽目录、核对过的非敏感身份摘要和原生会话 ID。 |
+| Cell 出口 | `cellEgress` 是可选字符串标识，首字符须为字母或数字，最多 128 个字符，允许 `_.:-`。该字段只参与配置校验、存取和合并。 |
+| CCP 与环境 | 手工、项目 TUI/OAR、独立 Super、额度和身份探针经 `/Users/sun/.local/bin/claude`。共用槽位注入逻辑，显式槽位将 `CLAUDE_CONFIG_DIR` 与 `CLAUDE_SECURESTORAGE_CONFIG_DIR` 设为同一目录。多个槽位缺 active 时拒绝创建新会话，显式额度刷新仍逐槽处理。 |
+| 指针切换与续接 | `loom accounts switch claude <ref>` 使用全局表原有的文件锁和原子写入。项目覆盖仍有效。在途会话保留原绑定。受管续接检查原注册引用、目录、CCP 返回的身份和原槽 transcript，并保留高级角色的版本和空闲证据。登记槽启用后，未知或原先未绑定的 UUID 不能借用当前槽。旧的未登记单槽模式保留既有续接规则。 |
+| 坏目录与独立额度 | 缺失、非目录或不可访问的登记路径在调用 CCP 前失败。探针按提供商锁逐槽运行，核对登记和目录实例，在查询前后核对订阅身份，保留既有零计费守卫。按 `claude:<accountRef>` 记录结果。身份未知或不符时保留旧额度并标陈旧。未绑定的旧证据不按新激活槽归账。 |
+
+配置示例见 [账号文档](docs/ACCOUNTS.md)。本卡的推进范围为开发和离线单测、夹具测试。Claude 进程调用由测试运行器限制在夹具。现场登录、真实 `/usage`、CCP 透传和出口行为属于后续现场验收。
+
+### 仓外模块同步
+
+以下九个路径相对于 `/Users/sun/Code/exp-relay/agent-accounts`，由 Super 在获准的同步步骤中使用。同步后使用 `diff -rq lib/agent-accounts /Users/sun/Code/exp-relay/agent-accounts` 核对两份模块。
+
+| 操作 | 相对路径 |
+| --- | --- |
+| 修改 | `MANIFEST.sha256` |
+| 修改 | `README.md` |
+| 修改 | `daemon/account-refresh.mjs` |
+| 修改 | `daemon/account-refresh.test.mjs` |
+| 修改 | `daemon/account-refresh/providers.mjs` |
+| 修改 | `daemon/accounts.mjs` |
+| 修改 | `index.mjs` |
+| 新增 | `lib/accounts/claude-identity.mjs` |
+| 修改 | `lib/accounts/view.mjs` |
+
+### RED、GREEN 与 lint
+
+在卡面工作树执行以下 RED 命令。退出 1，六条回归均失败。原实现拒绝新账号字段，在歧义时仍尝试解析 CCP，启动只设置一个目录选择变量，额度结果缺按槽键，旧续接也没有登记身份闸门。生产逻辑修改前已提交这些断言。
+
+```sh
+LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime bin/loom-node test-support/run.mjs \
+  --test-name-pattern='Claude registration|manual Claude rejects|Claude session environment|registered Claude probes|registered Claude probe never|registering Claude slots' \
+  cli/global-accounts.test.mjs cli/launch.test.mjs daemon/account-wiring.test.mjs \
+  daemon/lifecycle-resume.test.mjs daemon/worker-environment.test.mjs \
+  lib/agent-accounts/daemon/account-refresh.test.mjs
+```
+
+同一工作树在代码候选执行以下 GREEN 命令。退出 0，208 项通过，0 失败，2 项现有测试因沙箱禁止嵌套 Seatbelt 自动跳过。跳过项覆盖原生 Worker 写入和受限 Worker 的 Git 提交。新增正例验证切到 B 后 A 的在途记录未改动，A 原生 UUID 继续使用 A。改用相同邮箱、不同账号 ID 的夹具后 A 被拒绝续接。额度夹具验证了保留旧值、标陈旧和另一槽持续更新。Worker 测试以合成 OS home 和进程表隔离宿主依赖。日志保留在本卡临时目录的 `claude-accounts-candidate.tap`。
+
+```sh
+LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime bin/loom-node test-support/run.mjs \
+  'lib/agent-accounts/**/*.test.mjs' cli/global-accounts.test.mjs \
+  cli/accounts.test.mjs cli/accounts-codex-vault.test.mjs cli/launch.test.mjs \
+  daemon/account-*.test.mjs daemon/worker-environment.test.mjs \
+  daemon/lifecycle-resume.test.mjs daemon/cli-skill-budget.test.mjs
+```
+
+同一工作树执行以下 lint 命令。退出 0，`Loom lint passed (514 files).` 日志为 `claude-accounts-lint.tap`。验证使用工作树内指向现有依赖的临时链接，交付前移除。测试范围为上述受影响套件。
+
+```sh
+npm_config_offline=true npm_config_userconfig=/dev/null \
+  npm_config_cache="$TMPDIR/loom-npm-cache" LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime npm run lint
+```
+
+从 `lib/agent-accounts` 执行 `shasum -a 256 -c MANIFEST.sha256`，退出 0，49 文件均为 `OK`。清单自身 SHA-256 为 `149d0d2cee7a221e0382479fedff1f534ee4e467bdc63be03077ee18915a2e70`。同步文件列表来自 `git diff --name-status 982bec1987d3e4c33ebfde8031fb74b8886cf9fc 2d36dfde2a0e51deef9f87b0952a69e2d6001d7b -- lib/agent-accounts`。
+
+---
+
 REMINDER-BACKOFF-1 已通过专项验收，额度暂停仍会首报，超限后停止发送，未结事项继续显示在待办和 status 中。
 
 ## REMINDER-BACKOFF-1
