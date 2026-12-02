@@ -429,14 +429,17 @@ function reportError(error, args, invocation, { manual = false, role } = {}) {
   }
   if (invocation.mode === 'json') {
     if (!magpie && !ccbaga) {
-      let project;
-      try { project = projectDirectory(); } catch { project = process.cwd(); }
+      let project = process.cwd();
+      if (code === 'invalid-arguments') {
+        try { project = projectDirectory(); } catch { /* Use the working directory in argument hints. */ }
+      }
       message += legacyJsonHint(args, code, message, project);
     }
     return commandOutput(invocation).json({ ok: false, error: { code, message,
       ...(!magpie && error.freshCommand && { freshCommand: error.freshCommand }) } }, exitCode);
   }
-  const diagnostic = manual ? invocation : parseInvocation(loomManifest, args, { role: role() });
+  const diagnostic = manual || code === 'forbidden' || code === 'permission-denied' ? invocation :
+    parseInvocation(loomManifest, args, { role: role() });
   const parsed = diagnostic.error;
   const useParseError = code === 'invalid-arguments' && !magpie && parsed && (
     parsed.rule === 'unknown-command' && /^Unknown (?:command|verb|todo verb)/.test(message) ||
@@ -532,7 +535,7 @@ export async function main(argv, manualOptions) {
       }
     }
     const routing = routeCommand(argv, invocation);
-    if (routing.command !== 'rotate') await reportAlias(routing, output);
+    if (!['rotate', 'handover', 'super', 'layout'].includes(routing.command)) await reportAlias(routing, output);
     return await runCommand(routing, output, invocation, fail);
   } catch (error) {
     return fail(error);
@@ -584,6 +587,7 @@ async function runCommand(routing, output, invocation, fail) {
     if (command === 'handover') {
       const { main: handover, queueBrief } = await import('../handover/cli.mjs');
       return await handover(rest, {
+        onAuthorized: () => reportAlias(routing, output),
         indexFor(_requested, directory) {
           const rows = projectSessions(directory);
           // The handover reader expects one internal project key even for
@@ -591,7 +595,6 @@ async function runCommand(routing, output, invocation, fail) {
           return { index: { query: () => rows.map(row => ({ ...row, project: directory })) }, project: directory };
         },
         async queue({ projectDir, from, to, brief }) {
-          requireClientProjectScope(projectDir);
           if (!managedProject(projectDir)) return queueBrief({ projectDir, to, brief });
           try { return await request(projectDir, 'handover', { target: to, from, text: brief }); }
           catch (error) {
@@ -729,18 +732,28 @@ async function runCommand(routing, output, invocation, fail) {
       }
       if (command === 'super' && values.close) {
         if (positionals.length || values.terminal !== undefined) invalid(argumentMessages.super[1]);
+        await reportAlias(routing, output);
         const { superClose } = await import('../daemon/super-up.mjs');
         output.json(await superClose({ reason: values.reason ?? 'normal' }));
         return 0;
       }
       const project = projectDirectory(values.project);
-      const { readLayout, superLayout, visibleRoles } = await import('../daemon/herdr-layout.mjs');
       if (command === 'super') {
+        requireClientProjectScope(project);
         if (positionals.length || !/^t[0-9a-z]+$/.test(values.terminal ?? '')) invalid(argumentMessages.super[0]);
+        const { requireExternalSuperCaller } = await import('../daemon/recover.mjs');
+        requireExternalSuperCaller();
+        await reportAlias(routing, output);
+        const { superLayout } = await import('../daemon/herdr-layout.mjs');
         output.json({ ok: true, layout: await superLayout(project, values.terminal) });
-      } else if (positionals[0] === 'get') {
+        return 0;
+      }
+      if (positionals[0] === 'adopt') requireClientProjectScope(project);
+      const { readLayout, visibleRoles } = await import('../daemon/herdr-layout.mjs');
+      if (positionals[0] === 'get') {
         const role = positionals[1];
         if (positionals.length !== 2 || ![...visibleRoles, 'status'].includes(role) || values.leader || values.auditor) invalid(argumentMessages.layout[0]);
+        await reportAlias(routing, output);
         const tab = readLayout(project)?.tabs[role];
         if (!tab?.terminal || tab.addr && !projectIndex(project).query({ addr: tab.addr }).some(row => row.endedAt === null)) {
           throw new CommandError('not-found', `No live ${role} terminal recorded in ${project}`);
@@ -750,7 +763,9 @@ async function runCommand(routing, output, invocation, fail) {
       } else {
         if (positionals.length !== 1 || positionals[0] !== 'adopt' || values.json ||
             !visibleRoles.every(role => /^t[0-9a-z]+$/.test(values[role] ?? ''))) invalid(argumentMessages.layout[1]);
-        output.json(await request(project, 'layout-adopt', { leader: values.leader, auditor: values.auditor }));
+        const result = await request(project, 'layout-adopt', { leader: values.leader, auditor: values.auditor });
+        await reportAlias(routing, output);
+        output.json(result);
       }
       return 0;
     }
@@ -797,7 +812,7 @@ async function runCommand(routing, output, invocation, fail) {
     if (command === 'mem') {
       let directory;
       try { directory = projectDirectory(values.project); }
-      catch { invalid('Expected an accessible absolute project directory'); }
+      catch { invalid('Expected an accessible project directory'); }
       output.json(await memoryCommand(directory, positionals, values));
       return 0;
     }
@@ -854,7 +869,8 @@ async function runCommand(routing, output, invocation, fail) {
       }
     } else if (command === 'rotation-policy') {
       if (positionals.length !== 1) invalid(argumentMessages['rotation-policy'][0]);
-      result = await request(directory, 'rotation-policy', { ...values, action: positionals[0] });
+      result = await request(directory, 'rotation-policy', { ...values,
+        project: values.project === undefined ? undefined : directory, action: positionals[0] });
     } else if (command === 'memory') {
       const [action, query] = positionals;
       if (positionals.length !== 2 || action !== 'search' || !query.trim()) invalid(argumentMessages.memory[0]);

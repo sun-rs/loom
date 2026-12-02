@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { requireClientProjectScope } from '../daemon/socket-auth.mjs';
 import { generateBrief } from './brief.mjs';
 import { roles } from './transcript.mjs';
 
@@ -54,6 +55,8 @@ export async function main(args, options = {}) {
   const { project: requested, to } = parsed.values;
   const projectDir = options.projectDir ?? (options.projectDirectory ?? projectRoot)(requested);
   const directory = await projectDir;
+  requireClientProjectScope(directory);
+  await options.onAuthorized?.();
   const resolved = options.indexFor?.(requested, directory);
   const project = resolved?.project ?? requested;
   const result = await generateBrief({ role, project, projectDir: directory, to, index: resolved?.index ?? options.index, locate: options.locate });
@@ -66,7 +69,8 @@ export async function main(args, options = {}) {
     return 0;
   } catch (error) {
     const code = error.code ?? 'unavailable';
-    emit({ ok: false, ...output, to, error: { code, message: error.message } });
-    return ['not-found', 'ambiguous-target'].includes(code) ? 3 : 1;
+    const denied = ['forbidden', 'permission-denied'].includes(code);
+    emit({ ok: false, ...(!denied && { ...output, to }), error: { code, message: error.message } });
+    return denied || ['not-found', 'ambiguous-target'].includes(code) ? 3 : 1;
   }
 }

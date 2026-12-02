@@ -10,9 +10,25 @@ import { herdrProjects } from './herdr-layout.mjs';
 import { readNotifications } from './notifications.mjs';
 import { nativeResumeCapability } from './resume-capabilities.mjs';
 import { daemonAbsent, request } from './rpc.mjs';
+import { managedIdentity } from './socket-auth.mjs';
 
 const roleOrder = { auditor: 0, leader: 1, worker: 2 };
 const exists = path => statSync(path, { throwIfNoEntry: false });
+
+function externalSuperCaller(env) {
+  if (env.LOOM_EXTERNAL_SUPER === '1') return { role: 'super', external: true };
+  if (env.HC_TERMINAL_ID) {
+    try {
+      const registered = readGlobalRegistry(env).super?.hcAddress;
+      if (registered && registered === env.HC_TERMINAL_ID) return { role: 'super', external: true, hcAddress: registered };
+    } catch { /* Fall through to forbidden. */ }
+  }
+}
+
+export function requireExternalSuperCaller(env = process.env) {
+  if (!managedIdentity(env) && externalSuperCaller(env)) return;
+  throw new CommandError('forbidden', 'Terminal adoption requires an external Super shell.');
+}
 
 export function requireSuperCaller(env = process.env, project) {
   const addr = env.LOOM_ADDR;
@@ -26,13 +42,8 @@ export function requireSuperCaller(env = process.env, project) {
     }
     throw new CommandError('forbidden', 'loom recover is Super-only');
   }
-  if (env.LOOM_EXTERNAL_SUPER === '1') return { role: 'super', external: true };
-  if (env.HC_TERMINAL_ID) {
-    try {
-      const registered = readGlobalRegistry(env).super?.hcAddress;
-      if (registered && registered === env.HC_TERMINAL_ID) return { role: 'super', external: true, hcAddress: registered };
-    } catch { /* Fall through to forbidden. */ }
-  }
+  const operator = externalSuperCaller(env);
+  if (operator) return operator;
   throw new CommandError('forbidden', 'loom recover is Super-only; run from Super or set LOOM_EXTERNAL_SUPER=1');
 }
 

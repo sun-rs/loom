@@ -16,7 +16,7 @@ import { activeRelease, installManagedCli, nextController, publishHostRelease, r
 import { runningNode } from '../lib/node-runtime.mjs';
 import { beginUpgrade, checkUpgradeAttachments, daemonProtocol, liveHandoff, planUpgrade, selfCheck, upgradePreflight,
   validateHandoff, validateReattachment } from './upgrade.mjs';
-import { authorizeSocketCommand, crossProjectUpgradeWorker, hasStoredSessionCapability, mayUseLegacyCaller, requireClientProjectScope,
+import { authorizeSocketCommand, crossProjectUpgradeWorker, hasStoredSessionCapability, managesProject, mayUseLegacyCaller, requireClientProjectScope,
   signUpgradePlanAuthority, socketCapabilities } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
 import { markProjectShutdown, registerGlobalProject } from './global-registry.mjs';
@@ -204,6 +204,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
             }
             authorizeSocketCommand(command, args, actor, { project, workerUpgradePlan:
               Boolean(crossProjectWorker) || command === 'upgrade-plan' && supervisor.workerMayPlanUpgrade(actor) });
+            if (args.project !== undefined && managesProject(command, args)) args.project = project;
           } catch (error) {
             if (error.code === 'permission-denied') await supervisor.auditDeniedCodex(command, args, actor).catch(() => {});
             if (error.code === 'forbidden') await supervisor.auditDeniedCodex(command, args, actor);

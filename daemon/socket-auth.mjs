@@ -42,18 +42,23 @@ function readCapability(path, id) {
   }
 }
 
-const managedIdentity = env => env.LOOM_CAPABILITY !== undefined || Boolean(env.LOOM_ADDR || env.LOOM_ROLE);
+export const managedIdentity = env => env.LOOM_CAPABILITY !== undefined || Boolean(env.LOOM_ADDR || env.LOOM_ROLE);
+
+function sameProject(left, right, cwd) {
+  if (typeof left !== 'string' || typeof right !== 'string') return false;
+  try { return projectDirectory(left, cwd) === projectDirectory(right, cwd); }
+  catch { return false; }
+}
 
 export function requireClientProjectScope(project, env = process.env) {
-  const own = env.LOOM_PROJECT;
-  if (managedIdentity(env) && own && own !== project && projectDirectory(own) !== project) {
+  if (managedIdentity(env) && !sameProject(env.LOOM_PROJECT, project)) {
     throw new CommandError('forbidden', 'Managed sessions can only manage their own project.');
   }
 }
 
 export function clientCapability(project, env = process.env) {
   if (managedIdentity(env)) {
-    if (env.LOOM_PROJECT === project) return env.LOOM_CAPABILITY;
+    if (sameProject(env.LOOM_PROJECT, project)) return env.LOOM_CAPABILITY;
     return;
   }
   if (env.LOOM_EXTERNAL_SUPER === '1') return readCapability(join(directory(project, env), superId), superId);
@@ -167,8 +172,9 @@ export const mayUseLegacyCaller = command => !['delivery-admin', 'accounts-switc
   (!readCommands.has(command) || command === 'state');
 
 export function authorizeSocketCommand(command, args, actor, { project, workerUpgradePlan = false } = {}) {
-  if (project !== undefined && managesProject(command, args) && (args.project !== undefined && args.project !== project ||
-      actor && !actor.external && isAbsolute(actor.project ?? '') && actor.project !== project)) {
+  if (project !== undefined && managesProject(command, args) && (
+    args.project !== undefined && !sameProject(args.project, project, project) ||
+    actor && !actor.external && !sameProject(actor.project, project, project))) {
     throw new CommandError('forbidden', 'Project management must use the target project’s socket and a capability for that project.');
   }
   const role = actor?.role;

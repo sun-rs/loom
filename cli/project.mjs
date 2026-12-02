@@ -4,14 +4,14 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { index, openIndex } from '../index/index.mjs';
 
 const exists = path => statSync(path, { throwIfNoEntry: false });
-export const projectOption = '--project DIR selects the absolute project root directory.';
+export const projectOption = '--project DIR selects the project root, using an absolute or working-directory-relative path.';
 export const callerAddress = () => process.env.LOOM_ADDR || process.env.HC_TERMINAL_ID || undefined;
 const invalid = message => Object.assign(new Error(message), { code: 'invalid-arguments' });
 
-function canonicalDirectory(path) {
-  if (!isAbsolute(path)) throw invalid(projectOption);
+function canonicalDirectory(path, cwd) {
+  if (typeof path !== 'string' || !path.trim()) throw invalid(projectOption);
   try {
-    const directory = realpathSync(path);
+    const directory = realpathSync.native(isAbsolute(path) ? path : cwd + sep + path);
     if (exists(directory)?.isDirectory()) return directory;
   } catch (error) {
     if (!['ENOENT', 'ENOTDIR', 'EINVAL'].includes(error.code)) throw error;
@@ -20,8 +20,8 @@ function canonicalDirectory(path) {
 }
 
 export function projectDirectory(project, cwd = process.cwd(), { fallback = true } = {}) {
-  if (project !== undefined) return canonicalDirectory(project);
-  if (process.env.LOOM_PROJECT) return canonicalDirectory(process.env.LOOM_PROJECT);
+  if (project !== undefined) return canonicalDirectory(project, cwd);
+  if (process.env.LOOM_PROJECT) return canonicalDirectory(process.env.LOOM_PROJECT, cwd);
   const start = realpathSync(cwd);
   let gitRoot;
   for (let dir = start; ; dir = dirname(dir)) {

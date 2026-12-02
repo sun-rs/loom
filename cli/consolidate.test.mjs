@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { execFileSync, mkdtempSync } from '../fixtures/test-process.mjs';
+import { updateSuperRecord } from '../daemon/global-registry.mjs';
 import { createSupervisor } from '../daemon/supervisor.mjs';
 import { board } from '../tasks/TUI-STATUS-2/fixtures/board.mjs';
 import { main } from './loom.mjs';
@@ -187,6 +189,90 @@ function mockBoundary(t, module, source) {
 }
 
 const rotateExample = /loom role rotate auditor --project <DIR>/;
+
+test('rule scope sends canonical paths for equivalent project selections', async t => {
+  const f = fixture(t);
+  const linked = join(f.root, 'linked');
+  symlinkSync(f.project, linked, 'dir');
+  const child = join(f.project, 'nested');
+  const linkedChild = join(f.root, 'linked-child');
+  mkdirSync(child);
+  symlinkSync(child, linkedChild, 'dir');
+  f.asRole('leader');
+  process.env.LOOM_PROJECT = linked;
+  for (const path of [f.project, f.project + '/.', f.project + '/', linked, '../linked/', linkedChild + '/..']) {
+    const result = await f.run(['rule', 'scope', '--phase', 'phase1', '--project', path]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(result.calls.map(({ path, args, capability }) => [path, args.project, capability]),
+      [[socketPath(f.project), f.project, 'fixture-leader']]);
+  }
+});
+
+test('handover checks project scope before reading the target index or briefing material', async t => {
+  const f = fixture(t);
+  const other = join(f.root, 'q');
+  mkdirSync(join(other, '.project', 'loomd'), { recursive: true });
+  writeFileSync(join(other, '.project', 'rulings.md'), '## 1\n> AUDIT_FIXTURE_PRIVATE_BRIEF\n');
+  const stat = fs.statSync;
+  const targetIndex = join(other, '.project', 'index.sqlite');
+  t.mock.method(fs, 'statSync', (path, ...args) => {
+    assert.notEqual(path, targetIndex, 'handover looked up the target index before authorization');
+    return stat(path, ...args);
+  });
+  syncBuiltinESMExports();
+  f.asRole('leader');
+  for (const command of [['internal', 'handover'], ['handover']]) {
+    for (const recipient of [[], ['--to', 't1']]) {
+      const result = await f.run([...command, 'leader', '--project', other, ...recipient]);
+      assert.equal(result.code, 3, result.stderr + result.stdout);
+      assert.match(result.stderr + result.stdout, /own project/);
+      assert.doesNotMatch(result.stderr + result.stdout, /AUDIT_FIXTURE_PRIVATE_BRIEF|"brief"/);
+      assert.deepEqual(result.calls, []);
+      assert.equal(existsSync(targetIndex), false);
+    }
+  }
+  const local = await f.run(['internal', 'handover', 'leader', '--project', '.', '--to', 't1']);
+  assert.equal(local.code, 0, local.stderr);
+  assert.equal(local.calls[0]?.command, 'handover');
+  f.responses.set('handover', f.reject('forbidden', 'Fixture denied delivery'));
+  const denied = await f.run(['internal', 'handover', 'leader', '--project', '.', '--to', 't1']);
+  assert.equal(denied.code, 3);
+  assert.deepEqual(JSON.parse(denied.stdout), { ok: false, error: { code: 'forbidden', message: 'Fixture denied delivery' } });
+});
+
+test('terminal adoption checks scope and authenticates external Super before layout work', async t => {
+  const f = fixture(t);
+  mockBoundary(t, '../daemon/herdr-layout.mjs', 'export function superLayout(project, terminal) { return { project, terminal }; }');
+  for (const command of [['up', '--adopt', 't1'], ['super', '--terminal', 't1']]) {
+    f.asRole();
+    delete process.env.LOOM_EXTERNAL_SUPER;
+    for (const role of [undefined, 'leader', 'super']) {
+      f.asRole(role);
+      if (role) process.env.LOOM_EXTERNAL_SUPER = '1';
+      for (const project of [f.project, f.root]) {
+        const result = await f.run([...command, '--project', project]);
+        assert.equal(result.code, 3, result.stderr + result.stdout);
+        assert.doesNotMatch(result.stdout, /"layout"/);
+        assert.deepEqual(result.calls, []);
+      }
+    }
+    f.asRole();
+    const accepted = await f.run([...command, '--project', '.']);
+    assert.equal(accepted.code, 0, accepted.stderr);
+    assert.deepEqual(JSON.parse(accepted.stdout).layout, { project: f.project, terminal: 't1' });
+  }
+  delete process.env.LOOM_EXTERNAL_SUPER;
+  process.env.HC_TERMINAL_ID = 't9';
+  updateSuperRecord({ hcAddress: 't9' });
+  const registered = await f.run(['up', '--adopt', 't1', '--project', '.']);
+  assert.equal(registered.code, 0, registered.stderr);
+  f.asRole('leader');
+  for (const command of [['internal', 'layout'], ['layout']]) {
+    const denied = await f.run([...command, 'adopt', '--project', f.root, '--leader', 't1', '--auditor', 't2']);
+    assert.equal(denied.code, 3, denied.stderr);
+    assert.deepEqual(denied.calls, []);
+  }
+});
 
 test('rotation requires explicit project selection for named project targets', async t => {
   const f = fixture(t);
@@ -392,7 +478,8 @@ for (const [i, [old, next]] of aliases('/fixture/project').entries()) {
     if (old[0] === 'lint' || old[0] === 'doctor') {
       execFileSync('/usr/bin/git', ['init', '-q'], { cwd: f.project });
     }
-    f.asRole('super');
+    if (old[0] === 'super' && old.includes('--terminal')) process.env.LOOM_EXTERNAL_SUPER = '1';
+    else f.asRole('super');
     const qualify = args => {
       if (args.includes('--project') || args.includes('--all') && args.includes('--once')) return args;
       const boundary = args.indexOf('--');

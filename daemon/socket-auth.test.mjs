@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, mkdtempSync, spawn } from '../fixtures/test-process.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,7 +12,8 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { inDirectory, socketPath } from '../cli/project.mjs';
 import { connectUnix } from '../lib/unix-socket.mjs';
-import { authorizeSocketCommand, clientCapability, crossProjectUpgradeProof, mayUseLegacyCaller, socketCapabilities } from './socket-auth.mjs';
+import { authorizeSocketCommand, clientCapability, crossProjectUpgradeProof, mayUseLegacyCaller, requireClientProjectScope,
+  socketCapabilities } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { lookup, publish } from '../inbox/store.mjs';
@@ -20,6 +21,50 @@ import { lookup, publish } from '../inbox/store.mjs';
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/loom', import.meta.url));
 const daemon = fileURLToPath(new URL('../bin/loomd', import.meta.url));
+
+test('project scope rejects managed identities with a missing or invalid source', t => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'ld-scope-')));
+  t.after(() => rmSync(project, { force: true, recursive: true }));
+  for (const identity of [{ LOOM_ROLE: 'leader' }, { LOOM_ROLE: 'auditor' }, { LOOM_ROLE: 'worker' },
+    { LOOM_ADDR: 'fixture' }, { LOOM_CAPABILITY: 'fixture' }]) {
+    for (const LOOM_PROJECT of [undefined, '', join(project, 'missing')]) {
+      assert.throws(() => requireClientProjectScope(project, { ...identity, LOOM_PROJECT, LOOM_EXTERNAL_SUPER: '1' }),
+        { code: 'forbidden' });
+    }
+  }
+  assert.throws(() => authorizeSocketCommand('layout-adopt', {}, { role: 'super' }, { project }), { code: 'forbidden' });
+});
+
+test('real CLI and daemon use one rule scope for equivalent project paths', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ld-rule-')));
+  const project = join(root, 'p');
+  const link = join(root, 'link');
+  const metadata = join(project, '.project');
+  mkdirSync(metadata, { recursive: true });
+  symlinkSync(project, link, 'dir');
+  writeFileSync(join(metadata, 'policy.json'), JSON.stringify({ rotation: { mode: 'v2' } }));
+  const env = { HOME: root, TMPDIR: root, PATH: process.env.PATH, XDG_STATE_HOME: join(root, 'state'),
+    LOOM_HERDR_LAYOUT: '0', LOOM_DESKTOP_NOTIFY: '0', LOOM_EXTERNAL_SUPER: '1' };
+  const child = spawn(process.execPath, [daemon, '--project', project], { cwd: root, env, stdio: 'ignore' });
+  const exited = once(child, 'exit');
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await exited;
+    rmSync(root, { recursive: true, force: true });
+  });
+  await until(() => wire(project, 'daemon-status', {}).catch(() => undefined));
+  for (const [i, path] of [project, project + '/.', project + '/', link, './link/'].entries()) {
+    const phase = 'phase' + i;
+    const { stdout } = await exec(process.execPath, [cli, 'rule', 'scope', '--phase', phase, '--project', path], { cwd: root, env });
+    const scope = JSON.parse(stdout);
+    assert.equal(scope.project, project);
+    assert.equal(scope.rotationPolicy.phase, i + 1);
+  }
+  const capability = clientCapability(project, env);
+  const scope = path => wire(project, 'rotation-policy', { project: path, action: 'scope', phase: 'raw' }, { capability });
+  assert.equal((await scope('.')).rotationPolicy.phase, 6);
+  assert.equal((await scope('..')).error?.code, 'forbidden');
+});
 
 test('Codex mutation socket routes require a capability and an authenticated Super', () => {
   for (const command of ['accounts.codexHotswap', 'accounts-codex-hotswap', 'accounts.codexReset', 'accounts.codexAdd', 'accounts.codexRemove']) {
@@ -356,6 +401,12 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
       }
       const wrongScope = await wire(project, 'stop', { target: 'missing-fixture', project: other }, { capability: leader.token });
       assert.equal(wrongScope.error?.code, 'forbidden');
+      const linked = join(root, 'linked');
+      symlinkSync(project, linked, 'dir');
+      for (const own of [project + '/.', project + '/', linked, '.']) {
+        const checked = await wire(project, 'todo', { action: 'add', project: own }, { capability: leader.token });
+        assert.equal(checked.error?.code, 'invalid-arguments', checked.error?.message);
+      }
       const spawned = await wire(other, 'spawn', spawnInput, destination);
       assert.equal(spawned.session?.project, other, spawned.error?.message);
       try {

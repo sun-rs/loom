@@ -14,7 +14,7 @@ Herdr Core 0.1.22 assigns an hc name at launch and keeps it for that terminal's 
 
 ## Super and live adoption
 
-When you want to give a user-started Super terminal a pane, run `loom super --terminal HC_ADDRESS`. This places it in the separate `Loom` space with a global Status tab. For a Super terminal with a pane in another space, use Herdr's Park action on that terminal first. The command acts only after the operator invokes it with the terminal address.
+Run `LOOM_EXTERNAL_SUPER=1 loom up --adopt HC_ADDRESS` from an external operator shell to give a user-started Super terminal a pane. A registered external Super terminal can omit the environment flag. This places the adopted terminal in the separate `Loom` space with a global Status tab. For a Super terminal with a pane in another space, use Herdr's Park action first.
 
 After deploying Loom with layout support, Super can run the following command to place the existing pilot-2 sessions in the project space. Verify the two role addresses with the pilot's session records. The command requires the live, daemon-owned Leader and Auditor addresses.
 
