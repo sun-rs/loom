@@ -120,7 +120,7 @@ export function createProjectActivity(project, { now = Date.now, storeRoot, onEr
       const due = now() >= nextPrune;
       nextPrune = due ? now() + day : nextPrune;
       for (const row of rows) {
-        if (row.project !== project || !isHeadlessWorker(row) && row.role !== 'super' && row.role !== 'leader' && row.role !== 'auditor') continue;
+        if (row.project !== project || row.role !== 'worker' && row.role !== 'super' && row.role !== 'leader' && row.role !== 'auditor') continue;
         if (due) {
           try { if (lstatSync(root, { throwIfNoEntry: false })) prune(row); }
           catch (error) { onError(error.code ?? 'activity-prune'); }

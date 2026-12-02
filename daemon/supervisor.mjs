@@ -2779,15 +2779,19 @@ export function createSupervisor(project, {
           throw new CommandError('raw-forbidden', 'Raw history requires an authenticated senior role');
         }
         if (typeof args.target !== 'string' || !args.target.trim()) throw new CommandError('invalid-arguments', 'Select an activity history target');
-        const row = args.workerChatbox === true ? sessions.rowFor(args.target) :
+        const chatbox = args.workerChatbox === true;
+        const row = chatbox ? sessions.rowFor(args.target) :
           resolveTarget(sessions.rows().filter(row => row.project === project), args.target, caller);
-        if (!row || row.project !== project || args.workerChatbox === true && row.role !== 'worker') {
+        if (!row || row.project !== project || chatbox && row.role !== 'worker') {
           throw new CommandError('not-found', 'No matching activity session in this project');
         }
-        const options = args.workerChatbox === true ? { view: 'query', kind: 'messages', cursor: args.cursor,
-          maxBytes: args.maxBytes, limit: args.limit, tail: args.tail } : args;
-        return { addr: row.addr, activity: activityHistory.read(row, options,
-          external ? { role: 'super', addr: 'external-super' } : rpcActor) };
+        const tools = chatbox && args.kind === 'tools';
+        const options = chatbox ? { view: 'query', kind: tools ? 'tools' : 'messages', cursor: args.cursor,
+          maxBytes: args.maxBytes, limit: args.limit, tail: args.tail, from: args.from, to: args.to,
+          ...(row.backend === 'tui' && { since: row.startedAt, until: row.endedAt }) } : args;
+        const activity = activityHistory.read(row, options, external ? { role: 'super', addr: 'external-super' } : rpcActor);
+        if (tools) activity.items = activity.items.map(({ preview, ...item }) => item);
+        return { addr: row.addr, activity };
       }
       if (command === 'delivery-admin') {
         if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Delivery administration requires Super');

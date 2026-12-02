@@ -411,10 +411,10 @@ export function readLocalActivity(project, row, options) {
   return activityView(transientActivity(project), activitySession(project, row, nativeActivitySource(project, row)), options);
 }
 
-/** Read one bounded, masked messages page for cli/status-chat-source.mjs. */
-export async function readWorkerChatbox(project, addr, { cursor, limit, tail, maxBytes } = {}) {
+/** Read one bounded, masked Worker snapshot page for the status chatbox. */
+export async function readWorkerChatbox(project, addr, { cursor, limit, tail, maxBytes, kind = 'messages', from, to } = {}) {
   const { activity } = await request(project, 'activity-history', {
-    target: addr, workerChatbox: true, view: 'query', kind: 'messages', cursor, limit, tail, maxBytes,
-  });
+    target: addr, workerChatbox: true, view: 'query', kind, from, to, cursor, limit, tail, maxBytes,
+  }, { timeout: 3_000 });
   return activity;
 }
