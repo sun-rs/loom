@@ -48,6 +48,27 @@ for (const profile of ['Codex tools', 'native Seatbelt', 'host Seatbelt']) {
   });
 }
 
+test('sandbox, integration and host profiles block the shared activity tree', async t => {
+  const { activityStorage } = await import('../lib/activity-paths.mjs');
+  const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-history-boundary-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const cwd = join(project, 'work');
+  const env = { HOME: join(project, 'isolated'), TMPDIR: join(project, 'tmp') };
+  for (const path of [cwd, env.HOME, env.TMPDIR, join(project, '.project')]) mkdirSync(path);
+  const row = { cli: 'codex', addr: `oar-${randomUUID()}`, role: 'worker', cwd };
+  const root = activityStorage().canonical;
+  for (const integration of [false, true]) {
+    assert.ok(workerCodexArgs(project, { ...row, integration }, env)[3].includes(`${JSON.stringify(root)}="deny"`));
+  }
+  if (process.platform === 'darwin') {
+    for (const unconfined of [false, true]) {
+      const path = hostWriteBoundary(project, { ...row, hostGrant: { write: [], unconfined } }, env, '/bin/sh');
+      assert.match(readFileSync(path, 'utf8'), /deny file-read\*/);
+      assert.ok(readFileSync(path, 'utf8').includes(JSON.stringify(root)));
+    }
+  }
+});
+
 test('worker launch grants only its worktree Git metadata and private HOME, XDG and socket paths', t => {
   const project = mkdtempSync(join(realpathSync(tmpdir()), 'loom-worker-'));
   t.after(() => rmSync(project, { recursive: true, force: true }));

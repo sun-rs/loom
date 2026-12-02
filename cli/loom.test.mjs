@@ -79,6 +79,22 @@ function fixture(t) {
   return { cwd, index, env, cli, run, register };
 }
 
+test('loom hist exposes bounded L0, L1 and L2 activity views', t => {
+  const f = fixture(t);
+  f.register('activity', { role: 'leader', transcriptPath: fileURLToPath(file('../adapters/codex/fixtures/experiment/codex.jsonl')) });
+  const overview = f.run(0, 'hist', 'activity', '--level', 'L0', '--json').activity;
+  assert.ok(overview.recordCount > 0);
+  const query = ['hist', 'activity', '--view', 'timeline', '--limit', '1', '--max-bytes', '4096', '--json'];
+  const first = f.run(0, ...query).activity;
+  assert.equal(first.items.length, 1);
+  assert.ok(first.nextCursor);
+  const second = f.run(0, ...query, '--cursor', first.nextCursor).activity;
+  assert.ok(second.items[0].loomSeq > first.items[0].loomSeq);
+  const detail = f.run(0, 'hist', 'activity', '--level', 'L2', '--seq', String(first.items[0].loomSeq), '--json').activity;
+  assert.equal(detail.loomSeq, first.items[0].loomSeq);
+  assert.equal(typeof detail.content, 'string');
+});
+
 test('memory search limits count and serialized tokens across title and keyword matches', t => {
   const f = fixture(t);
   const project = join(f.cwd, 'other');
