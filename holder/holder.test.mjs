@@ -81,7 +81,8 @@ test('holder mirrors split OSC 7501 status including BEL and ST', { skip: !suppo
   const h = spawnHolder(t);
   await h.ready();
   const fragments = ['\x1b]75', '01;{"app":"antigravity","state":"working"}\x07',
-    '\x1b]7501;{"app":"antigravity","state":"done"}\x1b', '\\'];
+    '\x1b]7501;{"app":"antigravity","state":"done"}\x1b', '\\',
+    '\x1b]7501;{"app":"antigravity","state":"idle"}\x07'];
   let expected = 'READY';
   for (const fragment of fragments) {
     h.outer.write(fragment);

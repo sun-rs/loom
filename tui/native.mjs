@@ -53,6 +53,8 @@ export function nativeState(provider, { hookSink, evidenceRoot, cwd, sessionId, 
       const begin = ['PreInvocation', 'UserPromptSubmit'].includes(row.hook_event_name) && event.phase === 'busy';
       observations.push({ ...event, beginKey: begin ? event.key ?? hookOrder : undefined,
         ...(provider.id === 'agy' && row.hook_event_name === 'Stop' && row.fullyIdle === false && { partialStop: true }),
+        ...(provider.id === 'agy' && row.hook_event_name === 'Stop' && row.fullyIdle === true &&
+          event.phase === 'idle' && !event.interrupted && Number.isSafeInteger(row.receivedAt) && { fullyIdleStop: row.receivedAt }),
         startup: row.hook_event_name === 'SessionStart',
         observedAt: at(row), order: hookOrder++, source: 'hook' });
     }
@@ -182,6 +184,7 @@ export function nativeState(provider, { hookSink, evidenceRoot, cwd, sessionId, 
       return {
         sessionId, phase: sessionChanged ? 'unknown' : state?.phase, source: state?.source, observedAt: state?.observedAt, interruption,
         activeTurn, activeSince, activeInputId, turnSequence, transcriptPath: transcript,
+        ...(!sessionChanged && state?.fullyIdleStop != null && { fullyIdleStop: state.fullyIdleStop }),
         ...(!sessionChanged && !userPrompt && hcEndAfter !== undefined && { hcEndAfter }),
         ...(!sessionChanged && userPrompt && { userPrompt: { kind: userPrompt.kind, since: userPrompt.since,
           summary: userPrompt.summary, options: userPrompt.options } }),

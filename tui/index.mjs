@@ -18,6 +18,11 @@ const digestOf = text => createHash('sha256').update(text).digest('hex');
 const partialReceipt = error => ({ accepted: false, error: error.code,
   partialWrite: { written: error.written, total: error.total, reason: error.reason } });
 
+export function provesAgyRecovery(native, { sessionId, after }) {
+  return typeof sessionId === 'string' && Number.isSafeInteger(after) && native?.sessionId === sessionId &&
+    !native.identityChanged && native.phase === 'idle' && !native.userPrompt && native.fullyIdleStop >= after;
+}
+
 export function bindTuiSession(terminal, provider, {
   ownedStaging, bookPath, incarnation, requireNative, autoTrustWorkspace, readPending, readHcStatus,
   report = message => process.stderr.write(`loom-tui: ${message}\n`), ...evidence
@@ -359,12 +364,16 @@ export function bindTuiSession(terminal, provider, {
     warnings: terminal.warnings ?? [],
     readState: options => serialize(() => read(options)),
     confirmations: id => serialize(async () => { await read(); return confirmations(id); }),
-    submit: ({ id = randomUUID(), text, timeoutMs = 5_000, deferMs = 0, generation, urgent = false, retry = false }) => serialize(async () => {
+    submit: ({ id = randomUUID(), text, timeoutMs = 5_000, deferMs = 0, generation, urgent = false, retry = false, recovery }) => serialize(async () => {
       if (closed) return refusal('closed');
       if (!messageIdPattern.test(id) || typeof text !== 'string' || !text.trim() ||
           /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)) return refusal('invalid-input');
       if (!terminal.writeIf) return refusal('plain-hc-fallback');
-      const first = await read();
+      const options = recovery ? { passive: true } : undefined;
+      const first = await read(options);
+      const proven = value => provider.id === 'agy' && provesAgyRecovery(value.native, recovery) &&
+        (value.host.humanInputAt ?? 0) <= value.native.fullyIdleStop;
+      if (recovery && (urgent || retry || !proven(first))) return refusal('recovery-unproven');
       const digest = digestOf(text);
       const previous = requests.get(id);
       if (previous && previous.digest !== digest) return refusal('id-conflict');
@@ -387,7 +396,9 @@ export function bindTuiSession(terminal, provider, {
       if (native.confirmations(id).count) return refusal('id-conflict');
       if (pending && !retry && urgent !== true) return refusal('previous-input-unconfirmed');
       const canWrite = value => retry ? value.retryableDeliveryId === id : value.ready || urgent === true && value.urgentReady;
-      const state = await until(value => canWrite(value) || value.userPrompt || isDialog(value.screen.kind) || isFailure(value.screen.kind), deferMs);
+      const state = await until(value => canWrite(value) || value.userPrompt || isDialog(value.screen.kind) || isFailure(value.screen.kind),
+        deferMs, options);
+      if (recovery && !proven(state)) return refusal('recovery-unproven');
       if (!canWrite(state)) {
         const blocked = state.userPrompt?.kind ?? [state.screen.kind, state.phase].find(kind => isDialog(kind) || isFailure(kind));
         const busy = [state.phase, state.screen.kind].some(phase => phase === 'busy' || phase === 'compacting');
@@ -409,6 +420,7 @@ export function bindTuiSession(terminal, provider, {
           if (latest.userPrompt || native.confirmations(id).count || latest.sessionId !== state.native.sessionId ||
               latest.turnSequence !== state.native.turnSequence || latest.activeSince !== state.native.activeSince ||
               latest.phase !== state.native.phase || reenter && latest.identityChanged ||
+              recovery && (!provesAgyRecovery(latest, recovery) || latest.fullyIdleStop !== state.native.fullyIdleStop) ||
               state.source === 'hc-done' && !await corroboratedTurnEnd(latest)) return false;
           return !blocksInput(classifyFrame(frame)) &&
             (!held || heldComposer(frame)) &&
@@ -433,7 +445,7 @@ export function bindTuiSession(terminal, provider, {
           { error: error.code ?? error.message };
       }
       put(id, entry);
-      await until(() => native.confirmations(id).count > 0, entry.hostReceipt.accepted === false ? 0 : timeoutMs);
+      await until(() => native.confirmations(id).count > 0, entry.hostReceipt.accepted === false ? 0 : timeoutMs, options);
       return receipt(id);
     }),
     interrupt: ({ id, timeoutMs = 3_000, generation, turnId, sessionId, turnAt } = {}) => serialize(async () => {

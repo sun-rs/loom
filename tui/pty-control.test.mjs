@@ -137,6 +137,11 @@ test('recovery requires an explicit fully idle Stop from this pane lifetime', as
     assert.deepEqual(f.writes, []);
   }
   await f.hook({ hook_event_name: 'Stop', fullyIdle: true });
+  await f.hook({ hook_event_name: 'PreInvocation', invocationNum: 0 });
+  const busy = await f.account('submit', { id: randomUUID(), text: 'Queued fixture', recovery, timeoutMs: 0 });
+  assert.equal(busy.code, 'recovery-unproven');
+  assert.deepEqual(f.writes, []);
+  await f.hook({ hook_event_name: 'Stop', fullyIdle: true });
   const result = await f.account('submit', { id: randomUUID(), text: 'Queued fixture', recovery, timeoutMs: 0 });
   assert.equal(result.hostReceipt?.accepted, true);
   assert.equal(f.writes.filter(bytes => bytes === '\r').length, 1);

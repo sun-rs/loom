@@ -27,6 +27,7 @@ import { claudeAuthMode, spawnProfile, enforceDeny, readPolicy } from '../cli/po
 import { headAt, linkTuiInputHead, saveTuiInputHead } from './turn-heads.mjs';
 import { controlTui, wrapperFailedStart } from '../runtimes/tui/transport.mjs';
 import { controlHello, requestControl } from '../tui/pty-control.mjs';
+import { provesAgyRecovery } from '../tui/index.mjs';
 import { attachHost } from './host-client.mjs';
 import { attachCodexHolder, pipeTransport, useCodexHolder } from './codex-holder.mjs';
 import { managedCliPath, releaseId, releaseRoot, upgradeState } from './release.mjs';
@@ -290,7 +291,7 @@ export function ownedSessions(project, index, report, {
       streamId: `hc:${job.paneBinding.createdAt}:${job.paneBinding.pid}` };
   }
 
-  async function deliveryHcTarget(observed) {
+  async function deliveryPane(observed) {
     const row = deliveryRow(observed.address);
     const job = row && jobs.get(row.addr);
     if (!job || row.endedAt != null || !row.pane || !agentState.hcOnline()) return;
@@ -301,8 +302,38 @@ export function ownedSessions(project, index, report, {
     const terminal = await terminalCall(job, 'get', row.pane).catch(() => undefined);
     if (terminal?.state !== 'live' || terminal.created_ms !== job.paneBinding.createdAt ||
         terminal.pid !== job.paneBinding.pid || terminal.address !== row.pane) return;
+    return { row, job, terminal };
+  }
+
+  async function deliveryHcTarget(observed) {
+    const pane = await deliveryPane(observed);
+    if (!pane) return;
+    const { row, job } = pane;
     return { address: row.pane, binary: job.herdr?.hcCommand ?? process.env.LOOM_HC_BIN,
       ...(callHc !== hc && { submit: text => terminalCall(job, 'send', row.pane, text) }) };
+  }
+
+  async function recoverHcTarget(observed) {
+    const pane = await deliveryPane(observed);
+    if (!pane) return;
+    const { row, job, terminal } = pane;
+    if (row.cli !== 'agy' || job.tui?.transport !== 'holder-v3' || !row.sessionId ||
+        !checkedTranscript(row.transcriptPath, row) ||
+        Number.isSafeInteger(terminal.turn) && terminal.turn !== observed.turn ||
+        terminal.status != null && hcStatus(terminal, row.cli)?.state !== 'working') return;
+    const { session } = await holders.attach(job, row, terminal);
+    const state = await session.readState({ passive: true });
+    const recovery = { sessionId: row.sessionId, after: Math.max(terminal.created_ms,
+      observed.workingSince ?? observed.since ?? 0, observed.turnFrame?.at ?? 0) };
+    if (!state.ready || state.pending || !provesAgyRecovery(state.native, recovery) ||
+        (state.host.humanInputAt ?? 0) > state.native.fullyIdleStop) return;
+    return {
+      async submit({ inputId, prompt }) {
+        const receipt = await session.submit({ id: inputId, text: prompt, recovery, generation: state.host.generation, timeoutMs: 0 });
+        if (receipt.kind === 'refused' && receipt.code !== 'id-conflict') return 'not-sent';
+        return receipt.hostReceipt?.accepted === true ? 'returned' : 'unknown';
+      },
+    };
   }
 
   async function deliveryTranscript(address, attempt) {
@@ -1922,7 +1953,7 @@ export function ownedSessions(project, index, report, {
     return layout.adopt(entries);
   }
 
-  return { rows, rowFor, events, agentState, deliveryAddress, deliveryRow, deliverySnapshot, deliveryStatus, deliveryHcTarget,
+  return { rows, rowFor, events, agentState, deliveryAddress, deliveryRow, deliverySnapshot, deliveryStatus, deliveryHcTarget, recoverHcTarget,
     deliveryTranscript, deliverySession, deliveryReply, prepareDelivery, linkDeliveryReceipt,
     lifecycleAttached: row => Boolean(row?.endedAt === null && restored.has(row.addr) &&
       !jobs.get(row.addr)?.stopping && !jobs.get(row.addr)?.hotswap &&
