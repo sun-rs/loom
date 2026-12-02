@@ -23,7 +23,7 @@ const protectedComponents = new Set([
 ]);
 const protectedTrees = ['/Users/sun/Code/ccp', '/Users/sun/Code/solars', '/Volumes/Data/solars_test'];
 
-function canonicalWritePath(path) {
+export function canonicalWritePath(path) {
   try { return realpathSync.native(path); }
   catch (error) {
     // A missing leaf is allowed. A dangling link or an unresolved traversal is not.
@@ -33,7 +33,7 @@ function canonicalWritePath(path) {
   }
 }
 
-function mainWorktrees(source) {
+export function mainWorktrees(source) {
   try {
     const env = { ...process.env };
     for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES']) delete env[key];

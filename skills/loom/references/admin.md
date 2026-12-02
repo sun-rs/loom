@@ -19,7 +19,7 @@ Leader 可用 `--request` 向 Super 申请，`--unconfined` 由 Super 签发或�
 
 ## 换班例外
 
-对现任目标用 `loom role rotate leader|auditor`，需要时加 `--prepare` 或获准的 `--cli`、`--model`、`--effort`。v2 阶段锁由 loomd 判定。
+Super 对现任目标用 `loom role rotate <ROLE>`，目标为 `leader` 或 `auditor`。需要时加 `--prepare` 或获准的 `--cli`、`--model`、`--effort`，v2 阶段锁由 loomd 判定。自助流程和旧别名见 `references/lifecycle.md`。
 
 ## 发布与排障
 

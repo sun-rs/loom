@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { execFileSync, mkdtempSync } from '../fixtures/test-process.mjs';
 import { managedEnvironment, releaseRoot } from './release.mjs';
-import { seniorToolEnvironment, seniorToolEvents } from './senior-tools.mjs';
+import { authorizeSeniorTool, seniorToolEnvironment, seniorToolEvents } from './senior-tools.mjs';
 import { hookRunner } from './tui.mjs';
+import { seniorPreToolDenial } from '../lib/senior-tool-guard.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'loom-senior-redlines-'));
@@ -88,5 +89,28 @@ test('agy and Claude enforce six senior redlines and keep Worker host denial beh
     const hostEnv = { LOOM_HOST_GUARD: '1', LOOM_HOST_EXPIRES: '9999999999999' };
     assert.match(tool(cli, 'worker', 'shell', 'cat ~/.codex/auth.json', hostEnv) ?? '', /host grant excludes credentials/);
     assert.match(tool(cli, 'worker', 'shell', 'curl https://example.invalid', hostEnv) ?? '', /host egress/);
+  }
+});
+
+test('senior hard denials survive tool grants and preserve the active rotation note', t => {
+  const { project, main, other } = fixture(t);
+  const addr = 'loom-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  for (const cli of ['agy', 'claude']) {
+    const row = { cli, role: 'auditor', addr, cwd: project };
+    const env = { ...managedEnvironment(project, addr, row.role), ...seniorToolEnvironment(project, row) };
+    const shell = command => seniorPreToolDenial(cli, project, 'Bash', { command }, env);
+    const edit = file_path => seniorPreToolDenial(cli, project, 'Edit', { file_path }, env);
+    const note = join(project, '.project/loomd/rotation-notes', `${addr}.md`);
+    writeFileSync(join(project, '.project/loomd/rotation-v2.json'), '{}');
+    assert.match(shell(['git', '-C', main, 'push', 'origin', 'HEAD']), /push/);
+    assert.match(shell(`(cd "${main}" && /bin/sh -c 'touch work')`), /main/);
+    assert.match(shell(`rm -rf "${other}"`), /\.project/);
+    assert.throws(() => authorizeSeniorTool(project, row, { command: 'git push origin HEAD', workerUnavailable: true }),
+      { code: 'permission-denied' });
+    writeFileSync(join(project, '.project/loomd/rotation-v2.json'), JSON.stringify({ sessions: { [addr]: { highWater: true } } }));
+    assert.equal(edit(note), undefined);
+    assert.match(edit(join(project, '.project/loomd/rotation-notes/another.md')), /loomd/);
+    assert.equal(shell('"$LOOM_BIN" role rotate self --prepare'), undefined);
+    assert.equal(shell('"$LOOM_BIN" log auditor --turns 2'), undefined);
   }
 });

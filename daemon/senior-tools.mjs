@@ -6,12 +6,13 @@ import { jsonRows, readText } from './io.mjs';
 import { appendSeniorToolEvent, overrideCommandTargets, rotationToolDenial, seniorShellCategory } from '../lib/senior-tool-guard.mjs';
 import { legacySeniorCommandKey, parseOverrideFile, parseOverrideLines, seniorCommandKey, seniorOverrideReason } from '../lib/senior-command.mjs';
 import { CommandError } from '../cli/sessions.mjs';
+import { hasSeniorRedlines, seniorRedline, seniorRedlines } from '../lib/senior-redlines.mjs';
 
 export const seniorToolLog = (project, addr) => join(runtimeDirectory(project), 'sessions', `${addr}.tool-guard.jsonl`);
 export const seniorToolEvents = (project, addr) => project ? jsonRows(readText(seniorToolLog(project, addr))) : [];
 
 export function seniorToolEnvironment(project, row) {
-  return toolGuardEnabled(project, row.role) ? {
+  return hasSeniorRedlines(row.cli, row.role) || toolGuardEnabled(project, row.role) ? {
     LOOM_SENIOR_TOOL_LOG: seniorToolLog(project, row.addr), LOOM_SENIOR_TOOL_PROJECT: project,
   } : {};
 }
@@ -59,6 +60,10 @@ export function authorizeSeniorTool(project, row, { command, retryId, reason, fi
     } catch {
       throw new CommandError('senior-override-needs-denial', 'The denial work directory changed. Retry the original tool to get a fresh receipt.');
     }
+  }
+  if (hasSeniorRedlines(row.cli, row.role)) {
+    const redline = seniorRedline(project, cwd, 'Bash', { command });
+    if (redline) throw new CommandError('permission-denied', seniorRedlines[redline]);
   }
   const targetFile = parseOverrideFile(project, cwd, file);
   if (!targetFile.ok) throw new CommandError(targetFile.code, targetFile.message);

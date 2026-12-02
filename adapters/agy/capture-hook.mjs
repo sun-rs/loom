@@ -5,7 +5,7 @@ import { agyPrompt, agyQuestionDenial, getAntigravityNoOpStdout, normalize } fro
 import { locateHookTranscript, replyForStop } from './transcript.mjs';
 import { deliveryId } from '../../inbox/message.mjs';
 import { hostToolDenial } from '../../lib/host-tool-guard.mjs';
-import { recordSeniorToolDenial } from '../../lib/senior-tool-guard.mjs';
+import { seniorPreToolDenial } from '../../lib/senior-tool-guard.mjs';
 
 const [sink, cwd, hookEventName, binding = sink + '.agy-session', sessionId, questionPolicy] = process.argv.slice(2);
 const openFlags = constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -53,10 +53,9 @@ function capture() {
   const event = normalize({ ...payload, hookEventName });
   if (!event?.sessionId) return;
   const call = payload.toolCall ?? payload.tool_call;
-  const { LOOM_SENIOR_TOOL_LOG: guardLog, LOOM_SENIOR_TOOL_PROJECT: project } = process.env;
   if (hookEventName === 'PreToolUse' && call && (!sessionId || event.sessionId === sessionId)) {
     const input = call.args ?? call.arguments ?? call.input;
-    const reason = hostToolDenial(call.name, input) ?? recordSeniorToolDenial(guardLog, project, payload.cwd ?? cwd, call.name, input);
+    const reason = hostToolDenial(call.name, input) ?? seniorPreToolDenial('agy', payload.cwd ?? cwd, call.name, input);
     if (reason) guardDenial = JSON.stringify({ decision: 'deny', reason });
   }
   if (!acceptsAgyHook(payload, event, cwd, binding, sessionId, hookEventName)) return;
