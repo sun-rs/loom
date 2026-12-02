@@ -1,3 +1,16 @@
+## CLAUDE-ACCOUNTS-DEV-1-REBASE-ABE3
+
+按 Super 裁决 `8d788427` 和追加 30，在卡面工作树从 `129ffbc3b04b3409dfe68e48b683bedb015bf89d` 变基到 `abe35ae7b23700ee5ab748be7e2a8f1624a20dbf`。`"$LOOM_BIN" card check` 核验通过，分支 `feat/claude-accounts-dev-1`、空 WIP、裁决账本 SHA-256 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8`。22 个分支提交完整重放，`git range-diff` 逐项对应。变基工作树与独立三方合并树的差异仅在三处人工解决的冲突文件。
+
+- `cli/loom.mjs` 与 `lib/agent-cli-render/src/loom-manifest.mjs` 保留 `hist` 活动视图与选项，并保留 Codex 邮箱展示和文件态 CCBaga 导入入口。
+- `daemon/oar.mjs` 保留活动日志和 Worker 隔离逻辑，以及 Claude 槽位校验与续接。`daemon/supervisor.mjs` 保留活动 RPC、生命周期处理和已验证 Claude 槽位的角色轮换。`daemon/tui.mjs` 合并活动隔离导入和 Claude 槽位配置，保留 Worker 启动边界。
+- `daemon/worker-environment.mjs` 与 `daemon/worker-environment.test.mjs` 保留活动树保护、`unconfined` 授权语义与 Seatbelt 断言，同时保留 Claude 槽位环境和断言。`SENIOR-GUARD-1` r2 由基线继承。
+- 按合并后的模块内容重算 `lib/agent-cli-render/MANIFEST.sha256` 和账号模块清单。账号、CLI 渲染和活动模块校验分别为 49/49、20/20、47/47。相对 `abe35ae7`，活动模块差异为空。下方「合入前仓外同步」的 12 项与本轮 Git 差异及仓外只读 `diff -rq` 逐项对应。由 Super 在合入前同步。
+
+本报告提交用于冻结最终候选。该 SHA 上的 A–D 宿主纯 mock 结果、原始 TAP 位置与追加 30 核验见 `/tmp/cad1-abe3-handoff.md`。
+
+---
+
 ## CLAUDE-ACCOUNTS-DEV-1-REBASE-254B
 
 在卡面工作树 `/Users/sun/Code/loom-pilot2/.worktrees/CLAUDE-ACCOUNTS-DEV-1` 执行 `"$LOOM_BIN" card check`，退出 0，核验分支 `feat/claude-accounts-dev-1`、基线 `fce39e3b42ff7a3fe6fb1c475adf093337a665b3`、空 WIP 和裁决账本 SHA-256 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8`。此前用 PATH 入口执行 `loom card check CLAUDE-ACCOUNTS-DEV-1-REBASE-254B`，因多给位置参数返回 `Cannot read properties of undefined (reading 'join')`，退出 1。
