@@ -390,6 +390,26 @@ test('failed verification restores the old writer and a successful upgrade prese
   assert.equal(realpathSync(cli), join(firstRelease, 'bin', 'loom'));
   assert.deepEqual((await run('upgrade', '--status')).sessions, current.sessions);
   await checkCapabilities();
+
+  // The original caller is gone before commit. The target daemon still owns
+  // the probe, and the rollback follows its original upgrade ID.
+  const help = codex + '-help';
+  copyFileSync(codex, help);
+  writeFileSync(codex, '#!/bin/sh\ncase " $* " in *" --help "*|*" --version "*) exec ' +
+    JSON.stringify(help) + ' "$@";; esac\nexit 71\n', { mode: 0o700 });
+  const client = spawn(process.execPath, [cli, 'upgrade', '--to', candidate, '--project', project, '--json'],
+    { cwd: project, env, stdio: 'ignore' });
+  const clientExited = once(client, 'exit');
+  const switching = await until(() => read(join(runtime, 'upgrade.json')), state =>
+    state.id !== rollback.id && state.phase === 'switching');
+  client.kill('SIGTERM');
+  assert.deepEqual(await clientExited, [null, 'SIGTERM']);
+  const observed = await until(() => run('upgrade', '--status'), state =>
+    state.active?.root === firstRelease && state.canary?.rollback?.status === 'rolled-back');
+  assert.equal(observed.canary.upgrade.id, switching.id);
+  const { todo } = await run('todo', 'show', observed.canary.todoId, '--json');
+  assert.equal(todo.owner, 'super');
+  assert.equal(todo.kind, 'release-canary');
 });
 
 test('live legacy rights, Worker TTL and Status TUI survive an authenticated hot upgrade', { skip: !supported }, async t => {

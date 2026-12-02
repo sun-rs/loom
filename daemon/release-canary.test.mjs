@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { runtimeDirectory } from '../cli/project.mjs';
+import { eventPath, writeState } from './io.mjs';
+import { activeReleaseFile, upgradeFile } from './release.mjs';
+
+function fixture(t) {
+  const project = mkdtempSync(join(tmpdir(), 'lcan-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  mkdirSync(runtimeDirectory(project), { recursive: true });
+  const id = randomUUID();
+  const current = { root: '/previous' };
+  const target = { root: '/candidate' };
+  const upgrade = { id, phase: 'switching', current, target };
+  const commit = () => {
+    const state = { ...upgrade, phase: 'committed', finishedAt: Date.now() };
+    writeState(activeReleaseFile(project), JSON.stringify({ upgradeId: id, current: target, previous: current }));
+    writeState(upgradeFile(project), JSON.stringify(state));
+    return state;
+  };
+  return { project, id, upgrade, commit };
+}
+
+test('a committed upgrade runs its durable canary with no initiating CLI', async t => {
+  const { createReleaseCanary, readReleaseCanary, stageReleaseCanary } = await import('./release-canary.mjs');
+  const f = fixture(t);
+  stageReleaseCanary(f.project, f.upgrade);
+  assert.equal(readReleaseCanary(f.project, f.id).status, 'pending');
+  const upgrade = f.commit();
+  let attempts = 0;
+  const daemon = createReleaseCanary(f.project, {
+    async call(command) {
+      if (command === 'board') return { roles: [] };
+      if (command === 'spawn') { attempts++; throw new Error('app-server exited 71'); }
+      if (command === 'todo') return { todos: [], todo: { id: 'super-todo' } };
+      assert.fail(command);
+    },
+    async rollback() {},
+  });
+  daemon.activate(upgrade, f.id);
+  await daemon.tick();
+  assert.equal(attempts, 1);
+  assert.equal(readReleaseCanary(f.project, f.id).todoId, 'super-todo');
+});
+
+test('daemon restart resumes failed canary rollback and preserves a single Super todo', async t => {
+  const { createReleaseCanary, readReleaseCanary, stageReleaseCanary } = await import('./release-canary.mjs');
+  const f = fixture(t);
+  stageReleaseCanary(f.project, f.upgrade);
+  const upgrade = f.commit();
+  let todoAdds = 0;
+  let rollbackId;
+  let interruptSpawn;
+  let sawSpawn;
+  const started = new Promise(resolve => { sawSpawn = resolve; });
+  const interrupted = new Promise((resolve, reject) => { interruptSpawn = reject; });
+  const call = async (command, args) => {
+    if (command === 'board') return { roles: [] };
+    if (command === 'spawn') {
+      sawSpawn();
+      return interrupted;
+    }
+    if (command === 'todo' && args.action === 'list') return { todos: [] };
+    if (command === 'todo' && args.action === 'add') {
+      todoAdds++;
+      assert.equal(args.owner, 'super');
+      return { todo: { id: 'super-todo' } };
+    }
+    assert.fail(command);
+  };
+  const first = createReleaseCanary(f.project, { call, async rollback() { assert.fail('Stopped daemon attempted rollback'); } });
+  first.activate(upgrade, f.id);
+  const inFlight = first.tick();
+  await started;
+  first.close();
+  interruptSpawn(new Error('daemon interrupted'));
+  await inFlight;
+  assert.equal(readReleaseCanary(f.project, f.id).status, 'running');
+
+  const second = createReleaseCanary(f.project, { call, async rollback(id, attempt) {
+    assert.equal(id, f.id);
+    rollbackId = attempt;
+    throw new Error('first rollback attempt interrupted');
+  }, report() {} });
+  second.activate(upgrade, f.id);
+  await second.tick();
+  assert.equal(readReleaseCanary(f.project, f.id).status, 'failed');
+  second.close();
+  const next = createReleaseCanary(f.project, { call, async rollback(id, attempt) {
+    assert.equal(id, f.id);
+    assert.equal(attempt, rollbackId);
+    writeState(upgradeFile(f.project), JSON.stringify({ id: attempt, phase: 'committed', rollback: true, canaryUpgradeId: id }));
+  } });
+  next.activate(upgrade, f.id);
+  await next.tick();
+  assert.equal(todoAdds, 1);
+  assert.equal(readReleaseCanary(f.project, f.id).rollback.status, 'rolled-back');
+});
+
+test('worker capacity waits for a seat and passes without rolling back a healthy release', async t => {
+  const { createReleaseCanary, readReleaseCanary } = await import('./release-canary.mjs');
+  const f = fixture(t);
+  const upgrade = f.commit();
+  const addr = 'oar-' + randomUUID();
+  const deliveryId = randomUUID();
+  const path = eventPath(f.project, addr);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ type: 'turn-end', inputIds: [deliveryId], outcome: { kind: 'completed' }, finalReply: 'OK' }) + '\n');
+  let attempts = 0;
+  const daemon = createReleaseCanary(f.project, {
+    async call(command) {
+      if (command === 'board') return { roles: [] };
+      if (command === 'spawn') {
+        if (++attempts === 1) throw Object.assign(new Error('all seats occupied'), { code: 'worker-capacity' });
+        return { session: { addr, cli: 'codex', backend: 'headless' }, workerTier: 'sandbox', deliveryId };
+      }
+      if (command === 'activity-history') return { activity: { items: [{ summary: 'assistant', preview: 'OK', loomSeq: 2 }] } };
+      assert.fail(command);
+    },
+    async rollback() { assert.fail('Healthy release rolled back'); },
+  });
+  daemon.activate(upgrade, f.id);
+  await daemon.tick();
+  assert.equal(attempts, 2);
+  const canary = readReleaseCanary(f.project, f.id);
+  assert.equal(canary.status, 'passed');
+  assert.equal(canary.checks[0].historySeq, 2);
+});

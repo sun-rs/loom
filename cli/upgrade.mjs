@@ -9,7 +9,7 @@ import { crossProjectUpgradeProof, requireClientProjectScope } from '../daemon/s
 import { projectDirectory, projectIndex, projectReceipt } from './project.mjs';
 import { CommandError } from './sessions.mjs';
 import { startDaemon } from './control.mjs';
-import { runReleaseCanary } from './release-canary.mjs';
+import { readReleaseCanary, releaseCanaryTimeoutMs } from '../daemon/release-canary.mjs';
 
 export const upgradeUsage = 'loom upgrade [--project DIR] (--to RELEASE [--check | --no-canary] | --rollback [--check] | --status | --post-check) [--holder SESSION] [--json]';
 export const upgradePendingExit = 4;
@@ -41,8 +41,11 @@ export async function upgrade(args, { warn = message => console.error(`Warning: 
   try { daemon = await request(project, 'daemon-status'); }
   catch (error) { if (!daemonAbsent(error)) throw error; }
   if (values.status) {
-    if (daemon?.running && daemon.protocol) return { ...await request(project, 'upgrade-status'), ...context };
-    return { ok: true, ...context, active: activeRelease(project)?.current, upgrade: upgradeState(project),
+    const active = activeRelease(project);
+    const upgrade = upgradeState(project);
+    const canary = readReleaseCanary(project, upgrade?.canaryUpgradeId ?? active?.upgradeId);
+    if (daemon?.running && daemon.protocol) return { canary, ...await request(project, 'upgrade-status'), ...context };
+    return { ok: true, ...context, active: active?.current, upgrade, canary,
       sessions: projectIndex(project).query({ endedAt: null }).map(({ addr, backend, sessionId, pane }) =>
         ({ addr, backend, sessionId, pane, status: daemon?.running ? 'legacy' : 'offline' })) };
   }
@@ -64,7 +67,10 @@ export async function upgrade(args, { warn = message => console.error(`Warning: 
     return { ok: true, ...context, eligible: false, reason, ...await smoke(), sessions: sessions.map(({ addr, sessionId, backend }) =>
       ({ addr, sessionId, backend, status: 'legacy' })) };
   }
-  const plan = { target: values.to, rollback: values.rollback };
+  if (values['no-canary'] && !daemon.releaseCanary) {
+    throw new CommandError('not-ready', 'The serving loomd does not support skipping a release canary');
+  }
+  const plan = { target: values.to, rollback: values.rollback, ...(values['no-canary'] && { noCanary: true }) };
   if (values.check || !daemon.attachmentCheck) {
     const proof = values.check && crossProjectUpgradeProof(project);
     const checked = await request(project, 'upgrade-plan', { ...plan, ...(proof && { proof }) });
@@ -76,34 +82,26 @@ export async function upgrade(args, { warn = message => console.error(`Warning: 
   }
   const completed = await applyUpgrade(project, plan, context);
   await publishHostRelease(project, completed).catch(error => warn(`Host Loom launcher: ${error.message}`));
-  if (!completed.ok || values.rollback) return completed;
-  if (values['no-canary']) return { ...completed, canary: { status: 'skipped', reason: '--no-canary' } };
-  const canary = await runReleaseCanary(project, completed.id);
-  const stillActive = () => activeRelease(project)?.upgradeId === completed.id && upgradeState(project)?.id === completed.id;
-  if (canary.status === 'passed' && stillActive()) return { ...completed, canary };
-  const error = canary.error ?? canary.checks?.find(row => row.status === 'failed')?.error ?? 'Release changed during the canary';
-  const reason = error.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 300);
-  const result = { ...completed, ok: false, canary: { ...canary, status: 'failed', error } };
-  const alert = async () => {
-    try {
-      const { todo } = await request(project, 'todo', { action: 'add', owner: 'super', kind: 'release-canary', due: '1s',
-        subject: `Release canary ${completed.id} failed for ${completed.target.root}. Check rollback and investigate: ${reason}` });
-      result.canary.todoId = todo.id;
-      delete result.canary.alertError;
-    } catch (failure) { result.canary.alertError = failure.message; }
-  };
-  await alert();
-  try {
-    if (!stillActive()) throw new Error('A different upgrade now owns the project release');
-    const rollback = await applyUpgrade(project, { rollback: true, expectedUpgradeId: completed.id }, context);
-    result.canary.rollback = rollback;
-    if (rollback.ok) {
-      result.phase = 'rolled-back';
-      await publishHostRelease(project, rollback).catch(error => warn(`Host Loom launcher: ${error.message}`));
+  if (!completed.ok || values.rollback || !completed.target.releaseCanary) return completed;
+  return waitForCanary(project, completed);
+}
+
+async function waitForCanary(project, completed) {
+  const deadline = completed.finishedAt + releaseCanaryTimeoutMs + 145_000;
+  for (;;) {
+    const row = readReleaseCanary(project, completed.id);
+    const { upgrade, ...canary } = row ?? {};
+    if (canary.status === 'passed' || canary.status === 'skipped') return { ...completed, canary };
+    if (canary.status === 'failed' && canary.rollback?.status === 'rolled-back') {
+      return { ...completed, phase: 'rolled-back', ok: false, canary };
     }
-  } catch (failure) { result.canary.rollbackError = failure.message; }
-  if (!result.canary.todoId) await alert();
-  return result;
+    if (activeRelease(project)?.upgradeId !== completed.id && !canary.rollback) {
+      return { ...completed, ok: false, canary, error: 'Release changed during the canary' };
+    }
+    if (Date.now() >= deadline) return { ...completed, ok: false, pending: true, canary,
+      error: 'Release canary is still pending. Run loom upgrade --status.' };
+    await delay(150);
+  }
 }
 
 export async function restartDaemon(project) {
@@ -121,7 +119,11 @@ async function applyUpgrade(project, plan, context) {
     // A handoff may already own the requested ID even if its acknowledgement was lost.
     return { upgradeId, phase: 'unconfirmed', ...(plan.restart && { restart: true }) };
   });
-  const completed = await waitForUpgrade(result, () => upgradeState(project), async state => {
+  const completed = await waitForUpgrade(result, () => {
+    const state = upgradeState(project);
+    const committed = state?.id !== upgradeId && readReleaseCanary(project, upgradeId)?.upgrade;
+    return committed?.phase === 'committed' ? committed : state;
+  }, async state => {
     // Startup repairs an orphaned switching record under the writer lock.
     const live = await liveHandoff(project, state.id).catch(() => undefined);
     if (live === false) return startDaemon(project, state.current).catch(() => undefined);

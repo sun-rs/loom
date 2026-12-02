@@ -20,6 +20,7 @@ import { inspectProcess, processTable } from './processes.mjs';
 import { checkHolder } from '../holder/assets.mjs';
 import { hasStoredSessionCapability, socketAuthVersion } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
+import { finalizeCanaryRollback } from './release-canary.mjs';
 
 const exec = promisify(execFile);
 export const daemonProtocol = 1;
@@ -48,7 +49,7 @@ export async function selfCheck(legacyNode) {
     releaseDigest: legacyNode ? releaseDigest(releaseRoot, { managedSkills: false }) : fullReleaseDigest,
     legacyPeerAuth: preparePeerAuth().available,
     daemonProtocol, socketAuthVersion, cliAliases: supportedAliases, hostProtocol, hostProtocols: [...hostProtocols, 3], ptyProtocol: controlProtocol, ptyProtocols: [0, 1, 2, 3],
-    defaultTuiProtocol: 3, defaultCodexHostProtocol: 3, holderDigest: holder.digest, attachmentCheck: true, storageVersions, packages,
+    defaultTuiProtocol: 3, defaultCodexHostProtocol: 3, holderDigest: holder.digest, attachmentCheck: true, releaseCanary: true, storageVersions, packages,
     platform: process.platform, arch: process.arch, node: legacyNode?.version ?? process.versions.node,
     nodeRuntime: runningNode(), ...(legacyNode && { legacyNodeRuntime: legacyNode, fullReleaseDigest }) };
 }
@@ -146,6 +147,9 @@ function upgradeReleaseState(project, args) {
   if (args.restart !== undefined && (args.restart !== true || args.rollback || args.target !== undefined)) {
     throw new CommandError('invalid-arguments', 'A restart uses the currently serving release');
   }
+  if (args.noCanary !== undefined && (args.noCanary !== true || args.rollback || args.restart)) {
+    throw new CommandError('invalid-arguments', 'Only a forward upgrade may skip the release canary');
+  }
   const active = activeRelease(project);
   if (args.rollback && !active?.previous) throw new CommandError('not-ready', 'No previous compatible release');
   return { currentDigest: recordedDigest(active?.current),
@@ -171,7 +175,8 @@ function upgradePlan(args, builds, { version, sessions, aliasUsage, legacy }) {
       blockers.push({ ...session, reason: 'Target cannot authenticate this legacy session by its kernel peer' });
     }
   }
-  return { ...builds, sessions, blockers, storageVersion: version, rollback: Boolean(args.rollback), ...(args.restart && { restart: true }) };
+  return { ...builds, sessions, blockers, storageVersion: version, rollback: Boolean(args.rollback),
+    ...(args.restart && { restart: true }), ...(args.noCanary && { noCanary: true }) };
 }
 
 export async function planUpgrade(project, args, current, sessions) {
@@ -241,8 +246,9 @@ export async function beginUpgrade(project, plan, id = randomUUID(), expectedUpg
     throw new CommandError('not-ready', `Some sessions could not be verified. ${detail}`);
   }
   const prior = upgradeState(project);
-  if (expectedUpgradeId !== undefined && (!plan.rollback || prior?.id !== expectedUpgradeId ||
-      prior.phase !== 'committed' || activeRelease(project)?.upgradeId !== expectedUpgradeId)) {
+  if (expectedUpgradeId !== undefined && (!plan.rollback || !hostUUID.test(expectedUpgradeId) ||
+      activeRelease(project)?.upgradeId !== expectedUpgradeId ||
+      !['committed', 'failed'].includes(prior?.phase) || prior.recoveryPending)) {
     throw new CommandError('state-conflict', 'The failed canary no longer owns the active release');
   }
   if (prior?.id === id || prior?.phase === 'switching' || prior?.recoveryPending && await liveHandoff(project, prior.id)) {
@@ -252,7 +258,7 @@ export async function beginUpgrade(project, plan, id = randomUUID(), expectedUpg
   if (!predecessor) throw new Error('Previous loomd identity unavailable');
   const lastUpgradeAt = prior?.restart ? prior.lastUpgradeAt : prior?.phase === 'committed' ? prior.finishedAt : undefined;
   const state = { id, phase: 'switching', startedAt: Date.now(), predecessorPid: process.pid, predecessor, ...plan,
-    ...(plan.restart && { lastUpgradeAt }) };
+    ...(plan.restart && { lastUpgradeAt }), ...(expectedUpgradeId && { canaryUpgradeId: expectedUpgradeId }) };
   const path = upgradeFile(project);
   writeState(path, JSON.stringify(state));
   try {
@@ -411,6 +417,8 @@ async function handoff(project, id) {
   }
   const completed = upgradeState(project);
   if (!state.restart && completed?.id === id && completed.phase === 'committed') {
+    try { finalizeCanaryRollback(project, completed); }
+    catch (error) { console.error(`Release canary receipt: ${error.message}`); }
     await publishHostRelease(project, completed).catch(error => console.error(`Host Loom launcher: ${error.message}`));
     if (!nodeVersion(state.target.root)) {
       // Legacy rollback targets do not update their pre-existing launcher.

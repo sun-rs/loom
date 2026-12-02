@@ -16,6 +16,7 @@ import { activeRelease, installManagedCli, nextController, publishHostRelease, r
 import { runningNode } from '../lib/node-runtime.mjs';
 import { beginUpgrade, checkUpgradeAttachments, daemonProtocol, liveHandoff, planUpgrade, selfCheck, upgradePreflight,
   validateHandoff, validateReattachment } from './upgrade.mjs';
+import { createReleaseCanary, readReleaseCanary, stageReleaseCanary } from './release-canary.mjs';
 import { authorizeSocketCommand, crossProjectUpgradeWorker, hasStoredSessionCapability, managesProject, mayUseLegacyCaller, requireClientProjectScope,
   signUpgradePlanAuthority, socketCapabilities } from './socket-auth.mjs';
 import { preparePeerAuth } from './peer-auth.mjs';
@@ -143,6 +144,22 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
   let timer;
   let switching = false;
   let activated = false;
+  const canary = createReleaseCanary(project, {
+    call: (command, args) => serial(() => {
+      if (!canDispatch()) throw new Error('loomd is switching releases');
+      return supervisor.handle(command, args, undefined, { external: true });
+    }),
+    async rollback(upgradeId, rollbackId) {
+      const plan = await planUpgrade(project, { rollback: true }, runningRelease, () => serial(supervisor.upgradeSessions));
+      await serial(async () => {
+        if (!canDispatch()) throw new Error('loomd is switching releases');
+        plan.sessions = await supervisor.upgradeSessions();
+        await beginUpgrade(project, plan, rollbackId, upgradeId);
+        switching = true;
+      });
+      void stop();
+    },
+  });
   function canDispatch() {
     if (!ready || closing || switching) return false;
     if (activated) return true;
@@ -163,6 +180,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
         void publishHostRelease(project, state).catch(error => console.error(`Host Loom launcher: ${error.message}`));
       }
     }
+    canary.activate(state, activeRelease(project)?.upgradeId);
     return activated = true;
   }
   function serial(task) {
@@ -224,13 +242,16 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
           if (command === 'daemon-stop') await serial(() => authorize());
           result = { running: !closing && command === 'daemon-status', pid: process.pid,
             relay: closing ? 'stopping' : lastPollError ? 'degraded' : 'integrated',
-            protocol: daemonProtocol, release: runningRelease, attachmentCheck: true,
+            protocol: daemonProtocol, release: runningRelease, attachmentCheck: true, releaseCanary: true,
             ...(handoff && { handoff: handoff.id, ready, sessions: attached, attachmentError }) };
         } else if (command === 'hello') {
           result = { protocol: daemonProtocol, incarnation: controller.id, generation: controller.generation };
         } else if (command === 'upgrade-status') {
-          result = { active: { ...activeRelease(project)?.current, ...runningRelease },
-            upgrade: upgradeState(project), sessions: canDispatch() ? await serial(supervisor.upgradeSessions) : attached ?? [] };
+          const active = activeRelease(project);
+          const upgrade = upgradeState(project);
+          const sessions = canDispatch() ? await serial(supervisor.upgradeSessions) : attached ?? [];
+          result = { active: { ...active?.current, ...runningRelease }, upgrade, sessions,
+            canary: readReleaseCanary(project, upgrade?.canaryUpgradeId ?? active?.upgradeId) };
         } else if (command === 'upgrade-holder') {
           result = await serial(async () => {
             await authorize();
@@ -294,6 +315,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
 
   function stop() {
     return closing ??= (async () => {
+      canary.close();
       clearInterval(timer);
       server.close();
       await chain;
@@ -317,6 +339,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
     try {
       attached = await supervisor.reattach(handoff.sessions);
       validateReattachment(handoff, { sessions: attached });
+      stageReleaseCanary(project, handoff);
       ready = true;
     } catch (error) {
       attachmentError = error.message;
@@ -346,6 +369,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
       }
       return;
     }
+    void canary.tick();
     polling = true;
     void serial(() => canDispatch() && supervisor.tick()).then(() => { lastPollError = undefined; }, error => {
       lastPollError = error;
