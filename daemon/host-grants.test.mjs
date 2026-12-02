@@ -221,8 +221,9 @@ test('unconfined host grants bypass Loom Seatbelt for agy and claude while defau
   }
   const codexTmp = join(temporary, 'codex-default', 't');
   mkdirSync(codexTmp, { recursive: true });
-  assert.equal(hostWriteBoundary(project, { cli: 'codex', addr: `oar-${randomUUID()}`, cwd: project, hostGrant: { write: [] } },
-    { TMPDIR: codexTmp }, process.execPath), process.execPath);
+  const codexRow = { cli: 'codex', addr: `oar-${randomUUID()}`, cwd: project, hostGrant: { write: [] } };
+  const codexLauncher = hostWriteBoundary(project, codexRow, { TMPDIR: codexTmp }, process.execPath);
+  assert.match(readFileSync(codexLauncher, 'utf8'), /exec .*\/usr\/bin\/sandbox-exec.*deny file-read/s);
 });
 
 test('invariant [persistence] unconfined host grant persists unconfined flag and audit notices', t => {

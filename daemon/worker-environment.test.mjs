@@ -7,6 +7,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { hostToolDenial } from '../lib/host-tool-guard.mjs';
 import { sandboxNativeWorker, workerCodexArgs, workerEnvironment, workerGitWritePaths, workerProviderEnvironment } from './worker-environment.mjs';
 import { hostWriteBoundary } from './host-worker.mjs';
 import { nestedSeatbeltLimited } from './sandbox-test-capability.mjs';
@@ -74,18 +75,23 @@ test('sandbox, integration and host profiles block the shared activity tree', as
     const alias = join(cwd, 'alias');
     writeFileSync(record, 'fixture', { mode: 0o600 });
     symlinkSync(root, alias);
-    for (const unconfined of [false, true]) {
-      const path = hostWriteBoundary(project, { ...row, hostGrant: { write: [], unconfined } }, env, '/bin/sh');
+    await t.test('kernel denial for host unconfined=false', { skip: nestedSeatbeltLimited }, () => {
+      const path = hostWriteBoundary(project, { ...row, hostGrant: { write: [], unconfined: false } }, env, '/bin/sh');
       assert.match(readFileSync(path, 'utf8'), /deny file-read\*/);
       assert.ok(readFileSync(path, 'utf8').includes(JSON.stringify(root)));
-      await t.test(`kernel denial for host unconfined=${unconfined}`, { skip: nestedSeatbeltLimited }, () => {
-        for (const source of [record, join(alias, 'snapshot')]) {
-          const access = spawnSync(path, ['-c', '/bin/cat "$1"', 'loom-fixture', source], { cwd, encoding: 'utf8' });
-          assert.equal(access.status, 1, access.stderr);
-          assert.match(access.stderr, /Operation not permitted|Permission denied/);
-        }
-      });
-    }
+      for (const source of [record, join(alias, 'snapshot')]) {
+        const access = spawnSync(path, ['-c', '/bin/cat "$1"', 'loom-fixture', source], { cwd, encoding: 'utf8' });
+        assert.equal(access.status, 1, access.stderr);
+        assert.match(access.stderr, /Operation not permitted|Permission denied/);
+      }
+    });
+    await t.test('host unconfined=true uses the native executable and keeps the tool guard', () => {
+      const hostGrant = { write: [], unconfined: true };
+      assert.equal(hostWriteBoundary(project, { ...row, hostGrant }, env, '/bin/sh'), '/bin/sh');
+      assert.equal(hostToolDenial('read_file', { path: record }, {
+        LOOM_HOST_GUARD: '1', LOOM_HOST_UNCONFINED: '1', LOOM_HOST_EXPIRES: '9999999999999',
+      }), 'The host grant excludes private activity storage');
+    });
   }
 });
 
