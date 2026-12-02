@@ -76,6 +76,6 @@ LOOM_EXTERNAL_SUPER=1 loom admin accounts claude ccbaga import CCBAGA_ID \
   --expected-email team-a@example.test --cell-egress cell-east --json
 ```
 
-使用 `--expected-identity` 可指定账号 ID 或 `账号ID:组织ID`。同时提供两项身份时，后续身份核验要求两项均匹配。命令在 Loom 账号表的私有目录下登记空槽位，使用默认模型 `sonnet` 并返回 `login-required`。导入保留既有选槽规则和默认指针。同参数、同 UUID 重试返回原回执。
+使用 `--expected-identity` 可指定账号 ID 或 `账号ID:组织ID`。命令认证 CCBaga 0.2.50 的 macOS 归档，并要求提供的身份字段全部与归档匹配。成功后在 Loom 账号表的私有目录下登记空槽位，使用默认模型 `sonnet` 并返回 `login-required`。导入保留既有选槽规则和默认指针。同参数、同 UUID 重试返回原回执。
 
 后续获准登录前先验证目标目录由 CCP 正确透传。显式选中档案后，以 `loom claude auth login` 完成原生订阅登录，并通过同槽的 CCP 身份检查后再用于受管会话。CCBaga OAuth、浏览器资料和设置仍由各自的源应用保管。 [数据边界和回滚步骤](research/2026-12-02-claude-accounts-ccbaga-import.md)
