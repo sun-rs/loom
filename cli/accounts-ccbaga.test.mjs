@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
+import { createCipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -33,20 +33,23 @@ function tarMember(name, contents, type = '0') {
   return Buffer.concat([header, body, Buffer.alloc((512 - body.length % 512) % 512)]);
 }
 
-function syntheticArchive(key, accountKey, { legacy, manifestId = identity, linked = false } = {}) {
+function syntheticArchive(key, accountKey, { legacy, manifestId = identity, linked = false, credentialSource } = {}) {
   const home = '/synthetic-home';
   const sources = [
     { path: home + '/.claude/.credentials.json', category: 'account', keys: ['claudeAiOauth'] },
     { path: home + '/.claude.json', category: 'account', keys: ['oauthAccount'] },
     { path: home + '/Library/Application Support/Claude/Local Storage', category: 'desktop', keys: [] },
   ];
-  const secret = { claudeAiOauth: { accessToken: fixtureSecret, refreshToken: 'fixture-refresh' } };
+  const secret = accessToken => ({ claudeAiOauth: { accessToken, refreshToken: 'fixture-refresh' } });
+  const hasKeychain = ['keychain', 'both'].includes(credentialSource);
+  const hasFile = ['file', 'both'].includes(credentialSource);
   const manifest = { version: 1, id: manifestId, home, platform: 'macos', policy: {}, sources,
-    credentials: [{ service: 'Claude Code-credentials', account: 'fixture', data: Buffer.from(JSON.stringify(secret)).toString('base64') }],
+    credentials: hasKeychain ? [{ service: 'Claude Code-credentials', account: 'fixture',
+      data: Buffer.from(JSON.stringify(secret(fixtureSecret))).toString('base64') }] : [],
     fingerprints: [[], [], []], ...(!legacy && { account_key: accountKey }) };
   const longPath = 'data/2/' + 'long'.repeat(27);
   const packed = Buffer.concat([
-    tarMember('data/0', JSON.stringify(secret)),
+    tarMember('data/0', JSON.stringify(hasFile ? secret('synthetic file OAuth marker') : {})),
     tarMember('data/1', JSON.stringify({ oauthAccount: fixtureAccount, primaryApiKey: 'fixture-api-key' })),
     tarMember('data/2/', '', '5'), tarMember('././@LongLink', longPath + '\0', 'L'),
     tarMember(longPath, randomBytes(70_000), linked ? '2' : '0'),
@@ -81,7 +84,7 @@ function fixture(t, options = {}) {
   const vault = join(root, 'identity-vault');
   const dbPath = join(vault, 'identities.sqlite');
   const archive = join(vault, generation);
-  const table = join(root, 'loom', 'accounts.json');
+  const table = join(root, 'loo\u0301m', 'accounts.json');
   const defaultSlot = join(root, '.claude');
   const key = randomBytes(32);
   const accountKey = createHmac('sha256', key).update('["uuid","account-a","org-a"]').digest('hex');
@@ -116,15 +119,23 @@ function fixture(t, options = {}) {
     stdout.push(chunk);
     return true;
   });
+  const items = new Map([['Claude Code-credentials', 'default-item-marker']]);
+  const keychain = {
+    put: t.mock.fn(async (service, bytes) => {
+      items.set(service, JSON.parse(bytes));
+      if (options.failKeychain) throw new Error(fixtureSecret);
+    }),
+    remove: t.mock.fn(async service => { items.delete(service); }),
+  };
   const run = async ({ from = vault, ref = 'team-a', id = operation, paused = true,
     email = 'team-a@example.test', account } = {}) => {
     const code = await main(['admin', 'accounts', 'claude', 'ccbaga', 'import', identity, '--project', root,
       '--from-vault', from, '--account-ref', ref, '--operation-id', id, '--expected-email', email,
       ...(account ? ['--expected-identity', account] : []),
-      '--cell-egress', 'cell-east', ...(paused ? ['--confirm-source-paused'] : []), '--json']);
+      '--cell-egress', 'cell-east', ...(paused ? ['--confirm-source-paused'] : []), '--json'], { ccbagaKeychain: keychain });
     return { code, result: JSON.parse(stdout.at(-1)) };
   };
-  return { root, vault, dbPath, archive, table, defaultSlot, run };
+  return { root, vault, dbPath, archive, table, defaultSlot, items, keychain, run };
 }
 
 test('invariant [idempotency] CCBaga CLI registers an inactive private slot and replays after source removal', async t => {
@@ -145,7 +156,10 @@ test('invariant [idempotency] CCBaga CLI registers an inactive private slot and 
   assert.equal(profile.cellEgress, 'cell-east');
   assert.equal(profile.configDir, first.result.configDir);
   assert.equal(statSync(profile.configDir).mode & 0o777, 0o700);
-  assert.deepEqual(readdirSync(profile.configDir), []);
+  const config = join(profile.configDir, '.claude.json');
+  assert.equal(statSync(config).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(config)), { oauthAccount: fixtureAccount });
+  assert.equal(f.keychain.put.mock.callCount(), 0);
   assert.deepEqual(readdirSync(f.defaultSlot), ['fixture-default-marker']);
   assert.deepEqual(sources.map(path => readFileSync(path)), before);
   assert.doesNotMatch(JSON.stringify([first.result, accounts]), new RegExp(displayName + '|' + fixtureSecret + '|unrelated-browser-slot'));
@@ -156,6 +170,54 @@ test('invariant [idempotency] CCBaga CLI registers an inactive private slot and 
   assert.equal(await main(['accounts', 'switch', 'claude', 'team-a', '--project', f.root, '--json']), 0);
   assert.equal(selectedClaudeAccount(resolveAccounts()).configDir, profile.configDir);
   await assert.rejects(checkClaudeBinding(resolveAccounts(), {}, f.root), { code: 'resume-mismatch' });
+});
+
+for (const [credentialSource, token] of [['both', fixtureSecret], ['file', 'synthetic file OAuth marker']]) {
+  test(`invariant [persistence] CCBaga restores ${credentialSource} OAuth only to its hashed slot`, async t => {
+    const f = fixture(t, { credentialSource });
+    const first = await f.run();
+    assert.equal(first.result.status, 'ready');
+    const { configDir } = first.result;
+    const service = 'Claude Code-credentials-' + createHash('sha256').update(configDir.normalize('NFC')).digest('hex').slice(0, 8);
+    const [call] = f.keychain.put.mock.calls;
+    assert.equal(call.arguments[0], service);
+    assert.ok(call.arguments[1].every(byte => byte === 0));
+    assert.deepEqual(f.items.get(service), { claudeAiOauth: { accessToken: token, refreshToken: 'fixture-refresh' } });
+    assert.equal(f.items.get('Claude Code-credentials'), 'default-item-marker');
+    assert.deepEqual(readdirSync(f.defaultSlot), ['fixture-default-marker']);
+    const config = join(configDir, '.claude.json');
+    assert.equal(statSync(config).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(readFileSync(config)), { oauthAccount: fixtureAccount });
+    assert.doesNotMatch(JSON.stringify([first, resolveAccounts()]), /OAuth marker|fixture-refresh|fixture-api-key/);
+    assert.equal(resolveAccounts().profiles[0].ccbagaImport.status, 'ready');
+    rmSync(f.vault, { recursive: true });
+    assert.deepEqual(await f.run(), first);
+    assert.equal(f.keychain.put.mock.callCount(), 1);
+  });
+}
+
+test('invariant [egress] CCBaga rejects managed shells including an empty LOOM_ADDR', async t => {
+  const f = fixture(t, { credentialSource: 'keychain' });
+  t.after(() => { delete process.env.LOOM_ADDR; });
+  process.env.LOOM_ADDR = '';
+  assert.equal((await f.run()).result.error?.code, 'forbidden');
+  delete process.env.LOOM_ADDR;
+  process.env.LOOM_EXTERNAL_SUPER = '0';
+  assert.equal((await f.run()).result.error?.code, 'forbidden');
+  assert.equal(f.keychain.put.mock.callCount(), 0);
+  assert.equal(existsSync(f.table), false);
+});
+
+test('invariant [retry] CCBaga removes a partial Keychain write without leaking the writer error', async t => {
+  const f = fixture(t, { credentialSource: 'keychain', failKeychain: true });
+  const attempt = await f.run();
+  assert.equal(attempt.result.error?.code, 'ccbaga-import-io');
+  assert.doesNotMatch(JSON.stringify(attempt), /OAuth marker|fixture-refresh/);
+  const [service, bytes] = f.keychain.put.mock.calls[0].arguments;
+  assert.equal(f.keychain.remove.mock.calls[0].arguments[0], service);
+  assert.ok(bytes.every(byte => byte === 0));
+  assert.deepEqual([...f.items], [['Claude Code-credentials', 'default-item-marker']]);
+  assert.deepEqual(readdirSync(dirname(f.table)), []);
 });
 
 test('invariant [egress] CCBaga CLI rejects an unpaused, recovering or symlinked source without registering', async t => {
@@ -179,7 +241,7 @@ test('invariant [egress] CCBaga CLI rejects an unpaused, recovering or symlinked
 });
 
 test('invariant [retry] CCBaga CLI rolls back a slot when the account table rename fails', async t => {
-  const f = fixture(t);
+  const f = fixture(t, { credentialSource: 'keychain' });
   const rename = fs.renameSync;
   const mock = t.mock.method(fs, 'renameSync', (from, to) => {
     if (to === f.table) throw Object.assign(new Error('injected table failure'), { code: 'EIO' });
@@ -193,6 +255,7 @@ test('invariant [retry] CCBaga CLI rolls back a slot when the account table rena
   assert.equal(attempt.result.error.code, 'ccbaga-import-io');
   assert.equal(existsSync(f.table), false);
   assert.deepEqual(readdirSync(dirname(f.table)), []);
+  assert.deepEqual([...f.items], [['Claude Code-credentials', 'default-item-marker']]);
   const interruptedSlot = join(dirname(f.table), 'claude-ccbaga-' + operation);
   mkdirSync(interruptedSlot, { mode: 0o700 });
   assert.equal((await f.run()).code, 0);
