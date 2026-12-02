@@ -160,21 +160,38 @@ export function finalizeCanaryRollback(project, { id, canaryUpgradeId, phase, fi
   }
 }
 
+export function canaryAlertUpgradeId(subject) {
+  const id = typeof subject === 'string' && /^Release canary ([^ ]+) failed for /.exec(subject)?.[1];
+  return hostUUID.test(id || '') ? id : undefined;
+}
+
+export function findCanaryAlert(todos, id) {
+  return todos.find(todo => (todo.kind ?? todo.type) === 'release-canary' &&
+    (canaryAlertUpgradeId(todo.subject) ?? canaryAlertUpgradeId(todo.text)) === id);
+}
+
 export async function deliverCanaryAlert(project, id, call, owns) {
   const row = readReleaseCanary(project, id);
   if (row?.status !== 'failed' || row.rollback?.status !== 'rolled-back' || row.todoId || !owns()) return;
-  const reason = (row.error ?? 'Probe failed').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 300);
+  const reason = (row.error ?? 'Probe failed').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 300).trimEnd();
   const subject = `Release canary ${id} failed for ${row.upgrade.target.root}. Check rollback and investigate: ${reason}`;
   try {
     const { todos } = await call('todo', { action: 'list', owner: 'super', all: true });
-    const existing = todos.find(todo => todo.kind === 'release-canary' && todo.subject === subject);
+    // Older daemons preserve the canary ID in the subject and allocate their own todo ID.
+    const existing = findCanaryAlert(todos, id);
     if (!owns()) return;
     const todo = existing ?? (await call('todo', { action: 'add', owner: 'super', kind: 'release-canary', due: '1s', subject })).todo;
-    if (owns()) saveCanary(project, { ...readReleaseCanary(project, id), todoId: todo.id, alert: { status: 'sent' } });
+    if (typeof todo?.id !== 'string' || !todo.id.trim()) throw new Error('Super todo receipt is missing its ID');
+    if (owns()) {
+      const latest = readReleaseCanary(project, id);
+      const alert = { ...latest.alert, status: 'sent' };
+      delete alert.lastError;
+      saveCanary(project, { ...latest, todoId: todo.id, alert });
+    }
   } catch (error) {
     const latest = readReleaseCanary(project, id);
     if (owns() && !latest.todoId) {
-      saveCanary(project, { ...latest, alert: { status: 'pending', lastError: error.message } });
+      saveCanary(project, { ...latest, alert: { ...latest.alert, status: 'pending', lastError: error.message } });
     }
     throw error;
   }
@@ -188,7 +205,7 @@ export function createReleaseCanary(project, { call, rollback, canNotifyRollback
   let job, rollbackOwner, running, rollbackRetryAt = 0, alertRetryAt = 0;
   const save = fields => { job = saveCanary(project, { ...job, ...fields }); };
   const owns = () => !controller.signal.aborted && activeRelease(project)?.upgradeId === (rollbackOwner ?? job.upgrade.id);
-  const fail = result => save({ rollback: pendingRollback(), alert: pendingAlert, ...result });
+  const fail = result => save({ rollback: pendingRollback(), alert: { ...job.alert, ...pendingAlert }, ...result });
 
   async function advanceRollback(id) {
     const latest = upgradeState(project);

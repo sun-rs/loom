@@ -136,7 +136,7 @@ test('a hanging Super todo cannot intercept a retry after the first rollback fai
   assert.equal(readReleaseCanary(f.project, f.id).todoId, 'super-todo');
 });
 
-for (const failingAction of ['list', 'add']) {
+for (const failingAction of ['list', 'add', 'missing receipt ID']) {
   test(`canary rolls back before Super todo ${failingAction} and recovers the alert after restart`, async t => {
     const { createReleaseCanary, finalizeCanaryRollback, readReleaseCanary } = await import('./release-canary.mjs');
     const f = fixture(t);
@@ -145,11 +145,15 @@ for (const failingAction of ['list', 'add']) {
     let available = false;
     const call = async (command, args) => {
       if (command === 'board') return { roles: [] };
-      if (command === 'spawn') throw new Error('fixture probe failed');
+      if (command === 'spawn') throw new Error('fixture probe failed\n');
       order.push(args.action);
-      if (args.action === 'add') todos.push({ ...args, id: 'super-todo' });
+      if (args.action === 'add') {
+        // The old daemon trims the subject and allocates a new ID on every add.
+        todos.push({ id: 'super-todo-' + (todos.length + 1), kind: args.kind, subject: args.subject.trim() });
+        if (!available && failingAction === 'missing receipt ID') return { todo: { subject: args.subject } };
+      }
       if (!available && args.action === failingAction) throw new Error('fixture todo unavailable');
-      return { todos, todo: todos[0] };
+      return { todos, todo: todos.at(-1) };
     };
     let rollbackState;
     const first = createReleaseCanary(f.project, { call, report: message => reports.push(message),
@@ -167,8 +171,17 @@ for (const failingAction of ['list', 'add']) {
     await first.tick();
     first.close();
     assert.equal(order[0], 'rollback');
-    assert.match(reports[0], /alert.*fixture todo unavailable/);
-    assert.deepEqual(readReleaseCanary(f.project, f.id).alert, { status: 'pending', lastError: 'fixture todo unavailable' });
+    assert.match(reports[0] ?? '', /alert.*(?:fixture todo unavailable|missing.*ID)/);
+    const pending = readReleaseCanary(f.project, f.id);
+    assert.equal(pending.alert.status, 'pending');
+    assert.equal(pending.todoId, undefined);
+    const extension = { origin: 'newer-writer' };
+    writeState(join(runtimeDirectory(f.project), `release-canary-${f.id}.json`),
+      JSON.stringify({ ...pending, alert: { ...pending.alert, extension } }));
+    if (failingAction === 'missing receipt ID') {
+      // The persisted subject can differ after a handoff while the canary ID stays fixed.
+      todos[0].subject = todos[0].subject.replace('fixture probe failed', 'previous daemon diagnostic');
+    }
 
     finalizeCanaryRollback(f.project, rollbackState);
     writeState(activeReleaseFile(f.project), JSON.stringify({
@@ -182,7 +195,8 @@ for (const failingAction of ['list', 'add']) {
     await next.tick();
     const recovered = readReleaseCanary(f.project, f.id);
     assert.equal(recovered.rollback.status, 'rolled-back');
-    assert.equal(recovered.todoId, 'super-todo');
+    assert.equal(recovered.todoId, 'super-todo-1');
+    assert.deepEqual(recovered.alert, { status: 'sent', extension });
     assert.equal(todos.length, 1);
   });
 }

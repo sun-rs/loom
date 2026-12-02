@@ -60,6 +60,7 @@ import { projectDelivery } from './delivery-service.mjs';
 import { agentStateDirectory } from './agent-status.mjs';
 import { createAgentState } from '../lib/agent-state/index.mjs';
 import { projectReminders } from './reminder-service.mjs';
+import { canaryAlertUpgradeId, findCanaryAlert } from './release-canary.mjs';
 import { auditEscalations, auditorWakeFiltered, auditorWakeSource, redReasons } from './routing.mjs';
 import { readLayout } from './herdr-layout.mjs';
 import { attentionBoard, contextBoard, deliveryBoard, gateBoard, notificationBoard, workerBoard } from './status-board.mjs';
@@ -2938,7 +2939,10 @@ export function createSupervisor(project, {
             throw new CommandError('invalid-arguments', 'Supply a subject, --owner ROLE and --due 2h');
           }
           if (ownReminder && owner !== 'worker') throw new CommandError('forbidden', 'Workers may schedule their own reminders');
-          return { todo: reminders.add({ subject, owner: ownReminder ? rpcActor.addr : owner, kind, dueMs }) };
+          const dedupeKey = !ownReminder && owner === 'super' && kind === 'release-canary' ?
+            canaryAlertUpgradeId(subject) : undefined;
+          const existing = dedupeKey && findCanaryAlert(todoList({ owner, all: true }), dedupeKey);
+          return { todo: existing ?? reminders.add({ subject, owner: ownReminder ? rpcActor.addr : owner, kind, dueMs, dedupeKey }) };
         }
         if (action !== 'done' || !validInput(reason)) throw new CommandError('invalid-arguments', 'todo done ID requires --reason TEXT');
         const item = find(subject);

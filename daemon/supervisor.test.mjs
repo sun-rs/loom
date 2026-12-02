@@ -1079,8 +1079,13 @@ test('invariant [idempotency] the broker surfaces one working queue and blocks u
   const automatic = (await d.handle('todo', { action: 'list' })).todos.filter(item => item.kind === 'long-queue');
   assert.equal(automatic.length, 0, 'a long-running turn alone does not age new deliveries');
   observation = { ...observation, state: 'idle', seq: 2 };
+  terminal.status = { app: 'codex', state: 'unknown' };
   await d.tick();
   await new Promise(resolve => setTimeout(resolve, 120));
+  await d.tick();
+  assert.deepEqual(sent, [], 'an unknown terminal snapshot must override a writable observation');
+  terminal.status = { app: 'codex', state: 'idle' };
+  await new Promise(resolve => setTimeout(resolve, 1_050));
   await d.tick();
   observation = { ...observation, state: 'working', seq: 3 };
   await d.tick();
@@ -5223,6 +5228,27 @@ test('invariant [persistence] todo add, filtered todo, todo show and todo done u
   assert.equal(resolved?.resolution, 'Evidence reviewed');
   assert.ok(resolved?.resolvedAt >= start);
   assert.equal(resolved?.createdAt, audit.createdAt);
+});
+
+test('invariant [idempotency] a canary has one Super todo across diagnostics, closure and restart', async t => {
+  const f = fixture(t);
+  let daemon = f.daemon();
+  t.after(() => daemon.shutdown());
+  const add = async (id, diagnostic) => (await daemon.handle('todo', {
+    action: 'add', owner: 'super', kind: 'release-canary', due: '1s',
+    subject: `Release canary ${id} failed for /candidate. ${diagnostic}`,
+  }, undefined, { external: true })).todo;
+  const id = randomUUID();
+  const [first, repeated] = await Promise.all([add(id, 'probe failed'), add(id, 'recovered diagnosis')]);
+  assert.equal(repeated.id, first.id);
+  await daemon.handle('todo', { action: 'done', subject: first.id, reason: 'Investigated' }, undefined, { external: true });
+  await daemon.shutdown();
+  daemon = f.daemon();
+  assert.equal((await add(id, 'post-restart diagnosis')).id, first.id);
+  const other = await add(randomUUID(), 'another canary');
+  const { todos } = await daemon.handle('todo', { action: 'list', owner: 'super', all: true });
+  assert.notEqual(other.id, first.id);
+  assert.deepEqual(todos.filter(todo => todo.kind === 'release-canary').map(todo => todo.id).sort(), [first.id, other.id].sort());
 });
 
 test('invariant [persistence] resolved pilot decisions stay closed through restart and upgrade queue handoff', async t => {

@@ -310,7 +310,9 @@ export function ownedSessions(project, index, report, {
   async function deliveryHcTarget(observed) {
     const pane = await deliveryPane(observed);
     if (!pane) return;
-    const { row, job } = pane;
+    const { row, job, terminal } = pane;
+    if (['idle', 'done'].includes(observed.state) &&
+        (terminal.reported === false || terminal.status?.state !== observed.state)) return { deferred: true };
     return { address: row.pane, binary: job.herdr?.hcCommand ?? process.env.LOOM_HC_BIN,
       ...(callHc !== hc && { submit: text => terminalCall(job, 'send', row.pane, text) }) };
   }
