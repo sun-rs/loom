@@ -159,7 +159,7 @@ test('interactive tabs and keyboard selection open details with the full values'
   emitted = key('return');
   assert.match(emitted, /oar-bead0002-0000-4000-8000-000000000002/);
   key('escape');
-  assert.match(key(undefined, '?'), /1–5 \/ ←→ or click.*Switch tabs/);
+  assert.match(key(undefined, '?'), /1–5 \/ ←→ or click.*Switch sections/);
   key('q');
   await closed;
   assert.equal(input.isRaw, false);
@@ -266,7 +266,7 @@ test('fragmented mouse reports select tabs and rows, open details and scroll', {
   assert.match(frames, /Wheel worker (?:1[4-9]|2\d)/);
 
   frames = '';
-  click(26, 4);
+  click(26, 5);
   assert.match(frames, /\[3 Gates\]/);
   const verdict = yOf(2, '回归用例通过');
   click(12, verdict);
