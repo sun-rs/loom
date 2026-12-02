@@ -1,3 +1,30 @@
+CLAUDE-ACCOUNTS-DEV-1-CCBAGA 已按 0.2.50 源码补齐归档认证与离线槽位导入，后续认证走 CCP。
+
+## CLAUDE-ACCOUNTS-DEV-1-CCBAGA 源码补验
+
+- 基线 `26507d473d574b115fb0658b4fac98149d23a00d`，研究 `371dfcb8`，RED `768d399b2af58b132ac7e7a52b717c6b38140136`，代码候选 `25cf9586257a3c93f65b8a73425511c30688bdad`。受管首检 `"${LOOM_BIN:-$(command -v loom)}" card check` 退出 4，原错 `Card check cannot reach loomd.sock (EPERM).` 按原卡授权以 `git status --short --branch` 和 `git rev-parse HEAD` 核对干净工作树、分支和上一轮提交。裁决账本摘要仍为 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8`。
+- 对本机 clone 使用 `git show` 和固定提交间的 `git diff` 只读比对。CCBaga 0.2.50 对应 `568fed199dcdf22468186449116c9ab4cfa6de62`，clone HEAD 为 `6db5ad55e799c5b020be8ff5e4def2c147cd5602`。证据落在同一研究文件，含 v3 表、密钥与帧字节布局、Zstd/gzip、GNU tar、OAuth 元数据和浏览器槽的精确源码行号。 [CCBaga 导入调研](docs/research/2026-12-02-claude-accounts-ccbaga-import.md)
+- 新登记从只读快照验证归档帧及末尾，核对 SQLite 的密文字节数、身份 ID 和 HMAC，并与操作者提供的期望 Claude 身份比对。支持 Zstd 与旧 gzip，保持账号表原子提交、同 UUID 回放、默认槽隔离和 `cellEgress`。两遍流式读取在表锁外进行，提交时重核源快照。归档文件只作输入，凭据后端由后续获准的 CCP 登录建立。用法见 [账号文档](docs/ACCOUNTS.md#从-ccbaga-登记-claude-槽位)。
+
+### 固定候选验证
+
+在 `/Users/sun/Code/loom-pilot2/.worktrees/CLAUDE-ACCOUNTS-DEV-1` 执行，原件在本卡私有 `$TMPDIR`。
+
+- RED 首次运行 `LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime bin/loom-node test-support/run.mjs cli/accounts-ccbaga.test.mjs` 退出 1。原有 4 条通过，新增 5 条预期失败，因为旧实现接受了损坏、错配的档案和错误期望身份。原件 `claude-ccbaga-source-red.tap`。
+- GREEN 下方回归退出 0，76 通过、0 失败、0 跳过。9 条 CCBaga 夹具覆盖分帧 Zstd、旧 gzip、GNU 长名称、SQLite HMAC、目录 ID、损坏/截断/尾随、错误密钥、拒绝链接、组织和邮件错配、默认槽守恒、回滚与幂等。原件 `claude-ccbaga-source-green.tap`。
+- `npm run lint` 使用离线 npm 配置和固定 release 依赖，退出 0，`Loom lint passed (517 files).` 原件 `claude-ccbaga-source-lint.tap`。真实 CCBaga、凭据、Keychain、CCP 文件和全量 `npm test` 在本轮验证范围之外。
+- 在 `lib/agent-accounts` 与 `lib/agent-cli-render` 各运行 `shasum -a 256 -c MANIFEST.sha256`，两处均退出 0，共 69 项通过。原件 `claude-ccbaga-source-manifests.tap`。
+
+```sh
+LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime bin/loom-node test-support/run.mjs \
+  cli/accounts-ccbaga.test.mjs cli/global-accounts.test.mjs cli/accounts.test.mjs \
+  cli/launch.test.mjs daemon/lifecycle-resume.test.mjs
+```
+
+Leader 本轮接收代码候选和报告。Super 按下节既有清单在获准合入前办理同步，本次对 `lib/agent-accounts` 和 `lib/agent-cli-render` 的仓外同步增量为空。真机透传和登录仍属后续获准验收。
+
+---
+
 CLAUDE-ACCOUNTS-DEV-1-CCBAGA 已交付 CCBaga 身份元数据导入和隔离槽位登记，后续认证走 CCP。
 
 ## CLAUDE-ACCOUNTS-DEV-1-CCBAGA
