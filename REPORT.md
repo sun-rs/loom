@@ -1,3 +1,55 @@
+## CLAUDE-ACCOUNTS-DEV-1-REBASE
+
+根据 Auditor 结论，将 `feat/claude-accounts-dev-1` 从 `c2c232965d3d2bf328802b597b1c022687a2f767` 变基到 `main` 的 `74c48fd91fef57e6fc1443838b728c7033b724a4`。在卡面工作树 `/Users/sun/Code/loom-pilot2/.worktrees/CLAUDE-ACCOUNTS-DEV-1` 执行 `loom card check`，退出 0，绑定、分支、基线、空 WIP 和裁决账本摘要均核验通过。变基后的代码候选为 `39ad362e3beddd9528e0323e258e5e41000b5b6f`。审计原件 SHA-256 为 `f1ac1a76fc1d2bff789ccc808930dbd15b8e6df3c04c3a09f3122d1445abbbde`。 [Auditor 结论](/Users/sun/Code/loom-pilot2/.project/audit-claude-accounts-dev-1.md)
+
+`git rebase 74c48fd91fef57e6fc1443838b728c7033b724a4` 逐提交遇到 `cli/launch.test.mjs`、`cli/launch.mjs` 及下列两份清单的 `CONFLICT (content)`。启动代码和测试的导入保留双方所需项。清单在各模块内用 `git ls-files --deduplicate -z -- . ':(exclude)MANIFEST.sha256' | xargs -0 shasum -a 256 --` 按合并后的文件重建，`git rebase --continue` 完成变基。
+
+### 合入前仓外同步
+
+`main` 的两份模块副本与仓外原件分别执行 `diff -rq` 均退出 0。变基后的候选与 `main` 执行 `git diff --name-status 74c48fd91fef57e6fc1443838b728c7033b724a4 HEAD -- lib/agent-accounts lib/agent-cli-render`，退出 0。候选与仓外原件分别执行 `diff -rq`，两次均退出 1 并报告差异。两种比对得出的待同步清单一致，共 11 个文件。Super 在合入前将下列文件从候选同步到对应仓外目录，交付候选由 Leader 接收。
+
+| 仓内模块 | 仓外目录 | 操作 | 模块内相对路径 |
+| --- | --- | --- | --- |
+| `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `MANIFEST.sha256` |
+| `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `README.md` |
+| `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `daemon/account-refresh.mjs` |
+| `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `daemon/account-refresh.test.mjs` |
+| `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `daemon/account-refresh/providers.mjs` |
+| `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `daemon/accounts.mjs` |
+| `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `index.mjs` |
+| `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 新增 | `lib/accounts/claude-identity.mjs` |
+| `lib/agent-accounts` | `/Users/sun/Code/exp-relay/agent-accounts` | 修改 | `lib/accounts/view.mjs` |
+| `lib/agent-cli-render` | `/Users/sun/Code/exp-relay/agent-cli-render` | 修改 | `src/loom-manifest.mjs` |
+| `lib/agent-cli-render` | `/Users/sun/Code/exp-relay/agent-cli-render` | 修改 | `MANIFEST.sha256` |
+
+同步验收从卡面工作树执行以下两条命令，以均退出 0 且输出为空为准。Auditor 提出的 CCBaga 显式导入边界由 Super 在合入前裁决。
+
+```sh
+diff -rq lib/agent-accounts /Users/sun/Code/exp-relay/agent-accounts
+diff -rq lib/agent-cli-render /Users/sun/Code/exp-relay/agent-cli-render
+```
+
+### 变基后验证
+
+专项测试从卡面工作树执行，退出 0，187 通过、0 失败、0 跳过。`npm run lint` 使用离线 npm 配置及固定 release `74c48fd9` 的依赖，退出 0，`Loom lint passed (523 files).`。真机与登录验收由后续授权处理。
+
+```sh
+LOOM_WORKER_TMP="$TMPDIR" LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime \
+  bin/loom-node test-support/run.mjs \
+  cli/accounts-ccbaga.test.mjs cli/global-accounts.test.mjs cli/accounts.test.mjs \
+  cli/launch.test.mjs daemon/lifecycle-resume.test.mjs 'lib/agent-accounts/**/*.test.mjs'
+
+npm_config_offline=true npm_config_userconfig=/dev/null \
+  npm_config_cache="$TMPDIR/claude-accounts-rebase/npm-cache" \
+  LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime npm run lint
+```
+
+在两个模块目录分别运行 `shasum -a 256 -c MANIFEST.sha256`，均退出 0。`lib/agent-accounts` 的 49 项和 `lib/agent-cli-render` 的 20 项均为 `OK`。清单自身的 SHA-256 分别为 `a25f7ab968d87c4905d7384dcb2a823d5f9f7ed9a6ade76eea11d29d382d2230` 和 `87732fe71e96d3bf89ff9529411a2518012dd73ac4d05282b2d6b9ad4d6e4f78`。`git merge-base --is-ancestor 74c48fd91fef57e6fc1443838b728c7033b724a4 HEAD` 和 `git diff --check 74c48fd91fef57e6fc1443838b728c7033b724a4 HEAD` 均退出 0。
+
+验证原件在卡私有 `/private/tmp/lw-5f2485aa-9bee-4ed2-8594-dd02ecb7351e/t/claude-accounts-rebase/`，包括 `scoped-tests.tap`、`lint.log`、`agent-accounts-shasum.log`、`agent-cli-render-shasum.log`、`sync-git-diff.log` 及两份 `*-external-diff.log`。
+
+---
+
 CLAUDE-ACCOUNTS-DEV-1-CCBAGA 已按 0.2.50 源码补齐归档认证与离线槽位导入，后续认证走 CCP。
 
 ## CLAUDE-ACCOUNTS-DEV-1-CCBAGA 源码补验
@@ -21,7 +73,7 @@ LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime bin/loom-node test-support/run.mjs 
   cli/launch.test.mjs daemon/lifecycle-resume.test.mjs
 ```
 
-Leader 本轮接收代码候选和报告。Super 按下节既有清单在获准合入前办理同步，本次对 `lib/agent-accounts` 和 `lib/agent-cli-render` 的仓外同步增量为空。真机透传和登录仍属后续获准验收。
+Leader 接收代码候选和报告。Super 在获准合入前按本报告首节的清单同步 `lib/agent-accounts` 的 9 个文件及 `lib/agent-cli-render` 的 2 个文件。真机透传和登录仍属后续获准验收。
 
 ---
 
@@ -80,7 +132,7 @@ Leader 本轮接收代码候选与证据。Super 在获准合入前同步下面�
 | 修改 | `MANIFEST.sha256` |
 | 修改 | `src/loom-manifest.mjs` |
 
-本补充卡的 `lib/agent-accounts` 增量为空。其合并原卡所需同步路径见下一节的九项清单。仓外模块由 Super 办理同步。
+本补充卡的原基线 `9a8a77bf` 已包含 `lib/agent-accounts` 待同步的九项改动。两模块当前待同步路径和清单摘要以本报告首节为准，由 Super 办理。
 
 ---
 
