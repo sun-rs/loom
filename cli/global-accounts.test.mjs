@@ -4,7 +4,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { globalAccountsPath } from '../lib/accounts/global.mjs';
-import { configuredAgyAccount } from '../daemon/worker-environment.mjs';
+import { configuredAgyAccount, configuredSessionAccount } from '../daemon/worker-environment.mjs';
 import { main } from './loom.mjs';
 
 const profile = (accountRef, configDir = '/profiles/' + accountRef) =>
@@ -207,4 +207,33 @@ test('migration rejects missing auth before writes and preserves profiles with p
   assert.equal(await run(), 0);
   assert.deepEqual(clone(policy).accounts, accounts([projectC], 'c'));
   assert.deepEqual(readFileSync(f.table), tableBefore);
+});
+
+test('Claude registration validates slot isolation and preserves cell and identity metadata on switch', async t => {
+  const f = fixture(t);
+  const slot = (accountRef, configDir = join(f.root, accountRef)) => ({
+    cli: 'claude', accountRef, configDir, models: ['sonnet'],
+    expectedEmail: accountRef + '@example.test', cellEgress: 'cell-' + accountRef,
+  });
+  const a = slot('a');
+  const b = slot('b');
+  const link = join(f.root, 'linked');
+  mkdirSync(a.configDir);
+  symlinkSync(a.configDir, link);
+  for (const [profiles, reason] of [
+    [[a, slot('b', link)], /symlink/i],
+    [[a, slot('b', join(a.configDir, 'nested'))], /overlap/i],
+    [[slot('a', '/loom-claude-fixture/slot-2319'), slot('b', '/loom-claude-fixture/slot-20837')], /Keychain.*collision/i],
+    [[{ ...a, cellEgress: {} }], /cellEgress/],
+  ]) {
+    f.global({ profiles });
+    assert.throws(() => configuredSessionAccount(f.project, 'claude'), reason);
+  }
+  f.global({ profiles: [a, b], activeProfiles: { claude: 'a' } });
+  mkdirSync(b.configDir);
+  const old = configuredSessionAccount(f.project, 'claude');
+  assert.equal(await main(['accounts', 'switch', 'claude', 'b', '--project', f.project]), 0);
+  assert.deepEqual(old, a);
+  assert.deepEqual(configuredSessionAccount(f.project, 'claude'), b);
+  assert.deepEqual(clone(f.table).accounts.profiles, [a, b]);
 });

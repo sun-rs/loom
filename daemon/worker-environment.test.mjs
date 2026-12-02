@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { hostToolDenial } from '../lib/host-tool-guard.mjs';
-import { sandboxNativeWorker, workerCodexArgs, workerEnvironment, workerGitWritePaths, workerProviderEnvironment } from './worker-environment.mjs';
+import { accountEnvironment, sandboxNativeWorker, workerCodexArgs, workerEnvironment, workerGitWritePaths, workerProviderEnvironment } from './worker-environment.mjs';
 import { hostWriteBoundary } from './host-worker.mjs';
 import { nestedSeatbeltLimited } from './sandbox-test-capability.mjs';
 import { integrationPs, integrationProcessRows } from './integration-processes.mjs';
@@ -268,4 +268,11 @@ test('Worker hc launch scope comes from its project layout and the canonical exe
   t.after(() => { if (original === undefined) delete process.env.LOOM_HC_BIN; else process.env.LOOM_HC_BIN = original; });
   process.env.LOOM_HC_BIN = hc;
   assert.deepEqual(await workerHcEnvironment(project), { LOOM_WORKER_HC_BIN: hc, LOOM_WORKER_HC_SPACE: 's1' });
+});
+
+test('Claude session environment pins both config selectors to the same slot', () => {
+  const configDir = join(tmpdir(), 'claude-slot');
+  assert.deepEqual(accountEnvironment('claude', { configDir }), {
+    CLAUDE_CONFIG_DIR: configDir, CLAUDE_SECURESTORAGE_CONFIG_DIR: configDir,
+  });
 });

@@ -392,3 +392,29 @@ test('invariant [persistence] daemon refresh and board expose API-key evidence f
   assert.deepEqual(board.accounts.accounts.find(row => row.cli === 'kimi-open'), account);
   assert.ok(!JSON.stringify({ refreshed, board }).includes(key));
 });
+
+test('registered Claude probe never starts CCP with a broken directory and uses matching selectors', async t => {
+  const project = mkdtempSync(join(realpathSync(tmpdir()), 'claude-probe-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const { refreshProjectAccounts } = await import('../lib/account-runtime/index.mjs');
+  const entry = join(project, '.local/bin/claude');
+  const good = join(project, 'good');
+  const missing = join(project, 'missing');
+  const seen = join(project, 'probe-calls');
+  mkdirSync(join(project, '.local/bin'), { recursive: true });
+  mkdirSync(join(project, '.project'));
+  mkdirSync(good);
+  writeFileSync(entry, `#!/bin/sh
+printf '%s|%s|%s\n' "$CLAUDE_CONFIG_DIR" "$CLAUDE_SECURESTORAGE_CONFIG_DIR" "$1" >> "${seen}"
+echo '{"loggedIn":true,"authMethod":"claude.ai","email":"other@example.test"}'
+`, { mode: 0o700 });
+  const profiles = [good, missing].map((configDir, i) => ({ cli: 'claude', accountRef: 'slot-' + i, configDir,
+    models: ['sonnet'], expectedEmail: 'expected@example.test' }));
+  writeFileSync(join(project, '.project/policy.json'), JSON.stringify({ accounts: { profiles } }));
+  const result = await refreshProjectAccounts(project, { providers: ['claude'], lockDir: join(project, 'locks'),
+    env: { HOME: project, CLAUDE_CONFIG_DIR: good, CLAUDE_SECURESTORAGE_CONFIG_DIR: missing } });
+  assert.equal(result.outcomes['claude:slot-0'].reason, 'account-mismatch');
+  assert.equal(result.outcomes['claude:slot-1'].reason, 'invalid-account-directory');
+  assert.equal(readFileSync(seen, 'utf8'), good + '|' + good + '|auth\n');
+  assert.equal(result.snapshots.length, 0);
+});

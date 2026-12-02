@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { execFile } from '../fixtures/test-process.mjs';
-import { foreground } from './launch.mjs';
+import { foreground, launchManualCli } from './launch.mjs';
 import { main } from './loom.mjs';
 
 function env(t, key, value) {
@@ -265,4 +265,28 @@ test('Kimi with an active global account receives the native home override', asy
     assert.deepEqual(argv.slice(argv.indexOf(join(f.cwd, 'kimi')) + 1), ['--version']);
     return 0;
   } }), 0);
+});
+
+test('manual Claude rejects ambiguous slots and binds both directory settings when selected', async t => {
+  const f = fixture(t);
+  const profiles = ['a', 'b'].map(accountRef => {
+    const configDir = join(f.cwd, accountRef);
+    mkdirSync(configDir);
+    return { cli: 'claude', accountRef, configDir, models: ['sonnet'] };
+  });
+  const launch = (args, overrides) => launchManualCli({ cli: 'claude', args }, { ...f.options,
+    checkClaudeEntry: assert.fail, runForeground: assert.fail, ...overrides });
+  f.global({ profiles });
+  await assert.rejects(launch(['--help']), /activeProfiles.claude/);
+  f.global({ profiles, activeProfiles: { claude: 'b' } });
+  await assert.rejects(launch(['--resume=old']), { code: 'resume-mismatch' });
+  assert.equal(await launch(['--help'], {
+    checkClaudeEntry: path => assert.equal(path, '/Users/sun/.local/bin/claude'),
+    runForeground(argv) {
+      for (const key of ['CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR']) {
+        assert.ok(argv.includes(key + '=' + profiles[1].configDir));
+      }
+      return 0;
+    },
+  }), 0);
 });

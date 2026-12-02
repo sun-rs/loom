@@ -907,3 +907,20 @@ test('new roles follow the global Codex profile and native resume compares the r
   assert.equal(resumed.resumed, true);
   assert.equal(stored(leader.addr), profiles[0].configDir);
 });
+
+test('registering Claude slots cannot confer a binding on a legacy session or external UUID', async t => {
+  const f = await claudeResumeFixture(t, { eligible: true });
+  await f.stop();
+  const path = join(f.project, '.project/policy.json');
+  const doc = JSON.parse(readFileSync(path, 'utf8'));
+  const profiles = ['a', 'b'].map(accountRef => ({
+    cli: 'claude', accountRef, configDir: accountRef === 'a' ? f.env.CLAUDE_CONFIG_DIR : join(f.home, accountRef),
+    models: ['claude-sonnet-5-5'], expectedEmail: accountRef + '@example.test',
+  }));
+  doc.accounts = { profiles, activeProfiles: { claude: 'a' } };
+  writeFileSync(path, JSON.stringify(doc));
+  await assert.rejects(f.d.handle('resume', { target: f.session.addr }), { code: 'resume-mismatch' });
+  await assert.rejects(f.d.handle('spawn', { role: 'auditor', cwd: f.project, 'resume-session': randomUUID() }),
+    { code: 'resume-mismatch' });
+  assert.equal(f.launches.length, 1);
+});
