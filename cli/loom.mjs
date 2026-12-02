@@ -428,10 +428,18 @@ export async function main(argv, manualOptions) {
     if (group === 'accounts' && ['switch', 'migrate'].includes(rest[0])) {
       const { values, positionals } = parse('global-accounts', rest);
       const { runGlobalAccounts, formatGlobalAccounts } = await import('./global-accounts.mjs');
-      const result = await runGlobalAccounts(positionals, values);
-      if (values.json) output.json(result);
-      else output.human(formatGlobalAccounts(result));
-      return 0;
+      try {
+        const result = await runGlobalAccounts(positionals, values);
+        if (values.json) output.json(result);
+        else output.human(formatGlobalAccounts(result));
+        return 0;
+      } catch (error) {
+        if (error.code !== 'not-found' || positionals[0] !== 'switch' || positionals[1] !== 'codex' ||
+            !managedProject(projectDirectory(values.project))) throw error;
+        const vaultArgs = ['admin', ...argv];
+        const vaultInvocation = parseInvocation(loomManifest, vaultArgs);
+        return await runCommand(routeCommand(vaultArgs, vaultInvocation), output, vaultInvocation, fail);
+      }
     }
     const routing = routeCommand(argv, invocation);
     if (routing.alias) {

@@ -531,7 +531,7 @@ export function createCodexHotswapCoordinator({
         const alive = typeof checkTuiAlive === 'function' ? await checkTuiAlive(tui) : true;
         if (!alive) {
           tuiKeptAlive = false;
-        } else {
+        } else if (tui.daemonAttached) {
           reconnectedTuiSessions.push({ ...tui, reconnected: true });
         }
       }

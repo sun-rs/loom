@@ -1,6 +1,8 @@
 {
   "egress": [
+    "cli/accounts-codex-vault.test.mjs",
     "daemon/account-refresh/api-key.mjs",
-    "daemon/memory-provider.mjs"
+    "daemon/memory-provider.mjs",
+    "lib/account-runtime/process.mjs"
   ]
 }

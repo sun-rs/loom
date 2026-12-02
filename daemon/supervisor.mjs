@@ -390,6 +390,7 @@ export function createSupervisor(project, {
         cli: row.cli,
         backend: row.backend,
         tui: row.backend === 'tui',
+        ...(row.backend === 'tui' && { daemonAttached: sessions.jobs.get(row.addr)?.tui?.daemonAttached === true }),
         codexHome: sessions.sessionCodexHome(row),
         sessionId: row.sessionId,
         threadId: row.sessionId,

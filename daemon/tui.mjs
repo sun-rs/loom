@@ -17,6 +17,8 @@ import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
 import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { statuslinePath } from '../lib/account-runtime/collection.mjs';
+import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
+import { codexDaemonControlSocket } from '../lib/accounts/codex-vault/codex-daemon.mjs';
 
 const exec = promisify(execFile);
 export const paneName = (addr, resumes) => {
@@ -83,18 +85,25 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     sessionId: row.addr,
     cliVersion: statusline.cliVersion,
   };
+  const codexHome = job.codexHome ?? job.accountDir;
+  const daemonSocket = row.cli === 'codex' && codexHome === resolveCodexHome()
+    ? await codexDaemonControlSocket(assertNotSharedCodexHome(codexHome)) : null;
   const host = await openNativeTui({
     ...row, memory, ...(accountStatusline && { accountStatusline, statusLine: statusline.statusLine }), command, fast: job.fast, hookSink,
     ...(worker && { recordExecutable: path => recordWorkerExecutable(project, row, path, 'launch') }), ...(runner && { hookRunner: runner }), name, env,
     ...(job.herdr && { hcCommand: job.herdr.hcCommand, placementLabels: job.herdr.labels }),
-    sessionId: job.plannedNativeId, ...(job.resumeNativeId && { resume: job.resumeNativeId }), recordTemporary, recordBinding, previous: job.tui, unset: guardUnset, capabilityPath,
+    sessionId: job.plannedNativeId, ...(job.resumeNativeId && { resume: job.resumeNativeId }), recordTemporary,
+    recordBinding: daemonSocket ? binding => recordBinding?.({ ...binding, daemonAttached: true }) : recordBinding,
+    previous: job.tui, unset: guardUnset, capabilityPath,
     allowNativeQuestions: allowNativeQuestions(project, row.role), toolGuard: Boolean(env.LOOM_SENIOR_TOOL_LOG),
     autoTrustWorkspace: job.autoTrustWorkspace, ...(controller && { controllerPath: controllerFile(project) }),
     stateDir: join(project, '.project', 'pty'),
     ...(row.cli === 'claude' && { env: { ...env, ...claudeEnvironment(command) },
       authMode: job.authMode, unset: [...guardUnset, 'CLAUDECODE'] }),
     ...(row.cli === 'agy' && job.agyAuthLog && { extraArgs: ['--log-file', job.agyAuthLog] }),
-    ...(row.cli === 'codex' && { extraArgs: ['--disable', 'memories', ...codexEnvironmentArgs(codexToolsEnv), ...codexFastArgs(job.fast)] }),
+    ...(row.cli === 'codex' && { extraArgs: ['--disable', 'memories',
+      ...(daemonSocket ? ['--remote', 'unix://' + daemonSocket] : []),
+      ...codexEnvironmentArgs(codexToolsEnv), ...codexFastArgs(job.fast)] }),
   });
   try {
     const terminal = await host.status();

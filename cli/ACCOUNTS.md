@@ -29,4 +29,4 @@ Run `loom accounts switch <cli> <accountRef>` to change the global activation fo
 
 Run `loom accounts migrate /absolute/project-one /absolute/project-two` to preview the agy import. Append `--apply` to install the table and remove exact duplicates from the project policies. The command preserves a timestamped policy backup with its original mode. Directory or account-name conflicts abort the import. Conflicting project activations remain project overrides.
 
-`loom admin accounts switch agy` and `loom admin accounts switch codex` are the project handover and Codex vault operations. For global activation and migration help, run `loom help accounts`.
+`loom admin accounts switch agy` and `loom admin accounts switch codex` are the project handover and Codex vault operations. In a managed project, `loom accounts switch codex <account>` uses the vault when no global profile matches. Vault switches require an authenticated Super. For global activation and migration help, run `loom help accounts`.
