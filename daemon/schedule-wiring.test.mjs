@@ -98,7 +98,7 @@ test('bound Claude headless launch clears the inherited secure storage selector'
 
 test('bound Claude TUI launch explicitly unsets the inherited secure storage selector', async t => {
   const { openTui, project, row, account, home } = await fixture(t);
-  const { terminal } = await openTui({ account }, { ...row, addr: 'loom-' + randomUUID() }, project);
+  const { terminal } = await openTui({ account }, { ...row, role: 'leader', addr: 'loom-' + randomUUID() }, project);
   assert.equal(terminal.env.CLAUDE_CONFIG_DIR, account.configDir);
   assert.ok(terminal.unset.includes(secureStorageDir));
   assert.equal(process.env[secureStorageDir], home);
