@@ -1,11 +1,20 @@
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { WebSocketServer } from 'ws';
 import { createSupervisor } from '../daemon/supervisor.mjs';
+import { execFile } from '../fixtures/test-process.mjs';
+import { readCodexDaemonAccount } from '../lib/account-runtime/process.mjs';
 import { formatCodexVaultText, runCodexVaultCommand } from './accounts.mjs';
+import { socketPath } from './project.mjs';
 
 const AUTH_FILE = ['auth', 'json'].join('.');
 
@@ -130,6 +139,51 @@ test('loom accounts switch codex preserves daemon restart metadata', async () =>
   assert.equal(result.result.mode, 'daemon-restart');
   assert.equal(result.result.tuiKeptAlive, true);
   assert.equal(result.result.daemonRestarted, true);
+});
+
+test('public switch reaches the Codex vault when the project has no matching global profile', async t => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'loom-vault-switch-')));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  mkdirSync(join(project, '.project', 'loomd'), { recursive: true });
+  const response = { ok: true, mode: 'daemon-restart', daemonRestarted: true };
+  const server = createServer(socket => socket.once('data', bytes => {
+    const { command, args } = JSON.parse(bytes);
+    assert.equal(command, 'accounts.codexHotswap');
+    assert.equal(args.targetAccount, 'l');
+    socket.end(JSON.stringify(response));
+  }));
+  t.after(() => server.close());
+  server.listen(socketPath(project));
+  await once(server, 'listening');
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL('./loom.mjs', import.meta.url)),
+    'accounts', 'switch', 'codex', 'l', '--project', project, '--json',
+  ], { env: { ...process.env, LOOM_ACCOUNTS_FILE: join(project, 'accounts.json') } });
+  assert.equal(JSON.parse(stdout).daemonRestarted, true);
+});
+
+test('daemon account verification speaks WebSocket to the managed Codex control socket', async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'loom-vault-ws-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const directory = join(home, 'app-server-control');
+  mkdirSync(directory);
+  const server = createHttpServer();
+  const ws = new WebSocketServer({ server });
+  t.after(() => { ws.close(); server.close(); });
+  const account = { type: 'chatgpt', email: 'masked@example.test' };
+  ws.on('connection', socket => socket.on('message', data => {
+    const { method, id, params } = JSON.parse(data);
+    if (method === 'initialize') socket.send(JSON.stringify({ id, result: { codexHome: home } }));
+    if (method === 'account/read') {
+      assert.equal(params.refreshToken, false);
+      socket.send(JSON.stringify({ id, result: { account } }));
+    }
+  }));
+  server.listen(join(directory, 'app-server-control.sock'));
+  await once(server, 'listening');
+  assert.deepEqual(await readCodexDaemonAccount(process.execPath, {
+    env: { CODEX_HOME: home }, deadline: performance.now() + 2000,
+  }), { account });
 });
 
 test('invariant [egress] Magpie CLI and RPC expose only custody summaries and safe errors', async t => {

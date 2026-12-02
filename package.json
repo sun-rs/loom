@@ -26,6 +26,7 @@
     "@xterm/headless": "5.5.0",
     "acorn": "8.15.0",
     "node-pty": "1.1.0",
-    "string-width": "8.2.2"
+    "string-width": "8.2.2",
+    "ws": "8.23.0"
   }
 }
