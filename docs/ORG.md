@@ -65,7 +65,7 @@
 | `spot-check --target leader --id DELIVERY --verdict ok\|error --detail TEXT --evidence FILE[:LINE]` | Auditor 在收到门禁包后登记抽查，`ok` 也计入分母。 |
 | `audit --id CARD --verdict return\|pass --detail TEXT` | Auditor 登记独立审查往返。门禁回执也从原生裁决提取。连续三次退回通知 Super。 |
 | `correction --target ROLE --detail TEXT` | Super 登记用户纠正。当事角色需要同时给出已收到的用户或 Super 投递的 `--id`。 |
-| `profile --target ROLE --version TEXT --detail TEXT` | Super 登记版本变更。确认过的被动原因也可用 `loom rotate --target ROLE --passive`。 |
+| `profile --target ROLE --version TEXT --detail TEXT` | Super 登记版本变更。确认过的被动原因也可用 `loom role rotate auditor --project <DIR> --passive`。 |
 | `constraint --target ROLE --id DELIVERY --verdict omitted\|present --detail TEXT --evidence FILE[:LINE]` | 受管的另一方对已送达的派工登记硬约束证据。 |
 | `verify-note --target ADDR --id REQUEST --verdict pass\|fail --detail TEXT --evidence FILE[:LINE]` | 在位另一方核对同一请求的交接单。通过后 loomd 才启动常规继任。 |
 | `verify-decision --target ADDR --id DECISION --verdict pass\|fail --detail TEXT --evidence FILE[:LINE]` | 原核对方登记新任首阶段决定的原件检查。 |

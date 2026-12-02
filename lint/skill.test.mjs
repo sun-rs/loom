@@ -20,6 +20,12 @@ test('the runtime uses one bounded core and at most two distinct modules per del
   assert.throws(() => skillModules(['../roles/leader']), RangeError);
 });
 
+test('rotation skill references show explicit project selection', () => {
+  for (const path of ['references/admin.md', 'references/lifecycle.md']) {
+    assert.match(readFileSync(join(skillRoot, path), 'utf8'), /loom role rotate auditor --project <DIR>/);
+  }
+});
+
 test('skill lint finds dangling links, repeated or conflicting rules, oversize and unwired modules', t => {
   const project = mkdtempSync(join(tmpdir(), 'loom-skill-lint-'));
   t.after(() => rmSync(project, { recursive: true, force: true }));

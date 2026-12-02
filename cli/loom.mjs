@@ -56,8 +56,6 @@ const argumentMessages = {
   release: ['loom release <task|addr> [--project DIR]'],
   'worker-handoff': ['loom worker-handoff --wip TEXT --passed TEXT --pending TEXT [--project DIR]',
     'loom worker-handoff <task|addr> [--reason no-progress | --reason fabrication|overreach --evidence TEXT] [--project DIR]'],
-  rotate: ['loom role rotate <leader|auditor> [--project DIR]',
-    'loom role rotate self [--prepare | --reason R] [--project DIR]'],
   'rotation-policy': ['loom rotation-policy <scope|ruling|correction|profile|error|incident|spot-check|audit|constraint|verify-note|verify|verify-decision|abort|rule-change> [--project DIR]'],
   switch: ['loom switch <leader|auditor|worker> --project DIR --to <1-based index|cli/model/effort[/fast]>'],
   doctor: ['loom doctor --project DIR [--fix | --prompts]'],
@@ -104,7 +102,7 @@ const commands = {
   mem: { ...projectArgs, ...strings('entry', 'request-id', 'expected-revision', 'reason'), ...flags('json') },
   'rotation-policy': { ...projectArgs, ...strings('target', 'id', 'detail', 'evidence', 'verdict', 'phase', 'goal', 'version', 'supersedes', 'delivery', 'candidate') },
   switch: { ...projectArgs, ...strings('to') },
-  rotate: { ...projectArgs, ...flags('self', 'prepare', 'passive'), ...strings('target', 'reason', 'cli', 'model', 'effort') },
+  rotate: { ...projectArgs, ...flags('self', 'prepare', 'passive', 'json'), ...strings('target', 'reason', 'cli', 'model', 'effort') },
   doctor: { ...projectArgs, ...flags('fix', 'prompts', 'json', 'all', 'execute') },
   todo: { ...projectArgs, ...flags('json', 'all', 'overdue', 'peek', 'history'),
     ...strings('owner', 'due', 'kind', 'phase', 'reason', 'evidence') },
@@ -122,6 +120,22 @@ function readPendingWork(project, addr) {
 
 function invalid(message) {
   throw new CommandError('invalid-arguments', message);
+}
+
+function rotationProject({ self, target, project, prepare, reason, passive }, positionals) {
+  if (positionals.length || prepare && reason !== undefined || Boolean(self) === Boolean(target) || self && passive) {
+    invalid('Invalid rotation arguments. See loom role rotate --help.');
+  }
+  if (self) {
+    if (!process.env.LOOM_PROJECT) invalid('Self-rotation requires a managed session with LOOM_PROJECT.');
+    const own = projectDirectory(process.env.LOOM_PROJECT);
+    if (project !== undefined && projectDirectory(project) !== own) invalid('Self-rotation can only select its own project.');
+    return own;
+  }
+  if (target !== 'super' && project === undefined) {
+    invalid('Project targets require --project.\nUse loom role rotate auditor --project <DIR>.');
+  }
+  return projectDirectory(project);
 }
 
 function positiveNumber(value) {
@@ -442,6 +456,14 @@ function reportError(error, args, invocation, { manual = false, role } = {}) {
     .error({ code, message, ...(useParseError && { rule: parsed.rule }) }, exitCode);
 }
 
+async function reportAlias(routing, output) {
+  if (!routing.alias) return;
+  if (process.env.LOOM_PROJECT && process.env.LOOM_ADDR) {
+    try { await request(projectDirectory(), 'cli-alias', { alias: routing.alias }, { timeout: 750 }); }
+    catch { /* A legacy daemon or offline project can still serve the command. */ }
+  } else if (process.stderr.isTTY) output.notice('→ 新写法：loom ' + routing.path);
+}
+
 export async function main(argv, manualOptions) {
   const [group, ...rest] = argv;
   // A leading native CLI name owns its argv, including help and JSON switches.
@@ -507,12 +529,7 @@ export async function main(argv, manualOptions) {
       }
     }
     const routing = routeCommand(argv, invocation);
-    if (routing.alias) {
-      if (process.env.LOOM_PROJECT && process.env.LOOM_ADDR) {
-        try { await request(projectDirectory(), 'cli-alias', { alias: routing.alias }, { timeout: 750 }); }
-        catch { /* A legacy daemon or offline project can still serve the command. */ }
-      } else if (process.stderr.isTTY) output.notice('→ 新写法：loom ' + routing.path);
-    }
+    if (routing.command !== 'rotate') await reportAlias(routing, output);
     return await runCommand(routing, output, invocation, fail);
   } catch (error) {
     return fail(error);
@@ -761,6 +778,16 @@ async function runCommand(routing, output, invocation, fail) {
       return 0;
     }
     const { values, positionals } = parse(command, rest);
+    if (command === 'rotate') {
+      const { json, ...args } = values;
+      const directory = rotationProject(args, positionals);
+      if (args.self || args.project !== undefined) args.project = directory;
+      await reportAlias(routing, output);
+      const result = await request(directory, 'rotate', args);
+      const action = result.rotation?.action;
+      return output.json({ ...result, ...projectReceipt(directory) },
+        action && !['rotated', 'already_rotated'].includes(action) ? 1 : 0);
+    }
     if (command === 'doctor' && values.prompts && values.fix) invalid(argumentMessages.doctor[0]);
     if (command === 'mem') {
       let directory;
@@ -819,13 +846,6 @@ async function runCommand(routing, output, invocation, fail) {
         }
         const { summarizeAuditFindings } = await import('../daemon/audit-findings.mjs');
         result = { ok: true, ...summarizeAuditFindings(readNotifications(directory), phase) };
-      }
-    } else if (command === 'rotate') {
-      if (positionals.length || values.prepare && values.reason !== undefined ||
-          Boolean(values.self) === Boolean(values.target) || values.self && values.passive) invalid(argumentMessages.rotate[0]);
-      result = await request(directory, 'rotate', values);
-      if (result.rotation?.action && !['rotated', 'already_rotated'].includes(result.rotation.action)) {
-        return output.json({ ...result, ...projectReceipt(directory) }, 1);
       }
     } else if (command === 'rotation-policy') {
       if (positionals.length !== 1) invalid(argumentMessages['rotation-policy'][0]);

@@ -186,6 +186,74 @@ function mockBoundary(t, module, source) {
   t.after(() => hooks.deregister());
 }
 
+const rotateExample = /loom role rotate auditor --project <DIR>/;
+
+test('rotation requires explicit project selection for named project targets', async t => {
+  const f = fixture(t);
+  for (const caller of [undefined, 'super']) {
+    f.asRole(caller);
+    for (const target of ['leader', 'auditor', 'worker', 'T1', 'loom-fixture', 'oar-fixture']) {
+      for (const args of [['role', 'rotate', target], ['rotate', '--target', target]]) {
+        const human = await f.run(args);
+        assert.deepEqual([human.code, human.calls], [2, []]);
+        assert.match(human.stderr, rotateExample);
+        const json = await f.run([...args, '--json']);
+        assert.deepEqual([json.code, json.stderr, json.calls], [2, '', []]);
+        const { ok, error } = JSON.parse(json.stdout);
+        assert.deepEqual([ok, error.code], [false, 'invalid-arguments']);
+        assert.match(error.message, rotateExample);
+      }
+    }
+  }
+  process.chdir(f.root);
+  process.env.LOOM_PROJECT = f.root;
+  const explicit = await f.run(['role', 'rotate', 'auditor', '--project', f.project]);
+  assert.equal(explicit.code, 0);
+  assert.ok(explicit.calls.some(call => call.command === 'rotate' && call.path === socketPath(f.project) &&
+    call.args.target === 'auditor'));
+});
+
+test('rotation self is bound to the injected project', async t => {
+  const f = fixture(t);
+  process.chdir(f.root);
+  for (const args of [['role', 'rotate', 'self'], ['rotate', '--self'], ['rotate', 'self'], ['role', 'rotate', '--self']]) {
+    f.asRole('auditor');
+    for (const option of [[], ['--project', f.project + '/../p']]) {
+      const result = await f.run([...args, ...option]);
+      assert.equal(result.code, 0);
+      assert.ok(result.calls.some(call => call.command === 'rotate' && call.path === socketPath(f.project) &&
+        call.args.self === true && call.args.project === f.project));
+    }
+    const other = await f.run([...args, '--project', f.root]);
+    assert.deepEqual([other.code, other.calls], [2, []]);
+    assert.match(other.stderr, /own project/);
+    f.asRole();
+    const outside = await f.run([...args, '--project', f.project]);
+    assert.deepEqual([outside.code, outside.calls], [2, []]);
+    assert.match(outside.stderr, /LOOM_PROJECT/);
+  }
+});
+
+test('rotation super can reach the existing dispatch without a project flag', async t => {
+  const f = fixture(t);
+  for (const args of [['role', 'rotate', 'super'], ['rotate', '--target', 'super']]) {
+    const result = await f.run(args);
+    assert.equal(result.code, 0);
+    assert.ok(result.calls.some(call => call.command === 'rotate' && call.args.target === 'super'));
+  }
+});
+
+test('rotation help shows the explicit project and both exceptions', async t => {
+  const f = fixture(t);
+  for (const args of [['role', 'rotate'], ['rotate']]) {
+    const { stdout, code } = await f.run([...args, '--help']);
+    assert.equal(code, 0);
+    assert.match(stdout, rotateExample);
+    assert.match(stdout, /loom role rotate self/);
+    assert.match(stdout, /loom role rotate super/);
+  }
+});
+
 const handoff = ['--wip', 'changes staged', '--passed', 'smoke', '--pending', 'review'];
 const grant = ['--reason', reason, '--ttl', '30m'];
 const memRequest = ['--request-id', 'request-1', '--entry', '{}'];

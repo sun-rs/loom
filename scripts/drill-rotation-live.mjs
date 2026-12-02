@@ -35,9 +35,8 @@ async function run(project, args) {
   Object.assign(env, { LOOM_PROJECT: project, LOOM_EXTERNAL_SUPER: '1', LOOM_HERDR_LAYOUT: '0', LOOM_DESKTOP_NOTIFY: '0',
     LOOM_ACCOUNTS_FILE: join(dirname(project), 'accounts.json'), LOOM_GLOBAL_DIR: join(dirname(project), 'global'),
     LOOM_WORKER_TMP: dirname(project), XDG_STATE_HOME: join(dirname(project), 'state'), TMPDIR: dirname(project) });
-  const argv = [...args, '--project', project];
   try {
-    const { stdout } = await exec(executable, argv, { cwd: project, env, timeout: 500_000 });
+    const { stdout } = await exec(executable, args, { cwd: project, env, timeout: 500_000 });
     return JSON.parse(stdout);
   } catch (error) {
     let code;
@@ -124,7 +123,7 @@ export async function drill(clis, { accountEvidence, accountsEnv, call = run, cr
   }, sessions = project => projectSessions(project), remove = project => rm(dirname(project), { recursive: true, force: true }), report = console.log } = {}) {
   const agyDir = clis.includes('agy') ? await account(accountEvidence) : undefined;
   const project = await create(agyDir);
-  const loom = (...args) => call(project, args);
+  const loom = (...args) => call(project, [...args, '--project', project]);
   const roleSnapshot = async address => (await loom('status', '--section', 'roles', '--json')).roles.find(row => row.addr === address);
   const retained = [];
   let daemon;

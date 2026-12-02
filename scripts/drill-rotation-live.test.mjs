@@ -26,7 +26,7 @@ test('live drill waits for verified profiles and cleans up the fake project on f
         case 'role show': return { addr: args[2] === 'auditor' ? next.addr : old.addr,
           state: rows.includes(next) ? 'exited' : 'idle', deliveries: [{ deliveryStatus: 'delivered' }] };
         case 'role rotate':
-          assert.deepEqual(args, ['role', 'rotate', 'auditor']);
+          assert.deepEqual(args, ['role', 'rotate', 'auditor', '--project', project]);
           rows = [next];
           return { rotation: { action: 'rotated', addr: next.addr } };
         case 'status --section': return { roles: rows };

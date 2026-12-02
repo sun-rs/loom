@@ -73,6 +73,7 @@ export function routeCommand(argv, { mode } = {}) {
   const args = argv.slice(1);
   const legacy = legacySpelling(argv);
   if (legacy) {
+    if (group === 'rotate' && action === 'self') return route('rotate', ['--self', ...rest], legacy.path, legacy);
     if (group === 'ls' && mode !== 'json') return route('status', args, legacy.path, legacy);
     if (group === 'memory' && action === 'search' && process.env.LOOM_PROJECT && process.env.LOOM_ADDR) return route('mem', args, legacy.path, legacy);
     // Legacy JSON consumers read the notification ledger, including non-todo events.
@@ -111,8 +112,11 @@ export function routeCommand(argv, { mode } = {}) {
   }
   if (group === 'gate' && action === 'pass') return route('notifications', ['--gate-complete', ...rest], path);
   if (group === 'role' && action === 'rotate') {
-    if (rest[0] === '--abort') return route('rotation-policy', ['abort', ...rest.slice(1)], path);
-    return route('rotate', rest[0] === 'self' ? ['--self', ...rest.slice(1)] : ['--target', ...rest], path);
+    const [target, ...options] = rest;
+    if (target === '--abort') return route('rotation-policy', ['abort', ...options], path);
+    if (target === 'self') return route('rotate', ['--self', ...options], path);
+    if (target === '--self' || target === undefined) return route('rotate', rest, path);
+    return route('rotate', ['--target', ...rest], path);
   }
   if (group === 'role' && action === 'mark') {
     const kind = option(rest, '--kind');
