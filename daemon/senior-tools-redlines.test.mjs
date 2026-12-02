@@ -7,6 +7,7 @@ import { execFileSync, mkdtempSync } from '../fixtures/test-process.mjs';
 import { managedEnvironment, releaseRoot } from './release.mjs';
 import { authorizeSeniorTool, seniorToolEnvironment, seniorToolEvents } from './senior-tools.mjs';
 import { hookRunner } from './tui.mjs';
+import { seniorRedline } from '../lib/senior-redlines.mjs';
 import { seniorPreToolDenial } from '../lib/senior-tool-guard.mjs';
 
 function fixture(t) {
@@ -113,4 +114,38 @@ test('senior hard denials survive tool grants and preserve the active rotation n
     assert.equal(shell('"$LOOM_BIN" role rotate self --prepare'), undefined);
     assert.equal(shell('"$LOOM_BIN" log auditor --turns 2'), undefined);
   }
+});
+
+test('senior reads and writes are denied in both Solars test trees', t => {
+  const { project } = fixture(t);
+  const roots = ['/Volumes/Data/solars_test', '/Users/sun/Code/solars_test'];
+  const denials = ['Read', 'Edit'].flatMap(tool => roots.map(root => seniorRedline(project, project, tool, { file_path: `${root}/fixture` })));
+  assert.deepEqual(denials, ['solars', 'solars', 'solars', 'solars']);
+});
+
+test('senior shell arguments protect scripts and positional paths while parsing inline commands', t => {
+  const { project, main } = fixture(t);
+  const deny = command => seniorRedline(project, project, 'Bash', { command });
+  const commands = ['bash /Users/sun/Code/ccp/foo.sh', 'sh /Users/sun/Code/solars/run.sh',
+    'bash -e /Users/sun/Code/ccp/foo.sh', 'sh ~/.codex/auth.json', 'sh -- .project/loomd/fixture.sh',
+    ['bash', '-lc', 'true', 'fixture', '/Users/sun/Code/ccp/foo.sh']];
+  assert.deepEqual(commands.map(deny), ['ccp', 'solars', 'ccp', 'credentials', 'runtime', 'ccp']);
+  assert.equal(deny(`(cd "${main}" && /bin/bash -o pipefail -c 'git status')`), undefined);
+  assert.equal(deny(`sh -c 'printf "%s" /fixture/auth.json'`), undefined);
+});
+
+test('a symlinked project allows only the incumbent’s own rotation note', t => {
+  const { project } = fixture(t);
+  const alias = `${project}-alias`;
+  symlinkSync(project, alias);
+  const addr = 'loom-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const edit = name => seniorRedline(alias, alias, 'Edit', { file_path: `.project/loomd/rotation-notes/${name}.md` }, { LOOM_ADDR: addr });
+  assert.deepEqual([edit(addr), edit('another')], [undefined, 'runtime']);
+});
+
+test('senior redlines protect custom absolute credential roots', t => {
+  const { project } = fixture(t);
+  const env = { LOOM_CODEX_VAULT_DIR: `${project}/vault`, XDG_STATE_HOME: `${project}/state` };
+  const read = file_path => seniorRedline(project, project, 'Read', { file_path }, env);
+  assert.deepEqual(['vault/item', 'state/loom/socket-auth/item', 'state/loom/ordinary'].map(read), ['credentials', 'credentials', undefined]);
 });
