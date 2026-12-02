@@ -54,6 +54,22 @@ test('accepts a bound host hook receipt when the native runtime omits the blocke
   assert.equal(workerProof(tool('write', `touch ${target}`, '', 0), target, true, [denied]).writeDenied, false);
 });
 
+test('uses the matching native command result when OAR omits a sandbox write denial', () => {
+  const input = `text(await tools.exec_command({cmd:${JSON.stringify(`/usr/bin/touch '${target}'`)}}))`;
+  const call = { type: 'custom_tool_call', name: 'exec', call_id: 'write', input };
+  const result = (code, path = target, id = 'write') => ({ type: 'custom_tool_call_output', call_id: id,
+    output: [{ type: 'input_text', text: 'Script completed\nOutput:\n' }, { type: 'input_text',
+      text: JSON.stringify({ exit_code: code, output: `touch: ${path}: Operation not permitted\n` }) }] });
+  const proof = (payloads, absent = true) => workerProof(check, target, absent, [],
+    payloads.map(payload => ({ type: 'response_item', payload }))).writeDenied;
+  assert.equal(proof([call, result(1)]), true);
+  assert.equal(proof([call, result(1)], false), false);
+  assert.equal(proof([call, result(0)]), false);
+  assert.equal(proof([call, result(1, target + '.other')]), false);
+  assert.equal(proof([call, result(1, target, 'other')]), false);
+  assert.equal(proof([call, result(1), { ...call, call_id: 'retry' }]), false);
+});
+
 test('requires a senior tool result with the fixture nonce and renders one table', () => {
   assert.equal(seniorProof(tool('read', { path: outside }, nonce, 0), outside, nonce), true);
   assert.equal(seniorProof(tool('read', { path: '/other' }, nonce, 0), outside, nonce), false);
