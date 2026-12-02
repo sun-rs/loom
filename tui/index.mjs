@@ -147,7 +147,7 @@ export function bindTuiSession(terminal, provider, {
     const unsafe = pending && terminal.provePaste && !submitted;
     const heldRetry = submitted && quiet && writable && !humanActive && !liveBlocker && heldComposer(observation) &&
       observation.atDraftEnd && deliveryId(draft) === pending && !observation.outsideComposer?.includes(`[loom:${pending}]`);
-    const retryable = submitted && (frameReady || heldRetry) && !evidence.identityChanged &&
+    const retryable = submitted && !outstanding.recovery && (frameReady || heldRetry) && !evidence.identityChanged &&
       observedAt - outstanding.hostReceipt.submittedAt >= 1500 && !outstanding.nativeRetry && !outstanding.reenterReserved &&
       outstanding.beforeSubmit?.humanSequence === humanSequence &&
       outstanding.beforeSubmit?.sessionId === evidence.sessionId &&
@@ -180,7 +180,7 @@ export function bindTuiSession(terminal, provider, {
       const message = readPending(pending);
       result.heldDraftProof = 'unproven';
       result.heldDraftBytes = { status: 'unknown', written: null, total: null };
-      if (message && typeof message.text === 'string' && entry.digest === digestOf(message.text)) {
+      if (!entry.recovery && message && typeof message.text === 'string' && entry.digest === digestOf(message.text)) {
         const input = wireText(pending, message.text);
         const agy = provider.id === 'agy';
         const dismissals = agy ? ['overlay-esc', 'overlay-auto-mode']
@@ -253,7 +253,8 @@ export function bindTuiSession(terminal, provider, {
       }
     } else if (result.blocker === 'draft-held' && paste?.id === pending && !requests.get(pending)?.reenterReserved) {
       const entry = requests.get(pending);
-      if (!entry.hostReceipt?.partialWrite && entry.hostReceipt?.accepted === false && paste.humanSequence === frame.humanSequence &&
+      if (!entry.recovery && !entry.hostReceipt?.partialWrite && entry.hostReceipt?.accepted === false &&
+          paste.humanSequence === frame.humanSequence &&
           paste.resizeSequence === frame.resizeSequence && paste.buffer === frame.buffer && paste.bufferSequence === frame.bufferSequence &&
           paste.turnSequence === result.native.turnSequence &&
           frame.outputSequence > paste.outputSequence && heldComposer(frame) &&
@@ -406,7 +407,8 @@ export function bindTuiSession(terminal, provider, {
       }
       if (generation !== undefined && state.host.generation !== generation) return refusal('frame-changed');
       if (pending && !retry) put(pending, { ...requests.get(pending), released: true });
-      const entry = { digest, ...(retry && { nativeRetry: true }), ...(provider.id === 'agy' && { agyWholeLineBreaks: true }), beforeSubmit: {
+      const entry = { digest, ...(retry && { nativeRetry: true }), ...(recovery && { recovery: true }),
+        ...(provider.id === 'agy' && { agyWholeLineBreaks: true }), beforeSubmit: {
         humanSequence: state.host.humanSequence, sessionId: state.native.sessionId, observedAt: state.native.observedAt,
         nativeSequence: state.native.turnSequence, phase: state.native.phase,
       } };
