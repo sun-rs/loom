@@ -34,7 +34,7 @@ import { managedCliPath, releaseId, releaseRoot, upgradeState } from './release.
 import { sessionMemoryBinding } from './session-memory-injection.mjs';
 import { closeOarSession, closeTerminal, sessionDeadline } from '../lib/agent-session/lib/lifecycle.mjs';
 import { resumeDeliveryEvidence } from '../lib/agent-session/lib/resume-deliveries.mjs';
-import { checkClaudeResume, locateClaudeSlotTranscript, proveClaudeSlot } from './claude-slot.mjs';
+import { checkClaudeBinding, checkClaudeResume, locateClaudeSlotTranscript, proveClaudeSlot } from './claude-slot.mjs';
 import { validateCcpClaudeEntry } from './claude-ccp.mjs';
 import { markSuperCleanExit, resolveAccountDir } from './global-registry.mjs';
 import { claudeEntryProfile, freshHandoffCommand, nativeResumeCapability, needsClaudeRecoveryReview } from './resume-capabilities.mjs';
@@ -864,9 +864,23 @@ export function ownedSessions(project, index, report, {
       }
       checkClaudeLaunch(mode);
     }
-    const account = configuredSessionAccount(project, cli);
-    const claudeConfigDir = cli === 'claude' ? account?.configDir ?? (process.env.CLAUDE_CONFIG_DIR || null) : undefined;
-    const claudeIdentity = cli === 'claude' && account ? await proveClaudeSlot(account, cwd) : undefined;
+    const claudeRotation = cli === 'claude' && selfHandoff?.roleRotationAttempt
+      ? jobs.get(predecessor.addr) : undefined;
+    const account = claudeRotation ? claudeRotation.account : configuredSessionAccount(project, cli);
+    let claudeConfigDir;
+    let claudeIdentity;
+    if (claudeRotation) {
+      // Older jobs recorded the launch directory only as accountDir.
+      claudeConfigDir = claudeRotation.claudeConfigDir === undefined
+        ? claudeRotation.accountDir ?? null : claudeRotation.claudeConfigDir;
+      if (account) {
+        await checkClaudeBinding(readProjectAccountsConfig(project), claudeRotation, cwd);
+        claudeIdentity = claudeRotation.claudeIdentity;
+      }
+    } else if (cli === 'claude') {
+      claudeConfigDir = account?.configDir ?? (process.env.CLAUDE_CONFIG_DIR || null);
+      if (account) claudeIdentity = await proveClaudeSlot(account, cwd);
+    }
     if ((integration || workerTier === 'host') && mode !== 'headless') {
       throw new ErrorCode('invalid-arguments', `The ${workerTier} tier requires a headless Worker`);
     }
@@ -950,7 +964,7 @@ export function ownedSessions(project, index, report, {
     const requestedFast = selfHandoff?.inheritFast ? jobs.get(predecessor.addr)?.fastRequested : fastRequested;
     const job = { row, ...(prompt !== undefined && { firstId: randomUUID(), prompt }),
       ...(resumeSession === undefined && { roleSkillVersion }), gate, requested, deny, release: releaseId(),
-      accountDir: account?.configDir ?? resolveAccountDir(cli),
+      accountDir: claudeRotation?.accountDir ?? account?.configDir ?? resolveAccountDir(cli),
       ...(cli === 'claude' && { claudeConfigDir, launchEntry: validateCcpClaudeEntry() }),
       ...(claudeIdentity && { claudeIdentity }),
       ...(account && { account, accountRef: account.accountRef }),

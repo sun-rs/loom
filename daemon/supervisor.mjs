@@ -789,8 +789,10 @@ export function createSupervisor(project, {
         cwd: spec.cwd, mode: spec.channel, role: row.role, 'handover-from': row.addr,
         'trust-workspace': predecessor.autoTrustWorkspace }, undefined, checkBarrier, occupied, handoverState,
       { roleRotationAttempt: spec.rotationAttemptId, inheritFast: true });
-      if (predecessor.account) next.account = predecessor.account;
-      for (const key of ['accountRef', 'accountDir', 'codexHome']) next[key] = predecessor[key];
+      if (next.row.cli !== 'claude') {
+        if (predecessor.account) next.account = predecessor.account;
+        for (const key of ['accountRef', 'accountDir', 'codexHome']) next[key] = predecessor[key];
+      }
       quota.assert(next.row, next);
       sessions.persistJob(next);
       try {
