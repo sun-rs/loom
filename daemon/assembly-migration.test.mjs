@@ -181,13 +181,13 @@ test('legacy release accepts a bound agy input before a reply or OSC status', as
   });
   const delivery = { active: true, setDispatchGate() {}, query: () => [], send: () => assert.fail('legacy input already arrived') };
   const mail = inbox(project, transport, undefined, { delivery });
-  const text = 'Legacy agy task';
+  const text = 'Legacy agy task quoting <USER_REQUEST>example</USER_REQUEST>';
   writeFileSync(transcriptPath, '');
   publish(project, { id, target, text, createdAt: attemptAt, attemptAt, mode: 'queue', phase: 'sending' });
   await mail.step();
   assert.equal(readInbox(project).messages[0].upgradeHold.reason, 'legacy-write-uncertain');
   writeFileSync(transcriptPath, JSON.stringify({ timestamp: attemptAt + 1, source: 'USER_EXPLICIT', type: 'USER_INPUT',
-    step_index: 4, content: wireText(id, text) }) + '\n');
+    step_index: 4, content: `<USER_REQUEST>\n<hc from="fixture">${wireText(id, text)}</hc>\n</USER_REQUEST>` }) + '\n');
   const result = await mail.disposeDelivery({ action: 'release', id, reason: 'inspect late agy input' }, Date.now(), 'super');
   assert.equal(result.status, 'delivered');
   assert.equal(readInbox(project).messages[0].received.inputId, id);
