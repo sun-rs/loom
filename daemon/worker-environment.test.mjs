@@ -10,6 +10,7 @@ import { sandboxNativeWorker, workerCodexArgs, workerEnvironment, workerGitWrite
 import { hostWriteBoundary } from './host-worker.mjs';
 import { nestedSeatbeltLimited } from './sandbox-test-capability.mjs';
 import { integrationPs, integrationProcessRows } from './integration-processes.mjs';
+import { socketPath } from '../cli/project.mjs';
 
 for (const profile of ['Codex tools', 'native Seatbelt', 'host Seatbelt']) {
   test(`${profile} deny reading default and configured Codex credentials`, { skip: profile === 'host Seatbelt' && process.platform !== 'darwin' }, t => {
@@ -89,8 +90,10 @@ test('worker launch grants only its worktree Git metadata and private HOME, XDG 
   assert.equal(feature, 'features.network_proxy=true');
   const writable = [...permission.matchAll(/"([^"]+)"="write"/g)].map(([, path]) => path);
   assert.deepEqual(writable, [cwd, env.HOME, env.TMPDIR, ...gitWrites]);
-  assert.ok(permission.includes(`unix_sockets={"${env.TMPDIR}"="allow"}`));
+  assert.ok(permission.includes(`unix_sockets={"${env.TMPDIR}"="allow","${socketPath(project)}"="allow"}`));
   assert.match(permission, /allow_local_binding=false/);
+  const rootWorker = workerCodexArgs(project, { ...row, cwd: project }, env)[3];
+  assert.ok(rootWorker.includes(`"${dirname(socketPath(project))}"="read"`));
   git('-C', cwd, 'switch', '--detach', '-q');
   assert.deepEqual(workerGitWritePaths(project, cwd), gitWrites.slice(0, 3));
 });
