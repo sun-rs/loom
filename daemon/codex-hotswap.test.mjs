@@ -169,7 +169,8 @@ test('C38 daemon-restart: live TUI + busy Headless keeps TUI alive, enforces str
 
   const coordinator = createCodexHotswapCoordinator({
     listSessions: async () => [
-      { addr: 'hc-tui-1', cli: 'codex', backend: 'tui', tui: true, codexHome, sessionId: 'thread-tui' },
+      { addr: 'hc-tui-1', cli: 'codex', backend: 'tui', tui: true, daemonAttached: true, codexHome, sessionId: 'thread-tui' },
+      { addr: 'unattached-tui', cli: 'codex', backend: 'tui', daemonAttached: false, codexHome },
       { addr: 'oar-w1', cli: 'codex', backend: 'headless', codexHome, sessionId: 'thread-1' },
     ],
     isSessionBusy: async session => (session.addr === 'oar-w1' ? headlessBusy : false),
@@ -220,6 +221,7 @@ test('C38 daemon-restart: live TUI + busy Headless keeps TUI alive, enforces str
   assert.deepEqual(resAB.reconnectedTuiSessions.map(s => s.addr), ['hc-tui-1']);
   // TUI must NEVER be stopped/killed
   assert.equal(stoppedAddrs.includes('hc-tui-1'), false);
+  assert.equal(stoppedAddrs.includes('unattached-tui'), false);
   // models_cache.json cleared
   assert.equal(existsSync(modelsCachePath), false);
 
