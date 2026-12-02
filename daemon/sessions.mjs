@@ -394,8 +394,13 @@ export function ownedSessions(project, index, report, {
       const binding = { id: inputId, target: targetBinding(row), attemptAt: attempt.sentAt,
         received: { sessionId: attempt.baseline.sessionId, streamId: attempt.baseline.streamId } };
       const observation = { events: events(row.addr), row };
-      const native = oarDelivery(binding, observation, { boundOnly: true }) ??
-        (!attempt.steering && oarDelivery({ ...binding, id: record.id }, observation, { boundOnly: true }));
+      const exact = oarDelivery(binding, observation, { boundOnly: true });
+      const legacy = !exact && !attempt.steering && attempt.transport !== 'not-sent' &&
+        oarDelivery({ ...binding, id: record.id }, observation, { boundOnly: true });
+      const ambiguous = legacy && record.attempts.some(prior => prior.inputId !== inputId && prior.transport !== 'not-sent' &&
+        prior.baseline.sessionId === attempt.baseline.sessionId && prior.baseline.streamId === attempt.baseline.streamId &&
+        legacy.at >= prior.sentAt && legacy.at <= prior.until);
+      const native = exact ?? (!ambiguous && legacy);
       if (native?.at <= attempt.until) return { kind: 'found', at: native.at, nativeTurn: native.turnId };
       return { kind: attempt.transport === 'not-sent' ? 'absent' : 'unknown' };
     };

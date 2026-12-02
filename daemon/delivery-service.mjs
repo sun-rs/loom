@@ -100,7 +100,9 @@ export function projectDelivery(project, sessions, { onEvent, longQueueMs, confi
       return active?.applyDisposition(id, event, sequence, isolatedPayload && wireText(id, isolatedPayload));
     },
     query: filter => active?.query(filter) ?? [],
-    receipt: (id, target) => active?.receipt(id, target.backend === 'headless' ? `oar:${target.addr}` : target.addr, target.sessionId),
+    receipt: (id, target, inputId) => active?.receipt(id, target.backend === 'headless' ? `oar:${target.addr}` : target.addr,
+      target.sessionId, inputId),
+    review: (id, inputId) => active?.review(id, inputId),
     close() {
       permitted = () => false;
       return active?.close();

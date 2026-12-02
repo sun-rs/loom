@@ -150,9 +150,9 @@ export async function disposeDelivery(store, args, at, by, handlers) {
     throw new CommandError('delivery-unconfirmed', 'Original delivery receipt is unconfirmed; use mark-delivered or cancel if independently verified');
   }
   const isolate = action === 'release' && !recovered && Boolean(message.combinedInto || message.combinedWaves?.length);
-  const priorInputId = record?.attempts?.at(-1)?.inputId;
-  const previousBatch = isolate && priorInputId && message.combinedWaves?.length ?
-    { inputId: priorInputId, members: [...message.combinedWaves] } : undefined;
+  const priorInputIds = record?.attempts?.slice(record.retryFrom ?? 0).map(attempt => attempt.inputId);
+  const previousBatch = isolate && priorInputIds?.length && message.combinedWaves?.length ?
+    { inputIds: priorInputIds, members: [...message.combinedWaves] } : undefined;
   const entry = { action, reason: reason?.trim() ?? 'Super released queue hold', at, by, upgradeId,
     syncJournal: !recovered, ...(recovered && { status: 'delivered' }), ...(isolate && { isolatedPayload: message.text }),
     ...(previousBatch && { previousBatch }),

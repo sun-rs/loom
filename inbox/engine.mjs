@@ -1,4 +1,5 @@
 import { replayDeliveries } from '../lib/agent-session/lib/resume-deliveries.mjs';
+import { confirmedAttempt } from '../lib/agent-delivery/index.mjs';
 import { randomUUID } from 'node:crypto';
 import { openStore } from './store.mjs';
 import { refusals } from './tui.mjs';
@@ -164,7 +165,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   async function reconcileAgentDelivery(message, observation, at) {
     if (heldDelivery(message) || manuallySettled(message)) return;
     const record = delivery.query({ id: message.id })[0] ?? delivery.send(message, message.deliveryPayload);
-    const attempt = record.attempts.at(-1);
+    const attempt = record.status === 'delivered' ? confirmedAttempt(record) : record.attempts.at(-1);
     const basis = attempt?.completion ?? attempt?.advance ?? attempt?.baseline;
     let observed;
     if (attempt && observation?.events && message.target.backend === 'headless' && !deliveryFailed(message)) {
@@ -221,7 +222,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     if (record.status === 'delivered' && !message.received) {
       message.phase = 'received';
       message.received = record.receipt ?? { at: record.deliveredAt, sessionId: basis?.sessionId,
-        turnId: observed?.turnId ?? record.reply?.turnId ?? record.proof?.nativeTurn ?? basis?.turn, inputId: attempt?.inputId, streamId: basis?.streamId };
+        turnId: record.proof?.nativeTurn ?? observed?.turnId ?? record.reply?.turnId ?? basis?.turn, inputId: attempt?.inputId, streamId: basis?.streamId };
       delete message.issue;
       delete message.pendingReason;
       delete message.stalledAt;
@@ -290,7 +291,11 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     for (const carrier of scope) {
       link(carrier.combinedWaves, carrier);
       for (const action of carrier.deliveryActions ?? []) {
-        if (action.previousBatch) link(action.previousBatch.members, carrier, action.previousBatch.inputId);
+        if (action.previousBatch) {
+          for (const inputId of action.previousBatch.inputIds ?? [action.previousBatch.inputId]) {
+            if (inputId) link(action.previousBatch.members, carrier, inputId);
+          }
+        }
       }
     }
     const sameDestination = (left, right, sessionId) => {
@@ -299,23 +304,28 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       return (!expected || !observed || expected === observed) &&
         (left.addr === right.addr || expected && expected === observed && left.provider === right.provider);
     };
-    const direct = message => message.received ?? delivery.receipt?.(message.id, message.target) ??
-      (confirmedIds?.has(message.id) && sameDestination(message.target, target) ?
-        { at: message.attemptAt ?? Date.now(), sessionId: target.sessionId, inputId: message.id, recovered: true } : undefined);
+    function direct(message, inputId) {
+      if (message.received && (!inputId || message.received.inputId === inputId)) return message.received;
+      const received = delivery.receipt?.(message.id, message.target, inputId);
+      if (received) return received;
+      if ((!inputId || inputId === message.id) && confirmedIds?.has(message.id) && sameDestination(message.target, target)) {
+        return { at: message.attemptAt ?? Date.now(), sessionId: target.sessionId, inputId: message.id, recovered: true };
+      }
+    }
     const linksFor = message => (carriers.get(message.id) ?? []).filter(({ carrier }) =>
       carrier.id !== message.id && sameDestination(message.target, carrier.target));
-    const fromCarrier = (carrier, received) => ({
-      ...received, carrierId: carrier.id, fromCombinedPayload: true, recovered: true, inputId: received.inputId ?? carrier.id,
-    });
+    function fromCarrier(message, carrier, received) {
+      if (received && !received.fromCombinedPayload && sameDestination(message.target, carrier.target, received.sessionId) &&
+          (!received.manual || carrier.attemptAt != null)) {
+        return { ...received, carrierId: carrier.id, fromCombinedPayload: true, recovered: true, inputId: received.inputId ?? carrier.id };
+      }
+    }
     function receiptFor(message) {
       const received = direct(message);
       if (received) return received;
       for (const { carrier, inputId } of linksFor(message)) {
-        const prior = direct(carrier);
-        if (prior && !prior.fromCombinedPayload && sameDestination(message.target, carrier.target, prior.sessionId) &&
-            (!inputId || prior.inputId === inputId) && (!prior.manual || carrier.attemptAt != null)) {
-          return fromCarrier(carrier, prior);
-        }
+        const inherited = fromCarrier(message, carrier, direct(carrier, inputId));
+        if (inherited) return inherited;
       }
     }
     return { receiptFor, linksFor, fromCarrier };
@@ -347,27 +357,42 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const view = receiptView();
     const received = view.receiptFor(message);
     if (received) return { receipt: { received } };
-    if (confirmOnly) return;
     const links = view.linksFor(message);
-    const carrier = links.find(link => !link.inputId)?.carrier;
-    if (carrier) {
-      const prior = delivery.query({ id: carrier.id })[0]?.attempts?.at(-1);
-      if (prior) return { dropped: prior.transport === 'not-sent' };
-      if (carrier.attemptAt != null || carrier.phase === 'sending' || carrier.upgradeHold?.reason === 'legacy-write-uncertain') {
-        return checkLegacyReceipt(carrier).then(evidence => evidence.receipt ?
-          { receipt: { received: view.fromCarrier(carrier, evidence.receipt.received) } } : evidence);
+    const journalLinks = links.filter(({ carrier, inputId }) => delivery.query({ id: carrier.id })[0]?.attempts
+      ?.some(attempt => !inputId || attempt.inputId === inputId));
+    const legacyCarrier = links.find(link => !link.inputId && !journalLinks.includes(link))?.carrier;
+    const legacyAttempt = message => message.attemptAt != null || message.phase === 'sending' ||
+      message.upgradeHold?.reason === 'legacy-write-uncertain';
+    function checkLegacy() {
+      if (confirmOnly) return;
+      if (legacyCarrier && legacyAttempt(legacyCarrier)) {
+        return checkLegacyReceipt(legacyCarrier).then(evidence => {
+          const inherited = view.fromCarrier(message, legacyCarrier, evidence.receipt?.received);
+          return inherited ? { receipt: { received: inherited } } : { dropped: evidence.dropped };
+        });
       }
-      if (carrier.phase === 'received' && !carrier.received) return {};
+      if (legacyCarrier?.phase === 'received' && !legacyCarrier.received || message.combinedInto && links.length === 0) return {};
+      if (!record?.attempts?.length && legacyAttempt(message)) return checkLegacyReceipt(message);
     }
-    if (!carrier) {
-      const unresolved = message.combinedInto && links.length === 0 || links.some(({ carrier, inputId }) =>
-        inputId && delivery.query({ id: carrier.id })[0]?.attempts?.at(-1)?.inputId === inputId);
-      if (unresolved) return {};
-    }
-    if (record?.attempts?.length) return;
-    if (message.attemptAt != null || message.phase === 'sending' || message.upgradeHold?.reason === 'legacy-write-uncertain') {
-      return checkLegacyReceipt(message);
-    }
+    if (!record?.attempts?.length && !journalLinks.length) return checkLegacy();
+    return (async () => {
+      if (record?.attempts?.length) {
+        const reviewed = await delivery.review?.(message.id);
+        const received = reviewed?.receipt;
+        if (received && (!message.target.sessionId || !received.sessionId || message.target.sessionId === received.sessionId)) {
+          return { receipt: { received } };
+        }
+      }
+      let carriersAbsent = true;
+      for (const { carrier, inputId } of journalLinks) {
+        const reviewed = await delivery.review?.(carrier.id, inputId);
+        const inherited = view.fromCarrier(message, carrier, reviewed?.receipt);
+        if (inherited) return { receipt: { received: inherited } };
+        carriersAbsent &&= reviewed?.absent === true;
+      }
+      if (!carriersAbsent) return {};
+      return checkLegacy();
+    })();
   }
 
   // One-time import of attempts left by the previous daemon. Ambiguous writes

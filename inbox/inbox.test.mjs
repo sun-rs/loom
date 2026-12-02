@@ -131,7 +131,8 @@ for (const expected of ['old', 'new']) {
     const mail = inbox(project, { inspect: async () => ({ state: 'idle', agent: { state: 'idle' } }) }, undefined, { delivery });
     mail.enqueue({ id: carrierId, target, text: 'A', createdAt: at - 100, phase: 'received', mode: 'queue',
       received: { at, inputId: expected, sessionId: target.sessionId },
-      deliveryActions: [{ action: 'release', at, previousBatch: { inputId: 'old', members: [memberId] } }] });
+      deliveryActions: [{ action: 'release', at, previousBatch: expected === 'old' ?
+        { inputIds: ['old', 'refused'], members: [memberId] } : { inputId: 'old', members: [memberId] } }] });
     mail.enqueue({ id: memberId, target, text: 'B', createdAt: at - 50, phase: 'queued', mode: 'queue', combinedInto: carrierId });
     const result = await mail.disposeDelivery({ action: 'release', id: memberId, reason: 'check original input' }, at, 'super');
     await mail.step();
