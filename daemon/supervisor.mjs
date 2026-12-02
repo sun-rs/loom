@@ -3403,9 +3403,9 @@ export function createSupervisor(project, {
           const sameSummary = phase === undefined && history.findLast(event => event.type === 'project-completed' &&
             event.phase === undefined && event.text === args.complete);
           const newerSessions = sameSummary ? index.query({ project: name }).filter(row => row.startedAt > sameSummary.at) : [];
-          const delivered = sameSummary?.pushRoute && sameSummary.pushRoute !== 'log';
-          // The Super may start solely to receive a pending completion. Keep that receipt on retry.
-          const reopened = newerSessions.some(row => delivered || row.role !== 'super');
+          const pushedAt = sameSummary?.pushRoute && sameSummary.pushRoute !== 'log' ? sameSummary.pushedAt : undefined;
+          // A Super that was already present when the receipt was delivered may be its recipient.
+          const reopened = newerSessions.some(row => row.role !== 'super' || row.startedAt > (pushedAt ?? Infinity));
           const id = phase !== undefined ? 'completed-phase:' + batchDeliveryId(name, phase) :
             sameSummary && !reopened ? sameSummary.id : 'completed:' + batchDeliveryId(name, reopened ?
               `${args.complete}\0${sameSummary.id}` : args.complete);
