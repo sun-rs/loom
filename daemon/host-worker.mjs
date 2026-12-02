@@ -5,6 +5,7 @@ import { CommandError } from '../cli/sessions.mjs';
 import { prepareJournal, writeState } from './io.mjs';
 import { hostWritePaths, protectedHostWriteRoots } from './host-grants.mjs';
 import { workerExecutableLog } from './worker-executables.mjs';
+import { activitySeatbeltRules, wrapWorkerActivity } from './activity-boundary.mjs';
 import { codexCredentialSeatbeltRules, workerProviderEnvironment, workerTemporary } from './worker-environment.mjs';
 
 export function hostWorkerEnvironment(project, row) {
@@ -24,9 +25,8 @@ export function hostWriteBoundary(project, row, env, executable) {
   if (canonical.some((path, index) => path !== write[index])) {
     throw new CommandError('invalid-arguments', 'A host write path changed after issuance');
   }
-  // Codex host workers need to allocate PTYs and create their own Seatbelt sandboxes.
-  // Explicit --unconfined host grants also bypass Loom's outer Seatbelt for any CLI.
-  if (row.cli === 'codex' || row.hostGrant?.unconfined === true || process.platform !== 'darwin' || !lstatSync('/usr/bin/sandbox-exec', { throwIfNoEntry: false })) return executable;
+  if (row.cli === 'codex' || row.hostGrant?.unconfined === true || process.platform !== 'darwin' ||
+      !lstatSync('/usr/bin/sandbox-exec', { throwIfNoEntry: false })) return wrapWorkerActivity(env, executable);
   const logs = [workerExecutableLog(project, row.addr)];
   for (const log of logs) prepareJournal(log);
   const claude = env.CLAUDE_CONFIG_DIR;
@@ -51,6 +51,7 @@ export function hostWriteBoundary(project, row, env, executable) {
     ...protectedHostWriteRoots(project).map(path => `(deny file-write* (subpath ${quote(path)}))`),
     ...scopedState.map(path => `(allow file-write* (subpath ${quote(path)}))`),
     ...fileWrites.map(path => `(allow file-write-data (literal ${quote(path)}))`),
+    ...activitySeatbeltRules(),
   ].join('\n');
   const shell = argument => "'" + argument.replaceAll("'", "'\\''") + "'";
   const launcher = join(dirname(env.TMPDIR), 'host-native');

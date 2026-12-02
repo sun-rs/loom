@@ -17,6 +17,7 @@ import { inspectProcess, processLiveness, processTable } from './processes.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
 import { accountEnvironment, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
+import { wrapWorkerActivity } from './activity-boundary.mjs';
 import { codexDeveloperArgs } from '../lib/agent-memory/memory/launch-config.mjs';
 
 export const pipeTransport = 'holder-pipes';
@@ -48,8 +49,9 @@ async function launch(project, row, job, dir, socket, capabilities, memory) {
     constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
   try {
     if (worker) recordWorkerExecutable(project, row, command, 'launch');
+    const launchCommand = worker ? wrapWorkerActivity(isolated, command) : command;
     const child = spawn(asset.path, ['--pipes', socket, dir, controllerFile(project), incarnation.replaceAll('-', ''),
-      asset.digest, command, ...args], { cwd: row.cwd, detached: true, env, stdio: ['ignore', fd, fd] });
+      asset.digest, launchCommand, ...args], { cwd: row.cwd, detached: true, env, stdio: ['ignore', fd, fd] });
     child.unref();
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
     return child;

@@ -1,0 +1,772 @@
+TAP version 13
+# Subtest: store root must be injected for persistence
+ok 1 - store root must be injected for persistence
+  ---
+  duration_ms: 1.525541
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] real store modes under umask 077
+ok 2 - invariant [persistence] real store modes under umask 077
+  ---
+  duration_ms: 35.333042
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] real store modes under umask 022
+ok 3 - invariant [persistence] real store modes under umask 022
+  ---
+  duration_ms: 33.170292
+  type: 'test'
+  ...
+# Subtest: store rejects a symlink root and a symlink ancestor without writing to the target
+not ok 4 - store rejects a symlink root and a symlink ancestor without writing to the target
+  ---
+  duration_ms: 1.88775
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:62:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+    
+      Comparison {
+    +   code: 'store-corrupt'
+    -   code: 'store-root-unsafe'
+      }
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'store-root-unsafe'
+  actual:
+  error: 'History store has invalid or damaged state.'
+  stack: |-
+    invalidStore (file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:19:28)
+    directory (file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:39:70)
+    sessionPath (file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:165:10)
+    file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:183:23
+    io (file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:24:12)
+    Object.read (file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:182:14)
+    stored (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:404:25)
+    Object.ingest (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:488:24)
+    inject (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:17:8)
+    assert.throws.code (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:68:25)
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:68:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: store rejects a root owned by a different uid
+not ok 5 - store rejects a root owned by a different uid
+  ---
+  duration_ms: 43.829417
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:73:1'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'store-root-unsafe'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:81:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: store rejects a wider root without repairing its mode
+not ok 6 - store rejects a wider root without repairing its mode
+  ---
+  duration_ms: 0.686209
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:84:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+    
+      Comparison {
+    +   code: 'store-corrupt'
+    -   code: 'store-root-unsafe'
+      }
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'store-root-unsafe'
+  actual:
+  error: 'History store has invalid or damaged state.'
+  stack: |-
+    invalidStore (file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:19:28)
+    directory (file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:39:70)
+    sessionPath (file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:165:10)
+    file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:183:23
+    io (file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:24:12)
+    Object.read (file:///Users/sun/Code/exp-relay/agent-activity/store.mjs:182:14)
+    stored (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:404:25)
+    Object.ingest (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:488:24)
+    inject (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:17:8)
+    assert.throws.code (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:88:23)
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:88:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [persistence] atomic snapshot rename precedes the visible revision
+not ok 7 - invariant [persistence] atomic snapshot rename precedes the visible revision
+  ---
+  duration_ms: 87.877208
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:93:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    0 !== 1
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 1
+  actual: 0
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:110:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [persistence] damaged committed snapshot is preserved and never reset
+ok 8 - invariant [persistence] damaged committed snapshot is preserved and never reset
+  ---
+  duration_ms: 39.2845
+  type: 'test'
+  ...
+# Subtest: invariant [retry] ENOSPC at writeFileSync preserves the previous snapshot and cursor
+ok 9 - invariant [retry] ENOSPC at writeFileSync preserves the previous snapshot and cursor
+  ---
+  duration_ms: 60.114375
+  type: 'test'
+  ...
+# Subtest: invariant [retry] EIO at renameSync preserves the previous snapshot and cursor
+not ok 10 - invariant [retry] EIO at renameSync preserves the previous snapshot and cursor
+  ---
+  duration_ms: 66.657916
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:130:3'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'store-unavailable'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:145:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [retry] ENOSPC at linkSync preserves the previous snapshot and cursor
+not ok 11 - invariant [retry] ENOSPC at linkSync preserves the previous snapshot and cursor
+  ---
+  duration_ms: 88.772125
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:130:3'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    2 !== 1
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 1
+  actual: 2
+  operator: 'strictEqual'
+  stack: |-
+    payload (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:29:10)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:147:18)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [persistence] configured store cap rejects a batch and retains the last revision
+ok 12 - invariant [persistence] configured store cap rejects a batch and retains the last revision
+  ---
+  duration_ms: 68.434167
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] buffer cap emits a truncated record without leaking fragments
+ok 13 - invariant [persistence] buffer cap emits a truncated record without leaking fragments
+  ---
+  duration_ms: 64.295791
+  type: 'test'
+  ...
+# Subtest: invariant [egress] raw denies worker independently of authorizer
+not ok 14 - invariant [egress] raw denies worker independently of authorizer
+  ---
+  duration_ms: 4.549083
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:178:3'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'raw-forbidden'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:182:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [egress] raw denies unknown role independently of authorizer
+not ok 15 - invariant [egress] raw denies unknown role independently of authorizer
+  ---
+  duration_ms: 0.436084
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:178:3'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'raw-forbidden'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:182:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [egress] raw denies missing role independently of authorizer
+not ok 16 - invariant [egress] raw denies missing role independently of authorizer
+  ---
+  duration_ms: 3.623708
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:178:3'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'raw-forbidden'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:182:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [egress] raw requires an explicit synchronous authorization and authenticated subject
+not ok 17 - invariant [egress] raw requires an explicit synchronous authorization and authenticated subject
+  ---
+  duration_ms: 0.530666
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:186:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+    
+      Comparison {
+    +   code: 'record-unavailable'
+    -   code: 'raw-forbidden'
+      }
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'raw-forbidden'
+  actual:
+  error: 'History record is unavailable.'
+  stack: |-
+    detailView (file:///Users/sun/Code/exp-relay/agent-activity/views.mjs:136:19)
+    Object.detail (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:536:14)
+    assert.throws.code (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:190:30)
+    getActual (node:assert:586:5)
+    strict.throws (node:assert:734:24)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:190:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:190:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [egress] raw audit missing, throwing or asynchronous fails closed at every level
+not ok 18 - invariant [egress] raw audit missing, throwing or asynchronous fails closed at every level
+  ---
+  duration_ms: 61.019083
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:195:1'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'raw-audit-unavailable'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:202:14)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [egress] each raw response audits actor, session, scope, time, bytes and truncation without text
+not ok 19 - invariant [egress] each raw response audits actor, session, scope, time, bytes and truncation without text
+  ---
+  duration_ms: 68.836417
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:208:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    0 !== 4
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 4
+  actual: 0
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:222:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [egress] raw keeps project isolation and rejects cursors in both mode switches
+ok 20 - invariant [egress] raw keeps project isolation and rejects cursors in both mode switches
+  ---
+  duration_ms: 81.986875
+  type: 'test'
+  ...
+# Subtest: invariant [egress] transient raw checks the caller before opening a source
+not ok 21 - invariant [egress] transient raw checks the caller before opening a source
+  ---
+  duration_ms: 0.46425
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:256:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+    
+      Comparison {
+    +   code: 'source-unavailable'
+    -   code: 'raw-forbidden'
+      }
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'raw-forbidden'
+  actual:
+  error: 'Transcript source is unavailable.'
+  stack: |-
+    load (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:205:11)
+    collect (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:424:18)
+    transient (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:466:24)
+    view (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:475:64)
+    Object.detail (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:536:25)
+    assert.throws.code (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:258:28)
+    getActual (node:assert:586:5)
+    strict.throws (node:assert:734:24)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:258:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:258:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [persistence] retention uses the default cutoff inclusively and preserves unrelated files
+not ok 22 - invariant [persistence] retention uses the default cutoff inclusively and preserves unrelated files
+  ---
+  duration_ms: 101.067667
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:261:1'
+  failureType: 'testCodeFailure'
+  error: 'Provide a non-negative retention period and an optional dry-run flag.'
+  code: 'invalid-options'
+  stack: |-
+    Object.prune (file:///Users/sun/Code/exp-relay/agent-activity/index.mjs:517:15)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:271:21)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [persistence] retention refuses a symlink at an obsolete snapshot path
+not ok 23 - invariant [persistence] retention refuses a symlink at an obsolete snapshot path
+  ---
+  duration_ms: 72.512
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:283:1'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'store-corrupt'
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:292:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [persistence] project close deletes only its module files and preserves other projects and outside paths
+not ok 24 - invariant [persistence] project close deletes only its module files and preserves other projects and outside paths
+  ---
+  duration_ms: 118.778708
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:298:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+    
+    + Comparison {}
+    - Comparison {
+    -   code: 'project-mismatch'
+    - }
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'project-mismatch'
+  actual:
+  error: 'hist.deleteProject is not a function'
+  name: 'TypeError'
+  stack: |-
+    assert.throws.code (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:313:28)
+    getActual (node:assert:586:5)
+    strict.throws (node:assert:734:24)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:313:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:313:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [persistence] project close refuses linked storage entries before deleting data
+not ok 25 - invariant [persistence] project close refuses linked storage entries before deleting data
+  ---
+  duration_ms: 33.41875
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:324:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+    
+    + Comparison {}
+    - Comparison {
+    -   code: 'store-corrupt'
+    - }
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    code: 'store-corrupt'
+  actual:
+  error: 'hist.deleteProject is not a function'
+  name: 'TypeError'
+  stack: |-
+    assert.throws.code (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:332:28)
+    getActual (node:assert:586:5)
+    strict.throws (node:assert:734:24)
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:332:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  operator: 'throws'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:332:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [egress] default masks private key block
+ok 26 - invariant [egress] default masks private key block
+  ---
+  duration_ms: 34.149708
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks JWT
+ok 27 - invariant [egress] default masks JWT
+  ---
+  duration_ms: 38.024333
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks Bearer
+ok 28 - invariant [egress] default masks Bearer
+  ---
+  duration_ms: 42.907667
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks Basic
+not ok 29 - invariant [egress] default masks Basic
+  ---
+  duration_ms: 34.782792
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:349:3'
+  failureType: 'testCodeFailure'
+  error: |-
+    detail masks Basic
+    
+    false !== true
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:353:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [egress] default masks sk-
+ok 30 - invariant [egress] default masks sk-
+  ---
+  duration_ms: 34.2845
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks ghp_
+ok 31 - invariant [egress] default masks ghp_
+  ---
+  duration_ms: 39.74925
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks gho_
+ok 32 - invariant [egress] default masks gho_
+  ---
+  duration_ms: 50.255125
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks ghu_
+ok 33 - invariant [egress] default masks ghu_
+  ---
+  duration_ms: 42.76275
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks ghs_
+ok 34 - invariant [egress] default masks ghs_
+  ---
+  duration_ms: 33.840417
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks ghr_
+ok 35 - invariant [egress] default masks ghr_
+  ---
+  duration_ms: 39.3835
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks github_pat_
+ok 36 - invariant [egress] default masks github_pat_
+  ---
+  duration_ms: 37.97225
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks xoxb-
+ok 37 - invariant [egress] default masks xoxb-
+  ---
+  duration_ms: 34.644084
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks xoxp-
+ok 38 - invariant [egress] default masks xoxp-
+  ---
+  duration_ms: 35.845584
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks xoxa-
+ok 39 - invariant [egress] default masks xoxa-
+  ---
+  duration_ms: 33.0945
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks xoxr-
+ok 40 - invariant [egress] default masks xoxr-
+  ---
+  duration_ms: 36.646833
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks xoxs-
+ok 41 - invariant [egress] default masks xoxs-
+  ---
+  duration_ms: 46.271334
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks AIza
+ok 42 - invariant [egress] default masks AIza
+  ---
+  duration_ms: 53.282542
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks hf_
+not ok 43 - invariant [egress] default masks hf_
+  ---
+  duration_ms: 65.471166
+  type: 'test'
+  location: '/Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:349:3'
+  failureType: 'testCodeFailure'
+  error: |-
+    detail masks hf_
+    
+    false !== true
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-activity/test/hist2-acceptance.test.mjs:353:12)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1201:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+    Test.postRun (node:internal/test_runner/test:1330:19)
+    Test.run (node:internal/test_runner/test:1258:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+  ...
+# Subtest: invariant [egress] default masks npm_
+ok 44 - invariant [egress] default masks npm_
+  ---
+  duration_ms: 60.645375
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks pypi-
+ok 45 - invariant [egress] default masks pypi-
+  ---
+  duration_ms: 45.216709
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks kmi-
+ok 46 - invariant [egress] default masks kmi-
+  ---
+  duration_ms: 44.715792
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks AKIA
+ok 47 - invariant [egress] default masks AKIA
+  ---
+  duration_ms: 37.517875
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default masks ASIA
+ok 48 - invariant [egress] default masks ASIA
+  ---
+  duration_ms: 46.375208
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default preserves email
+ok 49 - invariant [egress] default preserves email
+  ---
+  duration_ms: 57.240417
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default preserves ordinary assignment
+ok 50 - invariant [egress] default preserves ordinary assignment
+  ---
+  duration_ms: 67.814875
+  type: 'test'
+  ...
+# Subtest: invariant [egress] default preserves ordinary argument
+ok 51 - invariant [egress] default preserves ordinary argument
+  ---
+  duration_ms: 52.437125
+  type: 'test'
+  ...
+# Subtest: invariant [persistence] masked legacy and verbatim records coexist in a version-one snapshot
+ok 52 - invariant [persistence] masked legacy and verbatim records coexist in a version-one snapshot
+  ---
+  duration_ms: 53.913541
+  type: 'test'
+  ...
+1..52
+# tests 52
+# suites 0
+# pass 33
+# fail 19
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 2432.962125

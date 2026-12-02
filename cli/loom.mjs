@@ -10,7 +10,8 @@ import { roles } from '../index/index.mjs';
 import { daemonAbsent, request } from '../daemon/rpc.mjs';
 import { control, daemonUsage, grantUsage, startDaemon, workerGrant } from './control.mjs';
 import { checkDeliveryQueue, upgrade, upgradePendingExit, upgradeUsage } from './upgrade.mjs';
-import { history, historyReader, waveHistory } from './history.mjs';
+import { history, historyReader, readLocalActivity, waveHistory } from './history.mjs';
+import { maskActivityValues } from '../lib/activity-digest.mjs';
 import { callerAddress, managedProject, projectDirectory, projectIndex, projectReceipt, projectSessions } from './project.mjs';
 import { send } from './send.mjs';
 import { CommandError, predecessors, readState, resolveTarget } from './sessions.mjs';
@@ -62,9 +63,14 @@ const argumentMessages = {
   doctor: ['loom doctor --project DIR [--fix | --prompts]'],
   notifications: ['loom notifications [--project DIR] [--peek|--take|--history]'],
 };
+const activityOptions = {
+  ...strings('view', 'kind', 'cursor', 'until', 'field'),
+  ...strings('max-bytes', 'seq', 'limit', 'from', 'to', 'line-offset', 'line-limit', 'column-offset', 'turn-offset'),
+  ...flags('raw', 'case-sensitive'),
+};
 const commands = {
   hist: { ...strings('turn', 'turns', 'level', 'role', 'project', 'since', 'before', 'page', 'outcome', 'wave', 'grep', 'tool', 'cmd', 'tail'),
-    ...flags('json', 'diff', 'evidence', 'only-failed', 'with-calls', 'all') },
+    ...flags('json', 'diff', 'evidence', 'only-failed', 'with-calls', 'all'), ...activityOptions },
   lint: { ...projectArgs, ...flags('json', 'source-only', 'all') },
   'audit-findings': { ...projectArgs, ...strings('id', 'category', 'evidence', 'regression') },
   state: { ...projectArgs, ...flags('json', 'all') }, stop: projectArgs,
@@ -142,6 +148,10 @@ function sinceValue(value) {
 }
 
 function printHistory(result, print) {
+  if (result.activity) {
+    print(JSON.stringify(result.activity));
+    return;
+  }
   if (result.waves) {
     for (const wave of result.waves) print(JSON.stringify(wave, null, 2));
     return;
@@ -162,7 +172,46 @@ function printHistory(result, print) {
   for (const gap of result.missing ?? []) print(`\n${gap.addr} · ${gap.message}`);
 }
 
+async function layeredHistory(values, positionals, project) {
+  const [target] = positionals;
+  if (!target?.trim() || positionals.length !== 1) invalid('Select one activity history target');
+  const permitted = new Set([...Object.keys(activityOptions), 'project', 'json', 'level', 'turn', 'since', 'grep', 'tail']);
+  if (Object.keys(values).some(key => !permitted.has(key))) invalid('Unsupported option for an activity view');
+  const level = values.level ?? (values.seq !== undefined || values.view === 'detail' ? 'L2' : values.view === 'overview' ? 'L0' : 'L1');
+  const view = values.view ?? (level === 'L0' ? 'overview' : level === 'L2' ? 'detail' : values.kind ? 'query' : 'timeline');
+  if (!['L0', 'L1', 'L2'].includes(level) || (level === 'L0') !== (view === 'overview') || (level === 'L2') !== (view === 'detail')) {
+    invalid('Activity level does not match the selected view');
+  }
+  const options = { view, target };
+  for (const key of ['kind', 'cursor', 'since', 'until', 'grep', 'field', 'raw', 'case-sensitive']) {
+    if (values[key] !== undefined) options[key === 'case-sensitive' ? 'caseSensitive' : key] = values[key];
+  }
+  for (const key of ['max-bytes', 'seq', 'limit', 'turn', 'from', 'to', 'tail', 'line-offset', 'line-limit', 'column-offset', 'turn-offset']) {
+    if (values[key] === undefined) continue;
+    const value = key.endsWith('-offset') || ['from', 'to', 'turn'].includes(key) ?
+      (/^\d+$/.test(values[key]) && Number.isSafeInteger(Number(values[key])) ? Number(values[key]) : undefined) : positiveNumber(values[key]);
+    if (value === undefined) invalid(`Invalid number for --${key}`);
+    options[key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
+  }
+  if (view === 'detail' && options.seq === undefined) invalid('Activity detail requires --seq');
+  if (view !== 'detail' && options.seq !== undefined) invalid('--seq requires the detail view');
+  const receipt = { ok: true, ...projectReceipt(project), level };
+  if (managedProject(project)) {
+    try { return { ...receipt, ...await request(project, 'activity-history', options) }; }
+    catch (error) {
+      if (!daemonAbsent(error)) throw error;
+      throw new CommandError(options.raw ? 'raw-forbidden' : 'not-ready', 'Activity history requires the project daemon');
+    }
+  }
+  if (options.raw) throw new CommandError('raw-forbidden', 'Raw history requires an authenticated Loom daemon');
+  const row = resolveTarget(projectSessions(project), target, callerAddress());
+  return { ...receipt, addr: row.addr, activity: readLocalActivity(project, row, options) };
+}
+
 async function hist(values, positionals, directory, combined) {
+  if (values.level === 'L0' || Object.keys(activityOptions).some(key => values[key] !== undefined)) {
+    return layeredHistory(values, positionals, directory);
+  }
   const { role, wave, outcome, tool, grep, all } = values;
   const onlyFailed = values['only-failed'];
   const withCalls = values['with-calls'];
@@ -205,7 +254,7 @@ async function hist(values, positionals, directory, combined) {
     if (Object.keys(values).some(key => !['wave', 'project', 'diff', 'evidence', 'json'].includes(key)) || positionals.length) {
       invalid('--wave accepts only --project, --diff, --evidence and --json');
     }
-    return { ...output, wave, waves: await waveHistory(sessions, reader, directory, wave, { showDiff, evidence }) };
+    return { ...output, wave, waves: maskActivityValues(await waveHistory(sessions, reader, directory, wave, { showDiff, evidence })) };
   }
   const since = values.since === undefined ? undefined : sinceValue(values.since);
   const exact = positiveNumber(values.turn);

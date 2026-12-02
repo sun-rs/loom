@@ -1,0 +1,8 @@
+{"type":"stream-opened","seq":-1,"at":354057224,"streamId":1}
+{"type":"turn-start","turn":1,"seq":13,"at":354058930,"streamId":1}
+{"type":"turn-end","turn":1,"seq":1799,"at":354811984,"streamId":1,"outcome":{"kind":"completed"}}
+{"type":"exited","exitCode":0,"seq":1801,"at":354819091,"streamId":1}
+{"type":"stream-opened","seq":-1,"at":0,"streamId":2}
+{"type":"turn-start","turn":1,"seq":16,"at":1097,"streamId":2}
+{"type":"turn-end","turn":1,"seq":215,"at":80991,"streamId":2,"outcome":{"kind":"failed","failure":"unknown"}}
+{"type":"exited","seq":217,"at":81904,"streamId":2}

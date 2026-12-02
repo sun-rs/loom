@@ -1,0 +1,5 @@
+{"kind":"frame","seq":13,"receivedAt":145,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_active"}]}}
+{"kind":"frame","seq":45,"receivedAt":6165,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"completed"}}]}}
+{"kind":"frame","seq":49,"receivedAt":6198,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_active"}]}}
+{"kind":"frame","seq":93,"receivedAt":10877,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"completed"}}]}}
+{"kind":"frame","seq":97,"receivedAt":10902,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_active"}]}}

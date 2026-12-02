@@ -1,0 +1,10 @@
+{"kind":"frame","seq":16,"receivedAt":956,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"completed"}}]}}
+{"kind":"request","direction":"toApp","seq":97,"receivedAt":1923,"sessionId":"fixture","agentPath":[],"body":{"kind":"native","type":"terminal/create"}}
+{"kind":"request","direction":"toApp","seq":100,"receivedAt":1940,"sessionId":"fixture","agentPath":[],"body":{"kind":"native","type":"terminal/wait_for_exit"}}
+{"kind":"request","direction":"toApp","seq":102,"receivedAt":1948,"sessionId":"fixture","agentPath":[],"body":{"kind":"native","type":"terminal/output"}}
+{"kind":"request","direction":"toApp","seq":104,"receivedAt":1959,"sessionId":"fixture","agentPath":[],"body":{"kind":"native","type":"terminal/release"}}
+{"kind":"frame","seq":113,"receivedAt":2675,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"completed"}}]}}
+{"kind":"request","direction":"toApp","seq":195,"receivedAt":3605,"sessionId":"fixture","agentPath":[],"body":{"kind":"native","type":"session/request_permission"}}
+{"kind":"frame","seq":204,"receivedAt":4761,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"completed"}}]}}
+{"kind":"frame","seq":289,"receivedAt":5867,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"aborted"}}]}}
+{"kind":"frame","seq":331,"receivedAt":6765,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","outcome":{"kind":"completed"}}]}}

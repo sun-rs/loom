@@ -1,0 +1,5 @@
+cwd /Users/sun/Code/exp-relay/agent-activity
+executable /opt/homebrew/Caskroom/codex/0.172.0/codex-path/rg
+credential shapes · exit 1 · matched files 0
+network and subprocess calls · exit 1 · matched files 0
+core writes and process side effects · exit 1 · matched files 0

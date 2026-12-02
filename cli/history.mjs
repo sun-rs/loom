@@ -1,3 +1,6 @@
+import { activityError, activitySession, activityView, nativeActivitySource, transientActivity } from '../lib/activity-view.mjs';
+import { request } from '../daemon/rpc.mjs';
+import { maskActivityValues } from '../lib/activity-digest.mjs';
 import { compareClaims } from '../evidence/claims.mjs';
 import { deliveryFailed, deliveryId } from '../inbox/message.mjs';
 import { agyTurnPrompt } from '../adapters/agy/lib/parse-agy.mjs';
@@ -203,7 +206,7 @@ function matchesKeyword(entry, kw) {
     ...entry.cards.flatMap(card => card.data.git?.files?.map(file => file.path) ?? []),
     ...entry.rows.map(row => row.line),
   ];
-  return haystack.some(value => typeof value === 'string' && value.toLowerCase().includes(kw));
+  return haystack.some(value => typeof value === 'string' && maskActivityValues(value).toLowerCase().includes(kw));
 }
 
 export async function history(sessions, reader, options) {
@@ -285,10 +288,10 @@ export async function history(sessions, reader, options) {
     const extra = { ...source, facts, outcomes: tags, heads: { start: headInfo(heads.start), end: headInfo(heads.end) },
       ...(diffs && { diff: diffs }), ...(evidence && { evidence: publicCards(cards) }), ...(seniorTools.length && { seniorTools }) };
     if (level === 'L2') {
-      const selectedTools = tools.filter(item => (!tool || tool === item.tool) && (!command || command.test(item.command ?? '')) &&
+      const selectedTools = tools.filter(item => (!tool || tool === item.tool) && (!command || command.test(maskActivityValues(item.command) ?? '')) &&
         (!onlyFailed || item.status === 'failed'))
         .map(item => {
-          const lines = item.output?.trimEnd().split(/\r?\n/);
+          const lines = maskActivityValues(item.output)?.trimEnd().split(/\r?\n/);
           const output = lines?.length > tail + 3 ? [...lines.slice(0, 3), '…', ...lines.slice(-tail)].join('\n') : lines?.join('\n') ?? null;
           return { ...item, output };
         });
@@ -301,12 +304,12 @@ export async function history(sessions, reader, options) {
         tests: activity.tests.map(({ tail, tailSha256, ...test }) => test),
         midTurnInputs: activity.midTurnInputs, interruptedBy: activity.interruptedBy };
     }
-    const summary = activitySummary({ index: entry.index, task: session.task, turn, tools, facts, activity, source, git, heads });
+    const summary = activitySummary(maskActivityValues({ index: entry.index, task: session.task, turn, tools, facts, activity, source, git, heads }));
     return { ...origin, index: entry.index, startedAt: turn.startedAt, endedAt: turn.endedAt, summary,
       status: activity.lifecycle, ...extra };
 
   }));
-  return { turns, ...(pagination && { pagination }), ...(missing.length ? { missing } : {}) };
+  return maskActivityValues({ turns, ...(pagination && { pagination }), ...(missing.length ? { missing } : {}) });
 }
 
 export async function waveHistory(sessions, reader, project, wave, { evidence, showDiff }) {
@@ -400,4 +403,18 @@ export async function waveHistory(sessions, reader, project, wave, { evidence, s
       sealedAt: saved?.sealedAt ?? null, deadline: saved?.deadline ?? null, members, destinations,
       ...(!destinations.length && { deliveryObserved: false }) };
   }));
+}
+
+export function readLocalActivity(project, row, options) {
+  if (options.raw) throw activityError('raw-forbidden', 'Raw history requires an authenticated Loom daemon');
+  if (!row || sessionProject(project, row) !== project) throw new CommandError('not-found', 'No activity session in this project');
+  return activityView(transientActivity(project), activitySession(project, row, nativeActivitySource(project, row)), options);
+}
+
+/** Read one bounded, masked messages page for cli/status-chat-source.mjs. */
+export async function readWorkerChatbox(project, addr, { cursor, limit, tail, maxBytes } = {}) {
+  const { activity } = await request(project, 'activity-history', {
+    target: addr, workerChatbox: true, view: 'query', kind: 'messages', cursor, limit, tail, maxBytes,
+  });
+  return activity;
 }

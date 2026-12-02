@@ -14,7 +14,9 @@ import { codexHomeEnvironment } from './codex-launch.mjs';
 import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';
 import { allowNativeQuestions } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
-import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, workerEnvironment, workerProviderEnvironment } from './worker-environment.mjs';
+import { activityError } from '../lib/activity-view.mjs';
+import { wrapWorkerActivity } from './activity-boundary.mjs';
+import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, workerEnvironment, workerProviderEnvironment, workerTemporary } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { statuslinePath } from '../lib/account-runtime/collection.mjs';
 import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
@@ -57,6 +59,10 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
   const account = job.account ?? (row.cli === 'agy' ? configuredAgyAccount(project, job.accountDir) : undefined);
   const worker = row.role === 'worker';
   const command = worker ? nativeWorkerExecutable(row.cli) : row.cli === 'claude' ? nativeClaude() : undefined;
+  if (worker && row.cli === 'claude') {
+    throw activityError('activity-isolation-unavailable', 'Use headless Claude for a Worker with isolated activity storage');
+  }
+  const launchCommand = worker ? wrapWorkerActivity({ TMPDIR: workerTemporary(row).tmp }, command) : command;
   const hookSink = eventPath(project, row.addr);
   const runner = !['opencode', 'claude'].includes(row.cli) && hookRunner(project, row.cli);
   const defaultClaudeAccountDir = resolve(process.env.HOME || homedir(), '.claude');
@@ -89,8 +95,8 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
   const daemonSocket = row.cli === 'codex' && codexHome === resolveCodexHome()
     ? await codexDaemonControlSocket(assertNotSharedCodexHome(codexHome)) : null;
   const host = await openNativeTui({
-    ...row, memory, ...(accountStatusline && { accountStatusline, statusLine: statusline.statusLine }), command, fast: job.fast, hookSink,
-    ...(worker && { recordExecutable: path => recordWorkerExecutable(project, row, path, 'launch') }), ...(runner && { hookRunner: runner }), name, env,
+    ...row, memory, ...(accountStatusline && { accountStatusline, statusLine: statusline.statusLine }), command: launchCommand, fast: job.fast, hookSink,
+    ...(worker && { recordExecutable: () => recordWorkerExecutable(project, row, command, 'launch') }), ...(runner && { hookRunner: runner }), name, env,
     ...(job.herdr && { hcCommand: job.herdr.hcCommand, placementLabels: job.herdr.labels }),
     sessionId: job.plannedNativeId, ...(job.resumeNativeId && { resume: job.resumeNativeId }), recordTemporary,
     recordBinding: daemonSocket ? binding => recordBinding?.({ ...binding, daemonAttached: true }) : recordBinding,

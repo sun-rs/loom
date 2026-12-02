@@ -1,0 +1,10 @@
+{"kind":"frame","seq":7,"receivedAt":2770,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_active","inputId":1}]}}
+{"kind":"frame","seq":19,"receivedAt":5574,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","inputId":1,"inputIds":[1],"outcome":{"kind":"completed"}}]}}
+{"kind":"frame","seq":24,"receivedAt":5597,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_active","inputId":2}]}}
+{"kind":"frame","seq":61,"receivedAt":8550,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","inputId":2,"inputIds":[2],"outcome":{"kind":"completed"}}]}}
+{"kind":"frame","seq":66,"receivedAt":8576,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_active","inputId":3}]}}
+{"kind":"frame","seq":107,"receivedAt":11314,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","inputId":3,"inputIds":[3],"outcome":{"kind":"completed"}}]}}
+{"kind":"frame","seq":112,"receivedAt":11339,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_active","inputId":4}]}}
+{"kind":"frame","seq":119,"receivedAt":12133,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","inputId":4,"inputIds":[4],"outcome":{"kind":"aborted"}}]}}
+{"kind":"frame","seq":124,"receivedAt":12158,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_active","inputId":5}]}}
+{"kind":"frame","seq":136,"receivedAt":13427,"sessionId":"fixture","agentPath":[],"body":{"events":[{"kind":"turn_ended","inputId":5,"inputIds":[5],"outcome":{"kind":"completed"}}]}}

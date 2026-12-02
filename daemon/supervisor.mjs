@@ -1,3 +1,5 @@
+import { createProjectActivity } from './activity-history.mjs';
+import { seniorActivityRole } from '../lib/activity-view.mjs';
 import { lifecycleService, roleRotationRoster, rosterRows } from './lifecycle-service.mjs';
 import { accountSettings, codexAccountBinding, projectAccounts } from '../lib/account-runtime/index.mjs';
 import { quotaReminders } from './quota-reminders.mjs';
@@ -18,7 +20,7 @@ import { createCodexVault } from '../lib/accounts/codex-vault/index.mjs';
 import { ensureCodexHomeConfig, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
 import { cleanStaleCodexDaemonFiles, restartCodexDaemon, stopCodexDaemon } from '../lib/accounts/codex-vault/codex-daemon.mjs';
 import { parseAccountClis } from '../cli/accounts.mjs';
-import { CommandError, readTranscript, transcriptFor } from '../cli/sessions.mjs';
+import { CommandError, readTranscript, resolveTarget, transcriptFor } from '../cli/sessions.mjs';
 import { createScheduleQueue } from '../lib/cell/queue.mjs';
 import { supportedAliases } from '../cli/surface.mjs';
 import { cliAliasUsage, recordCliAlias } from '../lib/cli-usage.mjs';
@@ -111,7 +113,8 @@ export function createSupervisor(project, {
   report = console.log, window = 900_000, sealWindow = window, partialWindow = Math.min(window, 120_000),
   uncertainWindow, blockedWindow = 60_000, sessionOptions, now = Date.now, watchOptions,
   externalNotification = notifyExternal, accountOptions = {}, memoryOptions, memoryExtractorOptions,
-  schedulingOptions = {}, deliveryOptions = {}, reminderOptions = {}, deferActivation = false, runScheduled = callback => callback(),
+  schedulingOptions = {}, deliveryOptions = {}, reminderOptions = {}, activityOptions,
+  deferActivation = false, runScheduled = callback => callback(),
 } = {}) {
   if (![window, sealWindow, partialWindow, uncertainWindow ?? defaultStallMs, blockedWindow].every(value => Number.isSafeInteger(value) && value >= 0)) {
     throw new RangeError('Invalid loomd timeout in milliseconds');
@@ -121,6 +124,10 @@ export function createSupervisor(project, {
   const todos = projectTodos(project, now);
   if (todos.fresh) archiveNotifications(project);
   const notifications = projectNotifications(project, now);
+  const activityHistory = createProjectActivity(project, { now, onError: code => report(`Activity history: ${code}`), ...activityOptions });
+  if (notifications.list(project, false, true).some(event => event.type === 'project-completed' && event.phase === undefined)) {
+    activityHistory.close();
+  }
   let injection;
   const grants = hostGrants(project, { now, notify: (...events) => notifications.add(...events), running: addr => {
     const row = sessions.rowFor(addr);
@@ -2410,6 +2417,7 @@ export function createSupervisor(project, {
     await reconcileHostCards();
     grants.sweep();
     await sessions.refresh(mail);
+    activityHistory.maintain(sessions.rows());
     for (const message of mail.messages) {
       if ((message.idleAlarm || message.deliveryEscalations?.length) && message.phase === 'queued') {
         mail.refuseQueued(message, 'sla-replaced');
@@ -2700,7 +2708,12 @@ export function createSupervisor(project, {
         remaining != null ? `warm ${Math.ceil(remaining / 1000)}s` : 'warm —';
       const context = contextPercent == null ? 'context unknown' : `context ${Math.round(contextPercent)}%`;
       const lifespan = reuse === 'same-card-only' ? `same card only (${retirementReason})` : reuse;
-      return [row.task, state, warm, context, lastResultTag ?? 'no result', `${compactions} compactions`, lifespan,
+      let activity;
+      if (addrs.has(row.addr) && !activityHistory.closed) {
+        try { activity = activityHistory.summary(row); }
+        catch (error) { report(`Activity summary: ${error.code ?? 'unavailable'}`); }
+      }
+      return [row.task, state, warm, context, lastResultTag ?? 'no result', `${compactions} compactions`, lifespan, activity,
         firstReportCheck && `baseline ${firstReportCheck.status}`, handoff && `handoff ${handoff.reason}${handoff.path ? ' · ' + handoff.path : ''}`]
         .filter(Boolean).join(' · ');
     }));
@@ -2761,6 +2774,21 @@ export function createSupervisor(project, {
         throw new CommandError('permission-denied', 'The session does not hold the active role');
       }
       const rpcActor = caller && sessions.liveCaller(caller);
+      if (command === 'activity-history') {
+        if (args.raw && !external && !seniorActivityRole(rpcActor?.role)) {
+          throw new CommandError('raw-forbidden', 'Raw history requires an authenticated senior role');
+        }
+        if (typeof args.target !== 'string' || !args.target.trim()) throw new CommandError('invalid-arguments', 'Select an activity history target');
+        const row = args.workerChatbox === true ? sessions.rowFor(args.target) :
+          resolveTarget(sessions.rows().filter(row => row.project === project), args.target, caller);
+        if (!row || row.project !== project || args.workerChatbox === true && row.role !== 'worker') {
+          throw new CommandError('not-found', 'No matching activity session in this project');
+        }
+        const options = args.workerChatbox === true ? { view: 'query', kind: 'messages', cursor: args.cursor,
+          maxBytes: args.maxBytes, limit: args.limit, tail: args.tail } : args;
+        return { addr: row.addr, activity: activityHistory.read(row, options,
+          external ? { role: 'super', addr: 'external-super' } : rpcActor) };
+      }
       if (command === 'delivery-admin') {
         if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Delivery administration requires Super');
         if (args.action === 'check') return { check: checkUpgradeQueue(project, now(), delivery.query({ status: 'queued' })) };
@@ -3368,6 +3396,7 @@ export function createSupervisor(project, {
           }
           notifications.add({ id, project: name, at: now(), type: 'project-completed',
             ...(phase !== undefined && { phase }), ...(actor && { addr: actor.addr }), text: args.complete });
+          if (phase === undefined && name === project) activityHistory.close();
           notifications.retryLoggedCompletion(id);
           if (!prior?.pushRoute || prior.pushRoute === 'log') await pushNotifications();
           const completion = notifications.list(name, false, true).find(event => event.id === id);
