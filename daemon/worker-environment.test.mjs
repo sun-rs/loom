@@ -14,16 +14,20 @@ import { nestedSeatbeltLimited } from './sandbox-test-capability.mjs';
 import { integrationPs, integrationProcessRows } from './integration-processes.mjs';
 import { socketPath } from '../cli/project.mjs';
 
-beforeEach(t => {
-  const home = mkdtempSync(join(realpathSync(tmpdir()), 'worker-os-home-'));
+function mockOsHome(t, home) {
   const info = userInfo();
   const mock = t.mock.method(os, 'userInfo', () => ({ ...info, homedir: home }));
   syncBuiltinESMExports();
   t.after(() => {
     mock.mock.restore();
     syncBuiltinESMExports();
-    rmSync(home, { recursive: true, force: true });
   });
+}
+
+beforeEach(t => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'worker-os-home-'));
+  mockOsHome(t, home);
+  t.after(() => rmSync(home, { recursive: true, force: true }));
 });
 
 for (const profile of ['Codex tools', 'native Seatbelt', 'host Seatbelt']) {
@@ -73,11 +77,12 @@ test('sandbox, integration and host profiles block the shared activity tree', as
   const fixture = process.env.LOOM_TEST_FIXTURE_ROOT;
   delete process.env.LOOM_TEST_FIXTURE_ROOT;
   t.after(() => { if (fixture !== undefined) process.env.LOOM_TEST_FIXTURE_ROOT = fixture; });
-  const user = userInfo();
-  const identity = t.mock.method(os, 'userInfo', () => ({ ...user, homedir: env.HOME }));
-  syncBuiltinESMExports();
-  t.after(() => { identity.mock.restore(); syncBuiltinESMExports(); });
+  mockOsHome(t, env.HOME);
   const root = activityStorage().canonical;
+  t.beforeEach(child => {
+    mockOsHome(child, env.HOME);
+    assert.equal(activityStorage().canonical, root);
+  });
   for (const integration of [false, true]) {
     assert.ok(workerCodexArgs(project, { ...row, integration }, env)[3].includes(`${JSON.stringify(root)}="deny"`));
   }

@@ -1,3 +1,13 @@
+## CLAUDE-ACCOUNTS-DEV-1-FIX-ABE3
+
+续作事件 `d0557cf1-2921-4db4-9217-03f2d7cfbf5e` 的 `"$LOOM_BIN" card check` 退出 0，核验分支 `feat/claude-accounts-dev-1`、起点 `8ab9a91e0a29ca0590aba40159f020d9eaa3bcd3`、空 WIP 和裁决账本摘要。基线仍为 `abe35ae7b23700ee5ab748be7e2a8f1624a20dbf`。
+
+`daemon/worker-environment.test.mjs` 继续为各测试分配独立的 OS HOME。活动隔离父测试的局部钩子让两个子测试使用父测试的合成 HOME，并断言解析到同一活动根。Seatbelt 子测试继续检查生成的策略，并由 macOS 内核分别拒绝直接路径和符号链接读取。`unconfined=true` 子测试继续检查原执行器与工具守卫。
+
+原固定 SHA 的 A 批次 RED 为 38/40，0 跳过。嵌套钩子改写 HOME 使策略路径断言失败，记录在 `/tmp/cad1-abe3-host.fIXrOX/A-retry.tap`。修复后在 `/private/var/tmp` 使用卡面固定 Node 跑 Worker 环境文件，GREEN 12/12，0 失败、0 跳过。原始命令、TAP 和最终冻结 SHA 的 A–D 定向回归证据见 `/tmp/cad1-abe3-final-handoff.md`。仓外同步沿用下方 12 项，由 Super 在合入前办理。
+
+---
+
 ## CLAUDE-ACCOUNTS-DEV-1-REBASE-ABE3
 
 按 Super 裁决 `8d788427` 和追加 30，在卡面工作树从 `129ffbc3b04b3409dfe68e48b683bedb015bf89d` 变基到 `abe35ae7b23700ee5ab748be7e2a8f1624a20dbf`。`"$LOOM_BIN" card check` 核验通过，分支 `feat/claude-accounts-dev-1`、空 WIP、裁决账本 SHA-256 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8`。22 个分支提交完整重放，`git range-diff` 逐项对应。变基工作树与独立三方合并树的差异仅在三处人工解决的冲突文件。
