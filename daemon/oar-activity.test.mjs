@@ -12,6 +12,8 @@ test('activity RPC independently rejects raw for worker, anonymous and unknown r
     assert.throws(() => authorizeSocketCommand('activity-history', { raw: true }, actor), { code: 'raw-forbidden' });
   }
   assert.doesNotThrow(() => authorizeSocketCommand('activity-history', { raw: true }, { role: 'leader', addr: 'leader' }));
+  assert.doesNotThrow(() => authorizeSocketCommand('activity-history', {}, undefined));
+  assert.throws(() => authorizeSocketCommand('activity-history', {}, { role: 'worker', addr: 'worker' }), { code: 'forbidden' });
 });
 
 test('invariant [persistence] a slow OAR stream waits for finalization and a complete journal line', async t => {
@@ -59,7 +61,7 @@ test('whole-project completion deletes history while phase completion keeps it',
   const sample = 'Bearer test-fixture-value';
   writeFileSync(source, JSON.stringify({ kind: 'message_ended', seq: 1, messageId: 'm', text: sample }) + '\n');
   await daemon.tick();
-  const read = options => daemon.handle('activity-history', { target: addr, view: 'detail', seq: 1, ...options }, undefined, { external: true });
+  const read = options => daemon.handle('activity-history', { target: addr, view: 'detail', seq: 1, ...options }, undefined, { external: options.raw === true });
   assert.equal((await read({})).activity.content, '[REDACTED]');
   const chat = await read({ workerChatbox: true, view: 'query', kind: 'messages', limit: 1 });
   assert.equal(chat.activity.items[0].preview, '[REDACTED]');
