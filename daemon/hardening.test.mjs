@@ -395,7 +395,7 @@ test('new OpenCode headless Worker passes a final question denial to OAR', async
   assert.deepEqual(config.permissions, [prior, { ...prior, effect: 'deny' }]);
 });
 
-test('agy host workers keep activity Seatbelt under default and --unconfined grants',
+test('agy host worker bypasses sandbox-exec under --unconfined grant and keeps it under default grant',
   { timeout: 25_000, skip: process.platform !== 'darwin' || nestedSeatbeltLimited }, async t => {
   const f = fixtureProject(t, { agyAccount: true });
   f.write('agy-host-probes.json', true);
@@ -413,7 +413,7 @@ test('agy host workers keep activity Seatbelt under default and --unconfined gra
   assert.equal(unconfinedSpawn.hostGrant.unconfined, true);
   const [confined, unconfined] = f.lines('agy-host-launches.jsonl');
   assert.deepEqual(confined, { wrapped: true, sandboxExecInWrapper: true, sandboxExecStatus: 71, guard: true, unconfinedEnv: false });
-  assert.deepEqual(unconfined, { wrapped: false, sandboxExecInWrapper: false, sandboxExecStatus: 71, guard: true, unconfinedEnv: true });
+  assert.deepEqual(unconfined, { wrapped: false, sandboxExecInWrapper: false, sandboxExecStatus: 0, guard: true, unconfinedEnv: true });
   await assert.rejects(f.spawn('worker', 'AGY-UNCONFINED', { cli: 'agy', tier: 'host' }), { code: 'host-grant-exhausted' });
 });
 
