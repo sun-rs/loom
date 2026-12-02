@@ -95,7 +95,18 @@ export function deliveryDecision(message, project) {
     close: disposition && { at: disposition.at, by: disposition.by, reason: disposition.action } }];
 }
 
-export function disposeDelivery(store, { action, id, reason }, at, by, delivery) {
+export function recordLegacyReceipt(message, { received, completion }) {
+  message.phase = 'received';
+  message.received = received;
+  if (completion) message.completion = completion;
+  delete message.issue;
+  delete message.pendingReason;
+  delete message.stalledAt;
+}
+
+export async function disposeDelivery(store, args, at, by, handlers) {
+  const { action, id, reason } = args;
+  const { delivery, checkLegacyReceipt, applyDisposition } = handlers;
   const status = new Map([['mark-delivered', 'delivered'], ['cancel', 'cancelled'], ['release', 'queued']]).get(action);
   if (!status || typeof id !== 'string' || !messageIdPattern.test(id) ||
       (reason !== undefined || action !== 'release') && (typeof reason !== 'string' || !reason.trim() ||
@@ -112,7 +123,8 @@ export function disposeDelivery(store, { action, id, reason }, at, by, delivery)
   const again = action === 'release' && previousAction?.action === action && reason?.trim() !== previousAction.reason &&
     message.stalledAt != null && message.stalledAt >= previousAction.at;
   if (previousAction?.action === action && previousAction.upgradeId === upgradeId && !again) {
-    return { id, status, action, at: previousAction.at };
+    applyDisposition(message);
+    return { id, status: previousAction.status ?? status, action, at: previousAction.at };
   }
   if (deliveryFinished(message) || ['delivered', 'abandoned'].includes(record?.status)) {
     throw new CommandError('state-conflict', 'Delivery is already terminal');
@@ -122,16 +134,29 @@ export function disposeDelivery(store, { action, id, reason }, at, by, delivery)
   if (action === 'release' && attempted && reason === undefined) {
     throw new CommandError('invalid-arguments', 'Releasing an attempted delivery requires --reason TEXT');
   }
-  const isolate = action === 'release' && Boolean(message.combinedInto || message.combinedWaves?.length);
   const previous = { ...message };
+  let recovered;
+  if (action === 'release' && !record?.attempts?.length &&
+      (message.attemptAt != null || message.phase === 'sending' || message.upgradeHold?.reason === 'legacy-write-uncertain')) {
+    const evidence = await checkLegacyReceipt(previous);
+    if (['phase', 'attemptAt', 'target', 'deliveryActions', 'upgradeHold'].some(key => previous[key] !== message[key])) {
+      return disposeDelivery(store, args, at, by, handlers);
+    }
+    recovered = evidence.receipt;
+    if (!recovered && !evidence.dropped) {
+      throw new CommandError('delivery-unconfirmed', 'Original delivery receipt is unconfirmed; use mark-delivered or cancel if independently verified');
+    }
+  }
+  const isolate = action === 'release' && !recovered && Boolean(message.combinedInto || message.combinedWaves?.length);
   message.deliveryActions = [...message.deliveryActions ?? [], { action, reason: reason?.trim() ?? 'Super released queue hold', at, by, upgradeId,
-    syncJournal: true, ...(isolate && { isolatedPayload: message.text }),
+    syncJournal: !recovered, ...(recovered && { status: 'delivered' }), ...(isolate && { isolatedPayload: message.text }),
     previousPhase: message.phase, previousIssue: message.issue, previousReason: message.pendingReason,
     previousAttemptAt: message.attemptAt ?? record?.attempts?.at(-1)?.sentAt, previousStopAttemptAt: message.stopAttemptAt }];
   message.phase = action === 'mark-delivered' ? 'received' : status;
   if (action === 'mark-delivered') message.received = { at, manual: true };
   if (action === 'cancel') { message.refusedAt = at; message.issue = 'cancelled-by-super'; }
-  if (action === 'release') {
+  if (recovered) recordLegacyReceipt(message, recovered);
+  else if (action === 'release') {
     for (const key of ['attemptAt', 'typedAt', 'hostAttempt', 'stopAttemptAt', 'hostStopAttempt', 'stopKeySent',
       'stoppedAt', 'issue', 'pendingReason', 'stalledAt', 'refusedAt', 'waitingForWritable', 'providerPendingUntil']) {
       delete message[key];
@@ -147,13 +172,16 @@ export function disposeDelivery(store, { action, id, reason }, at, by, delivery)
       if (message.deliveryModule) message.deliveryPayload = message.text;
     }
   }
+  if (recovered?.reply) store.messages.push(recovered.reply);
   try { store.save(); }
   catch (error) {
+    if (recovered?.reply) store.messages.pop();
     for (const field of Object.keys(message)) delete message[field];
     Object.assign(message, previous);
     throw error;
   }
-  return { id, status, action, at };
+  applyDisposition(message);
+  return { id, status: recovered ? 'delivered' : status, action, at };
 }
 
 export function checkUpgradeQueue(project, at, queued) {

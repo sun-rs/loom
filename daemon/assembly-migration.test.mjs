@@ -10,7 +10,6 @@ import { auditorWakeSource } from './routing.mjs';
 import { inbox } from '../inbox/engine.mjs';
 import { wireText } from '../inbox/message.mjs';
 import { tui } from '../inbox/tui.mjs';
-import { readReply } from '../lib/agent-state/transcript.mjs';
 import { projectDelivery } from './delivery-service.mjs';
 import { oarDelivery } from './oar.mjs';
 import { projectReminders, readReminderView } from './reminder-service.mjs';
@@ -56,9 +55,9 @@ test('历史在途投递有据则记原回执，未知尝试隔离，解除后�
   assert.equal(saved(ids[2]).upgradeHold.reason, 'legacy-write-uncertain');
   assert.deepEqual([...admitted.keys()], [ids[0]]);
   const action = { action: 'cancel', id: ids[2], reason: '核对旧记录后撤销' };
-  assert.deepEqual(mail.disposeDelivery(action, at + 1, 'super'), mail.disposeDelivery(action, at + 2, 'super'));
+  assert.deepEqual(await mail.disposeDelivery(action, at + 1, 'super'), await mail.disposeDelivery(action, at + 2, 'super'));
   assert.equal(saved(ids[3]).upgradeHold.blockedBy, ids[2]);
-  mail.disposeDelivery({ action: 'release', id: ids[3] }, at + 3, 'super');
+  await mail.disposeDelivery({ action: 'release', id: ids[3] }, at + 3, 'super');
   await mail.step();
   assert.deepEqual([...admitted.keys()], [ids[0], ids[3]]);
   assert.equal(saved(ids[3]).text, '历史正文 3');
@@ -111,7 +110,8 @@ for (const received of [true, false]) {
       assert.deepEqual(inputs, []);
     }
     events.push({ ...native, type: received ? 'input-received' : 'input-dropped' });
-    const result = await release();
+    const [result, duplicate] = await Promise.all([release(), release('concurrent duplicate')]);
+    assert.deepEqual(duplicate, result);
     await mail.step();
     await nextTurn();
     if (received) {
@@ -140,8 +140,8 @@ test('legacy release accepts a bound agy input before a reply or OSC status', as
   const transcriptPath = join(project, 'fixture-transcript.jsonl');
   const target = { addr: 'fixture-leader', provider: 'agy', backend: 'tui', cwd: project, createdAt: 1, sessionId, transcriptPath };
   const transport = tui(async () => ({ address: target.addr, cwd: project, created_ms: 1, state: 'live' }), undefined, {
-    lookup: () => ({ address: target.addr, state: null }),
-    readReply: (_, { path, ...criteria }) => readReply('agy', path, criteria),
+    lookup: () => null,
+    readReply: () => null,
   });
   const delivery = { active: true, setDispatchGate() {}, query: () => [], send: () => assert.fail('legacy input already arrived') };
   const mail = inbox(project, transport, undefined, { delivery });

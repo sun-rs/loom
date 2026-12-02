@@ -6,6 +6,7 @@ import claude from '../adapters/claude/index.mjs';
 import codex from '../adapters/codex/index.mjs';
 import opencode from '../adapters/opencode/index.mjs';
 import { isTurn, writableAgent } from '../lib/agent-state/state.mjs';
+import { readReply as readNativeReply } from '../lib/agent-state/transcript.mjs';
 import { wireText } from './message.mjs';
 import { readRequestBook } from '../tui/request-book.mjs';
 
@@ -60,21 +61,27 @@ function book(observation) {
   return observation.book ??= observation.tui?.bookPath ? readRequestBook(observation.tui.bookPath) : new Map();
 }
 
-function boundReply(message, snapshot, readReply) {
+function boundReply(message, snapshot, readReply, receiptOnly) {
   const row = snapshot.agent;
-  if (!row || row.closed || message.attemptAt == null || !snapshot.sessionId) return;
+  if (message.attemptAt == null || !snapshot.sessionId) return;
+  if (receiptOnly) {
+    const expected = message.nativeAttempt?.sessionId ?? message.target.sessionId;
+    if (!snapshot.transcriptPath || snapshot.provider !== message.target.provider || expected && expected !== snapshot.sessionId) return;
+  } else if (!row || row.closed) return;
   const sentAt = message.attemptAt;
-  const doneAt = Math.max(Date.now(), row.observedAt ?? 0);
-  const reply = readReply(row.address, {
-    path: snapshot.transcriptPath, sentAt, doneAt, sessionId: snapshot.sessionId, includeInput: true,
+  const doneAt = Math.max(Date.now(), row?.observedAt ?? 0);
+  const criteria = {
+    sentAt, doneAt, sessionId: snapshot.sessionId, includeInput: true,
     prompt: wireText(message.id, (message.agentInput ?? message.wireBody ?? message.text).toWellFormed()),
-  });
+  };
+  const reply = receiptOnly ? readNativeReply(snapshot.provider, snapshot.transcriptPath, criteria) :
+    readReply(row.address, { path: snapshot.transcriptPath, ...criteria });
   if (!Number.isFinite(reply?.inputAt) || reply.inputAt < sentAt || reply.inputAt > doneAt) return;
-  const frame = row.turnFrame;
+  const frame = row?.turnFrame;
   const advanced = writableAgent(row) && frame && isTurn(message.writeTurn) &&
     frame.turn > message.writeTurn && frame.seq > (message.writeSeq ?? -1) &&
     frame.at >= sentAt && frame.at <= doneAt;
-  if (!reply.text && !advanced) return;
+  if (!receiptOnly && !reply.text && !advanced) return;
   const turnId = String(reply.nativeTurn ?? message.id);
   return { at: reply.inputAt, sessionId: snapshot.sessionId, turnId, inputId: message.id, payloadVerified: true,
     ...(reply.text && { completion: { at: reply.endedAt, sessionId: snapshot.sessionId, turnId, inputId: message.id,
@@ -105,7 +112,7 @@ export function tui(call, control, agent) {
       const receipt = book(snapshot).get(`abort:${message.id}`)?.receipt;
       if (receipt?.kind === 'confirmed') return { canceled: true };
     },
-    nativeDelivery: (message, snapshot) => boundReply(message, snapshot, agent.readReply),
+    nativeDelivery: (message, snapshot, { receiptOnly = false } = {}) => boundReply(message, snapshot, agent.readReply, receiptOnly),
     async interrupt(message, snapshot) {
       if (!snapshot?.tui?.socket) {
         throw Object.assign(new Error('TUI does not support guarded interruption'), { kind: 'input-refused' });

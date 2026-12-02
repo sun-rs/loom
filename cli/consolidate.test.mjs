@@ -12,6 +12,7 @@ import { board } from '../tasks/TUI-STATUS-2/fixtures/board.mjs';
 import { main } from './loom.mjs';
 import { projectIndex, socketPath } from './project.mjs';
 import { publish } from '../inbox/store.mjs';
+import { openJournal } from '../lib/agent-delivery/journal.mjs';
 
 const sha = 'a'.repeat(40);
 const evidence = 'proof.md:2';
@@ -799,14 +800,22 @@ test('T215 R2 upgrade post-check invokes only the read-only inbox RPC', async t 
 test('invariant [idempotency] Super dispositions recover synthetic f64ca955 stalled for 159 minutes', async t => {
   const f = fixture(t);
   f.asRole('super');
+  const createdAt = Date.now() - 159 * 60_000;
+  const target = { addr: 'fixture-leader', provider: 'agy', backend: 'tui' };
+  const journal = openJournal(join(f.runtime, 'agent-delivery'));
+  journal.saveBatch([{ record: { id: 'f64ca955-0000-4000-8000-000000000002', order: 1, target: target.addr,
+    sender: 'fixture', status: 'undelivered', text: 'synthetic stalled delivery', queuedAt: createdAt,
+    attempts: [{ inputId: 'fixture-input', sentAt: createdAt, until: createdAt + 1, transport: 'not-sent',
+      baseline: { address: target.addr, source: 'hc', cli: 'agy' } }],
+  } }]);
+  journal.close();
   const daemon = createSupervisor(f.project, { report: () => {} });
   t.after(daemon.shutdown);
   f.responses.set('delivery-admin', args => daemon.handle('delivery-admin', args, undefined, { external: true }));
   const results = [];
   for (const [i, action] of ['mark-delivered', 'cancel', 'release'].entries()) {
     const id = `f64ca955-0000-4000-8000-00000000000${i}`;
-    const createdAt = Date.now() - 159 * 60_000;
-    publish(f.project, { id, target: { addr: 'fixture-leader', provider: 'agy', backend: 'tui' }, phase: 'sending',
+    publish(f.project, { id, target, phase: 'sending',
       mode: 'queue', createdAt, stalledAt: createdAt, attemptAt: createdAt, text: 'synthetic stalled delivery',
       pendingReason: 'awaiting-native-confirmation' });
     const run = text => f.run(['admin', 'delivery', action, id, '--reason', text, '--json']);

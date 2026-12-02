@@ -527,10 +527,13 @@ export function ownedSessions(project, index, report, {
       return message.active?.streamId ? oarEndedTurn(message.active, observation) :
         local.interruptOutcome(message, observation);
     },
-    nativeDelivery(message, observation) {
+    nativeDelivery(message, observation, options) {
       if (message.target.backend !== 'headless') {
-        const native = local.nativeDelivery(message, observation);
         const row = rowFor(message.target.addr);
+        // A stopped pane can still have an owned transcript with the original input.
+        const snapshot = options?.receiptOnly && !observation.transcriptPath && row?.sessionId && row.cli === message.target.provider ?
+          { ...observation, provider: row.cli, sessionId: row.sessionId, transcriptPath: checkedTranscript(row.transcriptPath, row) } : observation;
+        const native = local.nativeDelivery(message, snapshot, options);
         try { if (row) linkTuiInputHead(project, row, message, native); }
         catch (error) { report(error.message); }
         return native;

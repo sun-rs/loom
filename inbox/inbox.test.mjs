@@ -75,12 +75,12 @@ test('T215 R2 protects stalled and waiting queue heads and preserves order throu
   mail = open();
   const late = enqueue('arrived after the upgrade', 'leader', { createdAt: at + 2, superPriority: true });
   const release = id => mail.disposeDelivery({ action: 'release', id }, at + 2, 'super');
-  release(follower);
+  await release(follower);
   await mail.step();
   assert.equal(lookup(root, late).phase, 'upgrade-held');
   assert.equal(sent.length, 2);
-  release(late);
-  release(stalled);
+  await release(late);
+  await release(stalled);
   for (let i = 0; i < 4; i++) await mail.step();
   assert.deepEqual(sent.slice(2), [stalled, follower, late]);
 });

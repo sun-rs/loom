@@ -2871,7 +2871,7 @@ export function createSupervisor(project, {
       }
       if (command === 'card-evidence') return cardEvidence(args);
       if (command === 'delivery-admin') {
-        const delivery = mail.disposeDelivery(args, now(), rpcActor?.addr ?? 'super');
+        const delivery = await mail.disposeDelivery(args, now(), rpcActor?.addr ?? 'super');
         reminders.refreshStalls();
         todos.sync(messageTodos(mail.messages.find(message => message.id === delivery.id)));
         return { delivery };

@@ -7,7 +7,7 @@ import { combinedDeliveryText, deliveryFailed, gateVerdict, receiptFields, reply
 import { replyForDelivery } from './reply-file.mjs';
 import { defaultReplyBytes } from '../cli/policy.mjs';
 import { deliveryFinished, disposeDelivery, heldDelivery, manuallySettled, protectQueuedFollowers, protectUpgradeQueue, queueObservation,
-  releasedDelivery, upgradeQueueBlockers } from './admin.mjs';
+  recordLegacyReceipt, releasedDelivery, upgradeQueueBlockers } from './admin.mjs';
 
 export const defaultStallMs = 120_000;
 export const defaultWorkingQueueMs = 600_000;
@@ -262,26 +262,34 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     if (changed) save();
   }
 
+  function legacyReceipt(message, native) {
+    if (!native || native.dropped || native.failed || native.corrupted ||
+        (native.inputId !== message.id && !native.payloadVerified)) return;
+    const received = { at: native.at, sessionId: native.sessionId, turnId: native.turnId,
+      streamId: native.streamId, inputId: native.inputId, recovered: true };
+    if (!native.completion) return { received };
+    const completion = { ...native.completion, ...(native.completion.body && receiptFields(native.completion.body)) };
+    const { relay, reply } = message.expectReply ? route(message, completion) : {};
+    return { received, completion: { ...completion, ...(relay && { relay }) }, reply };
+  }
+
+  async function checkLegacyReceipt(message) {
+    const observation = await inspect(message.target);
+    const native = observation && transport.nativeDelivery?.(message, observation, { receiptOnly: true });
+    const expectedSession = message.nativeAttempt?.sessionId ?? message.target.sessionId;
+    const dropped = native?.dropped === true && Boolean(observation.row?.sessionId &&
+      (!expectedSession || observation.row.sessionId === expectedSession) && (message.nativeAttempt?.streamId ?? observation.streamId));
+    return { receipt: legacyReceipt(message, native), dropped };
+  }
+
   // One-time import of attempts left by the previous daemon. Ambiguous writes
   // stay isolated for an operator, and never become new journal attempts.
   function migrateLegacyAttempt(message, observation, at) {
     if (message.phase !== 'sending' || message.received || message.deliveryModule) return;
-    const native = observation && transport.nativeDelivery?.(message, observation);
-    if (native && !native.dropped && !native.failed && !native.corrupted &&
-        (native.inputId === message.id || native.payloadVerified)) {
-      message.phase = 'received';
-      message.received = { at: native.at, sessionId: native.sessionId, turnId: native.turnId,
-        streamId: native.streamId, inputId: native.inputId, recovered: true };
-      delete message.issue;
-      delete message.pendingReason;
-      delete message.stalledAt;
-      if (native.completion) {
-        const completion = { ...native.completion,
-          ...(native.completion.body && receiptFields(native.completion.body)) };
-        const { relay, reply } = message.expectReply ? route(message, completion) : {};
-        message.completion = { ...completion, ...(relay && { relay }) };
-        if (reply) messages.push(reply);
-      }
+    const recovered = legacyReceipt(message, observation && transport.nativeDelivery?.(message, observation));
+    if (recovered) {
+      recordLegacyReceipt(message, recovered);
+      if (recovered.reply) messages.push(recovered.reply);
     } else {
       const upgrade = store.state.queueUpgrade ??= { id: randomUUID(), startedAt: at, finishedAt: at };
       message.phase = 'upgrade-held';
@@ -618,7 +626,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
       const interrupting = message && messages.some(item => item !== message && item.target.addr === message.target.addr &&
         item.mode === 'interrupt' && ['stopping', 'stopped'].includes(item.phase));
       return Boolean(message && message.target.addr === record.target.replace(/^oar:/, '') &&
-        !deliveryFailed(message) && !heldDelivery(message) && !manuallySettled(message) &&
+        awaitingDelivery(message) && !manuallySettled(message) &&
         !interrupting && combinedAllowed(message, id => messages.find(item => item.id === id)) &&
         canDispatch?.(message.target) !== false && dispatchAllowed(upgradeQueueBlockers(store))(message));
     };
@@ -779,9 +787,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     protectUpgradeQueue: upgrade => protectUpgradeQueue(store, upgrade),
     syncDispositions() { messages.forEach(applyDisposition); },
     disposeDelivery(args, at, by) {
-      const result = disposeDelivery(store, args, at, by, delivery);
-      applyDisposition(messages.find(message => message.id === result.id));
-      return result;
+      return disposeDelivery(store, args, at, by, { delivery, checkLegacyReceipt, applyDisposition });
     },
     rerouteScheduledMessages: (previous, successor) => handoverMessages(previous, successor, true, true), messages };
 }
