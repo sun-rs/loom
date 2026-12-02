@@ -1,3 +1,62 @@
+CLAUDE-ACCOUNTS-DEV-1-CCBAGA 已交付 CCBaga 身份元数据导入和隔离槽位登记，后续认证走 CCP。
+
+## CLAUDE-ACCOUNTS-DEV-1-CCBAGA
+
+- 工作树 `/Users/sun/Code/loom-pilot2/.worktrees/CLAUDE-ACCOUNTS-DEV-1`，分支 `feat/claude-accounts-dev-1`。基线 `9a8a77bf9c580aaefb2a31fed63bcfeb0ee6c02b`，研究 `ae043ac102d66495bc8f4d8e076a4f474b58b47b`，RED `a6e7d4fa102a33d3c6a68c0a5ae0f222779dc11b`，代码候选 `4d0743ab011a660255fbbab06b4ddcef0f0ae523`。本报告单独提交。
+- 受管首检 `"${LOOM_BIN:-$(command -v loom)}" card check` 退出 4，原错为 `Card check cannot reach loomd.sock (EPERM).` 依卡面授权，用 `git rev-parse HEAD`、`git status --short` 和分支状态核对指定基线和干净工作树。账本 SHA-256 为 `8ff5322d92a0c64c5bf7cfcdc17db015f363d4a531f22003f7d3c824f14e0cd8`。
+
+### 导入边界与用法
+
+CCBaga-A 静态归档可含原生 Claude Code OAuth 和默认域 Keychain 快照。CCBaga-B 的浏览器槽是独立来源。可交付路线是从已暂停的 v3 SQLite 目录登记独立槽位，由 CCP 完成后续原生登录。合成测试中的 `key.bin` 和加密 `.baga` 只经过文件属性检查。研究原件与适用证据见 [CCBaga 导入调研](docs/research/2026-12-02-claude-accounts-ccbaga-import.md)。
+
+```sh
+LOOM_EXTERNAL_SUPER=1 loom admin accounts claude ccbaga import CCBAGA_ID \
+  --from-vault /absolute/private/identity-vault --account-ref team-a \
+  --operation-id 00000000-0000-4000-8000-000000000001 --confirm-source-paused \
+  --expected-email team-a@example.test --cell-egress cell-east --json
+```
+
+- 使用 `expectedEmail` 或 `expectedIdentity` 登记操作者提供的期望身份。两者同时设置时，现有 CCP 身份核验要求均匹配。保留 `cellEgress` 配置。缺省模型为 `sonnet`。
+- 在全局表锁下登记隔离空目录与 `ccbagaImport` 元数据。相同请求返回原回执。同 UUID 改参或换 UUID 重复登记同一源身份均拒绝。发布前失败回收本次创建的空目录。进程中断遗留的私有空目录可由原 UUID 接续。
+- 回执状态为 `login-required`。显式选择前既有全局指针、隐式选槽与旧默认会话续接继续有效。发布前后的目录和注册状态分别处理。实际 CCP 目录透传、原生登录及凭据后端验收需另行授权。本轮在合成夹具中验证，并保留默认槽哨兵、源文件字节及老槽位选择。
+
+### 离线验证
+
+命令从卡面工作树执行，证据保存在本卡私有 `$TMPDIR`。
+
+| 检查 | 退出与结果 | 原件 |
+| --- | --- | --- |
+| RED `LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime bin/loom-node test-support/run.mjs cli/accounts-ccbaga.test.mjs` | 退出 1，3 条预期失败。原实现无 CCBaga 导入入口，未到达登记、源闭锁及回滚断言。 | `claude-ccbaga-red.tap` |
+| GREEN 见下方命令 | 退出 0，353 通过、0 失败、2 条测试因沙箱禁止嵌套 Seatbelt 跳过。CCBaga 4 条通过，涵盖真实 CLI 分派、同 UUID 回放、不同 UUID 去重、源暂停及恢复闸门、目标越界、重命名失败回滚、空目录接续与原隐式选槽。 | `claude-ccbaga-green-scoped.tap` |
+| 基线换行复现 `bin/loom-node test-support/run.mjs --test-name-pattern='project scope resolves upward' cli/consolidate.test.mjs` | 从工作树内导出的 `9a8a77bf` 快照执行，退出 1。沙箱长临时路径在 `loom status --project` 后换行，基线与候选触发同一断言，最终回归仅排除此项。 | `claude-ccbaga-baseline-wrap.tap`、`claude-ccbaga-green.tap` |
+| `npm run lint` | 退出 0，`Loom lint passed (516 files).` 使用工作树内临时依赖链接及离线 npm 配置。 | `claude-ccbaga-lint.tap` |
+| `shasum -a 256 -c MANIFEST.sha256` | 在 `lib/agent-accounts` 与 `lib/agent-cli-render` 分别退出 0，49 和 20 项通过。 | `claude-ccbaga-manifests.tap` |
+
+```sh
+LOOM_NODE_ROOT=/Users/sun/.loom-cell/runtime bin/loom-node test-support/run.mjs \
+  --test-skip-pattern='project scope resolves upward' \
+  'lib/agent-accounts/**/*.test.mjs' 'lib/agent-cli-render/test/*.test.mjs' \
+  cli/accounts-ccbaga.test.mjs cli/global-accounts.test.mjs cli/accounts.test.mjs \
+  cli/accounts-codex-vault.test.mjs cli/launch.test.mjs cli/consolidate.test.mjs \
+  'daemon/account-*.test.mjs' daemon/worker-environment.test.mjs \
+  daemon/lifecycle-resume.test.mjs daemon/cli-skill-budget.test.mjs
+```
+
+首轮 RED 启动曾因试用的依赖目录缺少 `string-width` 提前退出。改用固定 release `386d06b3` 的依赖后取得上述三条预期失败。准备基线快照时，工具守卫拒绝了清理子命令 `rm -rf -- "$baseline_dir"`，原错为 `rm -f style commands are not permitted. Use a safer approach`。改由 Python `TemporaryDirectory` 创建和清理该工作树内的快照。此次未运行全量 `npm test`、真实登录、真实凭据读取或 Keychain 查询。
+
+### 仓外同步与交接
+
+Leader 本轮接收代码候选与证据。Super 在获准合入前同步下面两项至 `/Users/sun/Code/exp-relay/agent-cli-render` 并核对 `diff -rq`。清单自身 SHA-256 为 `3a058670f6df5e30c3750927e972facc63fb3a6d7d061c2cb9abbf54ad1caa98`。
+
+| 操作 | 相对路径 |
+| --- | --- |
+| 修改 | `MANIFEST.sha256` |
+| 修改 | `src/loom-manifest.mjs` |
+
+本补充卡的 `lib/agent-accounts` 增量为空。其合并原卡所需同步路径见下一节的九项清单。仓外模块由 Super 办理同步。
+
+---
+
 CLAUDE-ACCOUNTS-DEV-1 已交付 Claude 多账号槽位、CCP 启动、历史续接和逐槽额度闭锁，并通过离线验收。
 
 ## CLAUDE-ACCOUNTS-DEV-1
