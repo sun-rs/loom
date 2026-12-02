@@ -85,7 +85,7 @@ test('T215 R2 protects stalled and waiting queue heads and preserves order throu
   assert.deepEqual(sent.slice(2), [stalled, follower, late]);
 });
 
-for (const restore of ['upgrade', 'resume']) {
+for (const restore of ['upgrade', 'resume', 'restart']) {
   test(`invariant [persistence] ${restore} settles the confirmed carrier footprint before requeue`, async t => {
     const project = mkdtempSync(join(tmpdir(), 'loom-batch-receipt-'));
     t.after(() => rmSync(project, { recursive: true }));
@@ -93,22 +93,49 @@ for (const restore of ['upgrade', 'resume']) {
     const [carrierId, memberId] = [randomUUID(), randomUUID()];
     const target = { addr: 'leader', sessionId: randomUUID() };
     const attempts = [];
-    const mail = inbox(project, { inspect: async () => ({ state: 'idle', agent: { state: 'idle' } }) }, undefined, {
-      delivery: { active: true, query: () => [], setDispatchGate() {}, send(message) { attempts.push(message.id); } },
+    const dispositions = [];
+    const open = () => inbox(project, { inspect: async () => ({ state: 'idle', agent: { state: 'idle' } }) }, undefined, {
+      delivery: { active: true, query: () => [], setDispatchGate() {}, send(message) { attempts.push(message.id); },
+        applyDisposition(id) { dispositions.push(id); } },
     });
+    let mail = open();
     const received = { at: at - 100, sessionId: target.sessionId, inputId: carrierId };
     const carrier = { id: carrierId, target, text: 'A', mode: 'queue', createdAt: at - 159 * 60_000,
       payloadFrozen: true, wireBody: 'A\nB', combinedWaves: [memberId],
-      ...(restore === 'upgrade' ? { phase: 'received', received } : { phase: 'sending', attemptAt: at - 100 }) };
+      ...(restore === 'resume' ? { phase: 'sending', attemptAt: at - 100 } : { phase: 'received', received }) };
     mail.enqueue(carrier);
     mail.enqueue({ id: memberId, target, text: 'B', mode: 'queue', createdAt: at - 159 * 60_000,
-      phase: 'queued', ...(restore === 'resume' && { combinedInto: carrierId }) });
+      phase: 'queued', ...(restore === 'resume' && { combinedInto: carrierId }),
+      ...(restore === 'restart' && { deliveryActions: [{ action: 'release', at, syncJournal: true }] }) });
     if (restore === 'upgrade') mail.protectUpgradeQueue({ id: randomUUID(), startedAt: at, finishedAt: at });
-    else mail.replayForResume(target.addr, target, { confirmedIds: new Set([carrierId]) });
+    else if (restore === 'resume') mail.replayForResume(target.addr, target, { confirmedIds: new Set([carrierId]) });
+    else { mail = open(); mail.syncDispositions(); }
     const member = lookup(project, memberId);
     assert.equal(member.phase, 'received');
     assert.equal(member.received.inputId, carrierId);
     await mail.step();
     assert.deepEqual(attempts, []);
+    assert.deepEqual(dispositions, []);
+  });
+}
+
+for (const expected of ['old', 'new']) {
+  test(`a detached member uses only the receipt for its original input (${expected})`, async t => {
+    const project = mkdtempSync(join(tmpdir(), 'loom-batch-lineage-'));
+    t.after(() => rmSync(project, { recursive: true }));
+    const at = Date.now();
+    const [carrierId, memberId] = [randomUUID(), randomUUID()];
+    const target = { addr: 'leader', sessionId: randomUUID() };
+    const sent = [];
+    const delivery = { active: true, query: () => [], setDispatchGate() {}, send(message) { sent.push(message.id); } };
+    const mail = inbox(project, { inspect: async () => ({ state: 'idle', agent: { state: 'idle' } }) }, undefined, { delivery });
+    mail.enqueue({ id: carrierId, target, text: 'A', createdAt: at - 100, phase: 'received', mode: 'queue',
+      received: { at, inputId: expected, sessionId: target.sessionId },
+      deliveryActions: [{ action: 'release', at, previousBatch: { inputId: 'old', members: [memberId] } }] });
+    mail.enqueue({ id: memberId, target, text: 'B', createdAt: at - 50, phase: 'queued', mode: 'queue', combinedInto: carrierId });
+    const result = await mail.disposeDelivery({ action: 'release', id: memberId, reason: 'check original input' }, at, 'super');
+    await mail.step();
+    assert.equal(result.status, expected === 'old' ? 'delivered' : 'queued');
+    assert.deepEqual(sent, expected === 'old' ? [] : [memberId]);
   });
 }

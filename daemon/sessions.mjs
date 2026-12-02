@@ -1767,7 +1767,7 @@ export function ownedSessions(project, index, report, {
       throw error;
     }
 
-    const journal = priorClaudeEvents ?? events(row.addr);
+    const journal = (priorClaudeEvents ?? events(row.addr)).filter(event => !['input-dropped', 'input-failed'].includes(event.type));
     const evidence = resumeDeliveryEvidence(journal, deliveryId);
     evidence.hadNativeTurns ||= mail.messages.some(message => message.target?.addr === row.addr && Boolean(message.received));
     const binding = { ...targetBinding(activated), sessionId: activated.sessionId };

@@ -92,7 +92,8 @@ export function deliveryDecision(message, project) {
     subject: message.id, owner: 'super', createdAt: at,
     text: `投递 ${message.id} 排队 ${Math.floor(ageMs / minute)}m${reason ? ` · ${reason}` : ''}${blockedBy ? ` · 前序 ${blockedBy}` : ''}。` +
       '用 loom admin delivery mark-delivered / cancel / release 加此 ID 与 --reason。',
-    close: disposition && { at: disposition.at, by: disposition.by, reason: disposition.action } }];
+    close: disposition ? { at: disposition.at, by: disposition.by, reason: disposition.action } :
+      message.received && { at: message.received.at, reason: 'received' } }];
 }
 
 export function recordLegacyReceipt(message, { received, completion }) {
@@ -106,7 +107,7 @@ export function recordLegacyReceipt(message, { received, completion }) {
 
 export async function disposeDelivery(store, args, at, by, handlers) {
   const { action, id, reason } = args;
-  const { delivery, checkLegacyReceipt, applyDisposition } = handlers;
+  const { delivery, checkRetry, applyDisposition, settleConfirmedMembers } = handlers;
   const status = new Map([['mark-delivered', 'delivered'], ['cancel', 'cancelled'], ['release', 'queued']]).get(action);
   if (!status || typeof id !== 'string' || !messageIdPattern.test(id) ||
       (reason !== undefined || action !== 'release') && (typeof reason !== 'string' || !reason.trim() ||
@@ -122,11 +123,22 @@ export async function disposeDelivery(store, args, at, by, handlers) {
   const record = delivery.query({ id })[0];
   const again = action === 'release' && previousAction?.action === action && reason?.trim() !== previousAction.reason &&
     message.stalledAt != null && message.stalledAt >= previousAction.at;
-  if (previousAction?.action === action && previousAction.upgradeId === upgradeId && !again) {
+  const repeated = previousAction?.action === action && previousAction.upgradeId === upgradeId && !again;
+  const previous = { ...message };
+  const checked = action === 'release' && checkRetry(previous, record, repeated);
+  const evidence = checked instanceof Promise ? await checked : checked;
+  if (checked instanceof Promise &&
+      ['phase', 'attemptAt', 'target', 'deliveryActions', 'upgradeHold', 'combinedInto', 'combinedWaves']
+        .some(key => previous[key] !== message[key])) {
+    return disposeDelivery(store, args, at, by, handlers);
+  }
+  const recovered = evidence?.receipt;
+  if (repeated && (!recovered || previousAction.status === 'delivered')) {
     applyDisposition(message);
     return { id, status: previousAction.status ?? status, action, at: previousAction.at };
   }
-  if (deliveryFinished(message) || ['delivered', 'abandoned'].includes(record?.status)) {
+  if (deliveryFinished(message) && !(recovered && (repeated || message.received?.carrierId)) ||
+      record?.status === 'abandoned' || record?.status === 'delivered' && !recovered) {
     throw new CommandError('state-conflict', 'Delivery is already terminal');
   }
   const attempted = message.attemptAt != null || message.stopAttemptAt != null || record?.attempts?.length ||
@@ -134,24 +146,20 @@ export async function disposeDelivery(store, args, at, by, handlers) {
   if (action === 'release' && attempted && reason === undefined) {
     throw new CommandError('invalid-arguments', 'Releasing an attempted delivery requires --reason TEXT');
   }
-  const previous = { ...message };
-  let recovered;
-  if (action === 'release' && !record?.attempts?.length &&
-      (message.attemptAt != null || message.phase === 'sending' || message.upgradeHold?.reason === 'legacy-write-uncertain')) {
-    const evidence = await checkLegacyReceipt(previous);
-    if (['phase', 'attemptAt', 'target', 'deliveryActions', 'upgradeHold'].some(key => previous[key] !== message[key])) {
-      return disposeDelivery(store, args, at, by, handlers);
-    }
-    recovered = evidence.receipt;
-    if (!recovered && !evidence.dropped) {
-      throw new CommandError('delivery-unconfirmed', 'Original delivery receipt is unconfirmed; use mark-delivered or cancel if independently verified');
-    }
+  if (evidence && !recovered && !evidence.dropped) {
+    throw new CommandError('delivery-unconfirmed', 'Original delivery receipt is unconfirmed; use mark-delivered or cancel if independently verified');
   }
   const isolate = action === 'release' && !recovered && Boolean(message.combinedInto || message.combinedWaves?.length);
-  message.deliveryActions = [...message.deliveryActions ?? [], { action, reason: reason?.trim() ?? 'Super released queue hold', at, by, upgradeId,
+  const priorInputId = record?.attempts?.at(-1)?.inputId;
+  const previousBatch = isolate && priorInputId && message.combinedWaves?.length ?
+    { inputId: priorInputId, members: [...message.combinedWaves] } : undefined;
+  const entry = { action, reason: reason?.trim() ?? 'Super released queue hold', at, by, upgradeId,
     syncJournal: !recovered, ...(recovered && { status: 'delivered' }), ...(isolate && { isolatedPayload: message.text }),
+    ...(previousBatch && { previousBatch }),
     previousPhase: message.phase, previousIssue: message.issue, previousReason: message.pendingReason,
-    previousAttemptAt: message.attemptAt ?? record?.attempts?.at(-1)?.sentAt, previousStopAttemptAt: message.stopAttemptAt }];
+    previousAttemptAt: message.attemptAt ?? record?.attempts?.at(-1)?.sentAt, previousStopAttemptAt: message.stopAttemptAt };
+  message.deliveryActions = repeated ? [...message.deliveryActions.slice(0, -1),
+    { ...previousAction, status: 'delivered', syncJournal: false }] : [...message.deliveryActions ?? [], entry];
   message.phase = action === 'mark-delivered' ? 'received' : status;
   if (action === 'mark-delivered') message.received = { at, manual: true };
   if (action === 'cancel') { message.refusedAt = at; message.issue = 'cancelled-by-super'; }
@@ -181,7 +189,8 @@ export async function disposeDelivery(store, args, at, by, handlers) {
     throw error;
   }
   applyDisposition(message);
-  return { id, status: recovered ? 'delivered' : status, action, at };
+  if (recovered) settleConfirmedMembers();
+  return { id, status: recovered ? 'delivered' : status, action, at: repeated ? previousAction.at : at };
 }
 
 export function checkUpgradeQueue(project, at, queued) {

@@ -120,8 +120,12 @@ for (const scenario of ['received', 'dropped', 'batch-release', 'batch-after-tic
       assert.equal(saved().attemptAt, attemptAt);
       assert.deepEqual(inputs, []);
     }
-    events.push({ ...native, type: received ? 'input-received' : 'input-dropped' });
     const releaseMember = () => mail.disposeDelivery({ action: 'release', id: memberId, reason: 'check carrier input' }, at, 'super');
+    if (scenario === 'batch-member-first') {
+      await assert.rejects(releaseMember, { code: 'delivery-unconfirmed' });
+      assert.equal(readInbox(project).messages.find(message => message.id === memberId).combinedInto, id);
+    }
+    events.push({ ...native, type: received ? 'input-received' : 'input-dropped' });
     if (batch) {
       let result;
       if (scenario === 'batch-member-first') result = await releaseMember();

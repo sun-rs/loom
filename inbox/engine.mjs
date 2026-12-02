@@ -117,7 +117,12 @@ export function pendingWork(messages, addr, parentFor = value => value, targetEn
 // A headless runtime can supply the same operations when it owns its event stream.
 export function inbox(project, transport, report = console.error, { replyLimit, isSeniorSender, delivery } = {}) {
   const store = openStore(project);
-  const { messages, save } = store;
+  const { messages } = store;
+  let receiptCache;
+  function invalidateReceipts() { receiptCache = undefined; }
+  function ingest() { store.ingest(); invalidateReceipts(); }
+  function save() { store.save(); invalidateReceipts(); }
+  const currentReceipts = () => receiptCache ??= receiptView();
   if (!delivery) throw new TypeError('inbox requires agent-delivery');
   const recovering = messages.filter(message =>
     message.phase === 'stopping' && !message.stopKeySent && !message.issue);
@@ -215,7 +220,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     }
     if (record.status === 'delivered' && !message.received) {
       message.phase = 'received';
-      message.received = { at: record.deliveredAt, sessionId: basis?.sessionId,
+      message.received = record.receipt ?? { at: record.deliveredAt, sessionId: basis?.sessionId,
         turnId: observed?.turnId ?? record.reply?.turnId ?? record.proof?.nativeTurn ?? basis?.turn, inputId: attempt?.inputId, streamId: basis?.streamId };
       delete message.issue;
       delete message.pendingReason;
@@ -273,6 +278,62 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     return { received, completion: { ...completion, ...(relay && { relay }) }, reply };
   }
 
+  function receiptView({ target, confirmedIds, scope = messages } = {}) {
+    const carriers = new Map();
+    const link = (members, carrier, inputId) => {
+      for (const id of members ?? []) {
+        const links = carriers.get(id) ?? [];
+        links.push({ carrier, inputId });
+        carriers.set(id, links);
+      }
+    };
+    for (const carrier of scope) {
+      link(carrier.combinedWaves, carrier);
+      for (const action of carrier.deliveryActions ?? []) {
+        if (action.previousBatch) link(action.previousBatch.members, carrier, action.previousBatch.inputId);
+      }
+    }
+    const sameDestination = (left, right, sessionId) => {
+      const expected = left.sessionId;
+      const observed = sessionId ?? right.sessionId;
+      return (!expected || !observed || expected === observed) &&
+        (left.addr === right.addr || expected && expected === observed && left.provider === right.provider);
+    };
+    const direct = message => message.received ?? delivery.receipt?.(message.id, message.target) ??
+      (confirmedIds?.has(message.id) && sameDestination(message.target, target) ?
+        { at: message.attemptAt ?? Date.now(), sessionId: target.sessionId, inputId: message.id, recovered: true } : undefined);
+    const linksFor = message => (carriers.get(message.id) ?? []).filter(({ carrier }) =>
+      carrier.id !== message.id && sameDestination(message.target, carrier.target));
+    const fromCarrier = (carrier, received) => ({
+      ...received, carrierId: carrier.id, fromCombinedPayload: true, recovered: true, inputId: received.inputId ?? carrier.id,
+    });
+    function receiptFor(message) {
+      const received = direct(message);
+      if (received) return received;
+      for (const { carrier, inputId } of linksFor(message)) {
+        const prior = direct(carrier);
+        if (prior && !prior.fromCombinedPayload && sameDestination(message.target, carrier.target, prior.sessionId) &&
+            (!inputId || prior.inputId === inputId) && (!prior.manual || carrier.attemptAt != null)) {
+          return fromCarrier(carrier, prior);
+        }
+      }
+    }
+    return { receiptFor, linksFor, fromCarrier };
+  }
+
+  function settleConfirmedMembers(view = currentReceipts(), { scope = messages, includeDirect = false } = {}) {
+    const settled = [];
+    for (const message of scope) {
+      if (message.received || manuallySettled(message)) continue;
+      const received = view.receiptFor(message);
+      if (!received || !includeDirect && !received.carrierId) continue;
+      recordLegacyReceipt(message, { received });
+      settled.push(message.id);
+    }
+    if (settled.length) save();
+    return settled;
+  }
+
   async function checkLegacyReceipt(message) {
     const observation = await inspect(message.target);
     const native = observation && transport.nativeDelivery?.(message, observation, { receiptOnly: true });
@@ -280,6 +341,33 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     const dropped = native?.dropped === true && Boolean(observation.row?.sessionId &&
       (!expectedSession || observation.row.sessionId === expectedSession) && (message.nativeAttempt?.streamId ?? observation.streamId));
     return { receipt: legacyReceipt(message, native), dropped };
+  }
+
+  function checkRetry(message, record, confirmOnly) {
+    const view = receiptView();
+    const received = view.receiptFor(message);
+    if (received) return { receipt: { received } };
+    if (confirmOnly) return;
+    const links = view.linksFor(message);
+    const carrier = links.find(link => !link.inputId)?.carrier;
+    if (carrier) {
+      const prior = delivery.query({ id: carrier.id })[0]?.attempts?.at(-1);
+      if (prior) return { dropped: prior.transport === 'not-sent' };
+      if (carrier.attemptAt != null || carrier.phase === 'sending' || carrier.upgradeHold?.reason === 'legacy-write-uncertain') {
+        return checkLegacyReceipt(carrier).then(evidence => evidence.receipt ?
+          { receipt: { received: view.fromCarrier(carrier, evidence.receipt.received) } } : evidence);
+      }
+      if (carrier.phase === 'received' && !carrier.received) return {};
+    }
+    if (!carrier) {
+      const unresolved = message.combinedInto && links.length === 0 || links.some(({ carrier, inputId }) =>
+        inputId && delivery.query({ id: carrier.id })[0]?.attempts?.at(-1)?.inputId === inputId);
+      if (unresolved) return {};
+    }
+    if (record?.attempts?.length) return;
+    if (message.attemptAt != null || message.phase === 'sending' || message.upgradeHold?.reason === 'legacy-write-uncertain') {
+      return checkLegacyReceipt(message);
+    }
   }
 
   // One-time import of attempts left by the previous daemon. Ambiguous writes
@@ -430,6 +518,14 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     for (const wave of group.filter(message => message.combinedInto)) {
       const primary = primaries.get(wave.combinedInto);
       if (!primary) continue;
+      if (wave.received) {
+        if (wave.received.carrierId === primary.id && primary.received && primary.completion && !wave.completion &&
+            (!primary.received.inputId || primary.received.inputId === wave.received.inputId)) {
+          wave.completion = primary.completion;
+          changed = true;
+        }
+        continue;
+      }
       if ([primary, wave].some(item => heldDelivery(item) || manuallySettled(item))) continue;
       if (primary.phase === 'refused') {
         delete wave.combinedInto;
@@ -537,6 +633,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         }
       }
     }
+    settleConfirmedMembers(receiptView({ scope: all }), { scope: all });
     settleCombined(all);
     return observation;
   }
@@ -547,8 +644,9 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     if (!target || !observation || observation.state === 'finished' ||
         !delivery.active) return;
     const byId = new Map(all.map(message => [message.id, message]));
-    const eligible = message => !heldDelivery(message) && (!canDispatchMessage || canDispatchMessage(message)) &&
-      combinedAllowed(message, id => byId.get(id));
+    const { receiptFor } = currentReceipts();
+    const eligible = message => awaitingDelivery(message) && !receiptFor(message) &&
+      (!canDispatchMessage || canDispatchMessage(message)) && combinedAllowed(message, id => byId.get(id), receiptFor);
     const queued = group.filter(message => !message.deliveryModule && message.phase === 'queued' && eligible(message));
     const streams = queued.filter(message => message.streamAt != null && !releasedDelivery(message)).sort((a, b) => a.streamAt - b.streamAt);
     const receiving = group.some(message => message.phase === 'sending' || missingCompletion(message));
@@ -605,17 +703,18 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
     for (const key of ['active', 'issue', 'refusedAt', 'waitingForWritable']) delete message[key];
   }
 
-  function combinedAllowed(message, find) {
+  function combinedAllowed(message, find, receiptFor) {
     return !message.combinedWaves?.some(id => {
       const member = find(id);
       return member && (releasedDelivery(member) && member.combinedInto !== message.id ||
-        heldDelivery(member) || manuallySettled(member));
+        heldDelivery(member) || manuallySettled(member) || receiptFor?.(member));
     });
   }
 
   async function step(routeTarget, { quotaTarget, beforeDispatch, canDispatch, canDispatchMessage, messageIssue,
     now = Date.now, coalesceMs = 0, decorate } = {}) {
-    store.ingest();
+    ingest();
+    settleConfirmedMembers();
     const dispatchAllowed = blocked => message => !blocked.has(message.id) && canDispatchMessage?.(message) !== false;
     const canSend = record => {
       if (record.id.startsWith('agent-reminders:')) {
@@ -623,11 +722,12 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
         return !messages.some(message => message.target.addr === target && heldDelivery(message));
       }
       const message = messages.find(item => item.id === record.id);
+      if (!message || message.combinedInto || !awaitingDelivery(message)) return false;
+      const { receiptFor } = currentReceipts();
       const interrupting = message && messages.some(item => item !== message && item.target.addr === message.target.addr &&
         item.mode === 'interrupt' && ['stopping', 'stopped'].includes(item.phase));
-      return Boolean(message && message.target.addr === record.target.replace(/^oar:/, '') &&
-        awaitingDelivery(message) && !manuallySettled(message) &&
-        !interrupting && combinedAllowed(message, id => messages.find(item => item.id === id)) &&
+      return Boolean(message.target.addr === record.target.replace(/^oar:/, '') && !receiptFor(message) && !manuallySettled(message) &&
+        !interrupting && combinedAllowed(message, id => messages.find(item => item.id === id), receiptFor) &&
         canDispatch?.(message.target) !== false && dispatchAllowed(upgradeQueueBlockers(store))(message));
     };
     // Stage every currently admitted message before waking the journal so it can
@@ -700,7 +800,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   async function observe(targets, at) {
-    store.ingest();
+    ingest();
     protectQueuedFollowers(store, at);
     const groups = Map.groupBy(messages.filter(message => targets.has(message.target.addr)), targetScope);
     await Promise.all([...groups.values()].filter(group => group.some(needsObservation))
@@ -726,6 +826,7 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   function handoverMessages(predecessor, successor, apply = false, quota = false) {
+    if (apply) settleConfirmedMembers();
     const affected = messages.filter(message => !message.startup && message.target.addr === predecessor &&
       (mayReroute(message) || !quota && pendingReply(message)));
     const plan = affected.map(message => ({ id: message.id, action: mayReroute(message) ? 'reroute' : 'void' }));
@@ -765,9 +866,15 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   function replayForResume(addr, target, evidence) {
+    ingest();
+    const scope = messages.filter(message => message.target?.addr === addr);
+    const view = receiptView({ target, confirmedIds: evidence.confirmedIds, scope });
+    const settled = settleConfirmedMembers(view, { scope, includeDirect: true });
     const pending = messages.filter(message => message.target?.addr === addr &&
       !message.received && !heldDelivery(message) && !manuallySettled(message));
-    return replayDeliveries(pending, target, { ...evidence, save });
+    const result = replayDeliveries(pending, target, { ...evidence, save });
+    settleConfirmedMembers();
+    return { replayed: result.replayed, deduplicated: [...new Set([...settled, ...result.deduplicated])] };
   }
 
   function updateMessage(message, changes) {
@@ -778,16 +885,19 @@ export function inbox(project, transport, report = console.error, { replyLimit, 
   }
 
   function applyDisposition(message) {
+    invalidateReceipts();
     const sequence = message?.deliveryActions?.length;
     const event = sequence && message.deliveryActions.at(-1);
-    if (event?.syncJournal) delivery.applyDisposition?.(message.id, event, sequence);
+    if (event?.syncJournal && (event.action !== 'release' || !message.received)) {
+      delivery.applyDisposition?.(message.id, event, sequence);
+    }
   }
 
   return { step, observe, routesForTurn, enqueue, refuseQueued, handoverMessages, replayForResume, updateMessage,
-    protectUpgradeQueue: upgrade => protectUpgradeQueue(store, upgrade),
-    syncDispositions() { messages.forEach(applyDisposition); },
+    protectUpgradeQueue(upgrade) { ingest(); settleConfirmedMembers(); protectUpgradeQueue(store, upgrade); },
+    syncDispositions() { settleConfirmedMembers(); messages.forEach(applyDisposition); },
     disposeDelivery(args, at, by) {
-      return disposeDelivery(store, args, at, by, { delivery, checkLegacyReceipt, applyDisposition });
+      return disposeDelivery(store, args, at, by, { delivery, checkRetry, applyDisposition, settleConfirmedMembers });
     },
     rerouteScheduledMessages: (previous, successor) => handoverMessages(previous, successor, true, true), messages };
 }
