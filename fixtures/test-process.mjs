@@ -15,7 +15,7 @@ const integrationDir = resolveIntegrationBinDir(process.env);
 if (integrationDir) directories.add(integrationDir);
 // Node, the shell hook harness, temporary Git repositories, process accounting and the holder C fixture.
 const system = new Set([process.execPath, '/bin/sh', '/bin/bash', '/bin/zsh', '/bin/ps', '/usr/bin/ps',
-  '/usr/bin/git', '/usr/bin/cc', '/usr/bin/clang', projectHolder, process.env.LOOM_TEST_PS]);
+  '/usr/bin/git', '/usr/bin/cc', '/usr/bin/clang', '/usr/bin/sandbox-exec', projectHolder, process.env.LOOM_TEST_PS]);
 
 function inside(root, file) {
   const path = relative(root, file);

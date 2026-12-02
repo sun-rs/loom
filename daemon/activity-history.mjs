@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createActivity, openActivityFile } from '../lib/agent-activity/index.mjs';
 import { activityProjectPath, privateActivityDirectory } from '../lib/activity-paths.mjs';
@@ -8,11 +8,12 @@ import { eventPath, prepareJournal, syncDirectory, writeState } from './io.mjs';
 
 const day = 86_400_000;
 const closedPath = projectPath => join(projectPath, 'closed');
+const closedMarker = 'closed\n';
 const isHeadlessWorker = row => row.role === 'worker' && row.backend === 'headless';
 const isClosed = path => Boolean(lstatSync(closedPath(path), { throwIfNoEntry: false }));
 const closedError = () => activityError('history-closed', 'Activity history is closed for this project');
 const sourcePath = (projectPath, addr) => join(projectPath, 'oar', `${addr}.jsonl`);
-const privateAppendFlags = constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const privateFlags = constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const safeAddr = /^(?:oar|loom)-[0-9a-f-]{36}$/;
 
 function prepareProject(projectPath) {
@@ -20,14 +21,44 @@ function prepareProject(projectPath) {
   privateActivityDirectory(projectPath);
 }
 
-function openPrivateAppend(path, create = false) {
-  const fd = openSync(path, privateAppendFlags | (create ? constants.O_CREAT : 0), 0o600);
-  const stat = fstatSync(fd);
-  if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o7777) !== 0o600 || stat.nlink !== 1) {
+function openPrivateFile(path, flags) {
+  const fd = openSync(path, flags | privateFlags, 0o600);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o7777) !== 0o600 || stat.nlink !== 1) {
+      throw activityError('store-root-unsafe', 'Unsafe activity storage file');
+    }
+    return fd;
+  } catch (error) {
     closeSync(fd);
-    throw activityError('store-root-unsafe', 'Unsafe activity journal');
+    throw error;
   }
-  return fd;
+}
+
+function openPrivateAppend(path, create = false) {
+  return openPrivateFile(path, constants.O_WRONLY | constants.O_APPEND | (create ? constants.O_CREAT : 0));
+}
+
+function clearClosedMarker(projectPath) {
+  if (!isClosed(projectPath)) return;
+  prepareProject(projectPath);
+  const path = closedPath(projectPath);
+  const fd = openPrivateFile(path, constants.O_RDONLY);
+  try {
+    const marker = fstatSync(fd);
+    const bytes = Buffer.alloc(Buffer.byteLength(closedMarker) + 1);
+    const count = readSync(fd, bytes);
+    if (bytes.toString('utf8', 0, count) !== closedMarker) {
+      throw activityError('store-root-unsafe', 'Invalid activity history closed marker');
+    }
+    // Leave a replacement marker alone if another writer published it.
+    const current = lstatSync(path, { throwIfNoEntry: false });
+    if (!current || current.ino !== marker.ino || current.dev !== marker.dev) return;
+    unlinkSync(path);
+    syncDirectory(projectPath);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function activityJournal(project, row, onError) {
@@ -150,10 +181,17 @@ export function createProjectActivity(project, { now = Date.now, storeRoot, onEr
         return api.summarize(session, { from: turnCount, to: turnCount }).line;
       }
     },
+    recoverOpen() {
+      if (closed) return;
+      try { clearClosedMarker(projectPath); }
+      catch (error) {
+        if (error.code !== 'ENOENT') onError(error.code ?? 'activity-reopen');
+      }
+    },
     close() {
       closed = true;
       if (!storeRoot) prepareProject(projectPath);
-      writeState(closedPath(projectPath), 'closed\n');
+      writeState(closedPath(projectPath), closedMarker);
       const result = access().deleteProject(project);
       rmSync(join(projectPath, 'oar'), { recursive: true, force: true });
       syncDirectory(projectPath);

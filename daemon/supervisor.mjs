@@ -125,8 +125,16 @@ export function createSupervisor(project, {
   if (todos.fresh) archiveNotifications(project);
   const notifications = projectNotifications(project, now);
   const activityHistory = createProjectActivity(project, { now, onError: code => report(`Activity history: ${code}`), ...activityOptions });
-  if (notifications.list(project, false, true).some(event => event.type === 'project-completed' && event.phase === undefined)) {
+  const completedAt = notifications.list(project, false, true)
+    .filter(event => event.type === 'project-completed' && event.phase === undefined)
+    .reduce((latest, event) => Math.max(latest, event.at), -Infinity);
+  // Match recovery's completion/session ordering and preserve running roles.
+  const completed = Number.isSafeInteger(completedAt) && !index.query({ project }).some(row =>
+    row.startedAt > completedAt || row.role !== null && row.endedAt === null);
+  if (completed) {
     activityHistory.close();
+  } else {
+    activityHistory.recoverOpen();
   }
   let injection;
   const grants = hostGrants(project, { now, notify: (...events) => notifications.add(...events), running: addr => {

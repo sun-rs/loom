@@ -8,6 +8,11 @@ export const activitySeatbeltRules = () => activityStorage().aliases.flatMap(pat
   `(deny file-write* (subpath ${JSON.stringify(path)}))`,
 ]);
 
+// macOS Codex applies Seatbelt to tools itself. A different outer profile
+// prevents the inner profile from loading. Linux still needs the bwrap mount.
+export const needsActivityWrapper = row => row.role === 'worker' &&
+  (process.platform !== 'darwin' || row.cli !== 'codex');
+
 const shell = arg => "'" + arg.replaceAll("'", "'\\''") + "'";
 
 export function wrapWorkerActivity(env, executable) {

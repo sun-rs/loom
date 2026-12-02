@@ -1,6 +1,6 @@
 import { nativeToolSidecars } from './activity-sidecars.mjs';
 import { activityJournal } from './activity-history.mjs';
-import { wrapWorkerActivity } from './activity-boundary.mjs';
+import { needsActivityWrapper, wrapWorkerActivity } from './activity-boundary.mjs';
 import * as observe from '@botiverse/oar/observe';
 import { agyAuthEvidence } from './agy-auth.mjs';
 import { writableAgent } from '../lib/agent-state/state.mjs';
@@ -149,7 +149,7 @@ export async function openOar(row, project, resume, { account, beforeLaunch, cod
     if (host) installation = { ...installation, command: hostWriteBoundary(project, row,
       { ...isolated, ...providerEnv }, installation.command) };
     else if (login) installation = { ...installation, command: sandboxNativeWorker(project, row, { ...isolated, ...login, ...providerEnv }, isolated, installation.command) };
-    else if (row.role === 'worker') installation = { ...installation, command: wrapWorkerActivity(isolated, installation.command) };
+    else if (needsActivityWrapper(row)) installation = { ...installation, command: wrapWorkerActivity(isolated, installation.command) };
     integration = await integrationPs(row, isolated, managed.PATH);
     if (integration) {
       Object.assign(env, integration.env);

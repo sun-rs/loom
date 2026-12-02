@@ -50,7 +50,8 @@ export function codexHookArgs(commandWords, labels = hookLabels, toolGuardWords 
   return [...args, '-c', `hooks.state={${states.join(',')}}`];
 }
 
-export function launch({ model, effort, cwd, prompt, hookSink, hookRunner = capture, allowNativeQuestions, extraArgs = [] }) {
+export function launch({ model, effort, cwd, prompt, hookSink, hookRunner = capture, allowNativeQuestions, extraArgs = [],
+  permissionArgs = ['--sandbox', 'workspace-write'] }) {
   const directory = realpathSync(cwd);
   if (!Array.isArray(extraArgs) || extraArgs.some(arg => typeof arg !== 'string' || arg === '--')) {
     throw new TypeError('extraArgs must be an array of Codex options');
@@ -59,7 +60,7 @@ export function launch({ model, effort, cwd, prompt, hookSink, hookRunner = capt
   // Orca b7fd7caa3 src/shared/agent-launch/startup/tui-agent-launch-command.ts,
   // STARTUP_UPDATE_PROMPT_SUPPRESSION_ARGS and agentTerminalInputArgs.
   const argv = ['codex', '--no-alt-screen', ...extraArgs,
-    '--cd', directory, '--ask-for-approval', 'never', '--sandbox', 'workspace-write',
+    '--cd', directory, '--ask-for-approval', 'never', ...permissionArgs,
     '-c', 'check_for_update_on_startup=false'];
   if (allowNativeQuestions !== undefined) argv.push('-c',
     `features.default_mode_request_user_input=${allowNativeQuestions}`);

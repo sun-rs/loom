@@ -15,8 +15,9 @@ import { claudeEnvironment } from '../lib/agent-session/lib/providers.mjs';
 import { allowNativeQuestions } from '../cli/policy.mjs';
 import { controllerFile, managedEnvironment, releaseRoot } from './release.mjs';
 import { activityError } from '../lib/activity-view.mjs';
-import { wrapWorkerActivity } from './activity-boundary.mjs';
-import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, workerEnvironment, workerProviderEnvironment, workerTemporary } from './worker-environment.mjs';
+import { needsActivityWrapper, wrapWorkerActivity } from './activity-boundary.mjs';
+import { accountEnvironment, claudeSecureStorageConfigDir, configuredAgyAccount, workerCodexArgs, workerEnvironment,
+  workerProviderEnvironment, workerTemporary } from './worker-environment.mjs';
 import { seniorToolEnvironment } from './senior-tools.mjs';
 import { statuslinePath } from '../lib/account-runtime/collection.mjs';
 import { assertNotSharedCodexHome, resolveCodexHome } from '../lib/accounts/codex-vault/codex-home.mjs';
@@ -62,7 +63,7 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
   if (worker && row.cli === 'claude') {
     throw activityError('activity-isolation-unavailable', 'Use headless Claude for a Worker with isolated activity storage');
   }
-  const launchCommand = worker ? wrapWorkerActivity({ TMPDIR: workerTemporary(row).tmp }, command) : command;
+  const launchCommand = needsActivityWrapper(row) ? wrapWorkerActivity({ TMPDIR: workerTemporary(row).tmp }, command) : command;
   const hookSink = eventPath(project, row.addr);
   const runner = !['opencode', 'claude'].includes(row.cli) && hookRunner(project, row.cli);
   const defaultClaudeAccountDir = resolve(process.env.HOME || homedir(), '.claude');
@@ -72,14 +73,16 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
       ? { CLAUDE_CONFIG_DIR: job.accountDir } : {}
   ) : {};
   const { [claudeSecureStorageConfigDir]: secureStorage, ...providerEnv } = accountEnvironment(row.cli, account);
+  const codexSeatbelt = worker && row.cli === 'codex' && process.platform === 'darwin';
+  const isolated = job.isolatedWorkerHome || codexSeatbelt ? workerEnvironment(row) : undefined;
   const env = { ...managedEnvironment(project, row.addr, row.role),
     ...(runner && { LOOM_HOOK_RELEASE: releaseRoot }),
     ...seniorToolEnvironment(project, row),
     ...accountEnv,
-    ...(job.isolatedWorkerHome && { ...workerEnvironment(row), ...workerProviderEnvironment({ ...row, accountDir: account?.configDir }) }),
+    ...(isolated && { ...isolated, ...workerProviderEnvironment({ ...row, accountDir: account?.configDir }) }),
     ...codexHomeEnvironment(row, job),
     ...providerEnv };
-  const codexToolsEnv = job.account && job.isolatedWorkerHome ? { ...env, CODEX_HOME: join(env.HOME, '.codex') } : env;
+  const codexToolsEnv = codexSeatbelt || job.account && job.isolatedWorkerHome ? { ...env, CODEX_HOME: join(env.HOME, '.codex') } : env;
   const resumeIndex = job.resumeGeneration ?? 0;
   const name = job.herdr?.hcName ?? paneName(row.addr, resumeIndex);
   const guardUnset = ['LOOM_CAPABILITY', 'LOOM_EXTERNAL_SUPER',
@@ -92,7 +95,7 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     cliVersion: statusline.cliVersion,
   };
   const codexHome = job.codexHome ?? job.accountDir;
-  // The Worker app-server must inherit the wrapped TUI's activity storage boundary.
+  // Workers start a local app-server so their launch restrictions apply to tools.
   const daemonSocket = !worker && row.cli === 'codex' && codexHome === resolveCodexHome()
     ? await codexDaemonControlSocket(assertNotSharedCodexHome(codexHome)) : null;
   const host = await openNativeTui({
@@ -108,9 +111,11 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     ...(row.cli === 'claude' && { env: { ...env, ...claudeEnvironment(command) },
       authMode: job.authMode, unset: [...guardUnset, 'CLAUDECODE'] }),
     ...(row.cli === 'agy' && job.agyAuthLog && { extraArgs: ['--log-file', job.agyAuthLog] }),
-    ...(row.cli === 'codex' && { extraArgs: ['--disable', 'memories',
-      ...(daemonSocket ? ['--remote', 'unix://' + daemonSocket] : []),
-      ...codexEnvironmentArgs(codexToolsEnv), ...codexFastArgs(job.fast)] }),
+    ...(row.cli === 'codex' && {
+      ...(codexSeatbelt && { permissionArgs: workerCodexArgs(project, row, isolated) }),
+      extraArgs: ['--disable', 'memories', ...(daemonSocket ? ['--remote', 'unix://' + daemonSocket] : []),
+        ...codexEnvironmentArgs(codexToolsEnv), ...codexFastArgs(job.fast)],
+    }),
   });
   try {
     const terminal = await host.status();

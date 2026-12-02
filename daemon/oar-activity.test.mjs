@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -55,13 +55,11 @@ test('whole-project completion closes history until a running role or newer sess
   const marker = join(dirname(storeRoot), 'closed');
   mkdirSync(dirname(storeRoot), { mode: 0o700 });
   const addr = 'oar-00000000-0000-4000-8000-000000000001';
-  let time = Date.now();
-  const start = () => createSupervisor(project, { activityOptions: { storeRoot }, now: () => time, report() {}, externalNotification: () => true });
+  const start = () => createSupervisor(project, { activityOptions: { storeRoot }, report() {}, externalNotification: () => true });
   let daemon = start();
   t.after(() => daemon.shutdown());
   const index = projectIndex(project);
-  index.register({ addr, role: 'worker', backend: 'headless', cli: 'codex', project, cwd: project, startedAt: time, endedAt: time });
-  time++;
+  index.register({ addr, role: 'worker', backend: 'headless', cli: 'codex', project, cwd: project, startedAt: 1, endedAt: 1 });
   const source = eventPath(project, addr);
   mkdirSync(dirname(source), { recursive: true });
   const sample = 'Bearer test-fixture-value';
@@ -86,25 +84,27 @@ test('whole-project completion closes history until a running role or newer sess
   await daemon.shutdown();
   daemon = start();
   await assert.rejects(read({}), { code: 'history-closed' });
-  await daemon.shutdown();
-  index.update(addr, { startedAt: ++time, endedAt: time });
-  await completionOnRestart();
-  await daemon.shutdown();
-  index.update(addr, { startedAt: time - 2, endedAt: null });
-  writeFileSync(marker, 'closed\n', { mode: 0o600 });
-  await completionOnRestart();
-  await completion({ complete: 'new completion' });
-  assert.ok(existsSync(marker));
-  assert.ok(!existsSync(join(storeRoot, 'project')));
-  await assert.rejects(read({}), { code: 'history-closed' });
-
-  async function completionOnRestart() {
+  const newer = Date.now() + 1000;
+  for (const change of [{ startedAt: newer, endedAt: newer }, { startedAt: 1, endedAt: null }]) {
+    await daemon.shutdown();
+    index.update(addr, change);
+    writeFileSync(marker, 'closed\n', { mode: 0o600 });
     daemon = start();
     assert.equal(existsSync(marker), false, 'startup removes the stale closed marker');
     await daemon.tick();
     assert.equal((await read({})).activity.content, '[REDACTED]');
     assert.equal((await read({ workerChatbox: true })).activity.items[0].preview, '[REDACTED]');
   }
+  await daemon.shutdown();
+  symlinkSync(source, marker);
+  daemon = start();
+  assert.ok(lstatSync(marker).isSymbolicLink());
+  await assert.rejects(read({}), { code: 'history-closed' });
+  rmSync(marker);
+  await completion({ complete: 'new completion' });
+  assert.ok(existsSync(marker));
+  assert.ok(!existsSync(join(storeRoot, 'project')));
+  await assert.rejects(read({}), { code: 'history-closed' });
 });
 
 test('bound OpenCode OAR tool completion enriches a longer native result by call ID', async t => {

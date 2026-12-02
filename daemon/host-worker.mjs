@@ -25,8 +25,9 @@ export function hostWriteBoundary(project, row, env, executable) {
   if (canonical.some((path, index) => path !== write[index])) {
     throw new CommandError('invalid-arguments', 'A host write path changed after issuance');
   }
-  if (process.platform === 'darwin' && row.hostGrant?.unconfined === true) return executable;
-  if (row.cli === 'codex' || process.platform !== 'darwin' ||
+  // Codex host tools enforce the activity restriction through PreToolUse.
+  if (process.platform === 'darwin' && (row.cli === 'codex' || row.hostGrant?.unconfined === true)) return executable;
+  if (process.platform !== 'darwin' ||
       !lstatSync('/usr/bin/sandbox-exec', { throwIfNoEntry: false })) return wrapWorkerActivity(env, executable);
   const logs = [workerExecutableLog(project, row.addr)];
   for (const log of logs) prepareJournal(log);

@@ -368,9 +368,9 @@ test('macOS sandbox Codex Workers start and apply a single Seatbelt profile',
     for (const transport of ['OAR', 'holder-pipes', 'TUI']) await t.test(transport, async t => {
       const f = fixtureProject(t, { env: { LOOM_TEST_CODEX_PIPES: transport === 'holder-pipes' ? '1' : '0' } });
       assert.equal(dirname(f.home), process.env.LOOM_TEST_FIXTURE_ROOT);
-      const home = process.env.HOME;
+      const previousHome = process.env.HOME;
       process.env.HOME = f.home;
-      t.after(() => { process.env.HOME = home; });
+      t.after(() => { process.env.HOME = previousHome; });
       const activity = activityStorage().canonical;
       mkdirSync(activity, { mode: 0o700 });
       writeFileSync(join(activity, 'record'), 'fixture');

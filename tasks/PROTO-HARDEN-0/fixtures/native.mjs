@@ -3,7 +3,6 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from '../../../fixtures/test-process.mjs';
-import { spawnSync as spawnSystem } from 'node:child_process';
 
 const cli = basename(process.argv[1]).startsWith('agy') ? 'agy' : 'codex';
 const argv = process.argv.slice(2);
@@ -15,7 +14,7 @@ function probeCodexSeatbelt() {
     !argv.includes('--sandbox');
   const fixture = JSON.stringify(join(process.cwd(), 'codex-seatbelt.json'));
   const rules = configured ? `(deny file-read* (subpath ${path}) (literal ${fixture}))(deny file-write* (subpath ${path}))` : '';
-  const { status, stderr } = spawnSystem('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)' + rules, '/bin/sh', '-c',
+  const { status, stderr } = spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)' + rules, '/bin/sh', '-c',
     'test -w . && ! /bin/cat "$1" && ! (printf overwritten > "$1")', 'seatbelt', join(activity, 'record')],
   { encoding: 'utf8', timeout: 5000 });
   const wrapped = existsSync(join(dirname(process.env.TMPDIR), 'activity-native'));
