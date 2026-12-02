@@ -63,13 +63,18 @@ test('历史在途投递有据则记原回执，未知尝试隔离，解除后�
   assert.equal(saved(ids[3]).text, '历史正文 3');
 });
 
-for (const received of [true, false]) {
-  test(received ? 'invariant [idempotency] legacy release settles a late native receipt without a second write' :
-    'invariant [retry] legacy release keeps the hold until a bound receipt or explicit drop exists', async t => {
+for (const scenario of ['received', 'dropped', 'batch-release', 'batch-after-ticks', 'batch-member-first']) {
+  const received = scenario !== 'dropped';
+  const batch = scenario.startsWith('batch-');
+  const name = batch ? `invariant [idempotency] legacy batch sends each member once on ${scenario}` :
+    received ? 'invariant [idempotency] legacy release settles a late native receipt without a second write' :
+      'invariant [retry] legacy release keeps the hold until a bound receipt or explicit drop exists';
+  test(name, async t => {
     const project = projectFor(t);
     const at = Date.now();
     const attemptAt = at - 159 * 60_000;
     const id = randomUUID();
+    const memberId = randomUUID();
     const row = { addr: 'fixture-leader', sessionId: randomUUID(), cli: 'codex', backend: 'headless', endedAt: null };
     const target = { addr: row.addr, backend: row.backend, provider: row.cli, createdAt: 1 };
     const agent = { address: `oar:${row.addr}`, sessionId: row.sessionId, streamId: 'fixture-stream',
@@ -77,6 +82,8 @@ for (const received of [true, false]) {
     const native = { inputId: id, at: attemptAt + 1, sessionId: row.sessionId, streamId: agent.streamId,
       turnId: randomUUID() };
     const events = [];
+    const memberText = `Legacy member ${memberId}`;
+    const payloads = received ? [batch ? `Legacy task\n\n${memberText}` : 'Legacy task'] : [];
     const inputs = received ? [id] : [];
     const delivery = projectDelivery(project, {
       agentState: { hcOnline: () => false, subscribe(listener) {
@@ -85,8 +92,9 @@ for (const received of [true, false]) {
       } },
       deliveryStatus: row => row, deliverySnapshot: () => [agent], deliveryRow: () => row,
       deliveryAddress: () => agent.address, deliveryReply: () => null, deliveryTranscript: () => undefined,
-      deliverySession: () => ({ id: row.sessionId, records: () => [], prompt(_, { inputId }) {
+      deliverySession: () => ({ id: row.sessionId, records: () => [], prompt(input, { inputId }) {
         inputs.push(inputId);
+        payloads.push(input);
         return { kind: 'accepted' };
       } }),
     });
@@ -96,7 +104,10 @@ for (const received of [true, false]) {
       nativeDelivery: (message, observation) => oarDelivery(message, observation, { boundOnly: true }) };
     const open = () => inbox(project, transport, undefined, { delivery });
     let mail = open();
-    publish(project, { id, target, text: 'Legacy task', createdAt: attemptAt, attemptAt, mode: 'queue', phase: 'sending' });
+    publish(project, { id, target, text: 'Legacy task', createdAt: attemptAt, attemptAt, mode: 'queue', phase: 'sending',
+      ...(batch && { payloadFrozen: true, combinedWaves: [memberId], wireBody: payloads[0] }) });
+    if (batch) publish(project, { id: memberId, target, text: memberText, createdAt: attemptAt + 1,
+      mode: 'queue', phase: 'queued', combinedInto: id });
     await mail.step();
     const saved = () => readInbox(project).messages.find(message => message.id === id);
     assert.equal(saved().upgradeHold.reason, 'legacy-write-uncertain');
@@ -110,6 +121,27 @@ for (const received of [true, false]) {
       assert.deepEqual(inputs, []);
     }
     events.push({ ...native, type: received ? 'input-received' : 'input-dropped' });
+    const releaseMember = () => mail.disposeDelivery({ action: 'release', id: memberId, reason: 'check carrier input' }, at, 'super');
+    if (batch) {
+      let result;
+      if (scenario === 'batch-member-first') result = await releaseMember();
+      else {
+        assert.equal((await release()).status, 'delivered');
+        if (scenario === 'batch-after-ticks') for (let i = 0; i < 3; i++) await mail.step();
+        result = await releaseMember();
+      }
+      await mail.step();
+      await nextTurn();
+      assert.equal(payloads.filter(body => body.includes(memberText)).length, 1);
+      assert.deepEqual(inputs, [id]);
+      assert.equal(result.status, 'delivered');
+      const member = readInbox(project).messages.find(message => message.id === memberId);
+      assert.equal(member.phase, 'received');
+      assert.equal(member.received.inputId, id);
+      mail = open();
+      assert.deepEqual(await releaseMember(), result);
+      return;
+    }
     const [result, duplicate] = await Promise.all([release(), release('concurrent duplicate')]);
     assert.deepEqual(duplicate, result);
     await mail.step();

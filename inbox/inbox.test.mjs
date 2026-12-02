@@ -84,3 +84,31 @@ test('T215 R2 protects stalled and waiting queue heads and preserves order throu
   for (let i = 0; i < 4; i++) await mail.step();
   assert.deepEqual(sent.slice(2), [stalled, follower, late]);
 });
+
+for (const restore of ['upgrade', 'resume']) {
+  test(`invariant [persistence] ${restore} settles the confirmed carrier footprint before requeue`, async t => {
+    const project = mkdtempSync(join(tmpdir(), 'loom-batch-receipt-'));
+    t.after(() => rmSync(project, { recursive: true }));
+    const at = Date.now();
+    const [carrierId, memberId] = [randomUUID(), randomUUID()];
+    const target = { addr: 'leader', sessionId: randomUUID() };
+    const attempts = [];
+    const mail = inbox(project, { inspect: async () => ({ state: 'idle', agent: { state: 'idle' } }) }, undefined, {
+      delivery: { active: true, query: () => [], setDispatchGate() {}, send(message) { attempts.push(message.id); } },
+    });
+    const received = { at: at - 100, sessionId: target.sessionId, inputId: carrierId };
+    const carrier = { id: carrierId, target, text: 'A', mode: 'queue', createdAt: at - 159 * 60_000,
+      payloadFrozen: true, wireBody: 'A\nB', combinedWaves: [memberId],
+      ...(restore === 'upgrade' ? { phase: 'received', received } : { phase: 'sending', attemptAt: at - 100 }) };
+    mail.enqueue(carrier);
+    mail.enqueue({ id: memberId, target, text: 'B', mode: 'queue', createdAt: at - 159 * 60_000,
+      phase: 'queued', ...(restore === 'resume' && { combinedInto: carrierId }) });
+    if (restore === 'upgrade') mail.protectUpgradeQueue({ id: randomUUID(), startedAt: at, finishedAt: at });
+    else mail.replayForResume(target.addr, target, { confirmedIds: new Set([carrierId]) });
+    const member = lookup(project, memberId);
+    assert.equal(member.phase, 'received');
+    assert.equal(member.received.inputId, carrierId);
+    await mail.step();
+    assert.deepEqual(attempts, []);
+  });
+}
