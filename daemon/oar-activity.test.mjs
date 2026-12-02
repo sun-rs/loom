@@ -164,6 +164,35 @@ test('invariant [persistence] completing a reopened project with the same summar
   assert.notEqual(events[0].id, events[1].id);
 });
 
+test('legacy whole-project completion leaves the next cycle visible in hist', async t => {
+  const { createSupervisor } = await import('./supervisor.mjs');
+  const { projectIndex, runtimeDirectory } = await import('../cli/project.mjs');
+  const { eventPath } = await import('./io.mjs');
+  const { mkdirSync } = await import('node:fs');
+  const { dirname } = await import('node:path');
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'loom-old-completion-')));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const runtime = runtimeDirectory(project);
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, 'notifications.json'), JSON.stringify([{
+    id: 'completion:old-cycle', project, at: 1_000, type: 'project-completed',
+    text: '上一轮已结项', pushedAt: 1_020, pushRoute: 'log',
+  }]));
+  const addr = 'oar-29e7efc4-0d58-4f3d-a7d0-4195faf8e70f';
+  projectIndex(project).register({ addr, project, cwd: project, role: 'worker', backend: 'headless',
+    cli: 'codex', startedAt: 2_000, endedAt: 2_500 });
+  const path = eventPath(project, addr);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ kind: 'message_ended', seq: 1, messageId: 'reply', text: 'OK' }) + '\n');
+  const history = join(project, 'history');
+  mkdirSync(history, { mode: 0o700 });
+  const service = createSupervisor(project, { now: () => 3_000, report() {}, activityOptions: { storeRoot: join(history, 'store') } });
+  t.after(service.shutdown);
+  await service.tick();
+  const { activity } = await service.handle('activity-history', { target: addr, view: 'query', kind: 'messages' });
+  assert.ok(activity.items.some(item => item.preview === 'OK'));
+});
+
 test('bound OpenCode OAR tool completion enriches a longer native result by call ID', async t => {
   const { nativeToolSidecars } = await import('./activity-sidecars.mjs');
   const { createProjectActivity } = await import('./activity-history.mjs');

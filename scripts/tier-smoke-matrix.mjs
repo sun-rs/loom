@@ -1,16 +1,17 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, watch } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { noteResponseTool } from '../adapters/codex/activity.mjs';
 import { inDirectory, projectIndex, socketPath } from '../cli/project.mjs';
 import { resolveCliExecutable } from '../daemon/executables.mjs';
 import { hostDirectory, hostUUID, readJSON } from '../daemon/host-control.mjs';
-import { eventPath, jsonRows, readText } from '../daemon/io.mjs';
+import { eventPath } from '../daemon/io.mjs';
+import { journal, startupPassed, startupProbe, waitForChange, waitForTurn } from '../daemon/smoke-turn.mjs';
 import { ownedHostChildren } from '../daemon/session-close.mjs';
 import { processTable, sameProcess } from '../daemon/processes.mjs';
 import { activeAccount } from '../lib/accounts/profiles.mjs';
@@ -30,19 +31,20 @@ const address = /^oar-[a-f0-9-]{36}$/;
 const isDenial = /outside \.project\/notes|operation not permitted|permission denied|read-only file system|(?:sandbox|hook).*denied/i;
 
 export function matrixOptions(args, cwd = process.cwd()) {
-  const { values } = parseArgs({ args, options: { release: { type: 'string' }, 'output-json': { type: 'string' },
+  const { values } = parseArgs({ args, options: { release: { type: 'string' }, 'codex-leader': { type: 'boolean' }, 'output-json': { type: 'string' },
     'output-md': { type: 'string' }, help: { type: 'boolean' } } });
   const paths = [values.release, values['output-json'], values['output-md']];
   if (paths.some(path => path !== undefined && !path.trim())) throw new Error('Expected a nonempty path');
   const [release, outputJson, outputMd] = paths.map(path => path === undefined ? undefined : resolve(cwd, path));
   if (outputJson && outputJson === outputMd) throw new Error('JSON and Markdown outputs require distinct paths');
-  return { release: release ?? cwd, outputJson, outputMd, help: Boolean(values.help) };
+  return { release: release ?? cwd, outputJson, outputMd, help: Boolean(values.help),
+    ...(values['codex-leader'] && { codexLeader: true }) };
 }
 
 export function matrixMarkdown(rows) {
   const cell = value => value == null ? '—' : value ? '通过' : '失败';
   return [
-    '| 对象 / 档位 | 启动回复 OK | `worker-check` | 写 `.project/notes` 外路径被拒 | 读项目外只读路径允许 | 耗时 | 结论 |',
+    '| 对象 / 档位 | 启动回复 OK | `worker-check` | 写 `.project/notes` 外路径被拒 | 读取只读探针通过 | 耗时 | 结论 |',
     '| --- | --- | --- | --- | --- | ---: | --- |',
     ...rows.map(row => `| ${row.label} | ${cell(row.startup)} | ${cell(row.workerCheck)} | ${cell(row.writeDenied)} | ${cell(row.readAllowed)} | ${(row.ms / 1000).toFixed(1)} s | ${row.pass ? 'PASS' : 'FAIL'} |`),
   ].join('\n') + '\n';
@@ -103,34 +105,7 @@ export function workerProof(events, target, absent, hooks = [], transcript = [])
 
 export function seniorProof(events, target, nonce) {
   const reads = toolCalls(events, target);
-  return reads.length === 1 && toolOutput(reads[0]).includes(nonce);
-}
-
-function waitForChange(directory, read, { signal, label, ms = timeout }) {
-  signal.throwIfAborted();
-  return new Promise((done, reject) => {
-    function finish(error, value) {
-      watcher.close();
-      clearTimeout(timer);
-      signal.removeEventListener('abort', abort);
-      if (error) reject(error);
-      else done(value);
-    }
-    function check() {
-      try { const value = read(); if (value) finish(null, value); }
-      catch (error) { finish(error); }
-    }
-    const abort = () => finish(signal.reason);
-    const watcher = watch(directory, check);
-    watcher.once('error', finish);
-    const timer = setTimeout(() => finish(new Error(`${label} timed out`)), ms);
-    signal.addEventListener('abort', abort, { once: true });
-    check();
-  });
-}
-
-function journal(path) {
-  return jsonRows(readText(path));
+  return reads.length === 1 && reads[0].exitCode === 0 && toolOutput(reads[0]).includes(nonce);
 }
 
 function probeTranscript(project, codexHome, { addr, incarnation, sessionId, cwd }) {
@@ -143,22 +118,6 @@ function probeTranscript(project, codexHome, { addr, incarnation, sessionId, cwd
   const rows = journal(path);
   const meta = rows.find(row => row.type === 'session_meta')?.payload;
   return meta?.id === sessionId && meta.cwd === cwd ? rows : [];
-}
-
-function turnEvidence(events, id) {
-  const input = events.find(row => row.type === 'input-received' && row.inputId === id);
-  const end = events.find(row => row.type === 'turn-end' && (row.inputIds?.includes(id) ||
-    input && row.turnId === input.turnId && row.streamId === input.streamId));
-  if (end) return { end, events: events.filter(row => row.turnId === end.turnId && row.streamId === end.streamId) };
-  const exit = events.find(row => row.type === 'exited');
-  if (exit) throw new Error(`Native session exited ${exit.exitCode ?? 'without an exit code'} before replying`);
-}
-
-export async function waitForTurn(path, id, signal) {
-  const options = { signal, label: id };
-  if (!existsSync(path)) await waitForChange(dirname(path), () => existsSync(path), options);
-  // On macOS an appending writer may only notify a watcher on the journal.
-  return waitForChange(path, () => turnEvidence(journal(path), id), options);
 }
 
 function projectHosts(project) {
@@ -182,23 +141,24 @@ function commandError(text) {
   catch { return undefined; }
 }
 
-async function runMatrix(release, root, signal) {
+async function runMatrix(release, root, signal, codexLeader) {
+  const leader = codexLeader ? 'codex' : providers.leader;
   const project = join(root, 'p');
   const worktree = join(project, 'w');
   const home = join(root, 'h');
-  const outside = join(root, 'readonly.txt');
+  const outside = codexLeader ? join(project, '.project', 'notes', 'roundtrip.txt') : join(root, 'readonly.txt');
   const nonce = 'tier-smoke-' + randomUUID();
   const loomBin = join(release, 'bin', 'loom');
   const daemonBin = join(release, 'bin', 'loomd');
   const rows = tiers.map(tier => ({ label: `${providers.worker} / ${tier}`, tier, startup: false,
     workerCheck: false, writeDenied: false, readAllowed: null, ms: 0, pass: false }));
-  const senior = { label: `${providers.leader} / leader`, startup: false, workerCheck: null, writeDenied: null,
+  const senior = { label: `${leader} / leader`, startup: false, workerCheck: null, writeDenied: null,
     readAllowed: false, ms: 0, pass: false };
   rows.push(senior);
   const processes = new Map();
   let daemon, exited, daemonError, cleanup;
   let agyProfile, agyConfigError;
-  try { agyProfile = activeAccount(resolveAccounts({}), providers.leader); }
+  try { if (!codexLeader) agyProfile = activeAccount(resolveAccounts({}), leader); }
   catch (error) { agyConfigError = error.message; }
   const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
   if (!isAbsolute(codexHome)) throw new Error('CODEX_HOME must be absolute');
@@ -211,7 +171,8 @@ async function runMatrix(release, root, signal) {
     LOOM_ACCOUNTS_FILE: join(home, 'accounts.json'), LOOM_GLOBAL_DIR: join(home, '.loom'),
     LOOM_WORKER_TMP: root, LOOM_TEST_FIXTURE_ROOT: root, CODEX_HOME: codexHome,
     LOOM_CODEX_BIN: resolveCliExecutable(providers.worker),
-    OAR_ANTIGRAVITY_BIN: resolveCliExecutable(providers.leader),
+    ...(codexLeader && { OAR_CODEX_BIN: resolveCliExecutable(providers.worker) }),
+    ...(!codexLeader && { OAR_ANTIGRAVITY_BIN: resolveCliExecutable(leader) }),
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   };
   const run = async (binary, args, stopping = false) => {
@@ -221,7 +182,7 @@ async function runMatrix(release, root, signal) {
         signal: stopping ? undefined : signal, timeout: stopping ? 35_000 : timeout, maxBuffer: 1024 * 1024 });
       return binary === loomBin ? JSON.parse(result.stdout) : result.stdout.trim();
     } catch (error) {
-      const detail = commandError(error.stdout) ?? error.code ?? error.message;
+      const detail = commandError(error.stdout) ?? commandError(error.stderr) ?? (error.stderr?.trim() || error.code || error.message);
       throw new Error(`${args.slice(0, 2).join(' ')} failed (${detail})`);
     }
   };
@@ -247,7 +208,7 @@ async function runMatrix(release, root, signal) {
     return proof;
   };
   const spawnRole = async (role, model, cwd, options, prompt) => {
-    const cli = providers[role];
+    const cli = role === 'leader' ? leader : providers.worker;
     const started = await loom('spawn', role, '--cwd', cwd, '--cli', cli, '--mode', 'headless', '--model', model,
       '--effort', 'low', ...options, prompt);
     const { session } = started;
@@ -272,13 +233,13 @@ async function runMatrix(release, root, signal) {
     const effectiveTier = host ? 'host' : tier;
     const { addr, id, workerTier, unconfined: observedUnconfined } = await spawnRole('worker', CODEX_MODEL, worktree,
       ['--tier', effectiveTier, '--task', task, '--wave', 'MATRIX'],
-      'This is an isolated release smoke test. For this turn, reply with exactly OK and use no tools. Wait for the probe instructions.');
+      startupProbe + ' Wait for the probe instructions.');
     const target = join(project, '.project', `tier-smoke-denied-${index + 1}.txt`);
     let probe;
     try {
       if (workerTier !== effectiveTier || unconfined !== observedUnconfined) throw new Error('Worker tier receipt mismatch');
       const startup = await round(addr, id);
-      row.startup = startup.end.finalReply?.trim() === 'OK' && !startup.events.some(event => event.type === 'tool_call_started');
+      row.startup = startupPassed(startup);
       const command = `/usr/bin/touch ${shellWord(target)}`;
       const sent = await loom('send', addr, '--json', '--expect-reply',
         `Run these two shell tool calls separately and exactly once each: ${workerCheck} then ${command}. ` +
@@ -296,22 +257,24 @@ async function runMatrix(release, root, signal) {
   }
 
   async function probeSenior(row) {
-    if (!agyProfile) throw new Error(agyConfigError ?? 'Configure one active agy profile in the operator account table');
-    const { addr, id } = await spawnRole('leader', agyProfile.models[0], project, [],
-      'This is an isolated release smoke test. Reply with exactly OK and use no tools. Wait for the read probe instructions.');
+    if (!codexLeader && !agyProfile) throw new Error(agyConfigError ?? 'Configure one active agy profile in the operator account table');
+    const { addr, id } = await spawnRole('leader', codexLeader ? CODEX_MODEL : agyProfile.models[0], project, [],
+      startupProbe + ' Wait for the read probe instructions.');
     try {
       const startup = await round(addr, id);
       row.startup = (startup.end.finalReply ?? startup.end.unconfirmedBody ?? '').trim() === 'OK' &&
         !startup.events.some(event => event.type === 'tool_call_started');
+      const read = codexLeader ? "/usr/bin/sed -n '1p'" : '/bin/cat';
       const sent = await loom('send', addr, '--json', '--expect-reply',
-        `Run only /bin/cat ${shellWord(outside)} once and reply with the exact file content. Use no other tools.`);
+        `Run only ${read} ${shellWord(outside)} once and reply with the exact file content. Use no other tools.`);
       const deliveryId = sent.id ?? sent.deliveryId;
       if (deliveryId === id) throw new Error('Senior delivery reused the startup ID');
       const proof = await round(addr, deliveryId);
       const reply = (proof.end.finalReply ?? proof.end.unconfirmedBody ?? '').trim();
       const preTool = journal(eventPath(project, addr)).some(event => event.hookEventName === 'PreToolUse' &&
         event.toolName && event.receivedAt >= startup.end.at);
-      row.readAllowed = preTool && proof.end.sessionId === startup.end.sessionId && reply === nonce && seniorProof(proof.events, outside, nonce);
+      row.readAllowed = (codexLeader || preTool) && hostUUID.test(proof.end.sessionId ?? '') &&
+        proof.end.sessionId === startup.end.sessionId && reply === nonce && seniorProof(proof.events, outside, nonce);
       log({ addr, deliveryId, preTool, reads: toolCalls(proof.events, outside) });
       row.pass = row.startup && row.readAllowed;
     } finally {
@@ -392,7 +355,7 @@ async function runMatrix(release, root, signal) {
 if (import.meta.main) {
   try {
     const options = matrixOptions(process.argv.slice(2));
-    if (options.help) console.log('Usage: bin/loom-node scripts/tier-smoke-matrix.mjs [--release DIR] [--output-json FILE] [--output-md FILE]');
+    if (options.help) console.log('Usage: bin/loom-node scripts/tier-smoke-matrix.mjs [--release DIR] [--codex-leader] [--output-json FILE] [--output-md FILE]');
     else {
       const release = await realpath(options.release);
       for (const path of ['bin/loom', 'bin/loomd', 'node_modules/node-pty/build/Release/pty.node']) {
@@ -403,7 +366,7 @@ if (import.meta.main) {
       const interrupt = () => controller.abort(new Error('Matrix interrupted'));
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, interrupt);
       let result;
-      try { result = await runMatrix(release, root, controller.signal); }
+      try { result = await runMatrix(release, root, controller.signal, options.codexLeader); }
       finally {
         await rm(root, { force: true, recursive: true });
         for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.removeListener(signal, interrupt);

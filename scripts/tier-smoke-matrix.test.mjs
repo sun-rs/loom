@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { matrixMarkdown, matrixOptions, seniorProof, waitForTurn, workerProof } from './tier-smoke-matrix.mjs';
+import { matrixMarkdown, matrixOptions, seniorProof, workerProof } from './tier-smoke-matrix.mjs';
+import { startupPassed, waitForTurn } from '../daemon/smoke-turn.mjs';
 
 const target = '/tmp/p/.project/tier-smoke-denied.txt';
 const outside = '/tmp/readonly.txt';
@@ -30,9 +31,20 @@ test('observes completed turns appended to an existing session journal', async t
   const path = join(dir, 'session.jsonl');
   await writeFile(path, '');
   const result = waitForTurn(path, 'delivery', AbortSignal.timeout(1500));
-  const end = { type: 'turn-end', inputIds: ['delivery'], turnId: 'turn', finalReply: 'OK' };
+  const end = { type: 'turn-end', inputIds: ['delivery'], turnId: 'turn', outcome: { kind: 'completed' }, finalReply: 'OK' };
   await appendFile(path, JSON.stringify(end) + '\n');
-  assert.deepEqual((await result).end, end);
+  const proof = await result;
+  assert.deepEqual(proof.end, end);
+  assert.equal(startupPassed(proof), true);
+});
+
+test('a recorded nested Seatbelt exit 71 fails the native startup probe', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'tier-exit71-'));
+  t.after(() => rm(dir, { recursive: true }));
+  const path = join(dir, 'session.jsonl');
+  const fixture = new URL('../daemon/fixtures/codex-seatbelt-exit71.jsonl', import.meta.url);
+  await writeFile(path, await readFile(fixture));
+  await assert.rejects(waitForTurn(path, 'seatbelt-start', AbortSignal.timeout(1500)), /exited 71 before replying/);
 });
 
 test('requires a verified worker-check receipt and one denied write to an absent target', () => {

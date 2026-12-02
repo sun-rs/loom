@@ -107,6 +107,17 @@ test('classifies captured trust, model picker, busy and idle frames', () => {
   assert.deepEqual(agy.screen.dialogKeys('auth-fail'), []);
 });
 
+test('blocks business input on the recorded agy feedback and launch banner frames', async () => {
+  const { startupAnnouncement } = await import('./screen.mjs');
+  for (const [name, key] of [['agy-feedback-overlay.txt', '0'], ['agy-idle.txt', 'esc']]) {
+    const frame = fixture(name);
+    assert.equal(agy.screen.classify(frame), 'overlay');
+    assert.deepEqual(agy.screen.dialogKeys('overlay', frame), [key]);
+    assert.equal(agy.screen.inspect(frame).kind, 'overlay');
+    assert.equal(startupAnnouncement(frame)?.id, key === 'esc' ? 'model-announcement' : undefined);
+  }
+});
+
 test('treats agy sign-in notices, Tip footers, and empty statusLine footers as idle/held without false positives', async () => {
   const { hasHeldComposer } = await import('./screen.mjs');
   const rule = '─'.repeat(60);

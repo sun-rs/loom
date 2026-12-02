@@ -1,0 +1,2 @@
+{"type":"input-received","inputId":"seatbelt-start","turnId":"startup","streamId":"codex-worker"}
+{"type":"exited","exitCode":71,"stderr":"sandbox-exec: sandbox_apply: Operation not permitted","streamId":"codex-worker"}

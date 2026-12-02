@@ -4311,6 +4311,25 @@ test('invariant [persistence] a stalled wave result alerts every contributing Wo
   assert.deepEqual(owners, ['auditor', ...resultWorkers, 'super']);
 });
 
+test('invariant [persistence] a ten-minute waiting-writable delivery appears on the Super board', async t => {
+  let at = Date.now();
+  const f = fixture(t, { now: () => at });
+  const d = f.daemon();
+  t.after(d.shutdown);
+  const { session: leader } = await f.spawn(d, 'leader', 'STALL-LEADER', undefined, { prompt: 'HOLD leader' });
+  const id = randomUUID();
+  publish(f.project, { id, target: { ...leader, provider: 'agy', backend: 'tui' }, phase: 'upgrade-held',
+    createdAt: at, pendingReason: 'waiting-writable', mode: 'queue', text: 'Verify the prior release' });
+  const alerts = async () => (await d.handle('board', {})).todos
+    .filter(row => row.kind === 'monitor-held-queue' && row.owner === 'super' && row.deliveryId === id);
+  at += 599_999;
+  await d.tick();
+  assert.equal((await alerts()).length, 0);
+  at += 2;
+  await d.tick();
+  assert.equal((await alerts()).length, 1);
+});
+
 test('T215 invariant [egress] R59 checks the 30-minute window and reads idle queue evidence without writes', async t => {
   const minute = 60_000;
   const start = Date.now();

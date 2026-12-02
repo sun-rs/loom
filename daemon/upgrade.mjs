@@ -227,7 +227,7 @@ export async function checkUpgradeAttachments(project, plan, env) {
   }
 }
 
-export async function beginUpgrade(project, plan, id = randomUUID()) {
+export async function beginUpgrade(project, plan, id = randomUUID(), expectedUpgradeId) {
   if (!hostUUID.test(id)) throw new CommandError('invalid-arguments', 'Invalid upgrade ID');
   const retry = plan.restart ? 'Retry loom admin daemon restart.' : 'Retry loom upgrade.';
   plan = await checkUpgradeAttachments(project, {
@@ -241,6 +241,10 @@ export async function beginUpgrade(project, plan, id = randomUUID()) {
     throw new CommandError('not-ready', `Some sessions could not be verified. ${detail}`);
   }
   const prior = upgradeState(project);
+  if (expectedUpgradeId !== undefined && (!plan.rollback || prior?.id !== expectedUpgradeId ||
+      prior.phase !== 'committed' || activeRelease(project)?.upgradeId !== expectedUpgradeId)) {
+    throw new CommandError('state-conflict', 'The failed canary no longer owns the active release');
+  }
   if (prior?.id === id || prior?.phase === 'switching' || prior?.recoveryPending && await liveHandoff(project, prior.id)) {
     throw new CommandError('not-ready', 'An upgrade is already switching');
   }

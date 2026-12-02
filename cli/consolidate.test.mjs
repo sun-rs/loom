@@ -935,6 +935,14 @@ test('admin upgrade check reports a still-used removed alias and never applies t
   assert.ok(!result.calls.some(call => call.command === 'upgrade-apply'));
 });
 
+test('admin upgrade advertises the canary opt-out', async t => {
+  const f = fixture(t);
+  f.asRole('super');
+  const result = await f.run(['admin', 'upgrade', '--help']);
+  assert.equal(result.code, 0);
+  assert.match(result.stdout, /--no-canary/);
+});
+
 test('T215 delivery admin forwards Super dispositions and the read-only queue check', async t => {
   const f = fixture(t);
   f.asRole('super');

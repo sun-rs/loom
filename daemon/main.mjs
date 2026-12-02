@@ -264,7 +264,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
               if (!canDispatch()) throw Object.assign(new Error('loomd is switching releases'), { code: 'not-ready' });
               // Capture sessions started while the target was being verified.
               plan.sessions = await supervisor.upgradeSessions();
-              const receipt = await beginUpgrade(project, plan, args.upgradeId);
+              const receipt = await beginUpgrade(project, plan, args.upgradeId, args.expectedUpgradeId);
               switching = true;
               return receipt;
             });

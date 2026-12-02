@@ -9,8 +9,9 @@ import { crossProjectUpgradeProof, requireClientProjectScope } from '../daemon/s
 import { projectDirectory, projectIndex, projectReceipt } from './project.mjs';
 import { CommandError } from './sessions.mjs';
 import { startDaemon } from './control.mjs';
+import { runReleaseCanary } from './release-canary.mjs';
 
-export const upgradeUsage = 'loom upgrade [--project DIR] (--to RELEASE [--check] | --rollback [--check] | --status | --post-check) [--holder SESSION] [--json]';
+export const upgradeUsage = 'loom upgrade [--project DIR] (--to RELEASE [--check | --no-canary] | --rollback [--check] | --status | --post-check) [--holder SESSION] [--json]';
 export const upgradePendingExit = 4;
 const terminalPhases = new Set(['committed', 'rolled-back', 'failed']);
 
@@ -24,11 +25,12 @@ export async function upgrade(args, { warn = message => console.error(`Warning: 
   try {
     ({ values } = parseArgs({ args, options: { project: { type: 'string' }, to: { type: 'string' },
       check: { type: 'boolean' }, rollback: { type: 'boolean' }, status: { type: 'boolean' }, holder: { type: 'string' },
-      'post-check': { type: 'boolean' }, json: { type: 'boolean' } } }));
+      'post-check': { type: 'boolean' }, 'no-canary': { type: 'boolean' }, json: { type: 'boolean' } } }));
   } catch (error) { throw new CommandError('invalid-arguments', error.message); }
   if ([values.to !== undefined, values.rollback, values.status, values['post-check']].filter(Boolean).length !== 1 ||
       (values.status || values['post-check']) && (values.check || values.holder !== undefined) ||
-      values.to !== undefined && !isAbsolute(values.to)) {
+      values.to !== undefined && !isAbsolute(values.to) ||
+      values['no-canary'] && (values.to === undefined || values.check || values.holder !== undefined)) {
     throw new CommandError('invalid-arguments', upgradeUsage);
   }
   const project = projectDirectory(values.project);
@@ -74,7 +76,34 @@ export async function upgrade(args, { warn = message => console.error(`Warning: 
   }
   const completed = await applyUpgrade(project, plan, context);
   await publishHostRelease(project, completed).catch(error => warn(`Host Loom launcher: ${error.message}`));
-  return completed;
+  if (!completed.ok || values.rollback) return completed;
+  if (values['no-canary']) return { ...completed, canary: { status: 'skipped', reason: '--no-canary' } };
+  const canary = await runReleaseCanary(project, completed.id);
+  const stillActive = () => activeRelease(project)?.upgradeId === completed.id && upgradeState(project)?.id === completed.id;
+  if (canary.status === 'passed' && stillActive()) return { ...completed, canary };
+  const error = canary.error ?? canary.checks?.find(row => row.status === 'failed')?.error ?? 'Release changed during the canary';
+  const reason = error.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 300);
+  const result = { ...completed, ok: false, canary: { ...canary, status: 'failed', error } };
+  const alert = async () => {
+    try {
+      const { todo } = await request(project, 'todo', { action: 'add', owner: 'super', kind: 'release-canary', due: '1s',
+        subject: `Release canary ${completed.id} failed for ${completed.target.root}. Check rollback and investigate: ${reason}` });
+      result.canary.todoId = todo.id;
+      delete result.canary.alertError;
+    } catch (failure) { result.canary.alertError = failure.message; }
+  };
+  await alert();
+  try {
+    if (!stillActive()) throw new Error('A different upgrade now owns the project release');
+    const rollback = await applyUpgrade(project, { rollback: true, expectedUpgradeId: completed.id }, context);
+    result.canary.rollback = rollback;
+    if (rollback.ok) {
+      result.phase = 'rolled-back';
+      await publishHostRelease(project, rollback).catch(error => warn(`Host Loom launcher: ${error.message}`));
+    }
+  } catch (failure) { result.canary.rollbackError = failure.message; }
+  if (!result.canary.todoId) await alert();
+  return result;
 }
 
 export async function restartDaemon(project) {

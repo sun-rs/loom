@@ -347,8 +347,9 @@ test('failed verification restores the old writer and a successful upgrade prese
   await checkCapabilities();
 
   writeFileSync(main, candidateCode);
-  const committed = await retryPreflight(() => run('upgrade', '--to', candidate));
+  const committed = await retryPreflight(() => run('upgrade', '--to', candidate, '--no-canary'));
   assert.equal(committed.phase, 'committed', JSON.stringify(committed));
+  assert.deepEqual(committed.canary, { status: 'skipped', reason: '--no-canary' });
   assert.equal(realpathSync(cli), join(candidate, 'bin', 'loom'));
   const published = await run('daemon', 'status');
   assert.notEqual(published.pid, failed.pid);
@@ -535,7 +536,7 @@ test('live legacy rights, Worker TTL and Status TUI survive an authenticated hot
   assert.ok(connectedRoles.includes(leader));
   const before = await until(() => run(['upgrade', '--status']), result =>
     result.sessions?.length === 3 && result.sessions.every(session => session.status === 'attached'));
-  const upgraded = await retryPreflight(() => run(['upgrade', '--to', root]));
+  const upgraded = await retryPreflight(() => run(['upgrade', '--to', root, '--no-canary']));
   assert.equal(upgraded.phase, 'committed', JSON.stringify(upgraded));
   assert.notEqual((await run(['daemon', 'status'])).pid, started.pid);
   assert.deepEqual((await run(['upgrade', '--status'])).sessions, before.sessions);
