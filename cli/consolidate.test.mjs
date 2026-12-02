@@ -12,7 +12,7 @@ import { updateSuperRecord } from '../daemon/global-registry.mjs';
 import { createSupervisor } from '../daemon/supervisor.mjs';
 import { board } from '../tasks/TUI-STATUS-2/fixtures/board.mjs';
 import { main } from './loom.mjs';
-import { projectIndex, socketPath } from './project.mjs';
+import { projectIndex, projectReceipt, socketPath } from './project.mjs';
 import { publish } from '../inbox/store.mjs';
 import { openJournal } from '../lib/agent-delivery/journal.mjs';
 
@@ -302,6 +302,7 @@ test('rotation requires explicit project selection for named project targets', a
 
 test('rotation self is bound to the injected project', async t => {
   const f = fixture(t);
+  const { projectId } = projectReceipt(f.project);
   process.chdir(f.root);
   for (const args of [['role', 'rotate', 'self'], ['rotate', '--self'], ['rotate', 'self'], ['role', 'rotate', '--self']]) {
     f.asRole('auditor');
@@ -309,7 +310,7 @@ test('rotation self is bound to the injected project', async t => {
       const result = await f.run([...args, ...option]);
       assert.equal(result.code, 0);
       assert.ok(result.calls.some(call => call.command === 'rotate' && call.path === socketPath(f.project) &&
-        call.args.self === true && call.args.project === f.project));
+        call.args.self === true && call.args.project === f.project && call.args.projectId === projectId));
     }
     const other = await f.run([...args, '--project', f.root]);
     assert.deepEqual([other.code, other.calls], [3, []]);
@@ -319,6 +320,11 @@ test('rotation self is bound to the injected project', async t => {
     assert.deepEqual([outside.code, outside.calls], [2, []]);
     assert.match(outside.stderr, /LOOM_PROJECT/);
   }
+  f.asRole('auditor');
+  process.env.LOOM_PROJECT_ID = projectReceipt(f.root).projectId;
+  const mismatched = await f.run(['role', 'rotate', 'self', '--prepare', '--json']);
+  assert.deepEqual([mismatched.code, mismatched.calls], [3, []]);
+  assert.equal(JSON.parse(mismatched.stdout).error.code, 'forbidden');
 });
 
 test('cross-project role management is forbidden before CLI dispatch', async t => {

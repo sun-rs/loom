@@ -197,12 +197,14 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
           if (!actor && !crossProjectWorker && capability === undefined && legacy.size && mayUseLegacyCaller(command)) {
             actor = await supervisor.legacyPeerCaller(peers.ancestors(socket), legacy);
           }
+          // Both local authentication paths resolve a live session owned by this daemon.
+          const authenticatedProject = actor && !actor.external ? project : undefined;
           actor ??= crossProjectWorker;
           try {
             if (!actor && command === 'send' && capabilities.identify(capability, supervisor.inactiveRotationCaller)) {
               throw Object.assign(new Error('The session does not hold an active Loom capability'), { code: 'permission-denied' });
             }
-            authorizeSocketCommand(command, args, actor, { project, workerUpgradePlan:
+            authorizeSocketCommand(command, args, actor, { project, authenticatedProject, workerUpgradePlan:
               Boolean(crossProjectWorker) || command === 'upgrade-plan' && supervisor.workerMayPlanUpgrade(actor) });
             if (args.project !== undefined && managesProject(command, args)) args.project = project;
           } catch (error) {

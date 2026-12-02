@@ -3,7 +3,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { inDirectory, projectDirectory } from '../cli/project.mjs';
+import { inDirectory, projectDirectory, projectReceipt } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { canGrantHost } from '../lib/worker-tiers.mjs';
 import { writeState } from './io.mjs';
@@ -171,10 +171,15 @@ const memoryCommands = new Set(['mem', 'memory-proposals', 'memory-review', 'mem
 export const mayUseLegacyCaller = command => !['delivery-admin', 'accounts-switch-agy'].includes(command) && !manualCodexAction(command) && !memoryCommands.has(command) &&
   (!readCommands.has(command) || command === 'state');
 
-export function authorizeSocketCommand(command, args, actor, { project, workerUpgradePlan = false } = {}) {
+export function authorizeSocketCommand(command, args, actor, { project, authenticatedProject, workerUpgradePlan = false } = {}) {
+  const selfRotation = command === 'rotate' && args.self === true;
+  // A live caller authenticated by this daemon is bound to its canonical root.
+  // The index's project name can still be a legacy label used by rotation state.
+  const actorProject = selfRotation ? authenticatedProject ?? actor?.project : actor?.project;
   if (project !== undefined && managesProject(command, args) && (
     args.project !== undefined && !sameProject(args.project, project, project) ||
-    actor && !actor.external && !sameProject(actor.project, project, project))) {
+    selfRotation && args.projectId !== undefined && args.projectId !== projectReceipt(project).projectId ||
+    actor && !actor.external && !sameProject(actorProject, project, project))) {
     throw new CommandError('forbidden', 'Project management must use the target project’s socket and a capability for that project.');
   }
   const role = actor?.role;

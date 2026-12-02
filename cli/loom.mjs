@@ -801,11 +801,18 @@ async function runCommand(routing, output, invocation, fail) {
       const { json, ...args } = values;
       const directory = rotationProject(args, positionals);
       requireClientProjectScope(directory);
-      if (args.self || args.project !== undefined) args.project = directory;
+      const receipt = projectReceipt(directory);
+      if (args.self) {
+        const injectedId = process.env.LOOM_PROJECT_ID;
+        if (injectedId !== undefined && injectedId !== receipt.projectId) {
+          throw new CommandError('forbidden', 'Self-rotation project ID does not match the launch project.');
+        }
+        Object.assign(args, receipt);
+      } else if (args.project !== undefined) args.project = directory;
       await reportAlias(routing, output);
       const result = await request(directory, 'rotate', args);
       const action = result.rotation?.action;
-      return output.json({ ...result, ...projectReceipt(directory) },
+      return output.json({ ...result, ...receipt },
         action && !['rotated', 'already_rotated'].includes(action) ? 1 : 0);
     }
     if (command === 'doctor' && values.prompts && values.fix) invalid(argumentMessages.doctor[0]);

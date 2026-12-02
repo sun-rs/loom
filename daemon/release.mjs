@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runtimeDirectory } from '../cli/project.mjs';
+import { projectReceipt, runtimeDirectory } from '../cli/project.mjs';
 import { nodeRuntimeRoot } from '../lib/node-runtime.mjs';
 import { withFileLock } from '../lib/agent-accounts/lib/accounts/file-lock.mjs';
 import { readText, syncDirectory, writeState } from './io.mjs';
@@ -32,7 +32,8 @@ export function managedEnvironment(project, addr, role) {
   const bin = join(runtimeDirectory(project), 'bin');
   const path = [bin, dirname(process.execPath)];
   const inherited = (process.env.PATH ?? '').split(delimiter).filter(entry => entry && !path.includes(entry));
-  return { LOOM_PROJECT: project, LOOM_ADDR: addr, ...(role && { LOOM_ROLE: role }), LOOM_BIN: executable,
+  return { LOOM_PROJECT: project, LOOM_PROJECT_ID: projectReceipt(project).projectId,
+    LOOM_ADDR: addr, ...(role && { LOOM_ROLE: role }), LOOM_BIN: executable,
     LOOM_NODE_ROOT: nodeRuntimeRoot(), LOOM_NODE: process.execPath, LOOM_SKILL_ROOT: skillRoot,
     PATH: [...path, ...inherited].join(delimiter) };
 }

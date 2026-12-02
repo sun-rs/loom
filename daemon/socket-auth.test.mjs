@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { inDirectory, socketPath } from '../cli/project.mjs';
+import { inDirectory, projectIndex, projectReceipt, socketPath } from '../cli/project.mjs';
 import { connectUnix } from '../lib/unix-socket.mjs';
 import { authorizeSocketCommand, clientCapability, crossProjectUpgradeProof, mayUseLegacyCaller, requireClientProjectScope,
   socketCapabilities } from './socket-auth.mjs';
@@ -64,6 +64,70 @@ test('real CLI and daemon use one rule scope for equivalent project paths', asyn
   const scope = path => wire(project, 'rotation-policy', { project: path, action: 'scope', phase: 'raw' }, { capability });
   assert.equal((await scope('.')).rotationPolicy.phase, 6);
   assert.equal((await scope('..')).error?.code, 'forbidden');
+});
+
+test('a launched Leader can prepare self-rotation with an old project name in the index', async t => {
+  for (const oldIndex of [false, true]) {
+    await t.test(oldIndex ? 'old project name' : 'empty index', async t => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), 'lr-')));
+      const project = join(root, 'p');
+      const metadata = join(project, '.project');
+      const codex = join(root, 'codex');
+      const probe = join(project, 'self-rotation.json');
+      mkdirSync(metadata, { recursive: true });
+      const env = { HOME: root, TMPDIR: root, PATH: process.env.PATH, XDG_STATE_HOME: join(root, 'state'),
+        CODEX_HOME: join(root, 'cx'), LOOM_CODEX_BIN: codex, OAR_CODEX_BIN: codex, LOOM_WORKER_TMP: root,
+        LOOM_HERDR_LAYOUT: '0', LOOM_DESKTOP_NOTIFY: '0' };
+      mkdirSync(env.CODEX_HOME);
+      writeFileSync(join(metadata, 'policy.json'), JSON.stringify({ deny: [], preferred: [], accounts: { autoRefresh: { enabled: false } } }));
+      if (oldIndex) projectIndex(project).register({ addr: 't21', role: 'worker', project: 'P', cwd: project, backend: 'tui',
+        cli: 'codex', startedAt: 1, endedAt: 2 });
+      const native = new URL('../tasks/PROTO-HARDEN-0/fixtures/native.mjs', import.meta.url);
+      writeFileSync(codex, '#!' + process.execPath + '\n' + `
+        import { existsSync, renameSync, writeFileSync } from 'node:fs';
+        import { execFile } from 'node:child_process';
+        if (process.env.LOOM_ADDR && process.argv.includes('app-server')) {
+          const timer = setInterval(() => {
+            if (!existsSync('start-probe')) return;
+            clearInterval(timer);
+            execFile(process.env.LOOM_BIN, ['role', 'rotate', 'self', '--prepare', '--json'], (error, stdout) => {
+              writeFileSync('self-rotation.tmp', JSON.stringify({ exit: error?.code ?? 0,
+                project: process.env.LOOM_PROJECT, projectId: process.env.LOOM_PROJECT_ID, reply: JSON.parse(stdout) }));
+              renameSync('self-rotation.tmp', 'self-rotation.json');
+            });
+          }, 25);
+        }
+        await import(${JSON.stringify(native.href)});
+      `, { mode: 0o700 });
+      const child = spawn(process.execPath, [daemon, '--project', project], { cwd: project, env, stdio: 'ignore' });
+      const exited = once(child, 'exit');
+      const run = (...args) => exec(process.execPath, [cli, ...args, '--project', project],
+        { cwd: project, env: { ...env, LOOM_EXTERNAL_SUPER: '1' }, timeout: 30_000 });
+      let leader;
+      t.after(async () => {
+        try { if (leader) await run('role', 'stop', leader.addr, '--json'); }
+        finally {
+          child.kill('SIGTERM');
+          await exited;
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+      await until(() => wire(project, 'daemon-status', {}).catch(() => undefined));
+      const { stdout } = await run('role', 'spawn', 'leader', '--cwd', project, '--cli', 'codex', '--mode', 'headless',
+        '--model', 'fixture', '--effort', 'high', 'start', '--json');
+      leader = JSON.parse(stdout).session;
+      assert.equal(leader.project, oldIndex ? 'P' : project);
+      writeFileSync(join(project, 'start-probe'), '');
+      const result = await until(() => existsSync(probe) && JSON.parse(readFileSync(probe, 'utf8')));
+      assert.equal(result.project, project);
+      assert.equal(result.exit, 0, JSON.stringify(result.reply));
+      assert.equal(result.projectId, projectReceipt(project).projectId);
+      assert.equal(result.reply.projectId, result.projectId);
+      assert.equal(result.reply.rotation.status, 'write-note');
+      assert.equal(result.reply.rotation.addr, leader.addr);
+      assert.equal(projectIndex(project).query({ addr: leader.addr })[0].project, leader.project);
+    });
+  }
 });
 
 test('Codex mutation socket routes require a capability and an authenticated Super', () => {
@@ -401,6 +465,16 @@ test('loomd trusts launch capabilities over caller, sender, and role hints', { t
       }
       const wrongScope = await wire(project, 'stop', { target: 'missing-fixture', project: other }, { capability: leader.token });
       assert.equal(wrongScope.error?.code, 'forbidden');
+      const own = projectReceipt(project);
+      const destinationProject = projectReceipt(other);
+      const self = { self: true, prepare: true };
+      for (const [socket, scope] of [[other, destinationProject], [project, destinationProject],
+        [project, { ...own, projectId: destinationProject.projectId }]]) {
+        const result = await wire(socket, 'rotate', { ...self, ...scope }, { capability: leader.token });
+        assert.equal(result.error?.code, 'forbidden');
+      }
+      const legacySelf = await wire(project, 'rotate', self, { capability: leader.token });
+      assert.equal(legacySelf.rotation?.status, 'write-note', legacySelf.error?.message);
       const linked = join(root, 'linked');
       symlinkSync(project, linked, 'dir');
       for (const own of [project + '/.', project + '/', linked, '.']) {
