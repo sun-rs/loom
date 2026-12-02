@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { projectDirectory, projectOption, runtimeDirectory, socketPath } from '../cli/project.mjs';
 import { claimProject } from '../relay/lock.mjs';
+import { roleRotationTarget } from './self-rotation.mjs';
 import { createSupervisor } from './supervisor.mjs';
 import { maxLine, request } from './rpc.mjs';
 import { createAgentState } from '../lib/agent-state/index.mjs';
@@ -197,6 +198,9 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
           }
           actor ??= crossProjectWorker;
           try {
+            if (!actor && command === 'send' && capabilities.identify(capability, supervisor.inactiveRotationCaller)) {
+              throw Object.assign(new Error('The session does not hold an active Loom capability'), { code: 'permission-denied' });
+            }
             authorizeSocketCommand(command, args, actor, { workerUpgradePlan:
               Boolean(crossProjectWorker) || command === 'upgrade-plan' && supervisor.workerMayPlanUpgrade(actor) });
           } catch (error) {
@@ -256,7 +260,7 @@ export async function main(args, { pollInterval = 350, legacyNode, ...options } 
               return receipt;
             });
           }
-        } else if (command === 'accounts-refresh') {
+        } else if (command === 'accounts-refresh' || command === 'rotate' && roleRotationTarget(args)) {
           const { pending } = await serial(async () => {
             if (!canDispatch()) throw Object.assign(new Error('loomd is switching releases'), { code: 'not-ready' });
             const actor = await authorize();

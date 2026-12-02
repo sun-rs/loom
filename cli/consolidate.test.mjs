@@ -237,6 +237,7 @@ function aliases(project) {
     [['stop', 'leader'], ['role', 'stop', 'leader']],
     [['resume', 'fixture-leader'], ['role', 'resume', 'fixture-leader']],
     [['switch', 'leader', '--to', '2'], ['role', 'switch', 'leader', '--to', '2']],
+    [['rotate', '--target', 'leader'], ['role', 'rotate', 'leader']],
     [['rotate', '--self', ...rotateArgs], ['role', 'rotate', 'self', ...rotateArgs]],
     [['rotate', '--target', 'leader', ...rotateArgs], ['role', 'rotate', 'leader', ...rotateArgs]],
     [['handover', 'leader'], ['internal', 'handover', 'leader']],

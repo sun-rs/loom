@@ -1,0 +1,48 @@
+cwd=/Users/sun/Code/exp-relay/agent-lifecycle
+TMPDIR="$PWD/.rotation-check/tmp" HOME="$PWD/.rotation-check/home" /opt/homebrew/bin/node --test test/rotation-evaluation.test.mjs test/role-rotation.test.mjs test/lifecycle.test.mjs test/boundaries.test.mjs
+✔ invariant [egress] only the default factory imports sibling packages; skill navigation is opt-in (35.082416ms)
+✔ invariant [persistence] atomic roster reload, field allowlist and bounded status (196.339417ms)
+✔ invariant [persistence] failed replace leaves prior roster and corruption blocks actions (35.792542ms)
+✔ invariant [persistence] concurrent store instances have one writer across awaited operations (120.808583ms)
+✔ invariant [persistence] writer process exit before rename releases the lock and preserves roster (74.954084ms)
+✔ idle automatic reclaim closes only unassigned workers and keeps one Leader notice across restart (127.233416ms)
+✔ idle rejects missing, stale, conflicting, unknown and unavailable state even after identity check (19.779583ms)
+✔ idle identity mismatch fails closed and notice failure leaves reclaim completed (93.775792ms)
+✔ pure resume decisions cover same card, missing evidence, expiry, usage and compaction (70.616167ms)
+✔ rotation keeps the old session until a receipt bound to replacement and card is verified (103.691208ms)
+✔ rotation launch, proposed profile and identity failures keep old session (79.269458ms)
+✔ rotation uses an explicit effort override with runtime readback (99.88975ms)
+✔ invariant [retry] recovery stops behind Super then resumes in layers, discloses missing and expired sessions (310.101875ms)
+✔ invariant [idempotency] interrupted close persists intent and requires proof before reconciliation (31.689125ms)
+✔ recovery verifies a user-started Super and refuses ambiguous previous exits (20.671959ms)
+✔ rotateRole inherits the roster profile, delivers a compact brief, then atomically switches before graceful close (96.362917ms)
+✔ invariant [egress] unsafe summary and incomplete window stop before opening a successor (34.737792ms)
+✔ invariant [retry] waits past one slow turn and accepts verified first real business receipt (101.480417ms)
+▶ invariant [retry] startup, identity, delivery, receipt, and pre-switch storage errors preserve the predecessor
+  ✔ open (67.9095ms)
+  ✔ verify (94.786916ms)
+  ✔ deliver (80.212459ms)
+  ✔ receipt (92.002625ms)
+  ✔ storage (104.952208ms)
+  ✔ window (95.170667ms)
+✔ invariant [retry] startup, identity, delivery, receipt, and pre-switch storage errors preserve the predecessor (536.038417ms)
+✔ invariant [idempotency] concurrent command and cleanup retry never create two pending successors (114.285291ms)
+✔ invariant [persistence] ambiguous startup needs scoped launch proof before another attempt (121.960542ms)
+✔ invariant [persistence] an ambiguous switch write never cleans the successor already in the roster (102.818458ms)
+▶ invariant [persistence] a failed close restores the verified predecessor; an uncertain close preserves the active successor
+  ✔ true (135.82475ms)
+  ✔ false (96.560792ms)
+✔ invariant [persistence] a failed close restores the verified predecessor; an uncertain close preserves the active successor (232.718458ms)
+✔ Claude uses fixed 650k/850k lines and needs two consecutive distinct same-generation turns (1.411458ms)
+✔ agy and Codex ignore context percentage; high compaction needs both corroborating readings (0.240459ms)
+✔ quality requires two independent verified factual errors within one registration (0.198916ms)
+✔ invariant [idempotency] shadow assessments never execute and suppress repeated proposals (0.794083ms)
+ℹ tests 35
+ℹ suites 0
+ℹ pass 35
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1482.394292
+exit=0

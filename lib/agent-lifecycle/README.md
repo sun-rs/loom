@@ -19,7 +19,7 @@ const resumeChoice = lifecycle.decideResume({ project: 'example', cardId: 'card-
 | 入口 | 输入、返回及副作用 |
 | --- | --- |
 | `createLifecycle(options)` | 注入绝对 `rosterPath`，以及 `session`、`state`、`reminders` 公开接口对象。构造时不读写名册。可注入 `clock`、`thresholds`、`refreshState()`、`confirmPreviousExit(record)`、`confirmHandover(receipt, handover)` 和 `atomicRename(from, to)`。后三个涉及状态刷新、宿主观察证据和回执。`atomicRename` 是同步文件替换注入点。 |
-| `createDefaultLifecycle(options)` | 缺省端口从三个 `file:` 包的公开工厂创建。相应的 `sessionOptions.stateDir`、`stateOptions.directory`、`reminderOptions.directory` 均须绝对，`reminderOptions.delivery` 由宿主注入。返回 `{ lifecycle, session, state, reminders, dispose }`。可传三种端口复用宿主持有的实例。`dispose()` 释放本工厂持有的订阅和提醒实例。 |
+| `createDefaultLifecycle(options)` | 缺省端口在 `lib/assembly.mjs` 从三个兄弟包的公开工厂创建。兄弟包由宿主提供。相应的 `sessionOptions.stateDir`、`stateOptions.directory`、`reminderOptions.directory` 均须绝对，`reminderOptions.delivery` 由宿主注入。返回 `{ lifecycle, session, state, reminders, dispose }`。可传三种端口复用宿主持有的实例。`dispose()` 释放本工厂持有的订阅和提醒实例。 |
 | `lifecycle.register(record)` | 登记角色及其当前实例。输入含 `identity` 字段、下层 `session` 记录，选填 `worktree`、`effort`、`cardId`、`cardActive`、`startedAt`、`lastActivityAt`、`runtimeMs`、`status`、`liveSince`、`offlineReason`、`resumable` 和 `context`。返回持久化的记录。同键冲突报 `record-already-exists`，两个同时在线记录不可复用同一个启动 ID 或地址。 |
 | `lifecycle.update(identity, changes)` | 更新卡归属、卡是否在跑、最后活动、续接能力和上下文。当前有未决操作时报 `pending-operation`。未提供卡时 `cardActive` 默认 `false`；有卡且运行状态不明确时保留 `null`，跳过闲置回收。 |
 | `lifecycle.query({ project?, role?, offset?, limit?, detail? })` | 返回 `{total,nextOffset,items}`。默认 10 条，每条只给项目、角色、短 ID、状态、卡；人读页 ≤1 KB，JSON 页 ≤4 KB。`detail: true` 每页可取 100 条，返回精确 ID、会话信息、历史累计 `runtimeMs`、含本次启动的 `elapsedRuntimeMs`、`pending` 和 `idleNotice`。 |
@@ -29,6 +29,8 @@ const resumeChoice = lifecycle.decideResume({ project: 'example', cardId: 'card-
 | `lifecycle.release(identity, { execute?, expectedLaunchId? })` | 预览返回当前 `launchId`。正式调用可传回 `expectedLaunchId`，变更时返回 `session-changed`。验证实例后调用正常关闭，记录 `offline`、原因及累计时长，保留原生会话 ID。主动释放由宿主授权。 |
 | `decideResume(records, {project, cardId, workerId?}, {now, ...thresholds})` / `lifecycle.decideResume(card)` | 纯函数要求显式时刻，封装方法使用注入时钟。仅选择同项目、同卡、明确离线且可续接、上下文证据有效的 worker。返回 `{ action: 'resume', workerId, reason }` 或 `{ action: 'spawn_new', reason, rejected }`。 |
 | `lifecycle.resumeCard(card, {execute?, placement?})` | 默认只返回决策。执行时在写入互斥下重新决策，调用 `session.resume`，核验原生 ID、配置和 cwd，再切换名册实例。`placement` 可覆盖 `channel`、`space`、`tab`。结果为 `resumed`、`spawn_new`、`retry`、`reconcile` 或 `blocked`。 |
+| `evaluateRotation(record, signals, opts?)` / `evaluateRotations(entries, opts?)` | 纯函数输出高级角色换班评估及下次评估状态。批量输入为 `[{record, signals}]`。见下文。 |
+| `lifecycle.rotateRole({project,role}, opts?)` | 通过注入的 `rotation` 端口完成一次显式换班。返回含 `action`、`state`、`planId`（已解析时）与可选 `code` 的结构化结果。见下文。 |
 | `lifecycle.beginRotation(identity, {card?, overrides?})` | 由现有名册及卡面 `{id,ref,revision,state}` 生成交接单，返回旧会话、替代代次、项目、角色、工作树、配置和卡面引用。默认复用 `cli/model/effort`，可显式覆盖三者及 `space/tab`。验证旧会话和新会话，持久化待确认交接。 |
 | `lifecycle.rotationHandover(identity)` | 读取已核验且待确认的持久化交接单。恢复投递时沿同一替代代次，查询不到可投递单据时返回 `null`。 |
 | `lifecycle.confirmRotation(identity, {receiptId,replacementLaunchId,cardId})` | 宿主投递交接单，并把接班者的回执映射给 `confirmHandover`。验证回执与实例后关闭旧会话并切换名册。无卡时明传 `cardId: null`。返回 `rotated` 或 `already_rotated`；前置检查失败时旧会话继续运行。 |
@@ -40,7 +42,7 @@ const resumeChoice = lifecycle.decideResume({ project: 'example', cardId: 'card-
 
 ### 名册与下层契约
 
-名册版本 1 使用 JSON。写入先刷盘临时文件，再原子替换并刷盘目录。相邻 SQLite 文件仅持有跨进程写互斥，避免外部副作用与另一写入并发。同实例排队，跨实例遇繁忙交给宿主重试。损坏时报 `roster-corrupt`；首次写尝试另保留 `.corrupt` 副本。持久化只保留显式字段，账号、登录信息、环境、转录和提示不进入名册或交接单。下线状态采用 `offline`（可单独评估续接）或 `closed`（明确退役）。
+名册版本 1 使用 JSON。写入先刷盘临时文件，再原子替换并刷盘目录。相邻 SQLite 文件仅持有跨进程写互斥，避免外部副作用与另一写入并发。同实例排队，跨实例遇繁忙交给宿主重试。损坏时报 `roster-corrupt`；首次写尝试另保留 `.corrupt` 副本。持久化只保留显式字段，名册和交接单排除账号、登录信息、环境、转录和自由文本启动提示。下线状态采用 `offline`（可单独评估续接）或 `closed`（明确退役）。
 
 `session` 方法为 `open(spec)`、`resume(record, overrides)`、`verifyIdentity(record, expected)`、`close(record, {mode})`。核验要求 `ok: true` 且无差异；关闭要求 `closed: true` 且 `remainingPids: []`。`mode` 始终传 `graceful`，底层可能按自身正常关闭超时策略清理本实例。Codex 启动或续接固定 `gpt-6.2-sol`。默认 `agent-session` 使用调用方传入的角色 effort。宿主也可注入自己的运行时端口，`open/resume` 必须回读确认 `effort`，不一致时阻止换班切换或标记续接待对账。
 
@@ -63,6 +65,38 @@ const resumeChoice = lifecycle.decideResume({ project: 'example', cardId: 'card-
 
 上下文证据形如 `{observedAt,usedPercent,compactions,expiresAt?}`。`resumable` 必须明确为 `true`；组装方从原生可用性或有效续接记录提供这个事实。
 
+### v1 高级角色换班评估
+
+`evaluateRotation(record, signals, { previous, now, mode, thresholds })` 接受 Leader、Auditor、Super 的在线名册条目。使用 `record.generation` 或 `record.session.launchId`，以及已登记的 `record.sessionId` 或 `record.session.sessionId`。已登记的标识须在信号中逐项匹配。宿主规范化原生观测并供给 `signals`，以 `now` 传 Unix 毫秒。评估不会读取会话文件。
+
+| 信号 | 默认策略 | 覆盖 `thresholds` |
+| --- | --- | --- |
+| Claude 已结束业务轮 | `tokens` 达 650,000 预警。两个不同且相邻的业务轮均达 850,000 才成为候选。用同代次连续整数 `turn`，跳号、读数缺失的轮次或低于硬线的轮次打断连续性，重复及迟到轮忽略。 | `claude.softTokens`、`claude.hardTokens` |
+| agy 压缩和复核 | 3 次压缩预警，5 次压缩且 `sessionBytes ≥ 6,000,000`、`businessTurns ≥ 150` 才成为候选。压缩读数缺失时，以 12,000,000 字节与 250 轮共同复核并记录 `compactions: "unknown"`。 | `agy.softCompactions`、`agy.hardCompactions`、`agy.sessionBytes`、`agy.businessTurns`、`agy.unknownSessionBytes`、`agy.unknownBusinessTurns` |
+| Codex 压缩和复核 | 3 次压缩预警，5 次压缩且 `sessionBytes ≥ 10,000,000`、`businessTurns ≥ 150` 才成为候选。压缩未知时仅记录。 | `codex.softCompactions`、`codex.hardCompactions`、`codex.sessionBytes`、`codex.businessTurns` |
+| 已核实的事实错误 | `factualErrors` 逐项提供相同登记标识、稳定且唯一的错误 `id`、`verified: true` 和 `independent: true`。1 次预警，同登记 2 次立即成为候选。 | 固定 2 次 |
+| 安全窗口 | `signals.window` 为 `{activity: 'idle', reviewingCards: 0, reviewingGates: 0, blockingHandovers: 0}` 时才为 `ready`。任一阻塞或观测缺失时返回 `deferred` 及阻塞码。 | 宿主注入窗口证据 |
+
+agy 和 Codex 的高级角色换班评估只使用上表的压缩、字节、轮次和质量读数。固定阈值可通过导出的 `rotationDefaults` 查询。同卡 Worker 续接仍使用前节的独立阈值。
+
+默认 `mode: 'shadow'`，返回 `status`、`identity`、`window`、`reasons`、`readings`、`thresholds`、`suggestedAction`、`proposals` 和 `state`。`advisory` 也只返回记录。调度方在业务轮完成或窗口证据变化时评估，持久化本次 `state`，下一次作为 `previous` 传回。窗口变化时可省略 `turn` 以保留最后一次 Claude 读数。批量接口的 `previous` 为状态数组，批次内按输入顺序推进同一登记条目。审计可记录每次决策。提议以登记代次、原因和预警或窗口状态为键，各发一次。由 `deferred` 转为 `ready` 的第二次提议受 15 分钟 `thresholds.cooldownMs` 限制，候选判定即时生效。组装方以 `proposals[].key` 幂等登记观察记录。
+
+### 显式一条命令换班
+
+宿主完成授权后，可调用 `await lifecycle.rotateRole({ project, role })`。从唯一在线前任解析原生会话、cwd、CLI、model、effort 和安放位置。流程是启动继任者、调用 `verifyIdentity`、送达简报并确认首轮、原子替换名册活跃会话、调用 `agent-session.close` 正常关闭前任。
+
+在 `createLifecycle` 或 `createDefaultLifecycle` 注入 `rotation`，由同一宿主提供以下端口。
+
+- `readWindow(record)` 同步返回当前可信窗口，字段与影子评估相同。宿主应按实际角色、在审卡、门禁和投递记录取数。在准备启动及写入切换前再次核验；组装方须在切换写入时使工作接收边界与窗口证据一致，并在换班确认完成前限制对接班者的正常业务投递与写权限。
+- `summarize(record)` 返回当前 `phase`、`inFlightCards: [{id,state?,owner?,revision?}]`、`pendingItems: [{id,owner?,dueAt?}]`、`shas: {base?,head?,candidate?,release?,rulings?}` 与 `redLines`。阶段和列表标识使用短结构化 ID，至少提供一个完整固定 SHA。红线用 `no-egress`、`no-credentials`、`no-deploy`、`no-publish`、`no-production`、`read-only`、`scoped-write`，可传 `{code,ruling}` 引用裁决。允许明确传空红线数组。简报上限 4,096 UTF-8 字节，长卡单及待决列表保留节选和省略计数。宿主应从已脱敏的卡面和记录映射这些字段。
+- `deliver({planId, attemptId, successor, brief, briefDigest, acknowledgement})` 按 `attemptId` 幂等投递，返回 `{delivered: true, deliveryId}`。继任实例信息仅用于寻址，给继任者的正文使用简报和确认指令。送达回执应代表完整正文已到达该继任实例。
+- `waitForReceipt({ ...envelope, deliveryId, attempt, signal, timeoutMs })` 等待该送达记录对应的已完成原生回合。返回至少 `{completed: true, sessionId, deliveryId, turnId}`，再加精确 `acknowledgement`、含确认码的 `text` 或经业务及事实屏障核验的 `{kind: 'business-turn', verified: true, briefDigest}`。文本接受独立行上的大小写、空白和常见 Markdown 修饰。宿主应把阻断或恢复出来的未证实回合分别标为 `blocked` 或 `recovered`。默认首轮等待 60 秒，追加宽限 120 秒，共 3 次读回执；可用 `opts.receiptTimeoutMs`、`opts.graceMs`、`opts.receiptAttempts` 覆盖。每次超时终止该次等待，后续观察同一投递，接收端应遵守 `AbortSignal`。可注入 `rotation.timers` 的 `setTimeout/clearTimeout`。
+- `resolveLaunch({planId,attemptId,previous})` 为可选恢复端口。只有掌握确证时才返回 `{status: 'absent'}` 或 `{status: 'found', session}`。注入的 `session.open(spec)` 可用 `spec.rotationAttemptId` 关联受管启动实例，`close` 需能幂等关闭同一实例并复核结果。当前默认 `agent-session` 使用进程内句柄，宿主重启后需要可接管并核实旧句柄的端口。
+
+`rotated` 和 `already_rotated` 表示同一计划已完成。`deferred` 给窗口阻塞，`blocked` 给前置错误。切换前失败保留前任，对已识别的继任者走正常关闭。`retry` 表示可以在确认清理后重新尝试；`reconcile` 表示继续处理落盘的 `launching`、`handover`、`cleanup` 或 `retiring`。结果携带 `planId`。调用方保存该 ID 并传 `opts.planId` 可重放同一请求，逐项继续待处理阶段；省略时从当前前任或现有待处理计划解析，新任上无待处理计划时表示一次新换班。启动结果不可证实时保留原计划并阻止再启动。切换后的关闭失败若前任仍可核验为存活，则恢复前任并清理继任者；若前任是否已关闭无法证实，则保留已核验的继任者并返回 `retiring` 待核。旧的 `beginRotation` / `rotationHandover` / `confirmRotation` 调用协议继续适用。
+
+`loom role rotate <role>` 的后续接线源固定为 `loom_new@982bec1987d3e4c33ebfde8031fb74b8886cf9fc`，由 `cli/surface.mjs:113` 经 `cli/loom.mjs:749` 到 `daemon/supervisor.mjs:2896`，接入 `rotateRole({ project, role })`。宿主保留授权和真实投递，并把名册切换绑定到业务路由。影子观察可接 `daemon/role-budget.mjs:57`、`:69`。完整对照见 [REPORT.md](REPORT.md)。
+
 ### 测试孤儿证据
 
 夹具创建时在规范化的 `tempRoot` 下创建私有 `lw-*` 或 `lt-*` 直属目录，记录 `{path,dev,ino,marker,createdAt,parent:{pid,startedAt},child?}`，并在 `.loom-test-fixture` 写一行 `loom-test-v1 <marker>`，用 LF 结尾。`marker` 是独立生成的 32 字节随机夹具标识，编码为 64 字符小写十六进制。只有掌握原始可信注册的宿主才能提供 `receipts`。目录名、孤立标记文件和命令名都不能单独作为凭证。
@@ -73,9 +107,9 @@ const resumeChoice = lifecycle.decideResume({ project: 'example', cardId: 'card-
 
 ## 组装和验收
 
-宿主组装时接 `status` 和 TUI 的角色行到 `query`，接 worker 调度与 `card release` 到 `startIdleReclaim` 和 `release`，接原生续接到 `decideResume` 和 `resumeCard`，接 role handover 到两个换班方法，接测试夹具清理到孤儿筛查，接 `project resume` 和 `worker resume` 到分层计划和执行。既有调用点的固定 SHA 及行号列于 [REPORT.md](REPORT.md)。
+宿主组装时接 `status` 和 TUI 的角色行到 `query`，接 worker 调度与 `card release` 到 `startIdleReclaim` 和 `release`，接原生续接到 `decideResume` 和 `resumeCard`，接高级角色命令到 `rotateRole`，既有 role handover 继续使用分步接口，接测试夹具清理到孤儿筛查，接 `project resume` 和 `worker resume` 到分层计划和执行。既有调用点的固定 SHA 及行号列于 [REPORT.md](REPORT.md)。
 
-Skill 侧组装命令包括 `loom status --view roster`、`loom card resume CARD`、`loom card release CARD` 和 `loom project resume DIR`、`loom worker resume`。详细操作放在 [references/lifecycle.md](references/lifecycle.md)，在相关场景按需读取。
+Skill 侧组装命令包括 `loom status --view roster`、`loom card resume CARD`、`loom card release CARD`、`loom role rotate <role>` 和 `loom project resume DIR`、`loom worker resume`。详细操作放在 [references/lifecycle.md](references/lifecycle.md)，在相关场景按需读取。
 
 模块离线测试用 `npm test`，静态核对已存在的兄弟公开接口用 `npm run test:contract`。真机脚本支持只读盘点、显式隔离会话闭环与按 ID 回收有凭证的目录。命令、预期输出和故障处置见 [REPORT.md](REPORT.md)。
 

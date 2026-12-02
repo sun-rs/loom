@@ -14,10 +14,15 @@ import { skillModules } from '../lib/role-skill.mjs';
 
 const timeLimit = 15 * 60_000;
 const turnLimit = 3;
+const receiptGrace = 120_000;
 const retryExhausted = entry => (entry?.failures?.length ?? 0) >= 2;
 const maxNoteBytes = 12 * 1024;
 const maxNoteLines = 60;
 const validText = text => typeof text === 'string' && text.trim() && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
+
+export const roleRotationTarget = args => rotatingRoles.includes(args.target) &&
+  !args.self && !args.prepare && !args.passive &&
+  [args.reason, args.cli, args.model, args.effort].every(value => value === undefined);
 
 export function selfRotation(project, { sessions, index, mail, notifications, now, spawn, failHandover, inFlight, report, v2, cleanBoundary, beginRotation, cancelRotation }) {
   const directory = join(runtimeDirectory(project), 'rotation-notes');
@@ -48,7 +53,7 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
   const describe = row => ({ addr: row.addr, role: row.role, notePath: notePath(row),
     inFlight: inFlight(row).map(({ addr, task, wave }) => ({ addr, task, wave })) });
 
-  function request(args, caller, external = false) {
+  function request(args, caller, external = false, automaticNote) {
     const actor = sessions.rows().find(row => row.addr === caller || row.pane === caller) ??
       (external && { addr: 'super', role: 'super', endedAt: null, project: args.project ?? project });
     const overrides = Object.fromEntries(['cli', 'model', 'effort'].filter(key => args[key] !== undefined)
@@ -82,14 +87,14 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
     const entry = progress(row.addr);
     if (entry.request) return { rotation: { ...details, status: 'scheduled', requestId: entry.request.id,
       profile: entry.request.profile } };
-    const info = lstatSync(details.notePath, { throwIfNoEntry: false });
-    if (!info?.isFile()) {
+    const info = !automaticNote && lstatSync(details.notePath, { throwIfNoEntry: false });
+    if (!automaticNote && !info?.isFile()) {
       throw new CommandError('rotation-note-required', `Handoff document is missing. Write a regular file at ${details.notePath}`);
     }
-    if (info.size > maxNoteBytes) {
+    if (info?.size > maxNoteBytes) {
       throw new CommandError('rotation-note-required', `Handoff document exceeds the 12 KiB size limit (${info.size}/${maxNoteBytes} bytes): ${details.notePath}`);
     }
-    const note = readText(details.notePath, '');
+    const note = automaticNote ?? readText(details.notePath, '');
     if (!validText(note)) throw new CommandError('rotation-note-required', `Write your handoff judgment in ${details.notePath}`);
     const lines = note.trimEnd().split(/\r?\n/).length;
     if (lines > maxNoteLines) throw new CommandError('rotation-note-required',
@@ -107,7 +112,7 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
     const profile = { cli: row.cli, model: row.model, effort: row.effort, mode: row.backend, ...overrides };
     spawnProfile(project, { ...profile, role: row.role });
     entry.request = { id: randomUUID(), at: now(), note, notePath: details.notePath, reason: args.reason ?? (args.passive ? 'passive-blocker' : entry.signal?.reason ?? 'handoff'),
-      profile, inheritFast: !override, ...(version2 && { v2: true }), ...(args.passive && { passive: true }) };
+      profile, ...(automaticNote && { automatic: true }), inheritFast: !override, ...(version2 && { v2: true }), ...(args.passive && { passive: true }) };
     delete entry.noteChanged;
     save();
     return { rotation: { ...details, status: 'scheduled', requestId: entry.request.id, profile } };
@@ -199,6 +204,9 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
       }
       const job = [...sessions.jobs.values()].find(candidate => candidate.selfRotationId === pending.id);
       const rotation = job && index.rotations().find(item => item.successor === job.row.addr);
+      const deliveredAt = job && mail.messages.find(message => message.id === job.firstId && !message.received?.recovered)?.received?.at;
+      const receiptExpired = deliveredAt != null && now() - deliveredAt >= timeLimit + receiptGrace;
+      const deliveryExpired = job && deliveredAt == null && now() - (job.row.startedAt || pending.at) >= timeLimit + receiptGrace;
       if (pending.v2 && !pending.urgent && !job && (!active(row) || v2().noteReviewExpired(row, pending))) {
         v2().closeNote(pending.id);
         delete entry.request;
@@ -226,11 +234,12 @@ export function selfRotation(project, { sessions, index, mail, notifications, no
         closeNotice(row, 'overdue', 'rotation-completed');
         closeNotice(row, 'retry-exhausted', 'rotation-completed');
         save();
-      } else if (!pending.v2 && now() - pending.at >= timeLimit) {
+      } else if (!pending.v2 && (receiptExpired || deliveryExpired || !job && now() - pending.at >= timeLimit)) {
         if (job) {
-          await failHandover(job, 'self-rotation-overdue');
+          const reason = receiptExpired ? 'self-rotation-overdue' : 'handover-delivery-timeout';
+          await failHandover(job, reason);
           await cancelRotation(row, job);
-          fail(row, entry, 'self-rotation-overdue');
+          fail(row, entry, reason);
         } else {
           delete entry.request;
         }

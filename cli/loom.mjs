@@ -55,7 +55,8 @@ const argumentMessages = {
   release: ['loom release <task|addr> [--project DIR]'],
   'worker-handoff': ['loom worker-handoff --wip TEXT --passed TEXT --pending TEXT [--project DIR]',
     'loom worker-handoff <task|addr> [--reason no-progress | --reason fabrication|overreach --evidence TEXT] [--project DIR]'],
-  rotate: ['loom rotate --self [--prepare | --reason R] [--project DIR]'],
+  rotate: ['loom role rotate <leader|auditor> [--project DIR]',
+    'loom role rotate self [--prepare | --reason R] [--project DIR]'],
   'rotation-policy': ['loom rotation-policy <scope|ruling|correction|profile|error|incident|spot-check|audit|constraint|verify-note|verify|verify-decision|abort|rule-change> [--project DIR]'],
   switch: ['loom switch <leader|auditor|worker> --project DIR --to <1-based index|cli/model/effort[/fast]>'],
   doctor: ['loom doctor --project DIR [--fix | --prompts]'],
@@ -759,6 +760,9 @@ async function runCommand(routing, output, invocation, fail) {
       if (positionals.length || values.prepare && values.reason !== undefined ||
           Boolean(values.self) === Boolean(values.target) || values.self && values.passive) invalid(argumentMessages.rotate[0]);
       result = await request(directory, 'rotate', values);
+      if (result.rotation?.action && !['rotated', 'already_rotated'].includes(result.rotation.action)) {
+        return output.json({ ...result, ...projectReceipt(directory) }, 1);
+      }
     } else if (command === 'rotation-policy') {
       if (positionals.length !== 1) invalid(argumentMessages['rotation-policy'][0]);
       result = await request(directory, 'rotation-policy', { ...values, action: positionals[0] });

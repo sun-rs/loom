@@ -1,0 +1,6 @@
+cwd=/Users/sun/Code/exp-relay/agent-lifecycle
+/opt/homebrew/bin/node scripts/check-contract.mjs
+{"name":"agent-session","manifest":null,"packageJson":"d412040f9e0e57f6b68a161ed0cd9ab1a7050e589a5c8204d534ea54962b2a31","index.mjs":"c6e93ed943431d82eec15e20129413a9d92bbb5e0bf77e3d9374c972680bcd36"}
+{"name":"agent-state","manifest":null,"packageJson":"bc1eabe592071487bbdd46eaba2abbd7317096ec575df8ee58329c8b89ebfa92","index.mjs":"f46bf04a16d9d57fcf7f4d601b40eb0ddbe09b655769b4f520e76ebc36812c1b"}
+{"name":"agent-reminders","manifest":"1edd3ff408f66c2709177a83e6720ee590bff3d16787bbb63a2a6f2fd399cbbb","packageJson":"86a10a6acf76fbf790ac54ad0d8605db92af6f5ce257c5c17ab538a6e6abc36b","index.mjs":"627a0eb97223da56da81cb94c0937ae176f80eeb9049ab2bc366f45db21134c8"}
+exit=0

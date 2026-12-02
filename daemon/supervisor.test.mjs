@@ -34,6 +34,7 @@ import { recordSeniorToolDenial } from '../lib/senior-tool-guard.mjs';
 import { seniorToolEvents, seniorToolLog } from './senior-tools.mjs';
 import { authorizeSocketCommand, socketCapabilities } from './socket-auth.mjs';
 import { projectNotifications } from './notifications.mjs';
+import { rulingsVersion } from './state-gate.mjs';
 import { withClaudeTranscriptStops } from '../relay/sources.mjs';
 import { openStore as openReminderStore } from '../lib/agent-reminders/store.mjs';
 
@@ -74,7 +75,7 @@ function fixture(t, options) {
       status: () => ({ value: active ? { kind: 'running', sinceSeq: active.sinceSeq, lastEventAt: active.at } : { kind: 'idle' } }),
       events: notify => { observer = notify; return () => { observer = undefined; }; },
       nativeSessionFile: async () => path,
-      async dispose() { emit('exited'); },
+      async dispose() { await options?.beforeDispose?.(row); emit('exited'); },
       async prompt(input, { inputId = deliveryId(input) } = {}) {
         const bodyId = deliveryId(input);
         const requestId = randomUUID();
@@ -173,6 +174,85 @@ function fixture(t, options) {
   const git = (...args) => execFileSync('/usr/bin/git', args, { cwd: project, encoding: 'utf8' }).trim();
   return { daemon, spawn, barrier, read, policy, git, sessions, prompts, resumes, project };
 }
+
+for (const scenario of ['normalized acknowledgement', 'verified business turn', 'delivery grace', 'retiring write fence']) {
+  test(`role-name rotation uses ${scenario}`, async t => {
+    let advance = 0;
+    let keepOld = false;
+    let old;
+    const f = fixture(t, { now: () => Date.now() + advance, beforeDispose(row) {
+      if (keepOld && row.addr === old?.addr) throw Object.assign(new Error('Close outcome unknown'), { code: 'close-unknown' });
+    } });
+    const d = f.daemon();
+    ({ session: old } = await f.spawn(d, 'leader', 'OLD', undefined, { prompt: 'HOLD startup' }));
+    await d.tick();
+    f.sessions.get(old.addr).finish('Ready.');
+    await d.tick();
+    await assert.rejects(d.handle('rotate', { target: 'leader' }, old.addr), { code: 'invalid-arguments' });
+    const pending = d.handle('rotate', { target: 'leader' }).catch(error => ({ error }));
+    if (scenario === 'delivery grace') advance = 16 * 60_000;
+    for (let i = 0; i < 12 && f.sessions.size === 1; i++) {
+      await nextTurn();
+      await d.tick();
+    }
+    assert.equal(f.sessions.size, 2, (await Promise.race([pending, nextTurn()]))?.error?.message);
+    const next = [...f.sessions.keys()].find(addr => addr !== old.addr);
+    for (let i = 0; i < 8 && !f.prompts.some(item => item.addr === next); i++) await d.tick();
+    const wire = f.prompts.find(item => item.addr === next).input;
+    const ack = wire.match(/^HANDOVER-ACK [a-f0-9]+$/m)[0];
+    assert.equal((await d.handle('state', { target: 'leader' })).addr, old.addr);
+    assert.equal(d.liveCaller(next), undefined);
+    keepOld = scenario === 'retiring write fence';
+    const digest = wire.match(/^Brief SHA-256: ([a-f0-9]{64})$/m)[1];
+    f.sessions.get(next).finish(scenario === 'verified business turn' ?
+      `Brief SHA-256: ${digest}\nRulings SHA-256: ${rulingsVersion(f.project)}\nDONE reviewed rotation readiness` : `Received.\n> **${ack.toLowerCase()}**。`);
+    await d.tick();
+    const result = await pending;
+    assert.equal(result.rotation?.action, keepOld ? 'reconcile' : 'rotated', result.error?.message ?? JSON.stringify(result.rotation));
+    assert.equal((await d.handle('state', { target: 'leader' })).addr, next);
+    assert.equal(d.liveCaller(old.addr), undefined);
+    assert.equal(d.liveCaller(next)?.addr, next);
+    if (keepOld) {
+      assert.equal(result.rotation.state, 'retiring');
+      await assert.rejects(d.handle('send', { target: next, text: 'HOLD stale write' }, old.addr), { code: 'permission-denied' });
+      await assert.rejects(d.handle('rotation-policy', { action: 'scope', phase: 'P' }, old.addr), { code: 'permission-denied' });
+      assert.match(recordSeniorToolDenial(seniorToolLog(f.project, old.addr), f.project, old.cwd, 'Write',
+        { file_path: join(old.cwd, 'proof.md') }), /写入和新决策已冻结/);
+      const sent = await d.handle('send', { target: old.addr, text: 'HOLD route to incumbent', mode: 'queue' });
+      await d.tick();
+      assert.equal(f.prompts.find(item => deliveryId(item.input) === sent.id)?.addr, next);
+      keepOld = false;
+      assert.equal((await d.handle('rotate', { target: 'leader' })).rotation.action, 'rotated');
+    }
+    const status = await d.handle('state', { target: old.addr });
+    assert.equal(status.state, 'exited');
+  });
+}
+
+test('role budget records default shadow rotation once without a wake or successor', async t => {
+  const diagnostics = [];
+  let advance = 0;
+  const f = fixture(t, { report: line => diagnostics.push(line), now: () => Date.now() + advance });
+  const d = f.daemon();
+  const { session: leader } = await f.spawn(d, 'leader', 'OLD', undefined, { prompt: 'HOLD startup' });
+  await d.tick();
+  const runtime = f.sessions.get(leader.addr);
+  const transcript = await runtime.session.nativeSessionFile();
+  appendFileSync(transcript, [1, 2, 3].map(offset =>
+    JSON.stringify({ type: 'compacted', timestamp: new Date(Date.now() + offset).toISOString() }) + '\n').join(''));
+  runtime.finish('Ready.');
+  advance = 31_000;
+  await d.tick();
+  await d.tick();
+  const { notifications } = await d.handle('notifications', { history: true });
+  const shadow = notifications.filter(event => event.type === 'rotation-shadow');
+  assert.equal(shadow.length, 1, diagnostics.join('\n'));
+  assert.equal(shadow[0].status, 'warning');
+  assert.equal(shadow[0].reason, 'compaction-pressure');
+  assert.equal(shadow[0].logOnly, true);
+  assert.equal(f.sessions.size, 1);
+  assert.equal(f.prompts.length, 1);
+});
 
 test('module overflow is journaled and the next ordinary delivery drains it', async t => {
   const log = [];
@@ -554,7 +634,7 @@ test('Auditor wake overruns notify Super once per gate without proposing a rotat
   assert.equal((await budgets())[1].sampledAt, time);
 });
 
-test('an explicit window threshold waits for the native turn and in-flight card to settle', async t => {
+test('a Codex percentage threshold cannot propose rotation at an idle card boundary', async t => {
   let time = Date.now();
   const f = fixture(t, { now: () => time });
   f.policy({ roles: { leader: { maxContextFraction: 0.6 } } });
@@ -576,8 +656,7 @@ test('an explicit window threshold waits for the native turn and in-flight card 
   f.sessions.get(worker.addr).finish('DONE W');
   time += 31_000;
   await d.tick();
-  const [event] = await proposals();
-  assert.deepEqual([event.reason, event.usage.inputTokens, event.usage.contextWindow], ['context-window', 180_000, 300_000]);
+  assert.deepEqual(await proposals(), []);
 });
 
 function checkoutGateCandidate(f) {
@@ -2053,6 +2132,9 @@ test('an overdue agy TUI handover closes only its successor pane and retries per
   const nextPane = panes.get(next);
   advance = 15 * 60_000;
   await d.tick();
+  assert.deepEqual(kills, []);
+  advance += 121_000;
+  await d.tick();
   assert.deepEqual(kills, [nextPane.address]);
   assert.ok(!sends.includes(nextPane.address));
   assert.equal((await d.handle('state', { target: 'leader' })).addr, old.addr);
@@ -2060,7 +2142,7 @@ test('an overdue agy TUI handover closes only its successor pane and retries per
   // Releases before this fix could persist the failure without marking the job stopping.
   const jobPath = `loomd/sessions/${next}.json`;
   const job = f.read(jobPath);
-  assert.equal(job.handoverFailure.reason, 'self-rotation-overdue');
+  assert.equal(job.handoverFailure.reason, 'handover-delivery-timeout');
   delete job.stopping;
   writeFileSync(join(f.project, '.project', jobPath), JSON.stringify(job));
   d = f.daemon();
@@ -4271,6 +4353,19 @@ async function v2Fixture(t, options) {
   return { f, d, leader, auditor, superRole, note, scope, state, command, evidence, answer, rotate, verifyNote, reports,
     elapse: ms => { advance += ms; } };
 }
+
+test('v2 role-name rotation generates a note and waits for its independent witness', async t => {
+  const { f, d, leader, superRole, state, verifyNote } = await v2Fixture(t);
+  const { rotation } = await d.handle('rotate', { target: 'leader' }, superRole.addr);
+  assert.equal(rotation.status, 'scheduled');
+  await d.tick();
+  assert.equal(f.sessions.size, 3);
+  assert.equal(state().noteReviews[rotation.requestId].verification, undefined);
+  await verifyNote(leader, rotation.requestId);
+  await d.tick();
+  assert.equal(f.sessions.size, 4);
+  assert.equal((await d.handle('state', { target: 'leader' })).addr, leader.addr);
+});
 
 test('v2 holds the predecessor read-only until the other senior verifies, then reroutes and delivers the first action', async t => {
   const { f, d, leader, auditor, superRole, note, scope, state, command, evidence, answer, verifyNote } = await v2Fixture(t);

@@ -1,12 +1,14 @@
-import { createHash } from 'node:crypto';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runtimeDirectory } from '../cli/project.mjs';
 import { CommandError } from '../cli/sessions.mjs';
 import { createLifecycle, readRoster } from '../lib/agent-lifecycle/index.mjs';
+import { createStore } from '../lib/agent-lifecycle/lib/roster.mjs';
 import { createAgentReminders } from '../lib/agent-reminders/index.mjs';
 import { globalDir } from './global-registry.mjs';
 import { superRosterPath } from './super-lifecycle.mjs';
 import { inspectProcess } from './processes.mjs';
+import { sessionLaunchId } from './sessions.mjs';
 import { idleForRelease, isReleased } from './worker-retention.mjs';
 
 const roles = new Set(['super', 'leader', 'auditor', 'worker']);
@@ -27,7 +29,9 @@ export function rosterRows(project, indexRows) {
     offset = page.nextOffset;
   }
   const byAddress = new Map(indexRows.map(row => [row.addr, row]));
-  const represented = new Set(records.flatMap(record => [record.id, addrFor(record.session)]));
+  const { retired, pending } = roleRotationRoster(project)();
+  const represented = new Set([...retired.keys(), ...records.flatMap(record => [record.id, addrFor(record.session)])]);
+  for (const { plan } of pending.values()) if (plan.replacement) represented.add(addrFor(plan.replacement));
   const rows = records.flatMap(record => {
     const row = byAddress.get(addrFor(record.session));
     if (!row) return [];
@@ -40,18 +44,40 @@ export function rosterRows(project, indexRows) {
 }
 
 function sessionRecord(row, job) {
-  const generation = [job.host?.incarnation, job.paneBinding?.createdAt, job.paneBinding?.pid,
-    job.revivals?.length, job.resumes?.length, job.hotswaps?.length];
-  const launchId = row.addr + ':' + createHash('sha256').update(JSON.stringify(generation)).digest('hex').slice(0, 16);
+  const launchId = sessionLaunchId(row, job);
   return { cli: row.cli, model: row.model ?? 'default', effort: row.effort ?? null, cwd: row.cwd,
     sessionId: row.sessionId, launchId, channel: row.backend,
     ...(row.backend === 'headless' ? { oarId: row.addr } : { hcAddress: row.pane ?? row.addr, space: 'loom' }) };
 }
 
+export function roleRotationRoster(project) {
+  const path = pathFor(project);
+  const store = createStore(path);
+  let version;
+  let snapshot;
+  return () => {
+    const info = statSync(path, { bigint: true, throwIfNoEntry: false });
+    const current = info && [info.ino, info.mtimeNs, info.size].join(':');
+    if (snapshot && current === version) return snapshot;
+    const retired = new Map();
+    const pending = new Map();
+    for (const [id, plan] of Object.entries(store.read().roleRotations ?? {})) {
+      const previous = addrFor(plan.previous.session);
+      if (plan.phase === 'retiring' || plan.phase === 'complete') {
+        retired.set(previous, addrFor(plan.replacement));
+      }
+      if (plan.phase !== 'complete' && plan.phase !== 'retry') pending.set(plan.previous.role, { id, plan });
+    }
+    version = current;
+    return snapshot = { retired, pending };
+  };
+}
+
 export function lifecycleService(project, { sessions, delivery, now, report, idleMs, fixtureProfile,
-  workerFacts, retentionClose, resumeReleased, resumeInterrupted }) {
+  workerFacts, retentionClose, resumeReleased, resumeInterrupted,
+  roleRoster, roleRotation }) {
   const idle = new Map();
-  let rotationLaunch, manualRelease, resumed;
+  let rotationLaunch, manualRelease, resumed, roleRequest;
   const reminder = createAgentReminders({
     directory: join(runtimeDirectory(project), 'lifecycle-reminders'),
     state: { subscribe: () => () => {} }, sender: 'loom', repeatMs: [], escalation: {}, monitor: undefined,
@@ -69,6 +95,16 @@ export function lifecycleService(project, { sessions, delivery, now, report, idl
   const lifecycle = createLifecycle({
     rosterPath: pathFor(project), clock: now, idleMsFor: record => idleMs(sessions.rowFor(addrFor(record.session))),
     ...(fixtureProfile && { validateProfile() {} }),
+    rotation: roleRotation && { ...roleRotation.ports,
+      async resolveLaunch({ attemptId }) {
+        const job = [...sessions.jobs.values()].find(candidate => candidate.roleRotationAttempt === attemptId);
+        if (!job) return { status: 'absent' };
+        const row = sessions.rowFor(job.row.addr);
+        if (row?.endedAt != null) return { status: 'absent' };
+        return row?.sessionId && sessions.lifecycleAttached(row) ?
+          { status: 'found', session: sessionRecord(row, job) } : { status: 'unknown' };
+      },
+    },
     state: { subscribe: () => () => {}, snapshot: () => [...idle.values()].map(item => item.observation) },
     reminders: { ...reminder, add: input => reminder.add({ ...input, dueAt: Date.now() }) },
     async confirmPreviousExit(record) {
@@ -90,6 +126,7 @@ export function lifecycleService(project, { sessions, delivery, now, report, idl
         const job = row && sessions.jobs.get(row.addr);
         if (!job || !sessions.lifecycleAttached(row) || row.sessionId !== record.sessionId || row.cwd !== record.cwd ||
             sessionRecord(row, job).launchId !== record.launchId || !await sessions.verifyLifecycleSession(row)) return { ok: false };
+        if (roleRequest?.row.addr === row.addr) await roleRotation.observe(row);
         const cached = idle.get(addressOf(record));
         if (cached) {
           const view = await sessions.transport.inspect(sessions.targetBinding(row));
@@ -101,6 +138,10 @@ export function lifecycleService(project, { sessions, delivery, now, report, idl
       },
       async close(record) {
         const row = sessions.rowFor(addrFor(record));
+        if (roleRequest && (roleRequest.row?.addr === row?.addr || sessions.jobs.get(row?.addr)?.roleRotationAttempt)) {
+          await roleRotation.close(row, record);
+          return { closed: true, remainingPids: [] };
+        }
         const idleView = idle.get(addressOf(record));
         const release = manualRelease ?? idleView;
         if (release) await retentionClose(row, release.view, release.at, release.by, release.context);
@@ -114,7 +155,7 @@ export function lifecycleService(project, { sessions, delivery, now, report, idl
         return sessionRecord(resumed.session, sessions.jobs.get(row.addr));
       },
       async open(spec) {
-        const row = await rotationLaunch(spec);
+        const row = spec.rotationAttemptId ? await roleRotation.open(roleRequest.row, spec) : await rotationLaunch(spec);
         return sessionRecord(row, sessions.jobs.get(row.addr));
       },
     },
@@ -139,6 +180,7 @@ export function lifecycleService(project, { sessions, delivery, now, report, idl
     const inputs = rows.flatMap(row => {
       const job = sessions.jobs.get(row.addr);
       if (!job || moved.has(row.addr) || !roles.has(row.role) || job.schedulePlaceholder ||
+          job.roleRotationAttempt && !prior.has(row.addr) ||
           job.selfRotationId && !job.handoverBound && !job.handoverFailure) return [];
       const old = prior.get(row.addr);
       if (job.handoverBound && job.selfRotationId && !old) return [];
@@ -215,6 +257,22 @@ export function lifecycleService(project, { sessions, delivery, now, report, idl
     } finally { rotationLaunch = undefined; }
   }
 
+  async function rotateRole(row) {
+    if (roleRequest) {
+      if (row.role === roleRequest.row.role) return roleRequest.result;
+      throw new CommandError('rotation-in-progress', 'A role rotation is already in progress');
+    }
+    const pending = roleRoster().pending.get(row.role);
+    const request = roleRequest = { row: pending ? sessions.rowFor(addrFor(pending.plan.previous.session)) : row };
+    request.result = (async () => {
+      if (!pending) await sync();
+      if (request.row?.endedAt === null && pending?.plan.phase !== 'retiring') await roleRotation.observe(request.row);
+      return lifecycle.rotateRole({ project: row.project, role: row.role }, { planId: pending?.id });
+    })();
+    try { return await request.result; }
+    finally { roleRequest = undefined; }
+  }
+
   async function cancelRotation(row, job) {
     const id = identityFor(row);
     const handover = lifecycle.rotationHandover(id);
@@ -254,7 +312,7 @@ export function lifecycleService(project, { sessions, delivery, now, report, idl
     return lifecycle.recover(plan, { execute: true, delegatedLayer: layer });
   }
 
-  return { sync, observeIdle, reclaim, release, resume, beginRotation, cancelRotation, retireRotation, recover,
+  return { sync, observeIdle, reclaim, release, resume, beginRotation, rotateRole, cancelRotation, retireRotation, recover,
     decide: card => lifecycle.decideResume(card),
     close() { lifecycle.dispose(); reminder.close(); } };
 }

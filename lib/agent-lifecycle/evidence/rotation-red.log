@@ -1,0 +1,172 @@
+cwd=/Users/sun/Code/exp-relay/agent-lifecycle
+TMPDIR="$PWD/.rotation-check/tmp" HOME="$PWD/.rotation-check/home" /opt/homebrew/bin/node --test test/rotation-evaluation.test.mjs test/role-rotation.test.mjs
+✖ rotateRole inherits the roster profile, delivers a compact brief, then atomically switches before graceful close (16.264125ms)
+✖ invariant [retry] waits past one slow turn and accepts verified first real business receipt (14.322083ms)
+▶ invariant [retry] startup, identity, delivery, receipt, and pre-switch storage errors preserve the predecessor
+  ✖ open (27.423125ms)
+  ✖ verify (23.922334ms)
+  ✖ deliver (23.90175ms)
+  ✖ receipt (27.900166ms)
+  ✖ storage (15.866125ms)
+  ✖ window (16.06575ms)
+✖ invariant [retry] startup, identity, delivery, receipt, and pre-switch storage errors preserve the predecessor (136.071875ms)
+✖ invariant [idempotency] concurrent command and cleanup retry never create two pending successors (22.493291ms)
+▶ invariant [persistence] a failed close restores the verified predecessor; an uncertain close preserves the active successor
+  ✖ true (10.258166ms)
+  ✖ false (10.113041ms)
+✖ invariant [persistence] a failed close restores the verified predecessor; an uncertain close preserves the active successor (20.830375ms)
+✖ Claude uses fixed 650k/850k lines and needs two consecutive distinct same-generation turns (0.706042ms)
+✖ agy and Codex ignore context percentage; high compaction needs both corroborating readings (0.08375ms)
+✖ quality requires two independent verified factual errors within one registration (0.079333ms)
+✖ invariant [idempotency] shadow assessments never execute and suppress repeated proposals (0.099917ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 0
+ℹ fail 17
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 292.673917
+
+✖ failing tests:
+
+test at test/role-rotation.test.mjs:42:1
+✖ rotateRole inherits the roster profile, delivers a compact brief, then atomically switches before graceful close (16.264125ms)
+  TypeError: f.api.rotateRole is not a function
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:52:30)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3)
+
+test at test/role-rotation.test.mjs:67:1
+✖ invariant [retry] waits past one slow turn and accepts verified first real business receipt (14.322083ms)
+  TypeError: f.api.rotateRole is not a function
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:81:30)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+
+test at test/role-rotation.test.mjs:90:13
+✖ open (27.423125ms)
+  TypeError: f.api.rotateRole is not a function
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:112:34)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:90:5)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+
+test at test/role-rotation.test.mjs:90:13
+✖ verify (23.922334ms)
+  TypeError: f.api.rotateRole is not a function
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:112:34)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:90:5)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+
+test at test/role-rotation.test.mjs:90:13
+✖ deliver (23.90175ms)
+  TypeError: f.api.rotateRole is not a function
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:112:34)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:90:5)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+
+test at test/role-rotation.test.mjs:90:13
+✖ receipt (27.900166ms)
+  TypeError: f.api.rotateRole is not a function
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:112:34)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:90:5)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+
+test at test/role-rotation.test.mjs:90:13
+✖ storage (15.866125ms)
+  ReferenceError: Cannot access 'f' before initialization
+      at atomicRename (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:93:27)
+      at writeAtomically (file:///Users/sun/Code/exp-relay/agent-lifecycle/lib/roster.mjs:110:5)
+      at file:///Users/sun/Code/exp-relay/agent-lifecycle/lib/roster.mjs:138:47
+      at file:///Users/sun/Code/exp-relay/agent-lifecycle/lib/lifecycle.mjs:115:7
+      at transaction (file:///Users/sun/Code/exp-relay/agent-lifecycle/lib/roster.mjs:138:28)
+      at file:///Users/sun/Code/exp-relay/agent-lifecycle/lib/roster.mjs:146:35
+
+test at test/role-rotation.test.mjs:90:13
+✖ window (16.06575ms)
+  TypeError: f.api.rotateRole is not a function
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:112:34)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:90:5)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+
+test at test/role-rotation.test.mjs:122:1
+✖ invariant [idempotency] concurrent command and cleanup retry never create two pending successors (22.493291ms)
+  TypeError: f.api.rotateRole is not a function
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:130:29)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+
+test at test/role-rotation.test.mjs:143:13
+✖ true (10.258166ms)
+  TypeError: f.api.rotateRole is not a function
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:155:34)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:143:5)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+
+test at test/role-rotation.test.mjs:143:13
+✖ false (10.113041ms)
+  TypeError: f.api.rotateRole is not a function
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:155:34)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/role-rotation.test.mjs:143:5)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+
+test at test/rotation-evaluation.test.mjs:9:1
+✖ Claude uses fixed 650k/850k lines and needs two consecutive distinct same-generation turns (0.706042ms)
+  TypeError: lifecycle.evaluateRotation is not a function
+      at evaluate (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/rotation-evaluation.test.mjs:11:77)
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/rotation-evaluation.test.mjs:13:16)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1201:25)
+      at Test.start (node:internal/test_runner/test:1096:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:385:17)
+
+test at test/rotation-evaluation.test.mjs:28:1
+✖ agy and Codex ignore context percentage; high compaction needs both corroborating readings (0.08375ms)
+  TypeError: lifecycle.evaluateRotation is not a function
+      at evaluate (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/rotation-evaluation.test.mjs:30:43)
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/rotation-evaluation.test.mjs:31:18)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1201:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+      at Test.postRun (node:internal/test_runner/test:1330:19)
+      at Test.run (node:internal/test_runner/test:1258:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3)
+
+test at test/rotation-evaluation.test.mjs:42:1
+✖ quality requires two independent verified factual errors within one registration (0.079333ms)
+  TypeError: lifecycle.evaluateRotation is not a function
+      at evaluate (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/rotation-evaluation.test.mjs:43:52)
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/rotation-evaluation.test.mjs:45:15)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1201:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+      at Test.postRun (node:internal/test_runner/test:1330:19)
+      at Test.run (node:internal/test_runner/test:1258:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+
+test at test/rotation-evaluation.test.mjs:54:1
+✖ invariant [idempotency] shadow assessments never execute and suppress repeated proposals (0.099917ms)
+  TypeError: lifecycle.evaluateRotation is not a function
+      at evaluate (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/rotation-evaluation.test.mjs:57:57)
+      at TestContext.<anonymous> (file:///Users/sun/Code/exp-relay/agent-lifecycle/test/rotation-evaluation.test.mjs:63:20)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1201:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+      at Test.postRun (node:internal/test_runner/test:1330:19)
+      at Test.run (node:internal/test_runner/test:1258:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7)
+exit=1

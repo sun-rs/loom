@@ -1,0 +1,7 @@
+cwd=/Users/sun/Code/exp-relay/agent-lifecycle
+rg --hidden --no-ignore -l -e eyJ\[A-Za-z0-9_-\]\{10,\}\\.\[A-Za-z0-9_-\]\{10,\}\\.\[A-Za-z0-9_-\]\{10,\} -e \\bsk-\[A-Za-z0-9_-\]\{16,\} -e Bearer\[\[:space:\]\]+\[A-Za-z0-9._-\]\{12,\} -e \\b\[A-Za-z0-9._%+-\]+@\[A-Za-z0-9.-\]+\\.\[A-Za-z\]\{2,\}\\b -e -----BEGIN\ \(\[A-Z\ \]+\ \)\?PRIVATE\ KEY----- -e \\b\(\?:AKIA\|ASIA\)\[A-Z0-9\]\{16\}\\b\|\\bgh\[pousr\]_\[A-Za-z0-9_\]\{20,\}\|\\bxox\[baprs\]-\[A-Za-z0-9-\]\{15,\}\|\\bAIza\[A-Za-z0-9_-\]\{35\}\\b .
+credential_scan_exit=1
+0 credential-shaped matches
+rg --hidden --no-ignore -l -e https\?://\[A-Za-z0-9\] -e wss\?://\[A-Za-z0-9\] -e node:\(http2\?\|https\|net\|tls\|dgram\) -e \\b\(fetch\|WebSocket\|XMLHttpRequest\|EventSource\)\\s\*\\\( .
+egress_scan_exit=1
+0 external endpoint or network API matches

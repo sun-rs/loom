@@ -182,7 +182,7 @@ export function organization(project, index, sessions, mail, now, report) {
         const facts = body ? checkFacts(body, row.cwd, project, observation.gitObservation, { quotedMisses, noticeIds, plannedPaths }) :
           { checked: 0, misses: [] };
         if (facts.misses.length && (settings.factMiss || ['leader', 'auditor'].includes(row.role))) {
-          add('fact-miss', key, { turn: key, misses: facts.misses.slice(0, 5), count: facts.misses.length });
+          add('fact-miss', key, { turn: key, sessionId: row.sessionId, generation: sessions.generation?.(row), misses: facts.misses.slice(0, 5), count: facts.misses.length });
         }
         if (!job.rotationV2 && rotation?.boundAt != null && body && (turn === handoverTurn ||
             endedAt >= (rotation.firstReportAt ?? handoverTurn?.at ?? Infinity))) {

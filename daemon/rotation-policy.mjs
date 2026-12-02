@@ -53,7 +53,7 @@ export const rotationReasonText = code => ({
 }[code] ?? code);
 const open = message => !deliveryFailed(message) && !message.completion;
 const rotationStatePath = project => join(runtimeDirectory(project), 'rotation-v2.json');
-const handoverFields = ['Status', 'Case ledger', 'Rejected options and reasons', 'Unresolved items', 'User preferences and trust', 'Next action', 'Rerouted messages'];
+export const handoverFields = ['Status', 'Case ledger', 'Rejected options and reasons', 'Unresolved items', 'User preferences and trust', 'Next action', 'Rerouted messages'];
 export const missingHandoverFields = note => {
   const fields = new Map(note.split(/^#{1,3}\s+/m).slice(1).map(section => {
     const [label, ...body] = section.trim().split(/\r?\n/);

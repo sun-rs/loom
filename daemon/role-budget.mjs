@@ -1,9 +1,13 @@
+import { join } from 'node:path';
+import { runtimeDirectory } from '../cli/project.mjs';
+import { readText, writeState } from './io.mjs';
 import { projectCost, pyramidSampleReady, pyramidWindowMs } from '../cli/cost.mjs';
 import { historyReader } from '../cli/history.mjs';
 import { readArtifacts } from '../cli/artifacts.mjs';
 import { timestamp } from '../cli/turns.mjs';
 import { turnTools } from '../lib/turn-tools.mjs';
 import { agyToolOutput, seniorOutputCategory, sumOutputTokens } from '../lib/senior-tool-output.mjs';
+import { evaluateRotation } from '../lib/agent-lifecycle/index.mjs';
 import { rootEvents, sessionContext } from '../lib/session-context.mjs';
 
 const sampleIntervalMs = 30_000;
@@ -28,11 +32,14 @@ export function rotationReason(policy, role, { gate, inputTokens, contextWindow,
   if (gate && config.rotateAt === 'gate') return 'gate';
 }
 
-export function roleBudget(project, { now, sessions, notifications, batchDeliveryId, report, signalRotation, observeRotation, policyV2 }) {
+export function roleBudget(project, { now, sessions, notifications, batchDeliveryId, report, signalRotation, observeRotation, policyV2, shadowWindow, factualErrors }) {
   const sampled = new Map();
   const boundaries = new Map();
   const pyramids = new Map();
   const nativeContexts = new Map();
+  const shadowPath = join(runtimeDirectory(project), 'rotation-shadow.json');
+  const shadowStates = new Map(Object.entries(JSON.parse(readText(shadowPath, '{}'))));
+  let checkpoint = JSON.stringify(Object.fromEntries(shadowStates));
   const artifacts = readArtifacts(project);
 
   function assessAuditor(rows, reader, boundary) {
@@ -71,10 +78,31 @@ export function roleBudget(project, { now, sessions, notifications, batchDeliver
     const snapshot = await sessions.transport.inspect(sessions.targetBinding(row)).catch(() => undefined);
     const usage = readContext(row, reader, snapshot);
     nativeContexts.set(row.addr, usage);
+    if (row.sessionId) {
+      const { transcriptBytes, items } = reader.sessionHistory(row);
+      const observedTurns = items.filter(({ turn }) =>
+        timestamp(turn.startedAt) >= row.startedAt && turn.endedAt);
+      const businessTurns = Math.max(0, observedTurns.length - 1);
+      const identity = { generation: sessions.generation(row), sessionId: row.sessionId };
+      const signals = { ...identity, tokens: observedTurns.at(-1)?.turn.calls?.at(-1)?.inputTokens, turn: observedTurns.length,
+        compactions: row.cli === 'agy' && usage.compactions === 0 ? null : usage.compactions,
+        sessionBytes: transcriptBytes, businessTurns, factualErrors: factualErrors?.(row, identity),
+        window: shadowWindow?.(row, snapshot) };
+      const result = evaluateRotation({ ...identity, id: row.addr, project: name, role: row.role, cli: row.cli, status: 'live' },
+        signals, { now: at, previous: shadowStates.get(row.addr) });
+      shadowStates.set(row.addr, result.state);
+      for (const proposal of result.proposals) notifications.add({
+        id: 'rotation-shadow:' + proposal.key, project: name, addr: row.addr, role: row.role,
+        type: 'rotation-shadow', at, mode: result.mode, status: result.status, reason: proposal.code,
+        window: result.window, suggestedAction: result.suggestedAction, usage: result.readings, logOnly: true,
+        text: `${row.role} ${result.mode} rotation ${proposal.code} · ${result.suggestedAction}`,
+      });
+    }
     if (policyV2?.()) return observeRotation(row, usage, snapshot, safe);
     if (!safe || snapshot?.state !== 'idle' || snapshot.active || snapshot.userPrompt) return;
     const gate = gateBoundaryEvent?.at >= row.startedAt ? gateBoundaryEvent.gate : undefined;
-    const reason = rotationReason(policy, row.role, { gate, ...usage });
+    const reason = rotationReason(policy, row.role, row.cli === 'claude' ? { gate, ...usage } :
+      { gate, compactions: usage.compactions });
     if (!reason || !signalRotation?.(row, reason)) return;
     notifications.add({ id: `${row.role}-rotation:` + batchDeliveryId(name, row.addr), project: name, at, addr: row.addr,
       role: row.role, type: `${row.role}-rotation-proposed`, ...(gate && { gate }), usage, reason, logOnly: true,
@@ -122,20 +150,25 @@ export function roleBudget(project, { now, sessions, notifications, batchDeliver
     async check(name, rows, policy, { completeGate, safe, boundaryKey, leader, auditor, gateRecorded = false } = {}) {
       const at = now();
       const periodic = at - (sampled.get(name) ?? -Infinity) >= sampleIntervalMs;
-      const configured = policyV2?.() || [leader, auditor].some(row => row &&
-        ['rotateAt', 'maxContextTokens', 'maxContextFraction', 'minRemainingAfterCompaction', 'rotateAtCompactions']
-          .some(key => policy.roles?.[row.role]?.[key] !== undefined));
-      if (!safe) boundaries.delete(name);
-      const newBoundary = configured && safe && boundaryKey !== undefined && boundaries.get(name) !== boundaryKey;
+      const boundary = boundaryKey === undefined ? undefined : JSON.stringify([safe, boundaryKey]);
+      const newBoundary = boundary !== undefined && boundaries.get(name) !== boundary;
       if (!completeGate && !gateRecorded && !periodic && !newBoundary) return;
-      for (const row of rows) if (row.endedAt != null) nativeContexts.delete(row.addr);
+      for (const row of rows) if (row.endedAt != null) {
+        nativeContexts.delete(row.addr);
+        shadowStates.delete(row.addr);
+      }
       const events = notifications.list(name, false, true);
       const gate = events.findLast(gateBoundary);
       const boundaryEvent = events.findLast(auditorBudgetBoundary);
       const id = 'auditor-budget:' + batchDeliveryId(name, boundaryEvent?.id ?? '');
       const reader = historyReader(project);
       if (!completeGate) for (const row of [leader, auditor]) await assessRotation(name, row, reader, gate, policy, at, safe);
-      if (newBoundary) boundaries.set(name, boundaryKey);
+      if (newBoundary) boundaries.set(name, boundary);
+      const state = JSON.stringify(Object.fromEntries(shadowStates));
+      if (state !== checkpoint) {
+        writeState(shadowPath, state + '\n');
+        checkpoint = state;
+      }
       if (gateRecorded || !completeGate && !periodic) return;
       const prior = events.find(event => event.id === id);
       if (prior) {

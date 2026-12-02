@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { homedir } from 'node:os';
@@ -101,9 +101,15 @@ function defaultTrustWorkspace(project, cwd) {
   } catch { return false; }
 }
 
+export function sessionLaunchId(row, job) {
+  const generation = [job.host?.incarnation, job.paneBinding?.createdAt, job.paneBinding?.pid,
+    job.revivals?.length, job.resumes?.length, job.hotswaps?.length];
+  return row.addr + ':' + createHash('sha256').update(JSON.stringify(generation)).digest('hex').slice(0, 16);
+}
+
 export function ownedSessions(project, index, report, {
   open, exportOpenCode, openPane = openTui, getPane = ownedPane, callHc = hc, controller, layout, capabilities, hostGrants, memoryInjection,
-  observeAccounts, observeAccountDiagnostics, observeAccountIncidents, accountBinding, accountStatusline, agentState,
+  observeAccounts, observeAccountDiagnostics, observeAccountIncidents, accountBinding, accountStatusline, agentState, roleRoster,
 } = {}) {
   const path = join(runtimeDirectory(project), 'sessions');
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -125,7 +131,7 @@ export function ownedSessions(project, index, report, {
     const row = rowFor(addr);
     const job = jobs.get(addr);
     if (job && restored.has(addr) && row?.endedAt === null && roles.includes(row.role) && !job.stopping && !isReleased(job) &&
-        !awaitingBrief(job) && routeParent(addr)?.addr === addr) return row;
+        !awaitingBrief(job) && !retiring(addr) && routeParent(addr)?.addr === addr) return row;
   };
   const file = addr => join(path, `${addr}.json`);
   for (const entry of readdirSync(path, { withFileTypes: true })) {
@@ -622,11 +628,16 @@ export function ownedSessions(project, index, report, {
     if (row.endedAt !== null) throw new ErrorCode('not-ready', `Session has ended: ${row.addr}`);
   }
 
+  const retiring = addr => roleRoster?.().retired.has(addr);
+  const stagedRotation = job => job?.roleRotationAttempt && roleRoster?.().retired.get(job.handoverFrom) !== job.row.addr;
   function successorOf(addr) {
+    const successor = roleRoster?.().retired.get(addr);
+    if (successor) return jobs.get(successor);
     return [...jobs.values()].find(job => job.handoverBound && job.handoverFrom === addr);
   }
 
-  const awaitingBrief = job => job?.handoverAck && !job.handoverBound && !job.stopping && !job.handoverFailure;
+  const awaitingBrief = job => (stagedRotation(job) || job?.handoverAck && !job.handoverBound) &&
+    !job.stopping && !job.handoverFailure;
 
   function routeParent(addr) {
     const row = rowFor(addr);
@@ -638,6 +649,7 @@ export function ownedSessions(project, index, report, {
       if (current.endedAt === null) live = current;
     }
     if (current.endedAt === null) return current;
+    if (retiring(addr)) return current;
     return rows().findLast(candidate => candidate.role === current.role && candidate.project === current.project &&
       candidate.startedAt > current.startedAt && candidate.endedAt === null && restored.has(candidate.addr) &&
       !awaitingBrief(jobs.get(candidate.addr)) && !jobs.get(candidate.addr)?.stopping &&
@@ -646,6 +658,10 @@ export function ownedSessions(project, index, report, {
 
   function checkRotation(name, role, successor) {
     if (temporaryRole(role)) return;
+    const rolePending = roleRoster?.().pending;
+    if ([...(rolePending?.values() ?? [])].some(({ plan }) => plan.previous.project === name)) {
+      throw new ErrorCode('rotation-in-progress', 'A managed role rotation is in progress');
+    }
     const pending = index.rotations().find(item => item.project === name && item.successor !== successor &&
       item.verifiedAt === null && item.failedAt === null);
     if (pending) throw new ErrorCode('rotation-in-progress', `${pending.role} rotation to ${pending.successor} awaits a verified report`);
@@ -695,9 +711,7 @@ export function ownedSessions(project, index, report, {
     }
   }
 
-  async function retirePredecessor(job, retireRotation) {
-    if (!job.handoverBound || job.rotationV2 && !job.rotationV2Finalized) return;
-    const old = rowFor(job.handoverFrom);
+  async function publishSuccessor(job) {
     if (job.herdr && !job.herdrPublished) {
       const row = rowFor(job.row.addr);
       const terminal = await getPane(job, row);
@@ -706,6 +720,12 @@ export function ownedSessions(project, index, report, {
       job.herdrPublished = true;
       save(job);
     }
+  }
+
+  async function retirePredecessor(job, retireRotation) {
+    if (!job.handoverBound || job.rotationV2 && !job.rotationV2Finalized) return;
+    const old = rowFor(job.handoverFrom);
+    await publishSuccessor(job);
     if (old?.endedAt !== null || !jobs.has(old.addr)) return;
     const successor = routeParent(old.addr);
     if (successor.addr === old.addr || successor.endedAt !== null) return;
@@ -739,7 +759,7 @@ export function ownedSessions(project, index, report, {
 
   async function prepareJob(input, caller, checkBarrier, occupies, handoverState, selfHandoff) {
     const resumeSession = input['resume-session'];
-    const validPrompt = resumeSession !== undefined
+    const validPrompt = resumeSession !== undefined || selfHandoff?.roleRotationAttempt
       ? (input.prompt === undefined || validInput(input.prompt))
       : validInput(input.prompt);
     if (!roles.includes(input.role) || !hasText(input.cwd) || !validPrompt ||
@@ -779,7 +799,7 @@ export function ownedSessions(project, index, report, {
     }
     const existing = new Set(rows().map(row => row.project));
     const name = parent?.project ?? (existing.size === 1 ? existing.values().next().value : project);
-    if (predecessor) checkRotation(name, input.role);
+    if (predecessor && !selfHandoff?.roleRotationAttempt) checkRotation(name, input.role);
     const deliver = input.role === 'worker' ? input.deliver ?? 'stream' : undefined;
     let gate;
     if (deliver === 'barrier') {
@@ -818,12 +838,12 @@ export function ownedSessions(project, index, report, {
     let handoverDigest;
     let compactHandover;
     let handoverItems;
-    if (predecessor) {
-      const { brief } = await generateBrief({ role: input.role, project: name, projectDir: project, from: predecessor.addr,
+    if (predecessor && !selfHandoff?.roleRotationAttempt) {
+      const { brief } = selfHandoff?.automatic ? { brief: selfHandoff.note } : await generateBrief({ role: input.role, project: name, projectDir: project, from: predecessor.addr,
         index, locate: false });
       if (!temporaryRole(input.role)) {
         handoverAck = `HANDOVER-ACK ${randomUUID()}`;
-        const state = input.role === 'leader' || selfHandoff ? `\n\n${handoverState(predecessor)}` : '';
+        const state = !selfHandoff?.automatic && (input.role === 'leader' || selfHandoff) ? `\n\n${handoverState(predecessor)}` : '';
         const note = extractOutstanding(selfHandoff?.urgent ? undefined : selfHandoff?.note);
         const startup = extractOutstanding(prompt);
         handoverItems = [...new Set([...firstActions(selfHandoff?.note), ...firstActions(prompt)])];
@@ -854,7 +874,7 @@ export function ownedSessions(project, index, report, {
       prompt = [prompt, conventions, roleCore(row.role),
         '## Loom dispatch baseline\n' + workerCheckpointText(checkpoint),
         integration && skillModules(['worker-integration']).text, memory].filter(Boolean).join('\n\n');
-    } else if (!resumeSession) {
+    } else if (!resumeSession && !selfHandoff?.roleRotationAttempt && !selfHandoff?.automatic) {
       prompt = `${heading}\n${roleCore(row.role)}\n\n## Startup request\n${prompt}`;
       if (rotatingRoles.includes(row.role)) {
         try { prompt = (await memoryInjection?.()?.legacySeniorPrompt(row) ?? '') + prompt; }
@@ -893,6 +913,7 @@ export function ownedSessions(project, index, report, {
       ...(herdr && { herdr }),
       ...(handoverAck && { handoverAck, handoverDigest, rotationFacts: selfHandoff?.expectedFacts }),
       ...(handoverItems?.length && { handoverItems }),
+      ...(selfHandoff?.roleRotationAttempt && { roleRotationAttempt: selfHandoff.roleRotationAttempt }),
       ...(selfHandoff?.id && { selfRotationId: selfHandoff.id }),
       ...(selfHandoff?.v2 && { rotationV2: true, rotationPhase: selfHandoff.phase,
         ...(selfHandoff.noteReview && { rotationNoteReview: selfHandoff.noteReview }) }),
@@ -1146,7 +1167,7 @@ export function ownedSessions(project, index, report, {
         ...(row.role === 'worker' && { waveParent: row.parent }) });
     }
     restored.add(row.addr);
-    if (job.handoverFrom && !job.handoverBound && !job.handoverAck) bindSuccessor(rowFor(job.handoverFrom), row);
+    if (job.handoverFrom && !job.roleRotationAttempt && !job.handoverBound && !job.handoverAck) bindSuccessor(rowFor(job.handoverFrom), row);
     return row;
   }
 
@@ -1177,7 +1198,12 @@ export function ownedSessions(project, index, report, {
     const { addr } = message.target;
     const job = jobs.get(addr);
     if (!job || temporaryRole(job.row.role)) return false;
+    if (retiring(addr)) return true;
     if (awaitingBrief(job)) return message.id !== job.firstId;
+    if (roleRoster?.().pending.has(job.row.role)) {
+      const { plan } = roleRoster().pending.get(job.row.role);
+      if (plan.phase !== 'retiring' && plan.previous.session.launchId.startsWith(addr + ':')) return true;
+    }
     return message.mode === 'queue' && !message.startup && [...jobs.values()].some(candidate =>
       candidate.handoverAck && candidate.handoverFrom === addr &&
       (candidate.handoverBound || awaitingBrief(candidate) && rowFor(candidate.row.addr)?.endedAt === null));
@@ -1901,14 +1927,14 @@ export function ownedSessions(project, index, report, {
     lifecycleAttached: row => Boolean(row?.endedAt === null && restored.has(row.addr) &&
       !jobs.get(row.addr)?.stopping && !jobs.get(row.addr)?.hotswap &&
       (row.backend === 'headless' ? running.has(row.addr) && !unavailableObservations.has(running.get(row.addr)) : bindings.has(row.addr))),
-    verifyLifecycleSession,
+    verifyLifecycleSession, generation: row => sessionLaunchId(row, jobs.get(row.addr)),
     observationOnline: row => row.backend === 'headless' ?
       running.has(row.addr) && !unavailableObservations.has(running.get(row.addr)) : agentState.hcOnline(), targetBinding, transport, requestedMode, canInterrupt, resolve, requireLive, prepareJob, persistJob,
     activate, failSpawn, failHandover, runtimeSelection, refresh, stop, closeWorker, release, resume, resumeSession, setRetention,
     sessionCodexHome, suspendForHotswap, resumeFromHotswap,
     verifyWorkerStart, workerHandoff, sessionMemory, sessionProcesses,
     shutdown, upgradeSessions, upgradeHolder, jobs, managedHc, sealed, lastActivity,
-    routeParent, bindSuccessor, retirePredecessor, finalizeV2, legacyPeerCaller, legacySessions, liveCaller, successorOf, holdsForHandover, rememberUserPrompt, pathWarnings, rememberLiveness, adoptLayout,
+    routeParent, awaitingBrief, retiring, bindSuccessor, publishSuccessor, retirePredecessor, finalizeV2, legacyPeerCaller, legacySessions, liveCaller, successorOf, holdsForHandover, rememberUserPrompt, pathWarnings, rememberLiveness, adoptLayout,
     runtimeContext: addr => running.get(addr)?.session.contextUsage?.()?.value,
     markHandoverStarted(job) {
       save({ ...job, handoverWorkStarted: true });

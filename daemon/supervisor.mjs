@@ -1,4 +1,4 @@
-import { lifecycleService, rosterRows } from './lifecycle-service.mjs';
+import { lifecycleService, roleRotationRoster, rosterRows } from './lifecycle-service.mjs';
 import { accountSettings, codexAccountBinding, projectAccounts } from '../lib/account-runtime/index.mjs';
 import { quotaReminders } from './quota-reminders.mjs';
 import { agyAccountSwitch } from '../lib/account-runtime/switch-agy.mjs';
@@ -67,8 +67,9 @@ import { createProjectMemory } from './project-memory.mjs';
 import { createMemoryInjection, sessionMemoryBinding } from './session-memory-injection.mjs';
 import { codexMemoryArgs, memoryIsolationCoverage } from '../lib/agent-memory/memory/launch-config.mjs';
 import { durableUserMessage } from '../lib/agent-memory/memory/prompts.mjs';
-import { rotationPolicy } from './rotation-policy.mjs';
-import { selfRotation } from './self-rotation.mjs';
+import { handoverFields, rotationPolicy } from './rotation-policy.mjs';
+import { acknowledges, buildHandoverBrief } from '../lib/agent-lifecycle/lib/rotation-handover.mjs';
+import { roleRotationTarget, selfRotation } from './self-rotation.mjs';
 import { approvedWaves, handoffReason, idleForRelease, isReleased, releaseConditions, retainedState, retirementReason, retentionStatus,
   nativeCompaction, reuseStatus, workerCardId, workerContext, workerDetails, workerIdleSince, workerMetrics, workerResultReceiptMs,
   workerStalledSince } from './worker-retention.mjs';
@@ -142,8 +143,9 @@ export function createSupervisor(project, {
   const localAgentState = sessionOptions?.agentState ? undefined :
     createAgentState({ directory: agentStateDirectory(project), hc: false });
   const stopLocalAgentState = localAgentState?.subscribe(() => {});
+  const roleRoster = roleRotationRoster(project);
   const sessions = ownedSessions(project, index, report, {
-    ...sessionOptions, agentState: sessionOptions?.agentState ?? localAgentState, hostGrants: grants,
+    ...sessionOptions, agentState: sessionOptions?.agentState ?? localAgentState, roleRoster, hostGrants: grants,
     ...accounts.collectors, memoryInjection: () => injection,
   });
   const projectMemory = createProjectMemory(project, { sessions, now, report, options: memoryOptions,
@@ -498,6 +500,16 @@ export function createSupervisor(project, {
     return messageId;
   }
   const budget = roleBudget(project, { now, sessions, notifications, batchDeliveryId, report, signalRotation: rotation.propose,
+    shadowWindow: roleRotationWindow,
+    factualErrors(row, identity) {
+      const seen = new Set();
+      return org.notices().filter(event => event.type === 'fact-miss' && event.addr === row.addr &&
+        event.sessionId === identity.sessionId && event.generation === identity.generation).flatMap(event => {
+        const independent = event.misses.some(({ kind, value }) => !seen.has(JSON.stringify([kind, value])));
+        for (const { kind, value } of event.misses) seen.add(JSON.stringify([kind, value]));
+        return independent ? [{ ...identity, id: event.id, verified: true, independent: true }] : [];
+      });
+    },
     observeRotation: (row, usage, snapshot, safe) => v2.observe(row, usage, { ...snapshot,
       health: progress.get(row.addr)?.health?.status }, safe), policyV2: v2.enabled });
   const parentFor = addr => sessions.routeParent(addr)?.addr ?? addr;
@@ -525,11 +537,16 @@ export function createSupervisor(project, {
     return id !== undefined && scheduleQueue.list().some(entry => entry.id === id);
   };
   const targetEnded = addr => sessions.rowFor(addr)?.endedAt != null;
+  function inactiveRotationCaller(addr) {
+    const row = sessions.rowFor(addr);
+    const job = sessions.jobs.get(addr);
+    if (sessions.retiring(addr) || job?.roleRotationAttempt && sessions.awaitingBrief(job)) return row;
+  }
   const senior = row => row.role === 'leader' || row.role === 'auditor';
   const liveRole = (name, role) => sessions.rows().findLast(row => {
     const job = sessions.jobs.get(row.addr);
     return row.project === name && row.role === role && row.endedAt === null && job && !job.stopping && !job.handoverFailure &&
-      (!job.handoverAck || job.handoverBound);
+      !sessions.awaitingBrief(job) && !sessions.successorOf(row.addr) && !sessions.retiring(row.addr);
   });
   let health = new Map();
   const liveness = createLiveness({ now, hangMs: watchOptions?.busyMs });
@@ -653,6 +670,187 @@ export function createSupervisor(project, {
     return leaderHandoverState(project, { cards, pending, packets, gates });
   }
 
+  const rotationAction = 'reviewed rotation readiness';
+  const rotationViews = new Map();
+  const rotationObservers = new Set();
+  const rotationAbort = new AbortController();
+  const rotationRow = record => sessions.rowFor(record.launchId.split(':', 1)[0]);
+
+  async function observeRoleRotation(row) {
+    const view = await sessions.transport.inspect(sessions.targetBinding(row)).catch(() => undefined);
+    rotationViews.set(row.addr, view);
+  }
+
+  function roleRotationWindow(row, view = rotationViews.get(row.addr)) {
+    return {
+      activity: view?.state === 'idle' && !view.active && !view.userPrompt ? 'idle' :
+        view?.active || view?.userPrompt || view?.state === 'busy' ? 'busy' : 'unknown',
+      reviewingCards: workers().filter(card => card.project === row.project && card.endedAt === null && occupied(card)).length,
+      reviewingGates: todos.list({ all: false }).filter(item => item.project === row.project && item.kind === 'gate').length,
+      blockingHandovers: index.rotations().filter(item => item.project === row.project && item.verifiedAt == null && item.failedAt == null).length,
+    };
+  }
+
+  function waitForRotation(read, signal) {
+    signal = AbortSignal.any([signal, rotationAbort.signal]);
+    return new Promise((resolve, reject) => {
+      const finish = (fn, value) => {
+        rotationObservers.delete(check);
+        signal.removeEventListener('abort', cancel);
+        fn(value);
+      };
+      const cancel = () => finish(reject, new CommandError('receipt-timeout', 'Rotation receipt wait expired'));
+      const check = () => {
+        try {
+          const result = read();
+          if (result !== undefined) finish(resolve, result);
+        } catch (error) { finish(reject, error); }
+      };
+      if (signal.aborted) return cancel();
+      signal.addEventListener('abort', cancel, { once: true });
+      rotationObservers.add(check);
+      check();
+    });
+  }
+
+  function rotationSummary(record) {
+    const row = record.session ? rotationRow(record.session) : record;
+    const phase = v2.activeScope(row.project).phase;
+    const head = baseHead(row.project);
+    return {
+      phase: typeof phase === 'string' && /^[a-z0-9][a-z0-9_.:-]{0,59}$/i.test(phase) ? phase : 'active',
+      shas: { head: head || null, base: row.baseCommit || null, rulings: rulingsVersion(row.project) },
+      redLines: ['no-credentials', 'scoped-write'],
+      inFlightCards: rotationWork(row).filter(item => safeName.test(item.task ?? '') && item.task.length <= 60)
+        .map(item => ({ id: item.task, state: 'active', owner: 'worker' })),
+      pendingItems: todos.list().filter(item => item.project === row.project && item.resolvedAt == null &&
+        /^[a-z0-9][a-z0-9_.:-]{0,59}$/i.test(item.id ?? '')).map(item => ({ id: item.id })),
+    };
+  }
+
+  function witnessedRotationNote(row) {
+    const summary = rotationSummary(row);
+    const facts = v2.repositoryFacts(row);
+    const status = ['Branch', 'Base SHA', 'WIP'].map(label => `${label}: ${facts[label]}`).join('\n');
+    const contents = [status, 'Verify the fixed rulings digest against .project/rulings.md.',
+      'Review the checked-in decision ledger.', 'Review the pending items below.',
+      'Follow the cited project rulings.', 'Verify the fixed project versions and report rotation readiness.',
+      'Inspect deliveries reassigned to this role after activation.'];
+    return handoverFields.map((field, index) => `## ${field}\n${contents[index]}`).join('\n\n') +
+      '\n\n' + buildHandoverBrief(row, summary);
+  }
+
+  async function mutateRoleRotation(action) {
+    const applied = await runScheduled(async () => ({ value: await action() }));
+    if (!applied) throw new CommandError('not-ready', 'loomd is not accepting role rotation writes');
+    return applied.value;
+  }
+
+  async function openRoleSuccessor(row, spec) {
+    const job = await mutateRoleRotation(async () => {
+      const predecessor = sessions.jobs.get(row.addr);
+      const next = await sessions.prepareJob({ cli: spec.cli, model: spec.model, effort: spec.effort ?? undefined,
+        cwd: spec.cwd, mode: spec.channel, role: row.role, 'handover-from': row.addr,
+        'trust-workspace': predecessor.autoTrustWorkspace }, undefined, checkBarrier, occupied, handoverState,
+      { roleRotationAttempt: spec.rotationAttemptId, inheritFast: true });
+      if (predecessor.account) next.account = predecessor.account;
+      for (const key of ['accountRef', 'accountDir', 'codexHome']) next[key] = predecessor[key];
+      quota.assert(next.row, next);
+      sessions.persistJob(next);
+      try {
+        const opened = await launchSession(next);
+        sessions.requireLive(opened);
+      } catch (error) {
+        await sessions.failSpawn(next, error);
+        if (sessions.rowFor(next.row.addr)?.endedAt === null) throw new CommandError('startup-cleanup-failed', 'Successor startup needs reconciliation');
+        throw error;
+      }
+      return next;
+    });
+    try {
+      return await waitForRotation(() => {
+        const fresh = sessions.rowFor(job.row.addr);
+        if (fresh?.endedAt !== null) throw new CommandError('successor-exited', 'Successor exited during startup');
+        if (fresh.sessionId && sessions.lifecycleAttached(fresh)) return fresh;
+      }, AbortSignal.timeout(60_000));
+    } catch (error) {
+      try { await mutateRoleRotation(async () => {
+        const fresh = sessions.rowFor(job.row.addr);
+        if (fresh?.endedAt === null) await sessions.stop(fresh);
+      }); }
+      catch { throw new CommandError('startup-cleanup-failed', 'Successor startup needs reconciliation'); }
+      throw error;
+    }
+  }
+
+  async function deliverRoleHandover({ successor, attemptId, brief, briefDigest, acknowledgement }) {
+    const row = rotationRow(successor);
+    const job = sessions.jobs.get(row.addr);
+    if (job.roleRotationAttempt !== attemptId) throw new CommandError('replacement-identity-unsafe', 'Rotation attempt changed');
+    const sent = await mutateRoleRotation(() => {
+      const id = batchDeliveryId(attemptId, row.addr);
+      const existing = mail.messages.find(message => message.id === id);
+      if (existing) return existing;
+      job.firstId = id;
+      sessions.persistJob(job);
+      const text = [brief.trimEnd(), '## First turn', 'Return the acknowledgement on its own line.',
+        'To report the readiness review instead, verify the rulings digest against the project and return Rulings SHA-256 and DONE ' + rotationAction + '.',
+        'Brief SHA-256: ' + briefDigest, acknowledgement].join('\n');
+      return saved(sessions.targetBinding(row), text, { id, startup: true, handoverVerification: true, roleRotation: true });
+    });
+    return waitForRotation(() => {
+      const message = mail.messages.find(item => item.id === sent.id);
+      if (deliveryFailed(message) || sessions.rowFor(row.addr)?.endedAt != null) return { delivered: false };
+      if (message?.received?.sessionId === successor.sessionId && !message.received.recovered) {
+        return { delivered: true, deliveryId: sent.id };
+      }
+    }, AbortSignal.timeout(180_000));
+  }
+
+  function roleHandoverReceipt({ successor, deliveryId, briefDigest, signal }) {
+    const row = rotationRow(successor);
+    return waitForRotation(() => {
+      const message = mail.messages.find(item => item.id === deliveryId);
+      if (deliveryFailed(message) || sessions.rowFor(row.addr)?.endedAt != null) {
+        throw new CommandError('successor-exited', 'Successor can no longer confirm the handover');
+      }
+      const done = reliableCompletion(row, message);
+      if (!done || terminalBlock(message)) return;
+      const body = done.body?.trim() ?? '';
+      const claims = body.split(/\r?\n/).filter(line => !/^(?:Brief|Rulings) SHA-256: /.test(line)).join('\n');
+      const claimedDigest = ruleFields(body).get('Brief SHA-256');
+      const completed = body.split(/\r?\n/).filter(line => /^DONE(?:\s|$)/.test(line));
+      const blocked = /^MISMATCH(?:\b|$)/im.test(body);
+      const verified = !blocked && claimedDigest === briefDigest &&
+        body.split(/\r?\n/).includes('Rulings SHA-256: ' + rulingsVersion(row.project)) &&
+        startedOutstanding(rotationAction, completed) &&
+        !checkFacts(claims, row.cwd, project, undefined, { locationsOnly: true }).misses.length;
+      return { completed: true, sessionId: done.sessionId, deliveryId, turnId: done.turnId ?? deliveryId,
+        blocked, text: body, briefDigest: claimedDigest, ...(verified && { kind: 'business-turn', verified }) };
+    }, signal);
+  }
+
+  async function closeRoleRotation(row) {
+    if (!row) throw new CommandError('not-ready', 'Rotation session is unavailable for close');
+    await mutateRoleRotation(async () => {
+      const replacement = sessions.successorOf(row.addr);
+      if (row.endedAt === null) {
+        if (replacement?.herdr && !replacement.herdrPublished) await sessions.publishSuccessor(replacement);
+        await sessions.stop(row);
+      }
+      if (replacement) {
+        const next = sessions.rowFor(replacement.row.addr);
+        const done = mail.messages.find(message => message.id === replacement.firstId)?.completion;
+        mail.handoverMessages(row.addr, sessions.targetBinding(next), true);
+        const pending = index.beginRotation({ successor: next.addr, predecessor: row.addr, project: row.project,
+          role: row.role, startedAt: next.startedAt });
+        if (pending) throw new CommandError('rotation-in-progress', 'A previous handover is awaiting reconciliation');
+        index.bindRotation(next.addr, now());
+        index.reportRotation(next.addr, { at: done.at, turn: done.turnId ?? replacement.firstId, misses: 0 });
+      }
+    });
+  }
+
   function reliableCompletion(row, message) {
     const done = message?.completion;
     const receipt = message?.received;
@@ -684,18 +882,27 @@ export function createSupervisor(project, {
     return rules;
   }
 
+  function normalizedHandoverAck(job, row, message, done = reliableCompletion(row, message)) {
+    return done && acknowledges({ completed: true, sessionId: done.sessionId, deliveryId: message.id,
+      turnId: done.turnId ?? message.id, text: done.body }, { successor: row, deliveryId: message.id,
+      acknowledgement: job.handoverAck, briefDigest: job.handoverDigest });
+  }
+
   function firstWorkReport(job, row, message) {
     const done = reliableCompletion(row, message);
     if (!done || terminalBlock(message)) return {};
     const body = done.body?.trim();
-    if (!body || body.split(/\r?\n/, 1)[0] !== job.handoverAck) return { problem: 'first-turn-missing-acknowledgement' };
+    if (!body) return { problem: 'first-turn-missing-acknowledgement' };
+    const ack = normalizedHandoverAck(job, row, message, done);
     const fields = ruleFields(body);
     if (fields.has('Brief SHA-256') && fields.get('Brief SHA-256') !== job.handoverDigest) {
       return { problem: 'payload-mismatch' };
     }
     if (/^MISMATCH(?:\b|$)/im.test(body)) return { problem: 'first-report-mismatch' };
     if (!job.handoverDigest || !fields.has('Brief SHA-256') ||
-        !fields.has('ruleVersion') || !fields.has('rulingsVersion')) return {};
+        !fields.has('ruleVersion') || !fields.has('rulingsVersion')) {
+      return ack ? {} : { problem: 'first-turn-missing-acknowledgement' };
+    }
     if (!versionsMatch(handoverRules(job, row, message), fields)) return { problem: 'first-report-rules-mismatch' };
     if (!v2.reportMatches(job, body)) return { problem: 'first-report-mismatch' };
     const claims = body.split(/\r?\n/).filter(line =>
@@ -704,7 +911,9 @@ export function createSupervisor(project, {
       return { problem: 'first-report-mismatch' };
     }
     const completed = body.split(/\r?\n/).filter(line => /^DONE(?:\s|$)/.test(line));
-    if (!startedOutstanding(job.handoverItems[0], completed)) return {};
+    if (!startedOutstanding(job.handoverItems[0], completed)) {
+      return ack ? {} : { problem: 'first-turn-missing-acknowledgement' };
+    }
     return { done };
   }
 
@@ -1292,6 +1501,7 @@ export function createSupervisor(project, {
   function messageIssue(message) {
     const row = sessions.rowFor(message.target.addr);
     if (row?.role === 'reviewer' || message.reviewerResult) return 'role-retired';
+    if (message.from?.addr && sessions.retiring(message.from.addr)) return 'role-retired';
     const targetJob = sessions.jobs.get(row?.addr);
     if (targetJob?.firstReportCheck?.status === 'mismatch') return 'worker-first-report-mismatch';
     if (targetJob?.handoverFailure) return 'handover-failed';
@@ -1373,7 +1583,11 @@ export function createSupervisor(project, {
   }
   const lifecycle = lifecycleService(project, {
     sessions, delivery, now, report, idleMs: retainMs, fixtureProfile: sessionOptions?.open,
-    workerFacts: lifecycleWorkerFacts,
+    workerFacts: lifecycleWorkerFacts, roleRoster,
+    roleRotation: { open: openRoleSuccessor, observe: observeRoleRotation, close: closeRoleRotation,
+      ports: { readWindow: record => roleRotationWindow(rotationRow(record.session)), summarize: rotationSummary,
+        deliver: deliverRoleHandover, waitForReceipt: roleHandoverReceipt },
+    },
     retentionClose: sessions.release,
     resumeReleased: row => sessions.resume(row, mail, now(), retainMs(row)),
     resumeInterrupted: row => {
@@ -1718,7 +1932,7 @@ export function createSupervisor(project, {
     // predecessor to schedule a note review. The same first-work barrier applies.
     const safety = old && (selfHandoff || old.endedAt === null) && v2.checkStart(old, selfHandoff);
     const checkedHandoff = old ? { ...selfHandoff, phase: safety?.phase, expectedFacts: v2.repositoryFacts(old),
-      facts: v2.facts(old, [
+      facts: selfHandoff?.automatic ? Object.entries(v2.repositoryFacts(old)).map(([key, value]) => key + ': ' + value).join('\n') : v2.facts(old, [
         ...(selfHandoff?.urgent ? ['## Next action', '接管生效后向 Super 报告事故状态和待裁决事项。'] : []),
         '### 旧地址的在途消息（交接确认后处理）',
         ...mail.handoverMessages(old.addr).map(item => `- ${item.id} ${item.action}`),
@@ -1906,7 +2120,7 @@ export function createSupervisor(project, {
 
   function handoverBlock(job, message, row) {
     const body = message?.completion?.body;
-    if (!body || body.trimStart().split(/\r?\n/, 1)[0] !== job.handoverAck) return;
+    if (!body || !normalizedHandoverAck(job, row, message) && !firstWorkReport(job, row, message).done) return;
     const version = ruleFields(body).get('rulingsVersion');
     return terminalBlock(message) ?? (!version || version !== handoverRules(job, row, message)?.rulingsVersion ? 'rulings' : undefined);
   }
@@ -2282,6 +2496,7 @@ export function createSupervisor(project, {
         const guidance = job && row.role !== 'reviewer' ? roleRules.decorate(row, job, message) : {};
         const handoverReceipt = message.startup && job?.handoverAck && guidance.roleRules ?
           `首个动作完成后依简报回执。填写实际读到的 Brief SHA-256、事实卡及两项版本，末行 DONE 加完成的动作。\nruleVersion: ${guidance.roleRules.ruleVersion}\nrulingsVersion: ${guidance.roleRules.rulingsVersion}` : '';
+        if (message.roleRotation) return {};
         if (message.startup && job?.compactHandover) {
           return { deliveryAppendix: handoverReceipt,
             ...(guidance.roleRules && { roleRules: guidance.roleRules }) };
@@ -2438,6 +2653,7 @@ export function createSupervisor(project, {
 
       },
     });
+    for (const check of rotationObservers) check();
     const awaitingReceipts = new Set(mail.messages.filter(message =>
       message.expectReply && message.phase === 'sending' && !message.received).map(message => message.target.addr));
     if (awaitingReceipts.size) await mail.observe(awaitingReceipts, now(), policy.delivery?.stallMs ?? uncertainWindow ?? defaultStallMs);
@@ -2518,6 +2734,7 @@ export function createSupervisor(project, {
       return attached;
     },
     async shutdown() {
+      rotationAbort.abort();
       lifecycle.close();
       reminders.close();
       await delivery.close();
@@ -2527,7 +2744,7 @@ export function createSupervisor(project, {
       await accounts.close();
       await sessions.shutdown();
     },
-    liveCaller: sessions.liveCaller,
+    liveCaller: sessions.liveCaller, inactiveRotationCaller,
     workerMayPlanUpgrade(actor) {
       if (actor?.role !== 'worker' || actor.backend !== 'headless') return false;
       const job = sessions.jobs.get(actor.addr);
@@ -2539,6 +2756,10 @@ export function createSupervisor(project, {
     legacyPeerCaller: sessions.legacyPeerCaller,
     auditDeniedCodex: manualCodex.denied,
     async handle(command, args, caller, { external = false } = {}) {
+      const callingRow = caller && sessions.rows().find(row => row.addr === caller || row.pane === caller);
+      if (callingRow && inactiveRotationCaller(callingRow.addr)) {
+        throw new CommandError('permission-denied', 'The session does not hold the active role');
+      }
       const rpcActor = caller && sessions.liveCaller(caller);
       if (command === 'delivery-admin') {
         if (!external && rpcActor?.role !== 'super') throw new CommandError('forbidden', 'Delivery administration requires Super');
@@ -2896,7 +3117,25 @@ export function createSupervisor(project, {
         };
       }
       if (command === 'session-memory') return { memory: await sessions.sessionMemory() };
-      if (command === 'rotate') return rotation.request(args, caller, external);
+      if (command === 'rotate') {
+        if (!roleRotationTarget(args)) return rotation.request(args, caller, external);
+        if (!(external || rpcActor?.role === 'super') || rpcActor && rpcActor.project !== project ||
+            args.project !== undefined && args.project !== project) {
+          throw new CommandError('invalid-arguments', 'Only Super may rotate a named role in this project');
+        }
+        const row = sessions.resolve(args.target, caller);
+        if (row.project !== project || !sessions.lifecycleAttached(row) || !row.sessionId) {
+          throw new CommandError('not-ready', 'Choose an attached role in this project with a verified native session');
+        }
+        if (v2.enabled()) return rotation.request(args, caller, external, witnessedRotationNote(row));
+        const result = await lifecycle.rotateRole(row);
+        const successor = result.launchId && rotationRow(result);
+        if (result.action === 'rotated') {
+          notifications.add({ id: 'role-rotation:' + result.planId, project, at: now(), addr: successor.addr,
+            type: row.role + '-rotation-completed', text: `Loom ${row.role} 换班完成：${successor.addr}。`, logOnly: true });
+        }
+        return { rotation: { ...result, role: row.role, ...(successor && { addr: successor.addr }) } };
+      }
       if (command === 'layout-up') {
         if (!sessionOptions?.layout) throw new CommandError('not-ready', 'Herdr layout is unavailable');
         return { layout: await sessionOptions.layout.ensure(true) };
@@ -3396,7 +3635,7 @@ export function createSupervisor(project, {
         }
         return { addr: row.addr, ...receiptFor(existing) };
       }
-      const holdForRole = requestedRole && sessions.holdsForHandover({ target: { addr: row.addr }, mode: 'queue' });
+      const holdForRole = (requestedRole || sessions.retiring(row.addr)) && sessions.holdsForHandover({ target: { addr: row.addr }, mode: 'queue' });
       const userWake = external || actor?.role === 'super' && actor.endedAt === null;
       const urgent = args.urgent === true && userWake;
       const effectiveMode = holdForRole || args.mode === 'steer' && !urgent ? 'queue' : args.mode;

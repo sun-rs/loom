@@ -1,3 +1,66 @@
+ROTATION-IMPL-1 已交付独立高级角色影子评估器与一条命令换班编排，模块离线验收通过。
+
+## 本卡基线与授权
+
+- 在 `/Users/sun/Code/loom-pilot-cell` 执行 `"$LOOM_BIN" card check`，退出 0，返回 `verified`，无差项。分支 `pilot-cell`，基线 `304a5c000b9573f280a25b02f4398cbe057d6fc0`，WIP `+1065/-0`，账本 SHA-256 `a3236cb82dcb05e81f7764453fe639e86aada80f3f5e1a5938fbaca57cfcb3d4`。按卡面授权只写本模块。入场的 `MANIFEST.sha256` SHA-256 为 `91ecef979c811ff821be4f200d24ff6221c1efa3d3f2c41c5a0f7ac407867a6a`，逐项校验退出 0。
+- 修订口径以卡面转述的 Super 指令 `f04a8042` 为准。设计原件 `docs/research/2026-12-02-rotation-triggers.md` 的 SHA-256 为 `81b296f409a3de41f2772fd8cf168d8de126e3851469c9937c564bc9243349d0`，其中固定的历史源码版本为 `loom_new@982bec1987d3e4c33ebfde8031fb74b8886cf9fc`。使用 `git show <SHA>:<path>` 和 `git grep -n … <SHA> -- daemon cli` 点读；`git show -s --format='%H %s' f04a8042` 在两个本地仓库均退出 128（unknown revision），因此仅作为派卡修订标识引用。核对时 `loom_new` 的 main 为 `74c48fd91fef57e6fc1443838b728c7033b724a4`，相较固定对象，所列接线文件中 `cli/loom.mjs` 与 `daemon/supervisor.mjs` 后续有改动。行号均使用固定对象，未写入 Loom 仓库。
+
+## 历史失败机制及修复
+
+| 历史错误 | 固定对象证据及根因 | 独立模块修复 |
+| --- | --- | --- |
+| `first-turn-missing-acknowledgement` | `daemon/sessions.mjs:829–845` 将随机确认码附在交接信封尾部。`daemon/supervisor.mjs:654–659,685–705` 先约束完成回合的原生绑定，随后把完整输出的首行与代码逐字比较。前导标题、Markdown 或确认行位置改变时，即使码正确也在 :689 先失败，流程在交接摘要、规则、事实和首项工作核验前退出。`:741–748,796–807` 把该问题直接传给 `failHandover`。`tasks/ROT-PASTE-1/RESULT.md:17` 记录遗漏确认码时前任留任及错误上报。 | 首轮观察以交接投递 ID、继任原生会话 ID 和已完成回合绑定。可用独立行的规范化确认码，也可用宿主核实且绑定简报哈希的首个业务回合。未确认、过时或不匹配的回合继续有界观察。 |
+| `self-rotation-overdue` | `daemon/self-rotation.mjs:15–16,107–110` 把 15 分钟阈值套到建单的 `pending.at`。旧模式分支 `:229–245` 先比较该时刻，后检查空闲并启动；排队、等空闲、启动和首轮共享同一个计时。到限会直接调用 `failHandover`、取消并升级，有无真实送达及正在进行的首轮均不改变这条路径。另有 `:190–197` 从信号或上次失败时起，以三个后续完成回合或 15 分钟升级，`:138–145` 生成通知。 | 从确认送达之后开始首轮计时，默认 60 秒加 120 秒宽限，共三次观察同一投递。超过首轮窗口仅中止该次等待。耗尽重试才返回 `first-turn-unconfirmed` 并清理已识别的失败继任者。 |
+
+## 接口与取值
+
+- `evaluateRotation` 与 `evaluateRotations` 只返回结构化决策与幂等状态。Claude 固定绝对线 650k/850k，两个同代次相邻完成轮才满足硬线。agy 和 Codex 的默认压缩软硬线均为 3/5。硬线需文件及轮数共同复核，分别默认 6 MB/150 轮及 10 MB/150 轮。agy 压缩未知时采用 12 MB/250 轮的双复核。两次独立核实的事实错误立即形成候选，候选仍受安全窗口约束。评估默认 shadow，所有模式都只有决策记录。
+- `lifecycle.rotateRole({project,role}, opts?)` 从名册解析前任、会话标识和完整运行配置。从白名单结构生成 ≤4,096 UTF-8 字节简报。启动及核验继任者、送达和确认、原子切换名册后，才经会话端口按 `graceful` 关闭前任。启动、交接、清理、切换与退休阶段可沿 `planId` 重试，项目锁与持久化计划互斥。旧的分步换班测试及调用协议保留。
+- 切换前失败保留前任，已知继任者正常清理；启动结果无法确证时停在 `launching`，由注入端口按本次尝试核实。切换后的关闭失败可在前任仍可验证为在线时回切。若关闭可能已实际发生，则保留已核验的接班者在位，把退休停在 `retiring` 以免指回已退出的前任。这是“所有失败都恢复前任”的可证边界。宿主重启后的原生句柄接管、项目路由屏障和投递幂等由组装层提供，离线以假端口验证。
+- 核心只依赖原有的公开端口和注入的窗口、简报、投递、回执及可选启动对账。兄弟包相对导入集中在 `lib/assembly.mjs`。包描述删除了本地路径安装依赖，隔离副本从源码直接测试。Skill 指引只更新按需读取的 reference。
+
+## 组装调用点与未抽取项
+
+以下为 `loom_new@982bec1987d3e4c33ebfde8031fb74b8886cf9fc` 的位置。
+
+| 固定位置 | 后续组装 |
+| --- | --- |
+| `cli/surface.mjs:113–115`，`cli/loom.mjs:749–752`，`daemon/supervisor.mjs:2896` | 保留命令解析、项目范围及权限检查，显式高级角色命令接 `rotateRole({project,role})`。宿主从自己的权限、卡面及待办组装端口。 |
+| `daemon/role-budget.mjs:57–81`，`daemon/supervisor.mjs:481–499,2240` | 把可信业务轮、原生压缩/字节和已核事实投影到 `evaluateRotation(s)`；保留时钟及业务事件调度，用模块的提议键归档影子评估。 |
+| `daemon/self-rotation.mjs:55–113,180–281` | 旧版手写交接单、排队时钟和启动参数组装可在新命令迁移后按宿主版本收敛。现有授权、紧急换班、见证及阶段锁保留在宿主。 |
+| `daemon/sessions.mjs:655–696,829–847`，`daemon/supervisor.mjs:654–706,733–767,781–808` | 窗口、路由、角色约束、首项业务核实、送达和投递交接适配到模块端口。重叠的确认文本判断及接班后的退休分支按宿主实际入口迁移。 |
+
+原生遥测采集、CLI/daemon RPC、会话原生投递、角色权限、独立见证、业务队列转发与接班能力接管保留在宿主或兄弟模块。固定源码仅用于诊断及接线，未复制旧实现或迁移宿主测试。Loom 组装、真机换班、宿主全量、真实会话目录均在本卡执行范围之外。
+
+## 测试、静态检查与固定对象
+
+| 路径和命令 | 结果 |
+| --- | --- |
+| 模块根目录，`node --test test/rotation-evaluation.test.mjs test/role-rotation.test.mjs`（施工前，私有临时根和 HOME） | RED，退出 1，17 失败。旧模块缺少两个入口。 [日志](evidence/rotation-red.log) |
+| 模块根目录，`node --test test/rotation-evaluation.test.mjs test/role-rotation.test.mjs test/lifecycle.test.mjs test/boundaries.test.mjs`（私有临时根和 HOME） | GREEN，退出 0，35 通过。 [日志及执行路径](evidence/rotation-tests.log) |
+| 私有隔离副本，`npm_config_offline=true /opt/homebrew/bin/npm test`，独立 HOME、TMPDIR 和缓存 | 退出 0，42 通过、0 失败、0 跳过。确认无兄弟包及 `node_modules`。 [完整命令与日志](evidence/rotation-isolated.log) |
+| 模块根目录，`/opt/homebrew/bin/node scripts/check-contract.mjs` | 退出 0。初版检查器用不允许嵌套花括号的正则定位返回对象，在 agent-state 扩展公开方法后误选辅助函数。现从目标公开工厂中读取完整顶层返回对象，继续验证方法和元数。 [兄弟清单、公开入口和包描述 SHA-256](evidence/rotation-contract.log) |
+| 模块根目录，`node --check` 核查换班模块、名册及契约脚本 | 退出 0。 |
+| 模块根目录，凭据形态和外联原语扫描 | 各 0 命中。 [命令及退出码](evidence/rotation-scan.log) |
+
+两次合并扫描命令被 PreToolUse 拒绝，报 `Use the allowed provider transport for host egress.`。原命令及错误见本卡工具记录。随后在模块根分别执行本地凭据形态、外部地址及网络 API 扫描，均成功完成。
+
+| 专项 | 测试名 |
+| --- | --- |
+| Claude 阈值、单轮、双轮、重复、缺失、跳轮及跨代次 | `Claude uses fixed 650k/850k lines and needs two consecutive distinct same-generation turns` |
+| agy/Codex 95% 无效、压缩软硬线、双复核、显式 0 与未知区别 | `agy and Codex ignore context percentage; high compaction needs both corroborating readings` |
+| 独立核实与代次边界 | `quality requires two independent verified factual errors within one registration` |
+| 窗口阻塞、影子无执行、状态去重与冷却 | `invariant [idempotency] shadow assessments never execute and suppress repeated proposals` |
+| 自动继承、紧凑简报、Markdown 回执、定序关闭与旧代次观察隔离 | `rotateRole inherits the roster profile, delivers a compact brief, then atomically switches before graceful close` |
+| 结构化凭据拦截、在审及阻塞时等待 | `invariant [egress] unsafe summary and incomplete window stop before opening a successor` |
+| 慢回执、错原生 ID、首个真实业务回合 | `invariant [retry] waits past one slow turn and accepts verified first real business receipt` |
+| 启动、身份、送达、回执、写入与二次窗口错误均保留前任 | `invariant [retry] startup, identity, delivery, receipt, and pre-switch storage errors preserve the predecessor` |
+| 并发与清理断点、不可证启动、原子写入结果不明、退休故障 | `invariant [idempotency] concurrent command and cleanup retry never create two pending successors`、`invariant [persistence] ambiguous startup needs scoped launch proof before another attempt`、`invariant [persistence] an ambiguous switch write never cleans the successor already in the roster`、`invariant [persistence] a failed close restores the verified predecessor; an uncertain close preserves the active successor` |
+
+固定对象为 [MANIFEST.sha256](MANIFEST.sha256)，覆盖交付树内其余文件。模块根目录运行 `shasum -a 256 -c MANIFEST.sha256` 校验各项，`shasum -a 256 MANIFEST.sha256` 取得清单自身摘要。自身摘要随原卡回执登记。
+
+## MODULE-LIFECYCLE-1 历史交付记录
+
 MODULE-LIFECYCLE-1 已交付独立生命周期模块，离线测试通过，真机验收脚本交由 Super 的全权限 worker 运行。
 
 ## 基线与授权
