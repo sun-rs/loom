@@ -3402,10 +3402,12 @@ export function createSupervisor(project, {
           for (const phase of completing) requireAuditRegressions(history, phase);
           const sameSummary = phase === undefined && history.findLast(event => event.type === 'project-completed' &&
             event.phase === undefined && event.text === args.complete);
-          const reopened = sameSummary && index.query({ project: name }).some(row => row.startedAt > sameSummary.at);
-          // A retry reuses the notification receipt. A newer session starts a new completion cycle.
+          const newerSessions = sameSummary ? index.query({ project: name }).filter(row => row.startedAt > sameSummary.at) : [];
+          const delivered = sameSummary?.pushRoute && sameSummary.pushRoute !== 'log';
+          // The Super may start solely to receive a pending completion. Keep that receipt on retry.
+          const reopened = newerSessions.some(row => delivered || row.role !== 'super');
           const id = phase !== undefined ? 'completed-phase:' + batchDeliveryId(name, phase) :
-            sameSummary && !reopened ? sameSummary.id : 'completed:' + batchDeliveryId(name, sameSummary ?
+            sameSummary && !reopened ? sameSummary.id : 'completed:' + batchDeliveryId(name, reopened ?
               `${args.complete}\0${sameSummary.id}` : args.complete);
           const prior = history.find(event => event.id === id);
           if (prior && prior.text !== args.complete) {
@@ -3413,7 +3415,7 @@ export function createSupervisor(project, {
           }
           notifications.add({ id, project: name, at: now(), type: 'project-completed',
             ...(phase !== undefined && { phase }), ...(actor && { addr: actor.addr }), text: args.complete });
-          if (phase === undefined && name === project) activityHistory.close();
+          if (phase === undefined && name === project && (reopened || newerSessions.length === 0)) activityHistory.close();
           notifications.retryLoggedCompletion(id);
           if (!prior?.pushRoute || prior.pushRoute === 'log') await pushNotifications();
           const completion = notifications.list(name, false, true).find(event => event.id === id);
