@@ -152,6 +152,7 @@ export function socketCapabilities(project, env = process.env) {
 
 const readCommands = new Set(['hello', 'daemon-status', 'upgrade-status', 'board', 'status', 'ls', 'state', 'session-memory', 'gate-show', 'card-evidence', 'rule-status']);
 export function managesProject(command, args) {
+  // History keeps project scope so a managed caller cannot become an anonymous reader in another project.
   if (readCommands.has(command) || ['send', 'recover', 'upgrade-plan', 'upgrade-plan-authority'].includes(command)) return false;
   if (command === 'todo') return !['list', 'show'].includes(args.action);
   if (command === 'notifications') return Boolean(args.take) ||

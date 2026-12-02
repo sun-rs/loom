@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, lstatSync, mkdtempSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { authorizeSocketCommand } from './socket-auth.mjs';
+import { authorizeSocketCommand, requireClientProjectScope } from './socket-auth.mjs';
 
 const day = 86_400_000;
 
@@ -14,6 +14,22 @@ test('activity RPC independently rejects raw for worker, anonymous and unknown r
   assert.doesNotThrow(() => authorizeSocketCommand('activity-history', { raw: true }, { role: 'leader', addr: 'leader' }));
   assert.doesNotThrow(() => authorizeSocketCommand('activity-history', {}, undefined));
   assert.throws(() => authorizeSocketCommand('activity-history', {}, { role: 'worker', addr: 'worker' }), { code: 'forbidden' });
+});
+
+test('activity history keeps project scope for managed callers', t => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'loom-activity-a-')));
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'loom-activity-b-')));
+  t.after(() => {
+    rmSync(project, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
+  });
+  const leader = { role: 'leader', project };
+  for (const raw of [false, true]) {
+    assert.throws(() => authorizeSocketCommand('activity-history', { raw }, leader, { project: other }), { code: 'forbidden' });
+    assert.doesNotThrow(() => authorizeSocketCommand('activity-history', { raw }, leader, { project }));
+    assert.doesNotThrow(() => authorizeSocketCommand('activity-history', { raw }, { role: 'super', external: true }, { project: other }));
+  }
+  assert.throws(() => requireClientProjectScope(other, { LOOM_PROJECT: project, LOOM_ROLE: 'leader' }), { code: 'forbidden' });
 });
 
 test('invariant [persistence] a slow OAR stream waits for finalization and a complete journal line', async t => {
