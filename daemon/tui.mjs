@@ -92,7 +92,8 @@ export async function openTui(job, row, project, recordTemporary, recordBinding,
     cliVersion: statusline.cliVersion,
   };
   const codexHome = job.codexHome ?? job.accountDir;
-  const daemonSocket = row.cli === 'codex' && codexHome === resolveCodexHome()
+  // The Worker app-server must inherit the wrapped TUI's activity storage boundary.
+  const daemonSocket = !worker && row.cli === 'codex' && codexHome === resolveCodexHome()
     ? await codexDaemonControlSocket(assertNotSharedCodexHome(codexHome)) : null;
   const host = await openNativeTui({
     ...row, memory, ...(accountStatusline && { accountStatusline, statusLine: statusline.statusLine }), command: launchCommand, fast: job.fast, hookSink,
