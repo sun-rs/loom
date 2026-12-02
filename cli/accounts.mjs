@@ -9,13 +9,13 @@ import { CommandError } from './sessions.mjs';
 
 const validAccountClis = Object.keys(refreshAccountSources);
 
-export async function runClaudeCcbagaImport([identityId], values, projectAccounts, keychain) {
+export async function runClaudeCcbagaImport([identityId], values, projectAccounts) {
   const { importClaudeCcbaga } = await import('../lib/accounts/claude-ccbaga.mjs');
   return importClaudeCcbaga({
     identityId, sourceDir: values['from-vault'], accountRef: values['account-ref'], operationId: values['operation-id'],
     sourcePausedConfirmed: values['confirm-source-paused'], expectedIdentity: values['expected-identity'],
     expectedEmail: values['expected-email'], cellEgress: values['cell-egress'],
-  }, { projectAccounts, keychain });
+  }, { projectAccounts });
 }
 
 function formatCardDetail(card) {

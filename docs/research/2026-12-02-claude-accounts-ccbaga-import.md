@@ -1,6 +1,6 @@
 # CCBaga 本机身份库导入 Loom Claude 槽位
 
-调研日期 2026-12-02。Super 裁决 `d3fd0752` ②（选 B）授权从已暂停的 CCBaga-A 目录将归档 OAuth 恢复到独立 Loom Claude 槽位。归档缺少 OAuth 时，槽位仍可经获准的 CCP 路线登录。验收使用静态资料和离线合成夹具。
+调研日期 2026-12-02。追加 30（Super 转达，`fadcf230`）将显式导入的写入范围限定为 Loom 自有槽位文件。验收使用静态资料、离线合成归档和 mock。Claude 的登录、身份探测和使用仍由 CCP 负责，追加 30 撤销本轮真机导入和额度刷新安排。
 
 ## 证据与数据边界
 
@@ -29,13 +29,13 @@ Loom 从同一只读文件描述符流式认证归档。第一遍定位 manifest
 
 CCBrowser 的原生入口检查身份切换阻断文件，并消费宿主发布的启动参数。调用方已指定资料根时，入口保留该选择。启动页地址由宿主单独发布，B 的浏览器资料路径及站点存储均留在 CCBaga。 [CCBrowser.c:66–95](https://github.com/liseami/CCBaga/blob/568fed199dcdf22468186449116c9ab4cfa6de62/browser-runtime/launcher/CCBrowser.c#L66-L95)、[CCBrowser.c:109–157](https://github.com/liseami/CCBaga/blob/568fed199dcdf22468186449116c9ab4cfa6de62/browser-runtime/launcher/CCBrowser.c#L109-L157)
 
-导入按目标 `CLAUDE_CONFIG_DIR` 的 NFC 路径计算 SHA-256，取前 8 位小写十六进制，写入 `Claude Code-credentials-<8 hex>`。macOS 写入器以本机登录用户名为账号键，进程通过 stdin 接收凭据字节，Keychain 保存密码数据。调用方在使用后清零持有的凭据 Buffer。Keychain 客户端只接受带哈希的服务名。`.claude.json` 以 `0600` 保存识别的 `oauthAccount` 元数据。回执、账号表、回滚标记和日志仅含操作或身份元数据。CCP 透传、真实 Keychain 授权与令牌有效性属于获准现场验收。 [Apple Keychain Services](https://developer.apple.com/documentation/Security/adding-a-password-to-the-keychain) [Claude Code 多账号与凭据管理](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts)
+导入将筛选后的 OAuth 保存到独立 Loom 槽位内的 `credentials.json`，以 `O_NOFOLLOW | O_CREAT | O_EXCL` 打开、固定权限 `0600`，同步文件和槽目录后再发布账号表。调用方在使用后清零持有的凭据 Buffer。`.claude.json` 以 `0600` 保存识别的 `oauthAccount` 元数据。回执、账号表、回滚标记和日志仅含操作或身份元数据。归档中携带的 Keychain 记录只是归档输入，钥匙串写入和原生登录调用均为 0。
 
 ## 独占登记流程
 
-Claude 导入沿用暂停确认、操作 ID、互斥、重复检查和可重试提交。导入及使用槽位期间，操作者需保持源 Claude 客户端的续期暂停，使归档 OAuth 只有一个活动续期端。
+Claude 导入沿用暂停确认、操作 ID、互斥、重复检查和可重试提交。源 Claude 客户端在读取快照期间须保持续期暂停。
 
 1. 获准的操作者先暂停 CCBaga-A 的备份和切换及对应源 Claude 客户端的续期，确认恢复已完成。按身份卡内部 ID 选择目录记录。在 `LOOM_EXTERNAL_SUPER=1` 的外部 shell 调用 `loom admin accounts claude ccbaga import`，传 `--from-vault`、`--account-ref`、`--operation-id`、`--confirm-source-paused` 及至少一个期望身份字段。任何设置了 `LOOM_ADDR` 的 shell 都会被拒绝，包括空值。源端使用只读 SQLite 及恢复、边车和文件快照检查。
 2. 在表锁外验证源快照，提交时在原有跨进程锁下复核文件快照、账号引用、期望身份、`cellEgress` 和槽位布局。目标是账号表私有目录下一条按操作 UUID 生成的独立 `0700` 目录，避开 CCBaga 源目录和默认 Claude 路径。新目录起始为空。登记中包含 CCBaga 来源的摘要键及操作绑定、档案身份和原有 `cellEgress` 字段。
-3. 在发布账号表前写槽位配置和专属 Keychain 项。Keychain 写入采用新增语义，失败回滚只删除同时匹配该服务、本机用户名和本次请求指纹的条目，再清理槽位文件与目录。账号表发布前若发生中断，同 UUID 可基于私有标记先清理本次残留，再重试导入。已发布记录按原状态回放，即使源已移走。参数变更或源身份重复登记仍会冲突。 [Apple Keychain 更新与删除语义](https://developer.apple.com/documentation/security/updating-and-deleting-keychain-items)
-4. `ready` 表示槽位写入完成，可交给 CCP 探测。缺少 `claudeAiOauth` 时记录 `login-required`，经获准的 `loom claude auth login` 补登录。导入槽须显式选择，经同一 CCP 槽位核对账号或组织身份后才交给受管任务。
+3. 在发布账号表前写入槽位配置和 Loom 凭据文件。失败且确认账号表尚未发布时，清理本次写入的文件和空槽目录。进程中断后，同 UUID 可凭私有标记清理属于同一请求的残留并重试。重放已提交的文件存储回执时校验凭据文件的类型、权限和所有者，即使源已移走也可重放。参数变更或源身份重复登记仍会冲突。
+4. `stored` 表示 Loom 本地凭据文件已提交，`login-required` 表示归档缺少 `claudeAiOauth`。旧 `ready` 回执保留原状态。导入槽须显式选择，受管会话仍经同槽 CCP 身份核验。追加 30 的验收只运行离线夹具。

@@ -76,6 +76,6 @@ LOOM_EXTERNAL_SUPER=1 loom admin accounts claude ccbaga import CCBAGA_ID \
   --expected-email team-a@example.test --cell-egress cell-east --json
 ```
 
-使用 `--expected-identity` 可指定账号 ID 或 `账号ID:组织ID`。命令认证 CCBaga 0.2.50 的 macOS 归档，并要求提供的身份字段全部与归档匹配。成功后在 Loom 账号表的私有目录下登记独立槽位，使用默认模型 `sonnet`。槽位 Keychain 写入成功时返回 `ready`，归档缺少 OAuth 时返回 `login-required`。导入保留既有选槽规则和默认指针。同参数、同 UUID 重试返回原回执。
+使用 `--expected-identity` 可指定账号 ID 或 `账号ID:组织ID`。命令认证 CCBaga 0.2.50 的 macOS 归档，并要求提供的身份字段全部与归档匹配。成功后在 Loom 账号表的私有目录下登记独立槽位，使用默认模型 `sonnet`。归档 OAuth 写入槽内 Loom 自有的 `0600` 文件 `credentials.json` 后回执为 `stored`。归档缺少 OAuth 时回执为 `login-required`。导入沿用既有选槽规则和默认指针，同参数、同 UUID 重试返回原回执。
 
-获准现场验收时先验证 CCP 透传目标目录和身份。`ready` 表示槽位已写入，可交由 CCP 探测。`login-required` 的档案显式选中后，经 `loom claude auth login` 完成原生订阅登录。两种状态均须通过同槽身份检查后再用于受管会话。源客户端保持暂停，避免两个客户端同时续期。 [数据边界和回滚步骤](research/2026-12-02-claude-accounts-ccbaga-import.md)
+`stored` 表示 Loom 本地存储已提交。Claude 登录和身份核验仍由 CCP 负责。追加 30 本轮仅使用合成归档和 mock 验证，实际登录与钥匙串写入均为 0 次。 [数据边界和回滚步骤](research/2026-12-02-claude-accounts-ccbaga-import.md)

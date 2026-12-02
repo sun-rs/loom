@@ -23,6 +23,16 @@ const fixtureAccount = { accountUuid: 'account-a', emailAddress: 'Team-A@example
 const credentialName = 'credentials.json';
 const sensitive = /OAuth marker|fixture-refresh|fixture-api-key/;
 
+function mockFs(t, method, intercept) {
+  const original = fs[method];
+  const mock = t.mock.method(fs, method, (...args) => intercept(original, ...args));
+  syncBuiltinESMExports();
+  return () => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  };
+}
+
 function tarMember(name, contents, type = '0') {
   const body = Buffer.from(contents);
   const header = Buffer.alloc(512);
@@ -178,7 +188,12 @@ test('invariant [idempotency] CCBaga CLI registers an inactive private slot and 
 for (const [credentialSource, token] of [['both', fixtureSecret], ['file', 'synthetic file OAuth marker']]) {
   test(`invariant [persistence] CCBaga stores ${credentialSource} OAuth only in the private Loom slot file`, async t => {
     const f = fixture(t, { credentialSource });
-    const first = await f.run();
+    let stored;
+    const restore = mockFs(t, 'writeFileSync', (write, target, data, ...options) => {
+      if (typeof target === 'number' && Buffer.isBuffer(data)) stored = data.toString('utf8');
+      return write(target, data, ...options);
+    });
+    const first = await f.run().finally(restore);
     f.assertNoKeychain();
     assert.equal(first.result.status, 'stored');
     const { configDir } = first.result;
@@ -186,9 +201,9 @@ for (const [credentialSource, token] of [['both', fixtureSecret], ['file', 'synt
     const info = fs.lstatSync(credentialPath);
     assert.deepEqual([info.isFile(), info.mode & 0o7777, info.nlink], [true, 0o600, 1]);
     assert.deepEqual(readdirSync(configDir).sort(), ['.claude.json', credentialName]);
-    const stored = JSON.parse(readFileSync(credentialPath, 'utf8'));
     const expected = { claudeAiOauth: { accessToken: token, refreshToken: 'fixture-refresh' } };
-    assert.equal(JSON.stringify(stored) === JSON.stringify(expected), true, 'unexpected contents in the Loom slot file');
+    assert.equal(stored === JSON.stringify(expected), true, 'unexpected payload written to the Loom slot file');
+    assert.equal(info.size, Buffer.byteLength(stored));
     assert.deepEqual(readdirSync(f.defaultSlot), ['fixture-default-marker']);
     const config = join(configDir, '.claude.json');
     assert.equal(statSync(config).mode & 0o777, 0o600);
@@ -227,6 +242,10 @@ test('invariant [retry] CCBaga reclaims its own private files after an interrupt
   assert.deepEqual(readdirSync(configDir).sort(), ['.claude.json', credentialName]);
   fs.unlinkSync(join(configDir, credentialName));
   assert.equal((await f.run()).result.error?.code, 'operation-conflict');
+  const legacy = resolveAccounts();
+  legacy.profiles[0].ccbagaImport.status = 'ready';
+  writeFileSync(f.table, JSON.stringify({ accounts: legacy }));
+  assert.equal((await f.run()).result.status, 'ready');
   f.assertNoKeychain();
 });
 
@@ -245,17 +264,12 @@ test('invariant [persistence] CCBaga rejects a credential symlink without changi
 
 test('invariant [retry] CCBaga removes a partial private file without leaking the writer error', async t => {
   const f = fixture(t, { credentialSource: 'keychain' });
-  const write = fs.writeFileSync;
-  const mock = t.mock.method(fs, 'writeFileSync', (path, data, ...options) => {
+  const restore = mockFs(t, 'writeFileSync', (write, path, data, ...options) => {
     if (typeof path !== 'number' || !Buffer.isBuffer(data)) return write(path, data, ...options);
     write(path, data.subarray(0, 6), ...options);
     throw new CommandError('fixture', fixtureSecret);
   });
-  syncBuiltinESMExports();
-  const attempt = await f.run().finally(() => {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  });
+  const attempt = await f.run().finally(restore);
   assert.equal(attempt.result.error?.code, 'ccbaga-import-io');
   f.assertNoKeychain();
   assert.deepEqual(readdirSync(dirname(f.table)), []);
@@ -284,16 +298,11 @@ test('invariant [egress] CCBaga CLI rejects an unpaused, recovering or symlinked
 
 test('invariant [retry] CCBaga CLI rolls back a slot when the account table rename fails', async t => {
   const f = fixture(t, { credentialSource: 'keychain' });
-  const rename = fs.renameSync;
-  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+  const restore = mockFs(t, 'renameSync', (rename, from, to) => {
     if (to === f.table) throw Object.assign(new Error('injected table failure'), { code: 'EIO' });
     return rename(from, to);
   });
-  syncBuiltinESMExports();
-  const attempt = await f.run().finally(() => {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  });
+  const attempt = await f.run().finally(restore);
   assert.equal(attempt.result.error.code, 'ccbaga-import-io');
   assert.equal(existsSync(f.table), false);
   assert.deepEqual(readdirSync(dirname(f.table)), []);

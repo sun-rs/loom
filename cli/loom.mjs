@@ -485,7 +485,7 @@ export async function main(argv, manualOptions) {
       const { readPolicy } = await import('./policy.mjs');
       const { positionals, values } = invocation;
       const projectAccounts = readPolicy(projectDirectory(values.project), { optional: true }).accounts;
-      const result = await runClaudeCcbagaImport(positionals, values, projectAccounts, manualOptions?.ccbagaKeychain);
+      const result = await runClaudeCcbagaImport(positionals, values, projectAccounts);
       if (values.json) output.json(result);
       else output.human(`claude · ${result.accountRef} · ${result.configDir} · ${result.status} · ${result.operationId}`);
       return 0;
