@@ -1,6 +1,8 @@
 # PTY holder 文件来源
 
-Orca 基线为 `stablyai/orca@833d887e90db420292bc6613006c615cd7e9e9a1`，MIT 见 [LICENSE](LICENSE)。每份 Orca 源文件都是先复制完整文件，再调整导入或裁剪。逐文件复核用 `git -C <orca-upstream> show 833d887e:<上游路径>`。「原样」表示除 SPDX 头和搬迁导入外无内容变化。
+Orca 基线为 `stablyai/orca@60f0d45851bd1ec1c630dc151082478f205988b6`，MIT 见 [LICENSE](LICENSE)。每份 Orca 源文件都是先复制完整文件，再调整导入或裁剪。逐文件复核用 `git -C <orca-upstream> show 60f0d45851bd1ec1c630dc151082478f205988b6:<上游路径>`。「原样」表示除 SPDX 头和搬迁导入外无内容变化。
+
+上游 blob 没有变化的复制件沿用原文件头的出处提交。
 
 Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租约接线、service 组装与验收。被否决的自写 `generation-endpoint.ts` 和 `generations.ts` 已删除。同协议复用与陈旧替换、旧协议分端点都由表中复制裁剪的 Orca 模块承担。
 
@@ -45,7 +47,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 
 ## Orca 逐文件比对
 
-| 包内路径 | 状态 | 上游 `git show 833d887e:<路径>` | 差异与理由 |
+| 包内路径 | 状态 | 上游 `git show 60f0d45851bd1ec1c630dc151082478f205988b6:<路径>` | 差异与理由 |
 | --- | --- | --- | --- |
 | `emulation/conpty-reflow-viewport.ts` | 原样 | `src/main/daemon/emulation/conpty-reflow-viewport.ts` | 仅来源头／目录导入。 |
 | `emulation/headless-emulator-modes.ts` | 原样 | `src/main/daemon/emulation/headless-emulator-modes.ts` | 仅来源头／目录导入。 |
@@ -264,7 +266,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/main/pty/shell-startup/zsh-deferred-startup-line-init.ts` | 原样 | `src/main/pty/shell-startup/zsh-deferred-startup-line-init.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/pty/shell-startup/zsh-startup-wrapper-builder.ts` | 原样 | `src/main/pty/shell-startup/zsh-startup-wrapper-builder.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/pty/shell-startup/zsh-wrapper-dir-ownership.ts` | 原样 | `src/main/pty/shell-startup/zsh-wrapper-dir-ownership.ts` | 仅来源头／目录导入。 |
-| `upstream/src/main/runtime/rpc/core.ts` | 裁剪＋获批自写 | `src/main/runtime/rpc/core.ts` | 取 250–269 的 schema 推导、typed method、defineMethod 及 InvalidArgumentError；以 holder 形状声明局部上下文，裁去桌面权限源、远程 feature 和 streaming。 |
+| `upstream/src/main/runtime/rpc/core.ts` | 裁剪＋获批自写 | `src/main/runtime/rpc/core.ts` | 取 250–269 的 schema 推导、typed method、defineMethod 及 InvalidArgumentError；以 holder 形状声明局部上下文，裁去桌面权限源、布局写入权限、远程 feature 和 streaming。 |
 | `upstream/src/main/runtime/rpc/methods/terminal/terminal-input-delivery.ts` | 裁剪 | `src/main/runtime/rpc/methods/terminal/terminal-input-delivery.ts` | 只保留 46–54 行逐字的可让出执行的字节长度检查及原错误类型。 |
 | `upstream/src/main/runtime/rpc/methods/terminal/terminal-send-method.ts` | 裁剪＋获批自写 | `src/main/runtime/rpc/methods/terminal/terminal-send-method.ts` | 取 47–50、67、230、304 的 defineMethod 注册、schema、长度检查、agent prompt 分支和 send 封套。按 owner 角色保留唯一 agent-prompt 路径；裁去 mobile、唤醒、视口、启动对话框与桌面编排回执。RPC 映射和独立回查见上表。 |
 | `upstream/src/main/runtime/rpc/methods/terminal/terminal-send-pre-wake-refusal.ts` | 裁剪 | `src/main/runtime/rpc/methods/terminal/terminal-send-pre-wake-refusal.ts` | 保留 19–27 行入口及文本长度检查，去掉唤醒、原渲染器 launch draft 和桌面预量测缓存。 |
@@ -986,6 +988,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/work-items/task-providers.ts` | 原样 | `src/shared/work-items/task-providers.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/work-items/task-source-context.ts` | 原样 | `src/shared/work-items/task-source-context.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/workspace-cleanup/workspace-cleanup-policy.ts` | 原样 | `src/shared/workspace-cleanup/workspace-cleanup-policy.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/workspace-layout/layout-owner-startup.ts` | 裁剪 | `src/shared/workspace-layout/layout-owner-startup.ts` | 仅保留 `LAYOUT_OWNER_ENV_KEYS` 及其三个键名，供 shell 启动时清理继承环境。 |
 | `upstream/src/shared/workspace-layout/tab-groups/tab-types.ts` | 原样 | `src/shared/workspace-layout/tab-groups/tab-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/workspace-setup/orca-yaml-hook-types.ts` | 原样 | `src/shared/workspace-setup/orca-yaml-hook-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/workspace-setup/setup-script-import-providers.ts` | 原样 | `src/shared/workspace-setup/setup-script-import-providers.ts` | 仅来源头／目录导入。 |

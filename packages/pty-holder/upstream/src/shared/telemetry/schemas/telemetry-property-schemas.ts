@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Lovecast Inc.
-// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/telemetry/schemas/telemetry-property-schemas.ts
+// Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/telemetry/schemas/telemetry-property-schemas.ts
 
 import * as z from 'zod'
 import {
@@ -57,6 +57,7 @@ export const AGENT_KIND_VALUES = [
   'trae',
   'muse',
   'dsh',
+  'reasonix',
   'zcode',
   'other'
 ] as const

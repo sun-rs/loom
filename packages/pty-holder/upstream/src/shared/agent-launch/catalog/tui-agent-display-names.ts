@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Lovecast Inc.
-// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/catalog/tui-agent-display-names.ts
+// Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/agent-launch/catalog/tui-agent-display-names.ts
 
 import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
@@ -16,6 +16,7 @@ export const TUI_AGENT_DISPLAY_NAMES: Record<TuiAgent, string> = {
   trae: 'Trae',
   muse: 'Muse',
   dsh: 'DeepSeek Harness',
+  reasonix: 'Reasonix',
   zcode: 'ZCode',
   autohand: 'Autohand Code',
   opencode: 'OpenCode',

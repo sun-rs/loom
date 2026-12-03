@@ -1,8 +1,10 @@
 # PTY holder 共享契约来源
 
-依据 Super 追加 64 迁移。Orca 基线为 `833d887e90db420292bc6613006c615cd7e9e9a1`。源文件先整份复制，再按需裁剪，见 [MIT 许可](LICENSE)。共享包提供 v68 线协议、客户端传输、端点路径与共享写端口。
+依据 Super 追加 64 迁移。Orca 基线为 `60f0d45851bd1ec1c630dc151082478f205988b6`。源文件先整份复制，再按需裁剪，见 [MIT 许可](LICENSE)。共享包提供 v68 线协议、客户端传输、端点路径与共享写端口。
 
-| 文件 | 标记 | 上游 `git show 833d887e:<路径>` | 差异与理由 |
+上游 blob 没有变化的复制件沿用原文件头的出处提交。
+
+| 文件 | 标记 | 上游 `git show 60f0d45851bd1ec1c630dc151082478f205988b6:<路径>` | 差异与理由 |
 | --- | --- | --- | --- |
 | `endpoint/publication/daemon-endpoint-probe.ts` | 原样 | `src/main/daemon/endpoint/publication/daemon-endpoint-probe.ts` | 仅来源头／目录导入。 |
 | `endpoint/publication/daemon-private-file-modes.ts` | 原样 | `src/main/daemon/endpoint/publication/daemon-private-file-modes.ts` | 仅来源头／目录导入。 |
@@ -74,6 +76,7 @@
 | `upstream/src/shared/agent-status/process/muse-headless-command.ts` | 原样 | `src/shared/agent-status/process/muse-headless-command.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/process/node-interpreter-options.ts` | 原样 | `src/shared/agent-status/process/node-interpreter-options.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/process/prime-agent-headless-command.ts` | 原样 | `src/shared/agent-status/process/prime-agent-headless-command.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-status/process/reasonix-headless-command.ts` | 原样 | `src/shared/agent-status/process/reasonix-headless-command.ts` | 仅来源头。 |
 | `upstream/src/shared/agent-status/process/print-mode-headless-command.ts` | 原样 | `src/shared/agent-status/process/print-mode-headless-command.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/process/qoder-headless-command.ts` | 原样 | `src/shared/agent-status/process/qoder-headless-command.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/process/zcode-headless-command.ts` | 原样 | `src/shared/agent-status/process/zcode-headless-command.ts` | 仅来源头／目录导入。 |

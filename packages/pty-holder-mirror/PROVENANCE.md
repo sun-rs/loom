@@ -1,11 +1,13 @@
 # HOST-3 PROVENANCE
 
-Orca 源码以 MIT 授权复制，固定 `stablyai/orca@833d887e90db420292bc6613006c615cd7e9e9a1`。除 LICENSE 外，每个复制文件有 SPDX、版权、提交及源路径。镜像包现保留 87 个 Orca 源文件，其中 29 个正文原样，58 个裁剪或重接导入。
+Orca 源码以 MIT 授权复制，固定 `stablyai/orca@60f0d45851bd1ec1c630dc151082478f205988b6`。除 LICENSE 外，每个复制文件有 SPDX、版权、提交及源路径。镜像包现保留 87 个 Orca 源文件，其中 29 个正文原样，58 个裁剪或重接导入。
+
+上游 blob 没有变化的复制件沿用原文件头的出处提交。
 
 按任一表项核对实际 diff。工作树外的 `orca-upstream` 只读。
 
 ```bash
-git -C /Users/sun/Code/exp-relay/orca-upstream show 833d887e90db420292bc6613006c615cd7e9e9a1:src/main/daemon/history/restoration/history-reader.ts |
+git -C /Users/sun/Code/exp-relay/orca-upstream show 60f0d45851bd1ec1c630dc151082478f205988b6:src/main/daemon/history/restoration/history-reader.ts |
   diff -u - <(tail -n +5 vendor/src/main/daemon/history/restoration/history-reader.ts)
 ```
 

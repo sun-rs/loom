@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Lovecast Inc.
-// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/bots/bot-automation-result-note.ts
+// Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/bots/bot-automation-result-note.ts
 
 // An automation run's result in its bot's Home Chat: an Orca note the agent never receives on its own.
 // It rides along with the person's next message, once; older clients paint its `text` as a plain line.
@@ -165,7 +165,11 @@ export function automationResultsPreamble(
     )
   const compose = (): string => {
     const earlier = ordered.length - lines.length
-    return [head, ...(earlier > 0 ? [`+${earlier} earlier results`] : []), ...lines].join('\n')
+    return [
+      head,
+      ...(earlier > 0 ? [`+${earlier} earlier result${earlier === 1 ? '' : 's'}`] : []),
+      ...lines
+    ].join('\n')
   }
   // Past the total, the oldest shown results are only counted, so no line is cut twice.
   while (compose().length + 1 > total && lines.length > 1) {

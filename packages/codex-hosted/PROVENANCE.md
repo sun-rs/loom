@@ -1,9 +1,11 @@
 # CODEX-HOSTED 来源和裁剪依据
 
-Orca 固定提交 833d887e，授权为 MIT。先从该提交逐文件复制，再裁剪。表内 Git blob 对应裁剪前的原件，可用下列命令复核单文件差异。本包直接运行 TypeScript，参数属性展开为显式字段，ESM 导入使用 .ts 后缀。
+Orca 固定提交 60f0d45851bd1ec1c630dc151082478f205988b6，授权为 MIT。先从该提交逐文件复制，再裁剪。表内 Git blob 对应裁剪前的原件，可用下列命令复核单文件差异。本包直接运行 TypeScript，参数属性展开为显式字段，ESM 导入使用 .ts 后缀。
+
+上游 blob 没有变化的复制件沿用原文件头的出处提交。
 
     upstream=/Users/sun/Code/exp-relay/orca-upstream
-    git -C "$upstream" show "833d887e:$source" | diff -u --label "$source" - "src/orca/${source##*/}"
+    git -C "$upstream" show "60f0d45851bd1ec1c630dc151082478f205988b6:$source" | diff -u --label "$source" - "src/orca/${source##*/}"
 
 ## Orca 原件
 
@@ -76,7 +78,7 @@ codex-shared-lease-host.ts、codex-shared-lease-process-scan.ts 和 codex-shared
 | src/host.ts | 宿主和 TUI 接入 | 启动、发现、回收、创建线程并立即命名。复用 Orca 所有权证据和一个启动探测循环。 |
 | src/rpc-policy.ts、src/rpc-policy-data.ts | 获批自写 ②、白名单数据 | 固定 Sol 的 RPC、字段及有效路由白名单，按本机 0.173.0 schema 与离线原生 TUI 的实际报文裁定空字段、关闭 hooks/plugins、只读查询及本地 Bedrock 提示。 |
 | src/guard.ts | 模型守卫和 WS 胶水 | 连接独立的原生 peer。只执行白名单、已保存路由预检和改路封禁。模型之外的帧沿原生 WS 转发。 |
-| src/index.ts | OAR 胶水 | 直接返回 OAR 0.130.1 的 codexRuntime.session。向 L3 暴露 runtime factory，投递、等待、steer、queue 和事件均采用 OAR 实现。 |
+| src/index.ts | OAR 胶水 | 直接返回 `codexRuntime.session`。向 L3 暴露 runtime factory，投递、等待、steer、queue 和事件均采用 OAR 实现。UPSTREAM-FOLLOW-1 已通过 OAR 0.143.0 包测试。 |
 | src/app-server-client.ts | 胶水 | L2 接入提供 Unix WS 和 JSON 解码给 Orca RPC 连接，L0 连接及快照层无向上导入。 |
 | src/unix-websocket.ts | 胶水 | 接 Orca WebSocket 生命周期和 ws@8.23.1，配置 Unix socket、upgrade 和 flush。删除原自写帧解析及构造。 |
 | src/bridge.ts | 胶水 | 原生 WS 与 OAR stdio 的接点。JSONL 分帧由 Orca 处理。 |
