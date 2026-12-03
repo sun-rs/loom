@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Lovecast Inc.
+// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-session/requests/agent-session-current-requests-wire.ts
+
+import type { AGENT_SESSION_CURRENT_REQUESTS_CLIENT_CAPABILITY } from './agent-session-current-requests-capability'
+
+export type AgentSessionCurrentRequestsMarker = {
+  contract: typeof AGENT_SESSION_CURRENT_REQUESTS_CLIENT_CAPABILITY
+  sessionId: string
+  epoch: string
+  publisher: string
+  revision: number
+  owner: string
+  version: string
+}
+
+export type AgentSessionCurrentRequestsRead = {
+  sessionId: string
+  version: string
+  cursor?: number
+}
+
+export type AgentSessionCurrentRequestsPiece = {
+  marker: AgentSessionCurrentRequestsMarker
+  json: string
+  nextCursor: number | null
+  restart?: true
+}

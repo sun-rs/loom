@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "target": "ES2024",
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node"],
+    "paths": {
+      "@loom/pty-holder-write/*": [
+        "../pty-holder-write/*",
+        "../../../pty-host-2/packages/pty-holder-write/*"
+      ]
+    }
+  },
+  "include": ["index.ts", "service.ts", "test/*.ts"]
+}
