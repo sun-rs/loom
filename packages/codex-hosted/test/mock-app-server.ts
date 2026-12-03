@@ -39,6 +39,8 @@ const peers = new Map<UnixWebSocket, Set<string>>();
 let held: (() => void) | undefined;
 let hold = false;
 let withholdThreadRead = false;
+let deferredThreadRead: unknown;
+let replyToDeferredRead: (() => void) | undefined;
 let readThenFail: { threadId: unknown; remaining: number } | undefined;
 let slowInitialize = false;
 
@@ -105,7 +107,7 @@ function start(thread: Thread, params: JsonObject, reply: (result: JsonObject) =
   }
 }
 
-function complete(thread: Thread, status: string): void {
+function complete(thread: Thread, status: string, notify = true): void {
   assert.ok(thread.turn);
   const turn = { ...thread.turn, status };
   thread.turn = undefined;
@@ -121,8 +123,10 @@ function complete(thread: Thread, status: string): void {
   }
   (thread.history ??= []).push(turn);
   save();
-  broadcast('turn/completed', thread.id, { turn });
-  broadcast('thread/status/changed', thread.id, { status: { type: 'idle' } });
+  if (notify) {
+    broadcast('turn/completed', thread.id, { turn });
+    broadcast('thread/status/changed', thread.id, { status: { type: 'idle' } });
+  }
   if (status === 'completed' && thread.queue.length) start(thread, thread.queue.shift()!, () => {});
 }
 
@@ -215,6 +219,21 @@ server.on('upgrade', (req, socket, head) => {
       reply({});
       return;
     }
+    if (method === 'test/defer-read') {
+      deferredThreadRead = params.threadId;
+      reply({});
+      return;
+    }
+    if (method === 'test/read-held') {
+      reply({ held: replyToDeferredRead !== undefined });
+      return;
+    }
+    if (method === 'test/release-read') {
+      replyToDeferredRead?.();
+      replyToDeferredRead = undefined;
+      reply({});
+      return;
+    }
     if (method === 'test/read-then-fail') {
       readThenFail = { threadId: params.threadId, remaining: 1 };
       reply({});
@@ -260,6 +279,11 @@ server.on('upgrade', (req, socket, head) => {
         reply({ goal: null });
         break;
       case 'thread/read':
+        if (deferredThreadRead === thread.id) {
+          deferredThreadRead = undefined;
+          replyToDeferredRead = () => reply({ thread: threadView(thread), readState: null });
+          break;
+        }
         if (readThenFail && readThenFail.threadId === thread.id && readThenFail.remaining-- <= 0) {
           error('fixture thread/read failed');
           break;
@@ -323,7 +347,11 @@ server.on('upgrade', (req, socket, head) => {
         complete(thread, 'interrupted');
         break;
       case 'test/finish':
-        complete(thread, 'completed');
+        complete(thread, 'completed', params.notify !== false);
+        reply({});
+        break;
+      case 'test/idle-notice':
+        broadcast('thread/status/changed', thread.id, { status: { type: 'idle' } });
         reply({});
         break;
       case 'test/reroute':

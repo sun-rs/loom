@@ -9,7 +9,7 @@ import {
 } from '@botiverse/oar';
 import { codexRuntime } from '@botiverse/oar/runtimes/codex';
 import { AppServerHost, validateThreadId } from './host.ts';
-import { BRIDGE_SOCKET_ENV, CODEX_MODEL, INPUT_SOURCE, TURN_BUSY, object, type InputSource } from './protocol.ts';
+import { BRIDGE_SOCKET_ENV, CODEX_MODEL, INPUT_SOURCE, TURN_BUSY, deliveryClock, object, type InputSource } from './protocol.ts';
 
 export { AppServerHost, codexTuiArgs, type AppServerHostOptions, type HostedEndpoint, type HostedThread,
   type CreateThreadOptions } from './host.ts';
@@ -18,7 +18,7 @@ export { CODEX_MODEL, type HostHealth, type InputSource } from './protocol.ts';
 const BRIDGE = fileURLToPath(new URL('./bridge.ts', import.meta.url));
 const SESSION_OPTIONS = new Set(['cwd', 'resume', 'model', 'retainedBytes']);
 
-async function deliver(session: Session, input: string, options: DeliverOptions = {}): Promise<DeliverResult> {
+async function deliver(session: Session, host: AppServerHost, input: string, options: DeliverOptions = {}): Promise<DeliverResult> {
   const outgoing = {
     ...options, inputId: options.inputId ?? randomUUID(),
     origin: options.origin ?? { kind: 'automation' as const, source: 'codex-hosted' },
@@ -26,11 +26,13 @@ async function deliver(session: Session, input: string, options: DeliverOptions 
   const busy = (result: DeliverResult['result']) => result?.kind === 'rejected' &&
     object(object(result.response.body).native).code === TURN_BUSY;
   if (options.when === 'when_idle') {
+    const deadline = deliveryClock() + 15_000;
     const timer = new AbortController();
     const timeout: DeliverResult = { landed: 'rejected', code: 'busy', reason: 'Timed out waiting for native Codex idle', inputId: outgoing.inputId };
     // The OAR prompt gate is immediate for a running session. Its when_idle helper has no cancellation.
     const attempt = async (): Promise<DeliverResult> => {
-      while (!timer.signal.aborted) {
+      await host.registerDeliveryDeadline(outgoing.inputId, deadline, timer.signal);
+      while (!timer.signal.aborted && deliveryClock() < deadline) {
         if (session.status().value.kind !== 'running') {
           const result = await session.prompt(input, outgoing);
           if (result.kind === 'accepted') return { landed: 'prompted', inputId: outgoing.inputId, result };
@@ -40,7 +42,7 @@ async function deliver(session: Session, input: string, options: DeliverOptions 
       }
       return timeout;
     };
-    return Promise.race([delay(15_000, timeout, { signal: timer.signal }), attempt()]).finally(() => timer.abort());
+    return Promise.race([delay(Math.max(0, deadline - deliveryClock()), timeout, { signal: timer.signal }), attempt()]).finally(() => timer.abort());
   }
   const result = await session.deliver(input, outgoing);
   if (!busy(result.result)) return result;
@@ -89,7 +91,7 @@ export function createCodexHostedRuntime(host?: AppServerHost) {
         env: { CODEX_HOME: host.codexHome, [BRIDGE_SOCKET_ENV]: endpoint.socket },
       });
       return {
-        ...session, deliver: (input: string, opts?: DeliverOptions) => deliver(session, input, opts),
+        ...session, deliver: (input: string, opts?: DeliverOptions) => deliver(session, host, input, opts),
         // The OAR process tree contains just the adapter, so it cannot report shared resources.
         resources: async () => null,
       };

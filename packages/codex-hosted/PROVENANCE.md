@@ -74,21 +74,21 @@ codex-shared-lease-host.ts、codex-shared-lease-process-scan.ts 和 codex-shared
 
 ## 包接入与批准
 
-Super 先按追加 59 批准三块业务代码，FIX-2 复核后批准① 123 行、② 78 行，并将收窄后的③上限定为 130 行。① Unix WS 登记与代际衔接，② 模型白名单与持久改路封禁，③ 跨客户端仲裁、退订状态和队列归属。批准采用与 Orca 同版本的 ws@8.23.1，随后明确接受其非最短扩展长度行为，未批准添加校验钩子。
+Super 先按追加 59 批准三块业务代码，FIX-2 复核后批准① 123 行、② 78 行，并将收窄后的③上限定为 130 行。追加 68 批准 FIX-4 新增有效生产代码至多 32 行，总量至多 357 行。① Unix WS 登记与代际衔接，② 模型白名单与持久改路封禁，③ 跨客户端仲裁、退订状态和队列归属。批准采用与 Orca 同版本的 ws@8.23.1，随后明确接受其非最短扩展长度行为，未批准添加校验钩子。
 
 | 文件 | 分类 | 依据 |
 | --- | --- | --- |
 | src/backend-entry.ts | 获批自写 ① | 承接 native WS 门控，收到 GO 后用原 PID exec。 |
 | src/ownership.ts、src/process-registration.ts | 获批自写 ①、胶水 | 连接代文件、宿主身份和 GO 登记。PID 记录、取证、三态裁决和 POSIX 回收使用 Orca 原件。 |
-| src/supervisor.ts | 获批自写 ①②、胶水 | 组装 Orca 组件。登记后启动、按该代复核退出证据和持久改路封禁。 |
-| src/host.ts | 获批自写 ①②、胶水 | 保留宿主、命名和 TUI 参数入口，接 Orca 所有权和持久改路封禁。原管理实例复用已验证的代际标记。 |
+| src/supervisor.ts | 获批自写 ①②③、胶水 | 组装 Orca 组件。登记后启动、按该代复核退出证据和持久改路封禁。FIX-4 沿用 nonce Unix 控制端点登记截止，监督进程持有投递状态。 |
+| src/host.ts | 获批自写 ①②③、胶水 | 保留宿主、命名和 TUI 参数入口，接 Orca 所有权和持久改路封禁。原管理实例复用已验证的代际标记。FIX-4 复用现有控制请求及 AbortSignal 提交投递截止。 |
 | src/rpc-policy.ts、src/rpc-policy-data.ts | 获批自写 ②、白名单数据 | 固定 Sol 的 RPC、字段及有效路由白名单，按本机 0.173.0 schema 与离线原生 TUI 的实际报文裁定空字段、关闭 hooks/plugins、只读查询及本地 Bedrock 提示。 |
-| src/guard.ts | 获批自写 ②③、胶水 | 复用 Orca turn、lease、server request 与快照读取，连接独立的 native peer。跨 peer 编辑和确认丢失时归属设为 unknown。 |
-| src/index.ts | 获批自写 ③、胶水 | 复用 OAR 0.130.1 公开 runtime/session、deliver、steerOrQueue、queue、rawEvents 和 runtime registry。只在跨 peer 准入拒绝后补充原生等待或投递，向 L3 暴露 Codex runtime factory。FIX-3 为 when_idle 增加单一截止，继续复用 OAR 的单次 prompt，避免无法取消的 OAR idle 等待。 |
+| src/guard.ts | 获批自写 ②③、胶水 | 复用 Orca turn、lease、server request 与快照读取，连接独立的 native peer。跨 peer 编辑和确认丢失时归属设为 unknown。FIX-4 在转发前核对投递截止和未确认 ID。 |
+| src/index.ts | 获批自写 ③、胶水 | 复用 OAR 0.130.1 公开 runtime/session、deliver、steerOrQueue、queue、rawEvents 和 runtime registry。只在跨 peer 准入拒绝后补充原生等待或投递，向 L3 暴露 Codex runtime factory。FIX-3 为 when_idle 增加单一截止，继续复用 OAR 的单次 prompt，避免无法取消的 OAR idle 等待。FIX-4 将截止传给守卫，作废已过期的 OAR prompt。 |
 | src/app-server-client.ts | 胶水 | L2 接入提供 Unix WS 和 JSON 解码给 Orca RPC 连接，L0 连接及快照层无向上导入。 |
 | src/unix-websocket.ts | 胶水 | 接 Orca WebSocket 生命周期和 ws@8.23.1，配置 Unix socket、upgrade 和 flush。删除原自写帧解析及构造。 |
 | src/bridge.ts | 胶水 | 原生 WS 与 OAR stdio 的接点。JSONL 分帧由 Orca 处理。 |
-| src/protocol.ts | 胶水 | RPC 类型、识别、命名和公开重导出。原自写握手和请求分发由 Orca 替代。 |
+| src/protocol.ts | 胶水 | RPC 类型、识别、命名和公开重导出。原自写握手和请求分发由 Orca 替代。FIX-4 在 POSIX 同机进程间复用 Node 单调时钟。 |
 | test/mock-app-server.ts | 胶水 | 独立模拟 Codex。夹具管理调用只在测试走私有 mock socket。 |
 | test/hosted.test.ts | 胶水 | 公开接口与审计复现。 |
 | test/websocket.test.ts | 胶水 | 独立对端验证 close、UTF-8 和 Unix 逐跳背压。 |

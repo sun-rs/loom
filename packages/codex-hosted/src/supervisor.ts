@@ -65,6 +65,7 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
   let stoppingWork: Promise<void> | undefined;
   let endpoint: DaemonSocketIdentity | null = null;
   let backend: Backend | undefined;
+  const deliveries: ConstructorParameters<typeof ModelGuard>[1] = { deadlines: new Map(), pending: new Map() };
   let probeWork: Promise<HostHealth> | undefined;
   const pool = new CodexSharedServerPool<Backend>();
   const stopping = () => state === 'stopping';
@@ -77,7 +78,7 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
 
   function launch(): Backend {
     const raw = getDaemonSocketBindPath(slot.upstream);
-    const guard = new ModelGuard(raw, () => {
+    const guard = new ModelGuard(raw, deliveries, () => {
       if (rerouted) return;
       rerouted = true;
       state = 'failed';
@@ -249,8 +250,12 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
 
   const ownsEndpoint = () => readDaemonEndpointOwnershipState(slot.port, endpoint) === 'owned';
   const server = createServer(async (req, res) => {
+    const deadline = req.method === 'POST' && req.url?.match(/^\/delivery-deadline\/([0-9a-f-]{36})\/(\d{1,15})$/i);
     if (!ownsEndpoint() || req.headers[CONTROL_NONCE] !== launchNonce) {
       respond(res, { error: 'Hosted Codex endpoint ownership is unconfirmed' }, 409);
+    } else if (deadline) {
+      if (!deliveries.deadlines.has(deadline[1])) deliveries.deadlines.set(deadline[1], Number(deadline[2]));
+      respond(res, status());
     } else if (req.method === 'GET' && req.url === '/health') {
       respond(res, status());
     } else if (req.method === 'GET' && req.url === '/probe') {

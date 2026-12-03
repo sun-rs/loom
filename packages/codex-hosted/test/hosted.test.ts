@@ -673,3 +673,70 @@ for (const startsWhileWaiting of [false, true]) {
     }
   });
 }
+
+async function disconnectedStart(t: TestContext) {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Admission boundary' });
+  const { client } = await tui(t, socket, threadId);
+  const { client: admin } = await AppServerClient.connect(socket);
+  t.after(() => admin.close());
+  await admin.request('test/hold-start', {});
+  const input = messages('Original input', threadId);
+  const pending = client.request('turn/start', input);
+  void pending.catch(() => {});
+  assert.equal((await wireLog(client)).filter(packet => packet.method === 'turn/start').length, 1);
+  client.close();
+  await assert.rejects(pending);
+  return { host, socket, threadId, admin, input };
+}
+
+for (const lateCompletion of [true, false]) {
+  test('FIX-4: a held admission read cannot start an expired input after ' + (lateCompletion ? 'late completion' : 'a late idle notice'), async t => {
+    const { host, threadId, admin } = await disconnectedStart(t);
+    await admin.request('test/release-start', {});
+    const session = await open(t, host, threadId);
+    assert.equal(session.status().value.kind, 'idle');
+    const inputId = randomUUID();
+    const delivery = session.deliver('Expired input', { when: 'when_idle', inputId });
+    await delay(12_750);
+    await admin.request('test/defer-read', { threadId });
+    const heldBy = Date.now() + 1000;
+    while (!(await admin.request('test/read-held', {})).held && Date.now() < heldBy) await delay(20);
+    assert.equal((await admin.request('test/read-held', {})).held, true);
+    if (!lateCompletion) await admin.request('test/finish', { threadId, notify: false });
+
+    const result = await Promise.race([delivery, delay(3300, undefined, { ref: false })]);
+    assert.equal(result?.inputId, inputId);
+    assert.equal(result?.landed, 'rejected');
+    assert.match(result.reason, /timed out/i);
+    assert.equal((await wireLog(admin)).filter(packet => packet.method === 'turn/start').length, 1);
+    await admin.request(lateCompletion ? 'test/finish' : 'test/idle-notice', { threadId });
+    await admin.request('test/release-read', {});
+    await until(() => session.records().some(record => record.kind === 'response' &&
+      record.body.kind === 'rejected' && object(record.body.native).code === -32075), 'the pending prompt is refused as expired');
+    const expired = { ...messages('Still expired', threadId), clientUserMessageId: inputId };
+    await assert.rejects(admin.request('turn/start', expired), error => error instanceof RpcError && error.code === -32075);
+    const starts = (await wireLog(admin)).filter(packet => packet.method === 'turn/start');
+    assert.equal(starts.filter(packet => packet.params.clientUserMessageId === inputId).length, 0);
+    assert.equal(starts.length, 1);
+  });
+}
+
+test('FIX-4: a disconnected client input ID stays duplicate_pending until native confirmation', async t => {
+  const { socket, threadId, admin, input } = await disconnectedStart(t);
+  const { client, notices } = await tui(t, socket, threadId);
+  const thread = object((await admin.request('thread/read', { threadId })).thread);
+  assert.equal(object(thread.status).type, 'idle');
+  await assert.rejects(client.request('turn/start', input),
+    error => error instanceof RpcError && error.code === -32076 && /duplicate_pending/.test(error.message));
+  assert.equal((await wireLog(admin)).filter(packet => packet.method === 'turn/start').length, 1);
+  await admin.request('test/release-start', {});
+  await until(() => notices.some(notice => notice.method === 'item/started' &&
+    object(object(notice.params).item).clientId === input.clientUserMessageId), 'native input confirms the pending start');
+  await admin.request('test/finish', { threadId });
+  const history = object((await admin.request('thread/read', { threadId, includeTurns: true })).thread).turns;
+  assert.equal((history as JsonObject[]).length, 1);
+  const retry = await client.request('turn/start', input);
+  assert.equal(typeof object(retry.turn).id, 'string');
+});

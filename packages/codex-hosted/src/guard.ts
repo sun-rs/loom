@@ -3,6 +3,7 @@ import {
   CODEX_MODEL, INPUT_SOURCE, TURN_BUSY, TURN_QUEUED, TURN_UNCONFIRMED,
   object, rpcId, rpcMessage, type ClientRole, type InputSource, type JsonObject, type ModelRejection, type RpcId,
 } from './protocol.ts';
+import { deliveryClock } from './protocol.ts';
 import { approvedRoute, permitted, pinModel } from './rpc-policy.ts';
 import { localReplies, queueAddFields } from './rpc-policy-data.ts';
 import { connectUnixWebSocket, type UnixWebSocket } from './unix-websocket.ts';
@@ -28,6 +29,7 @@ interface Pending {
   timer?: ReturnType<typeof setTimeout>;
   receipt?: Receipt;
   queuedStart?: boolean;
+  clientInputKey?: string;
 }
 
 const INPUT_METHODS = new Set(['turn/start', 'turn/steer', 'thread/queue/add']);
@@ -47,12 +49,14 @@ export class ModelGuard {
   private readonly peers = new Map<UnixWebSocket, Map<string, JsonObject>>();
   private readonly keep = new CodexSharedServerKeep();
   private readonly verifiedThreads = new Map<string, boolean>();
+  private readonly deliveries;
   private readonly sources = new Map<string, Receipt>();
   private readonly attempts: ModelRejection[] = [];
   private closed = false;
 
-  constructor(backend: string, onReroute: () => void) {
+  constructor(backend: string, deliveries: { deadlines: Map<string, number>; pending: Map<string, Pending> }, onReroute: () => void) {
     this.backend = backend;
+    this.deliveries = deliveries;
     this.onReroute = onReroute;
   }
 
@@ -173,6 +177,11 @@ export class ModelGuard {
             nativeStatus = field(await readThread(threadId), 'status', 'type');
             if (this.turns.runningOn(threadId) === priorTurn) this.turns.reconcile(threadId, nativeStatus);
           }
+          const clientId = params.clientUserMessageId;
+          if (typeof clientId === 'string') {
+            if ((this.deliveries.deadlines.get(clientId) ?? Infinity) <= deliveryClock()) return void await refuse(id, -32075, 'expired_input');
+            if (this.deliveries.pending.has(threadId + '\0input\0' + clientId)) return void await refuse(id, -32076, 'duplicate_pending');
+          }
           if (this.turns.awaitingStatus(threadId) && nativeStatus !== 'active') {
             return void await refuse(id, TURN_UNCONFIRMED, 'Native thread/read could not confirm idle after an unanswered start');
           }
@@ -193,6 +202,8 @@ export class ModelGuard {
           entry.receipt = { peer, source: role === 'tui' ? 'human' : role };
           if (previous && previous.peer !== peer) previous.source = entry.receipt.source = 'unknown';
           remember(this.sources, key, entry.receipt);
+          entry.clientInputKey = key;
+          if (forwarded === 'turn/start') this.deliveries.pending.set(key, entry);
         }
         if (threadId && START_METHODS.has(forwarded)) {
           entry.start = createDeferred<void>();
@@ -239,6 +250,7 @@ export class ModelGuard {
         pending.delete(id);
         clearTimeout(entry.timer);
         entry.start?.resolve();
+        if (entry.clientInputKey && this.deliveries.pending.get(entry.clientInputKey) === entry) this.deliveries.pending.delete(entry.clientInputKey);
         if (message.error !== undefined) { await send(message); return; }
         const result = object(message.result);
         const opened = codexOpenedThreadId(result);
@@ -285,8 +297,9 @@ export class ModelGuard {
           seen.set(threadId, message);
         }
         const item = object(params.item);
-        if (method === 'item/started' && role === 'oar' && turnId && item.type === 'userMessage' &&
-            typeof item.clientId === 'string' && typeof item.id === 'string') {
+        if (method !== 'item/started' || !turnId || item.type !== 'userMessage' || typeof item.clientId !== 'string') return true;
+        if (guard.turns.runningOn(threadId) === turnId) guard.deliveries.pending.delete(threadId + '\0input\0' + item.clientId);
+        if (role === 'oar' && typeof item.id === 'string') {
           const source = guard.sources.get(threadId + '\0input\0' + item.clientId)?.source ?? 'unknown';
           await send({ method: INPUT_SOURCE, params: { source, threadId, turnId, itemId: item.id, clientId: item.clientId } });
         }

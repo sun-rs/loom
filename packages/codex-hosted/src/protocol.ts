@@ -30,6 +30,7 @@ export const TURN_QUEUED = -32073;
 export const TURN_UNCONFIRMED = -32074;
 export type JsonObject = Record<string, unknown>;
 export type RpcId = number | string;
+export const deliveryClock = () => Number(process.hrtime.bigint() / 1_000_000n);
 
 export function rpcMessage(text: string): JsonObject {
   let value: unknown;

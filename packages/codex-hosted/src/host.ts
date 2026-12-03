@@ -198,6 +198,13 @@ export class AppServerHost {
     return status;
   }
 
+  async registerDeliveryDeadline(inputId: string, expires: number, signal: AbortSignal): Promise<void> {
+    validateThreadId(inputId);
+    const owned = await this.owned();
+    if (!owned) throw new Error('Hosted Codex endpoint is unavailable');
+    await this.control(owned, '/delivery-deadline/' + inputId + '/' + expires, 'POST', 3500, signal);
+  }
+
   private async ensureRunning(): Promise<HostedEndpoint> {
     if (isRerouted(rerouteLatch(this.config.directory))) throw new Error(REROUTE_MESSAGE);
     const deadline = Date.now() + this.config.startupMs + 7500;
