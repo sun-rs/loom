@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { MockPtyHost } from '../../tui-runtime/src/mock-pty-host.ts';
 import { cubeRuntimes, isTuiSession } from '../../tui-runtime/src/index.ts';
 import { createTuiSession } from '../../tui-runtime/src/session.ts';
-import type { PtyBinding } from '../src/pty-host.ts';
+import { sameFence, type PtyBinding } from '../src/pty-host.ts';
 import {
-  agyProfile, classifyAgyFailure, classifyAgyScreen, decodeAgyEntry, decodeAgyStop, inspectAgyDraft,
-  withAgyPtyHost, type AgySnapshot, type AgyTerminal, type AgyFailure,
+  agyProfile, agySnapshotFailure, classifyAgyFailure, classifyAgyScreen, decodeAgyEntry, decodeAgyStop, inspectAgyDraft,
+  type AgySnapshot, type AgyTerminal, type AgyFailure,
 } from '../src/agy/index.ts';
 
 const binding: PtyBinding = {
@@ -23,24 +23,25 @@ const plain = '用原文回执 🌌\n保留空白  ';
 const initialTime = 1_800_000_000_000;
 const fullyIdle = { fullyIdle: true, continuationActive: false, backgroundBusy: false } as const;
 
-async function setup(t: TestContext, offset = 0) {
+async function setup(t: TestContext, offset = 0, filename = 'transcript_full.jsonl') {
   const dir = await mkdtemp(fileURLToPath(new URL('../.test-agy-', import.meta.url)));
-  const transcript = join(dir, 'transcript_full.jsonl');
+  const transcript = join(dir, filename);
   await writeFile(transcript, '');
   let time = initialTime + offset;
   let releases = 0;
   const host = Object.assign(new MockPtyHost(binding, transcript, { observedAt: time }), {
     releaseWrite() { releases++; },
   });
-  const waits: number[] = [];
   let visible = composer;
-  const decorated = withAgyPtyHost(host, async () => ({
-    snapshot: host.snapshot,
-    lines: visible,
-    focused: true,
-    typedText: host.draft,
-  }), 'darwin', async (ms) => { waits.push(ms); });
-  const session = createTuiSession(decorated, agyProfile, { pollMs: 30_000, now: () => time });
+  host.inspectDraft = async (expected, pastedText) => {
+    const snapshot: AgySnapshot = host.snapshot;
+    if (!sameFence(expected, snapshot) || snapshot.state !== 'idle') return 'unknown';
+    const { agy } = snapshot;
+    if (agy?.fullyIdle === false || agy?.continuationActive === true || agy?.backgroundBusy === true ||
+        agySnapshotFailure(snapshot)) return 'blocked';
+    return inspectAgyDraft(visible, true, host.draft, pastedText);
+  };
+  const session = createTuiSession(host, agyProfile, { pollMs: 30_000, now: () => time });
   t.after(async () => {
     try { await session.dispose(); } finally { await rm(dir, { recursive: true, force: true }); }
   });
@@ -74,7 +75,7 @@ async function setup(t: TestContext, offset = 0) {
     record.kind === 'frame' ? record.body.events ?? [] : []);
   t.assert.equal(host.writes.length, 0);
   return { host, session, prompt, root, duplicate, answer, row, outcome, matched, settleRound, advance,
-    inputId, semanticEvents, transcript, waits, releases: () => releases, show: (screen: string[]) => { visible = screen; } };
+    inputId, semanticEvents, transcript, releases: () => releases, show: (screen: string[]) => { visible = screen; } };
 }
 
 const terminal = (inputStep = 0, finalStep = 1): AgyTerminal => ({
@@ -105,7 +106,6 @@ test('receipt plus independent scoped Stop and host done settles through the act
   const written = await f.prompt();
   assert.equal(written.kind, 'accepted');
   assert.deepEqual(f.host.writes.map((write) => write.kind), ['paste', 'submit']);
-  assert.ok(f.waits[0] >= 500 + 45 * 3 && f.waits[0] < 650);
   assert.deepEqual(f.session.inputStatus(f.inputId)?.stages, ['input_accepted']);
   assert.match(f.matched(), /^\[tui-oar:v1 attempt=[\da-f-]{36} input=[\da-f-]{36} sha256=[\da-f]{64}\]\n/);
   f.advance('working', 0);
@@ -195,16 +195,29 @@ for (const [name, { stop, state }] of Object.entries(badTerminal)) {
   });
 }
 
-test('a subsequent tool step vetoes an earlier planner candidate', async (t) => {
-  const f = await setup(t);
-  const written = await f.prompt();
-  f.advance('working', 0);
-  await f.root(0, f.matched());
-  await f.answer(1);
-  await f.row(2, { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'RUNNING', tool_calls: [{ name: 'read_file' }] });
-  f.settleRound(terminal());
-  await checkNoResult(f, written.seq, true);
-  await t.test('a final planner step completes equivalent input', completeControl);
+test('agy denies same-window tool evidence in either flush order and preserves an independent next round', async (t) => {
+  for (const mode of ['before done', 'after done', 'independent next round'] as const) await t.test(mode, async (t) => {
+    const f = await setup(t);
+    const written = await f.prompt();
+    f.advance('working', 0);
+    await f.root(0, f.matched());
+    await f.answer(1);
+    const tool = { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'RUNNING', tool_calls: [{ name: 'read_file' }] };
+    const created_at = new Date(initialTime + 3).toISOString();
+    if (mode === 'before done') await f.row(2, { ...tool, created_at });
+    f.settleRound(terminal());
+    await f.session.refresh();
+    if (mode !== 'before done') assert.equal(f.outcome(written.seq).kind, 'ended');
+    if (mode === 'after done') await f.row(2, { ...tool, created_at });
+    if (mode === 'independent next round') {
+      f.advance('working', 1);
+      await f.root(2, 'independent user input');
+      await f.row(3, tool);
+    }
+    await f.session.refresh();
+    assert.equal(f.outcome(written.seq).kind, mode === 'independent next round' ? 'ended' : 'verifying');
+    assert.equal(f.semanticEvents().filter((event) => event.kind === 'user_message').length, 1);
+  });
 });
 
 test('a later step disconnected by missing intermediate rows vetoes agy completion', async (t) => {
@@ -257,6 +270,13 @@ test('agy profile recognizes full and compact transcript names for its binding',
   assert.equal(matches(f.transcript.replace('transcript_full.jsonl', 'transcript.jsonl'), binding), true);
   assert.equal(matches(f.transcript + '.other', binding), false);
   assert.equal(matches(f.transcript, { ...binding, profile: 'claude' }), false);
+});
+
+test('agy rejects an authorized transcript with the wrong format at the write entrypoint', async (t) => {
+  const f = await setup(t, 0, 'fixture.other');
+  const prompt = await f.session.prompt(plain);
+  assert.equal(prompt.kind, 'rejected');
+  assert.deepEqual(f.host.writes, []);
 });
 
 test('agy can attribute a unique new step whose whole-second timestamp overlaps the freeze', async (t) => {

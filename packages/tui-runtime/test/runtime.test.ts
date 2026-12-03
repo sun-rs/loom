@@ -4,14 +4,13 @@ import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { defaultRuntimes, type RawEvent } from '@botiverse/oar';
+import { defaultRuntimes, type ControlOutcome, type RawEvent, type Session } from '@botiverse/oar';
 import { eventsOf, initialConversation, reduceConversation, statusOf } from '@botiverse/oar/observe';
 import {
   claudeProfile, createTuiSession, cubeRuntimes, isTuiSession, MockPtyHost,
-  type TuiSession, type PtyBinding, type PtySnapshot, type PtyState, type TuiProfile,
+  type TuiSession, type HolderSendResult, type PtyBinding, type PtySnapshot, type PtyState, type TuiProfile,
 } from '../src/index.ts';
 import { readTranscript } from '../src/transcript.ts';
-import { writeTerminalAgentPrompt } from '../src/vendor/terminal-agent-prompt.ts';
 
 const binding: PtyBinding = {
   coreId: 'test-core', address: 't7', createdMs: 1000, pid: 550, programEpoch: 'boot-1',
@@ -34,6 +33,7 @@ async function setup(t: TestContext, registered = false, profile: TuiProfile = c
   await writeFile(path, '');
   const host = new MockPtyHost({ ...binding, coreId: randomUUID() }, path, { observedAt: startAt });
   let session: TuiSession;
+  let client: Session | undefined;
   if (registered) {
     const registry = cubeRuntimes(async () => ({ host }));
     const runtime = registry.require('tui');
@@ -42,6 +42,7 @@ async function setup(t: TestContext, registered = false, profile: TuiProfile = c
     assert.equal(installation.kind, 'available');
     if (installation.kind !== 'available') throw new Error('installation unavailable');
     const opened = await runtime.session(installation, { cwd: binding.cwd });
+    client = opened;
     assert.ok(isTuiSession(opened));
     session = opened;
   } else {
@@ -64,7 +65,7 @@ async function setup(t: TestContext, registered = false, profile: TuiProfile = c
       message: { id: options.messageId ?? randomUUID(), role: 'assistant', stop_reason: options.reason ?? 'end_turn',
         content: [{ type: options.type ?? 'text', text: '已处理 🌌' }] },
     });
-  return { session, host, path, directory, events, write, advance, wire, input, final };
+  return { session, client, host, path, directory, events, write, advance, wire, input, final };
 }
 
 function verifyNoReceipt(s: Awaited<ReturnType<typeof setup>>, id: string, seq: number) {
@@ -248,27 +249,37 @@ test('human draft and another idle turn preserve the draft and refuse all writes
   assert.equal(s.host.writes.length, 0);
 });
 
-test('popup after paste holds Enter and repeated calls do not write again', async (t) => {
-  const s = await setup(t);
+test('ordinary OAR popup response is rejected, while verifying tracks the withheld Enter', async (t) => {
+  const s = await setup(t, true);
+  assert.ok(s.client);
   s.host.afterPaste = () => { s.host.popup = true; };
   const inputId = randomUUID();
-  const result = await s.session.prompt(body, { inputId });
-  assert.equal(result.kind, 'verifying');
-  assert.equal(result.enter, 'not_sent');
-  assert.equal(result.retryable, false);
+  function classify(result: ControlOutcome): string {
+    switch (result.kind) {
+      case 'accepted': return 'accepted';
+      case 'rejected': return 'rejected';
+    }
+  }
+  const result = await s.client.prompt(body, { inputId });
+  assert.equal(classify(result), 'rejected');
+  const verified = await s.session.promptVerified(body, { inputId });
+  assert.equal(verified.kind, 'verifying');
+  assert.equal(verified.enter, 'not_sent');
+  assert.equal(verified.retryable, false);
   assert.equal(result.request.body.kind === 'prompt' && result.request.body.admission, undefined);
   assert.equal(result.response.body.kind, 'rejected');
-  assert.deepEqual(result.response.body.native, { ...s.session.inputStatus(inputId), kind: 'verifying', retryable: false });
+  assert.equal((result.response.body.native as { write: { submit: { outcome: string } } }).write.submit.outcome, 'zero');
   assert.equal(s.session.status().value.kind, 'idle');
   assert.equal(s.session.nativeStatus().state, 'idle');
   assert.deepEqual(s.host.writes.map((a) => a.kind), ['paste']);
   assert.equal((await s.session.promptVerified(body, { inputId })).requestId, result.requestId);
   assert.equal((await s.session.prompt(body)).kind, 'rejected');
   assert.deepEqual(s.host.writes.map((a) => a.kind), ['paste']);
-  const root = s.input();
-  await s.write([root, s.final(root.uuid)]);
-  s.advance('working', 300);
-  s.advance('done', 500, 1);
+  const offset = Date.now() - startAt;
+  const root = s.input(s.wire(), randomUUID(), offset + 1);
+  await s.write([root, s.final(root.uuid, { offset: offset + 30 })]);
+  s.advance('working', offset + 20);
+  s.advance('done', offset + 50, 1);
   await s.session.refresh();
   verifyNoReceipt(s, inputId, result.seq);
 });
@@ -481,7 +492,7 @@ test('a second registered owner cannot use an unresolved prompt after detach', a
   s.host.afterPaste = () => { s.host.popup = true; };
   const inputId = randomUUID();
   const sent = await s.session.prompt(body, { inputId });
-  assert.equal(sent.kind, 'verifying');
+  assert.equal(sent.kind, 'rejected');
   const successor = new MockPtyHost(s.host.binding, s.path);
   const runtime = cubeRuntimes(async () => ({ host: successor })).require('tui');
   assert.ok(runtime.installation);
@@ -496,12 +507,16 @@ test('a second registered owner cannot use an unresolved prompt after detach', a
   assert.equal(successor.writes.length, 0);
   assert.equal(reopened.inputStatus(inputId)?.requestId, sent.requestId);
   assert.deepEqual(await reopened.awaitTurnEnd(sent.seq, inputId, 5), { kind: 'verifying', reason: 'enter_withheld' });
-  assert.equal((await reopened.prompt(body, { inputId })).requestId, sent.requestId);
+  const replay = await reopened.prompt(body, { inputId });
+  assert.equal(replay.response.body.kind, 'rejected');
+  assert.equal((replay.response.body.native as { requestId: string }).requestId, sent.requestId);
   const resolution = { requestId: sent.requestId, operator: 'fixture-operator', evidence: 'screen: draft cleared' };
   assert.throws(() => reopened.resolveInput(inputId, { ...resolution, evidence: ' ' }));
   assert.equal(reopened.resolveInput(inputId, resolution).state, 'resolved');
   assert.deepEqual(reopened.turnEndAfter(sent.seq, inputId), { kind: 'resolved', resolution });
-  assert.equal((await reopened.prompt(body, { inputId })).requestId, sent.requestId);
+  const resolvedReplay = await reopened.prompt(body, { inputId });
+  assert.equal(resolvedReplay.response.body.kind, 'rejected');
+  assert.equal((resolvedReplay.response.body.native as { requestId: string }).requestId, sent.requestId);
   assert.equal(successor.writes.length, 0);
   assert.equal((await reopened.prompt('new input')).kind, 'accepted');
 });
@@ -531,7 +546,9 @@ test('a reopened session can settle late JSONL with the previous open’s covere
   await reopened.refresh();
   assert.equal(reopened.turnEndAfter(sent.seq, inputId).kind, 'ended');
   assert.equal(reopened.records().flatMap((r) => eventsOf(r)).filter((e) => e.kind === 'user_message').length, 0);
-  assert.equal((await reopened.prompt(body, { inputId })).requestId, sent.requestId);
+  const replay = await reopened.prompt(body, { inputId });
+  assert.equal(replay.response.body.kind, 'rejected');
+  assert.equal((replay.response.body.native as { requestId: string }).requestId, sent.requestId);
   assert.equal(successor.writes.length, 0);
 });
 
@@ -553,7 +570,7 @@ test('working may arrive within submit before the write receipt and still be ver
   const s = await setup(t);
   const inputId = randomUUID();
   s.host.afterSubmit = () => { s.advance('working', 150); return { kind: 'unknown', reason: 'receipt lost' }; };
-  const sent = await s.session.prompt(body, { inputId });
+  const sent = await s.session.promptVerified(body, { inputId });
   assert.equal(sent.kind, 'verifying');
   assert.equal(sent.enter, 'unknown');
   assert.equal(s.session.status().value.kind, 'running');
@@ -580,21 +597,61 @@ test('failed dispose retries host cleanup before releasing the borrowed handle',
   assert.deepEqual(s.session.records().filter((r) => r.kind === 'response').map((r) => r.body.kind), ['rejected', 'released']);
 });
 
-test('submission callback reports an acknowledged PTY write only after submit returns', async (t) => {
-  const { host } = await setup(t);
-  const calls: string[] = [];
-  host.afterSubmit = () => { calls.push('PTY Enter'); };
-  const options = {
-    requestId: 'fixture-request', guard: () => true,
-    onInputAccepted: () => { calls.push('input receipt'); },
-    onSubmitWritten: () => { calls.push('Enter receipt'); },
-  };
-  assert.equal((await writeTerminalAgentPrompt(host, host.snapshot, 'Draft', options)).kind, 'written');
-  assert.deepEqual(calls, ['PTY Enter', 'Enter receipt', 'input receipt']);
+test('Enter is reported written only when the holder confirms submission', async (t) => {
+  const s = await setup(t);
+  const inputId = randomUUID();
+  let duringSubmit: boolean | undefined;
+  s.host.afterSubmit = () => { duringSubmit = s.session.inputStatus(inputId)?.written; };
+  const result = await s.session.prompt(body, { inputId });
+  assert.equal(duringSubmit, false);
+  assert.equal(result.kind, 'accepted');
+  assert.equal(s.session.inputStatus(inputId)?.written, true);
+});
 
-  calls.length = 0;
-  host.submit = async () => ({ kind: 'refused', reason: 'zero Enter' });
-  const withheld = await writeTerminalAgentPrompt(host, host.snapshot, 'Another draft', options);
-  assert.deepEqual(withheld, { kind: 'verifying', reason: 'zero Enter', enter: 'not_sent' });
-  assert.deepEqual(calls, ['input receipt']);
+test('reopen reclaims completed bodies while retaining the no-replay identity', async (t) => {
+  const s = await setup(t, true);
+  const text = 'large completed input '.repeat(200);
+  const inputId = randomUUID();
+  const sent = await s.session.prompt(text, { inputId });
+  const at = Date.now();
+  const root = s.input(s.wire(), randomUUID(), at - startAt + 1);
+  s.host.advance('working', { observedAt: at + 20 });
+  await s.write([root, s.final(root.uuid, { offset: at - startAt + 30 })]);
+  s.host.advance('done', { turn: 1, observedAt: at + 40 });
+  await s.session.refresh();
+  assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'ended');
+  await s.session.dispose();
+  const next = new MockPtyHost(s.host.binding, s.path);
+  const runtime = cubeRuntimes(async () => ({ host: next })).require('tui');
+  const installation = await runtime.installation?.();
+  assert.ok(installation?.kind === 'available');
+  const reopened = await runtime.session(installation, { cwd: binding.cwd, resume: binding.nativeId, retainedBytes: 1024 });
+  assert.ok(isTuiSession(reopened));
+  t.after(() => reopened.dispose());
+  const old = reopened.turnEndAfter(sent.seq, inputId);
+  assert.equal(old.kind === 'ended' ? old.text : undefined, undefined);
+  const replay = await reopened.prompt(text, { inputId });
+  assert.equal(replay.kind, 'rejected');
+  assert.notEqual(replay.requestId, sent.requestId);
+  assert.deepEqual(next.writes, []);
+});
+
+test('a lost send response is recovered by holder action id without a second send', async (t) => {
+  const s = await setup(t);
+  const actions: [string, string][] = [];
+  const send = s.host.send.bind(s.host);
+  let receipt: HolderSendResult;
+  s.host.send = async (sessionId, actionId, text, expect) => {
+    actions.push([sessionId, actionId]);
+    receipt = await send(sessionId, actionId, text, expect);
+    throw new Error('lost send response');
+  };
+  Object.assign(s.host, { async getSendReceipt(sessionId: string, actionId: string) {
+    assert.deepEqual([sessionId, actionId], actions[0]);
+    return receipt;
+  } });
+  const result = await s.session.prompt(body);
+  assert.equal(result.kind, 'accepted');
+  assert.deepEqual(actions, [[s.host.binding.address, result.requestId]]);
+  assert.deepEqual(s.host.writes.map((write) => write.kind), ['paste', 'submit']);
 });

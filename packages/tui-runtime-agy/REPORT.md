@@ -2,7 +2,7 @@
 
 ## 装配
 
-- `src/agy/index.ts` 导出 `agyProfile`、`withAgyPtyHost` 与 Orca 来源的 agy 解码、弹窗、Stop 和 OSC 能力。resolver 把 `withAgyPtyHost` 装饰的 `PtyHost` 和 `agyProfile` 提交给 `tui`。
+- `src/agy/index.ts` 导出 `agyProfile` 与 Orca 来源的 agy 解码、弹窗、Stop 和 OSC 规则。resolver 把 HOLDER-1 的 `PtyHost` 和 `agyProfile` 交给 `tui`。
 - agy profile 核对授权的 `transcript_full.jsonl` 或 `transcript.jsonl` 文件名。焦点、精确草稿、写操作、读取授权和快照来自注入的宿主。共用 `profile.ts` 和 `pty-host.ts` 与骨架字节一致。
 - 收件由有覆盖的根 working 及唯一匹配的原生输入证实。完成另需匹配到同轮和末步的 Stop、宿主边界及后台覆盖。整秒记录以精度区间结合冻结水位与步序对账。同窗迟到重复会降级旧结果。
 
@@ -19,9 +19,22 @@
 
 原 agy 报告声称 49/49，审计实际是 39/49。FIX-1 原目录修后是 77/77，共用骨架 56/56，覆盖完成、权限恢复、取消、停用 403、普通 403、429、配额、连接异常、迟到回执和半行补齐。无同轮 Stop、后台仍忙、工具仍有后步、输入截断和其他歧义反例具有成功正向对照。此次移除了 1 项旧 HC 矩阵断言，保留源协议及共用会话回归用例。
 
-## Orca 与待批代码
+## Orca 与已审批代码
 
 - **Orca 原样**。`src/agy/orca/` 下的 `owned-utf16-suffix.ts`、`program-sign-in-screen.ts`、`quota-words.ts`、`trimmed-string.ts`。
-- **Orca 裁剪**。`src/agy/orca/` 下的 `agent-tui-input-clear.ts`、`blocked-text-layer.ts`、`brain.ts`、`executor-error.ts`、`osc-protocol.ts`、`osc-scanner.ts`、`own-retained-string.ts`、`paste.ts`、`permission-context.ts`、`permission.ts`、`quota-notice.ts`、`readiness.ts`、`session-record-time.ts`、`stop.ts`、`transcript-lines.ts`、`tui-agent-config.ts`、`utf8-byte-limits.ts`。
-- **胶水**。`src/agy/orca/failure-notice.ts`、`src/agy/index.ts`、`src/agy/host.ts` 及共用的 `src/profile.ts`、`src/pty-host.ts`。
-- **待批自写**。原包已有的 `src/agy/profile.ts` 190 行、`src/agy/failure.ts` 47 行、`src/agy/osc.ts` 43 行、`src/agy/screen.ts` 65 行、`src/agy/stop.ts` 58 行、`test/recordings.test.ts` 110 行、`test/session.test.ts` 529 行，共 **1,042 行**。其中生产 403 行，测试 639 行。逐文件必要性和 Orca／OAR 对照在出处记录。 [PROVENANCE](PROVENANCE.md)
+- **Orca 裁剪**。`src/agy/orca/` 下的 `blocked-text-layer.ts`、`brain.ts`、`executor-error.ts`、`osc-protocol.ts`、`osc-scanner.ts`、`own-retained-string.ts`、`paste.ts`、`permission-context.ts`、`permission.ts`、`quota-notice.ts`、`readiness.ts`、`session-record-time.ts`、`stop.ts`、`transcript-lines.ts`、`utf8-byte-limits.ts`。
+- **胶水**。`src/agy/orca/failure-notice.ts`、`src/agy/index.ts` 及共用的 `src/profile.ts`、`src/pty-host.ts`。
+- **迁移基线的审批记录**。追加 62 批准了原包已有的 `src/agy/profile.ts` 190 行、`src/agy/failure.ts` 47 行、`src/agy/osc.ts` 43 行、`src/agy/screen.ts` 65 行、`src/agy/stop.ts` 58 行、`test/recordings.test.ts` 110 行、`test/session.test.ts` 529 行，共 **1,042 行**。其中生产 403 行，测试 639 行。逐文件必要性和 Orca／OAR 对照在出处记录。 [PROVENANCE](PROVENANCE.md)
+
+## FIX-2
+
+agy 在关键对照中仅收到一个 holder done，分别让同轮 tool step 在 done 前与初次结案后落盘。两种顺序最终均待核实。另一个被 holder 和原生记录共同证实的独立根轮，维持旧结案。增加以错误路径 `fixture.other` 调用公开写入入口的反例，profile 拒绝后宿主记录零写。独立收件、整秒候选窗口、迟到重复和回合中断继续使用共用会话路径。 [骨架 FIX-2](../tui-runtime/REPORT.md#fix-2)
+
+Super 的 FIX-2 审批及 agy 适配保留的上游原件已写入出处记录。 [PROVENANCE](PROVENANCE.md)
+
+**复跑。** agy 79/79、骨架 53/53，严格 TypeScript 检查及接口字节比对均通过。按 `ARCHITECTURE.md` 移除了 `withAgyPtyHost`、本包的粘贴字节构造和摄入延时。生产 agy 只提供解码及判定；焦点、真实草稿及统一 `send` 由 holder 提供。测试夹具在 Mock 内组合 agy 的纯草稿判定。 [共用 holder 对接](../tui-runtime/REPORT.md#holder-对接与验证)
+
+### AGY-STATE-1 整合待办
+
+- **接纳缺 continuation 字段的常规 Stop。** 本机 40 份录制中的 270 条 agy Stop 都缺少 `continuationActive`，其中 255 条是 `fullyIdle=true + NO_TOOL_CALL`。当前 `resolveAgyEnd` 要求 `continuationActive === false`，这会使证据齐备的正常轮也持续 verifying。整合时按 Orca 的 agy 根 Stop 规则判定同轮终态，覆盖缺字段的录制、真正续跑、失败与取消。 [AGY-STATE-1 第 1、2、5 节](</Users/sun/Code/exp-relay/agy-state/REPORT.md>)
+- **显示「本轮已结束·等待后台」。** 整合时整文件复制再裁剪 Orca 的 `antigravity-events.ts`、`agent-lead-status-fold.ts` 和 `antigravity.json` 托盘规则。当前轮前台结束且定时器或后台任务仍挂起时显示该状态。同一根会话出现新的前台活动后恢复 working。验收用同一时间线覆盖根 Stop、OSC、可信托盘快照及复醒。 [AGY-STATE-1 第 1、2、5 节](</Users/sun/Code/exp-relay/agy-state/REPORT.md>)

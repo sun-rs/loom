@@ -45,7 +45,7 @@ export function createTuiRuntime(resolve?: TuiResolver) {
       }
       const key = JSON.stringify([binding.coreId, binding.profile, binding.nativeId]);
       const terminal = JSON.stringify([binding.coreId, binding.address]);
-      const slot = configuredSlots.get(key) ?? { held: false, cwd: binding.cwd, ledger: new Map() };
+      const slot = configuredSlots.get(key) ?? { held: false, cwd: binding.cwd, ledger: { attempts: new Map(), noReplay: new Map() } };
       if (slot.held || terminalOwners.has(terminal)) throw new Error('tui session already has an owner');
       if (slot.cwd !== binding.cwd) {
         await host.dispose?.();
@@ -55,22 +55,19 @@ export function createTuiRuntime(resolve?: TuiResolver) {
       configuredSlots.set(key, slot);
       terminalOwners.add(terminal);
       try {
-        const session = createTuiSession(host, profile, {
+        return createTuiSession(host, profile, {
           retainedBytes: options.retainedBytes,
           ledger: slot.ledger,
           onDetach: () => {
             slot.held = false;
             terminalOwners.delete(terminal);
-            if (!slot.ledger.size) configuredSlots.delete(key);
+            if (!slot.ledger.attempts.size && !slot.ledger.noReplay.size) configuredSlots.delete(key);
           },
         });
-        // The registry predates the TUI verifying outcome. The public TUI
-        // session exposes the extended union; its records keep OAR's wire types.
-        return session as TuiSession & Session;
       } catch (error) {
         slot.held = false;
         terminalOwners.delete(terminal);
-        if (!slot.ledger.size) configuredSlots.delete(key);
+        if (!slot.ledger.attempts.size && !slot.ledger.noReplay.size) configuredSlots.delete(key);
         await host.dispose?.();
         throw error;
       }

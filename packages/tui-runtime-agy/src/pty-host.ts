@@ -36,6 +36,20 @@ export type PtyEffect =
 
 export type DraftState = 'empty' | 'exact' | 'blocked' | 'unknown';
 
+/** HOST-2 `write-receipts.ts`, shared structurally through the holder send port. */
+export type WriteStage = 'paste' | 'submit';
+export type WriteReceipt =
+  | { outcome: 'full'; requested: number; written: number }
+  | { outcome: 'zero'; requested: number; written: 0; reason: string }
+  | { outcome: 'partial'; requested: number; written: number; reason: 'partial_write' }
+  | { outcome: 'unknown'; requested: number | null; written: null; reason: string };
+export type ActionReceipts = Readonly<Record<WriteStage, WriteReceipt>>;
+
+export type HolderSendResult = ActionReceipts & {
+  actionId: string
+  outcome: 'zero' | 'pasted' | 'submitted' | 'unknown'
+}
+
 export interface PtyHost {
   readonly binding: PtyBinding;
   /** This capability requires a same-instance, same-run check at the native stop point. */
@@ -43,13 +57,9 @@ export interface PtyHost {
   status(): Promise<PtySnapshot>;
   /** Subscribe with an initial snapshot, ordered changes, and explicit coverage gaps. */
   subscribe(observer: (observation: PtyObservation) => void): () => void;
-  /** Confirm a focused, unobstructed composer and either an empty or exact draft. */
-  inspectDraft(expected: PtySnapshot, pastedText?: string): Promise<DraftState>;
-  paste(expected: PtySnapshot, text: string): Promise<PtyEffect>;
-  /** Recheck the staged draft before Enter. Report known preflight failures as zero writes. */
-  submit(expected: PtySnapshot): Promise<PtyEffect>;
-  /** Release temporary custody of the write channel without clearing the draft. */
-  releaseWrite?(): void | Promise<void>;
+  /** The holder owns verification, both writes and the durable action receipt. */
+  send(sessionId: string, actionId: string, text: string, expect: PtySnapshot): Promise<HolderSendResult>;
+  getSendReceipt?(sessionId: string, actionId: string): Promise<HolderSendResult>;
   interrupt(expected: PtySnapshot): Promise<PtyEffect>;
   /** Explicitly authorized path for this binding. Null means no usable transcript. */
   nativeSessionFile(): Promise<string | null>;

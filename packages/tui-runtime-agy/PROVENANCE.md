@@ -10,9 +10,7 @@
 | `transcript-lines.ts` | 裁剪 | `src/shared/agent-hook-listener/transcript-lines.ts` | 保留 `<USER_REQUEST>` 识别，裁掉其他提供方与逐行读口。封套只移除外层和两侧记录换行，保留用户尾空格和正文中的字面标签供摘要校验。 |
 | `trimmed-string.ts` | 原样 | `src/shared/text/trimmed-string.ts` | 保留整个 `extractString`，用于结构字段，正文空白走原始字节。 |
 | `session-record-time.ts` | 裁剪 | `src/main/ai-vault/parsing/session-record-time.ts` | 原文保留 `timestampMs`。附加时间精度由 `profile.ts` 按原时间格式判定。 |
-| `paste.ts` | 裁剪 | `src/shared/agent-launch/startup/agent-prompt-injection.ts` | 保留精确草稿比较、ESC 处理、完整 paste 拼装、分平台摄入、基础和逐行延迟。`resolveAgentPromptSubmitDelayForAgent` 裁为 agy 的包装，去掉其他 agent 的清稿、占位符、重新提交和分片入口。 |
-| `tui-agent-config.ts` | 裁剪 | `src/shared/agent-launch/catalog/tui-agent-config.ts` | 保留 agy `antigravity.submitLineSettleMsPerLine: 45`。其余启动配置由宿主负责。 |
-| `agent-tui-input-clear.ts` | 裁剪 | `src/shared/agent-launch/startup/agent-tui-input-clear.ts` | 原文保留 `countAgentTuiInputLines`。本模块保留需要人工查看的草稿，裁掉发送清除按键的函数。 |
+| `paste.ts` | 裁剪 | `src/shared/agent-launch/startup/agent-prompt-injection.ts` | 原文保留 `isCompleteAgentPromptDraft` 及其 ESC 处理作为纯判定；删除本地粘贴字节构造、清稿计数和提交延时，物理路径归 holder。 |
 
 ## 画面、失败、OSC 和 Stop
 
@@ -39,27 +37,24 @@
 | --- | --- | --- |
 | `src/agy/orca/failure-notice.ts` | 胶水 | 汇出三份单源告警语法。 |
 | `src/agy/index.ts` | 胶水 | agy profile 的公开装配入口。 |
-| `src/agy/host.ts` | 胶水 | 装饰注入的 `PtyHost`，组合 Orca 的摄入时间和输入屏幕检查。 |
 | `src/profile.ts` | 胶水 | 共用 profile 端口，与 `tui-runtime` 字节一致。 |
-| `src/pty-host.ts` | 胶水 | 共用宿主接口，与 `tui-runtime` 字节一致。 |
+| `src/pty-host.ts` | 胶水 | 两包一致的 holder 结构端口。`ActionReceipts`、`WriteReceipt` 来自 HOST-2 `write-receipts.ts`，`HolderSendResult` 来自 HOST-1 `holder-send-result.ts`。承载 `send` 与只读 `getSendReceipt`。 |
 | `REPORT.md` | 胶水 | 本卡迁移、测试及留待审批记录。 |
 | `PROVENANCE.md` | 胶水 | 本卡逐文件取证与审批记录。 |
 
-## 待批自写
+## 获批自写
 
-以下为迁移前已经存在的代码，随原包复制。行数用 `wc -l` 按整文件计入，混有胶水的文件仍全量计入。迁移未新增待批业务逻辑。
+追加 62 批准原有组合代码和测试，`session.ts` 获暂行批准并要求在 FIX-2 去重。Super 在 FIX-2 授权消息中批准 ≤150 行新增或改写的生产逻辑与胶水、约 100 行复现测试。授权限于同窗反证再裁决、正文无关的跨 open 账本、官方 OAR 控制结果与原生回执、profile 路径拒写，以及 holder 端口和 Mock。条件是 `session.ts` ≤400 行、包内生产自写总量不增加；生产物理两段写由 holder 的统一 `send` 提供。
 
 | 本地文件 | 标记 | 行数 | 为什么 Orca／OAR 没有可直接复制的对应实现 |
 | --- | --- | ---: | --- |
-| `src/agy/profile.ts` | 待批自写 | 190 | Orca 解码器提供原生文本和步号，已整文件复制后接入。Orca 自身的会话状态和 OAR 的 agy ACP 终态没有原生时间区间、冻结水位、步连续性与独立 holder 根轮共同认证的契约。 |
-| `src/agy/failure.ts` | 待批自写 | 47 | 已用 Orca 的原生告警和额度谓词。Orca 将它们用于 ACP 终态和界面提示。OAR 的通用 failure class 无法表达项目要求的停用 403／普通 403、配额／限流及连接失败的全部分支。 |
-| `src/agy/osc.ts` | 待批自写 | 43 | 已用 Orca OSC 扫描器及协议。Orca `ProgramStatusRecordSet` 在上限进行 LRU 淘汰，且 `endProgram` 可保留记录。这里给 `backgroundBusy` 的语义要求记录溢出后一直保留不确定性直到明确重置。 |
-| `src/agy/screen.ts` | 待批自写 | 65 | 已组合 Orca 的权限、登录、信任、公告和精确草稿识别。额外的原生屏幕尾部告警优先级和焦点／后台否决需映射到 `PtyHost.DraftState`，Orca 的界面入口面向其带游标与样式的渲染数据。 |
-| `src/agy/stop.ts` | 待批自写 | 58 | 已复用 Orca 仍忙、取消及错误谓词。Orca hook listener 的来源判定没有匹配 holder 授权录制路径、精确输入及最后步号的复合范围，OAR ACP 不读此 Stop。 |
-| `test/recordings.test.ts` | 待批自写 | 110 | 现有 Orca/OAR 录制回放分别测试各自协议。此用例组合 agy 原生步骤、屏幕和 Stop 的本项目语义。 |
-| `test/session.test.ts` | 待批自写 | 529 | Orca/OAR 没有本项目的两路证据的时间区间和跨 open 输入账本；场景以注入的 `MockPtyHost` 检验 agy 与骨架实际组合。 |
-
-本包待批 **1,042 行**，其中生产 **403 行**，测试 **639 行**。尚未将这些条目标记为获批自写。
+| `src/agy/profile.ts` | 获批自写 | 190 | Orca 解码器提供原生文本和步号，已整文件复制后接入。Orca 自身的会话状态和 OAR 的 agy ACP 终态没有原生时间区间、冻结水位、步连续性与独立 holder 根轮共同认证的契约。 |
+| `src/agy/failure.ts` | 获批自写 | 47 | 已用 Orca 的原生告警和额度谓词。Orca 将它们用于 ACP 终态和界面提示。OAR 的通用 failure class 无法表达项目要求的停用 403／普通 403、配额／限流及连接失败的全部分支。 |
+| `src/agy/osc.ts` | 获批自写 | 43 | 已用 Orca OSC 扫描器及协议。Orca `ProgramStatusRecordSet` 在上限进行 LRU 淘汰，且 `endProgram` 可保留记录。这里给 `backgroundBusy` 的语义要求记录溢出后一直保留不确定性直到明确重置。 |
+| `src/agy/screen.ts` | 获批自写 | 65 | 已组合 Orca 的权限、登录、信任、公告和精确草稿识别。额外的原生屏幕尾部告警优先级和焦点／后台否决需映射到 `PtyHost.DraftState`，Orca 的界面入口面向其带游标与样式的渲染数据。 |
+| `src/agy/stop.ts` | 获批自写 | 58 | 已复用 Orca 仍忙、取消及错误谓词。Orca hook listener 的来源判定没有匹配 holder 授权录制路径、精确输入及最后步号的复合范围，OAR ACP 不读此 Stop。 |
+| `test/recordings.test.ts` | 获批自写 | 110 | 现有 Orca/OAR 录制回放分别测试各自协议。此用例组合 agy 原生步骤、屏幕和 Stop 的本项目语义。 |
+| `test/session.test.ts` | 获批自写 | 549 | Orca/OAR 没有本项目的两路证据的时间区间和跨 open 输入账本；场景以注入的 `MockPtyHost` 检验 agy 与骨架实际组合。 |
 
 ## 迁移文件与样本
 

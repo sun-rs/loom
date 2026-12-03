@@ -4,12 +4,12 @@
 
 - `createTuiRuntime(resolve)` 用 `defineRuntime` 注册 ID `tui`，派生帧的前缀为 `tui/`。`cubeRuntimes(resolve)` 把这个适配器加入 OAR 的默认注册表。`isTuiSession` 用于从 OAR 会话取得扩展输入和对账接口。
 - resolver 返回已授权的 `PtyHost` 和可选 profile。Claude 使用默认 `claudeProfile`，agy 从相邻包注入。`PtyHost`、`MockPtyHost` 和两份共用类型文件继续保留。真实进程、草稿读取及写回执将由 PTY holder 提供，本卡只验证 Mock 和录制。
-- `prompt` 和 `promptVerified` 共用冻结请求。Enter 被扣住或效果不明时返回 `verifying`，保留同 ID 查询与零重投。原生根收件可以先于终态发布，重开后的对账和人工核销仍走原账本。
+- `prompt` 和 `promptVerified` 共用冻结请求。普通 `prompt` 沿用 OAR 的 `accepted` 或 `rejected`；`response.body.native` 带 Enter 状态与防重投信息，TUI 扩展 `promptVerified` 可返回 `verifying`。原生根收件可以先于终态发布。
 
 ## 移除项
 
 - `src/hc-pty-host.ts` 与 `src/hc-wire.ts`，包括 `HcPtyHost`、`launchClaudeTerminal`、HC 原始帧／RPC、启动、附着、默认读屏及 PTY 专用写入。`hc-tui`、`HcTuiSession`、`createHcTuiRuntime`、`isHcTuiSession` 由相应的中性 `tui` 接口名称接替。
-- 只被已移除 HC 读屏／传输引用的 `src/vendor/agent-prompt-injection.ts`、`terminal-composer-draft.ts`、`claude-model-wait-screen.ts`。共用 Orca 两步写入器、前后守卫及回执构造继续用于 `PtyHost`。
+- 只被已移除 HC 读屏／传输引用的 `src/vendor/agent-prompt-injection.ts`、`terminal-composer-draft.ts`、`claude-model-wait-screen.ts`。当时保留的 Orca 两步写入器及守卫在 FIX-2 移交给 holder。
 - `test/hc.test.ts`、`test/replay-hc.mjs`、HC 录制矩阵和 W1 状态断言，以及默认 Claude 读屏专项。原 `test/hc.test.ts` 的纯 Mock 提交时序用例迁入 `test/runtime.test.ts`，历史分页断言保留。新位置的测试读取包内 Claude 原生 JSONL 和 OAR NDJSON。 [Claude JSONL](fixtures/claude.jsonl) · [OAR NDJSON](fixtures/recorded-oar-claude.ndjson)
 
 ## 验证
@@ -20,9 +20,30 @@
 
 迁移前审计得到骨架 43/43、agy 39/49，纠正了 agy 初报的 49/49。FIX-1 在原目录验证为骨架 56/56、agy 77/77。派生终态使用独立的事件 ID 和原生锚点，迟到同窗重复降级，零 Enter 与未知单独记录，原生收件独立于终态，未决尝试可重开对账和人工核销，明确零写可重试，失败的清理可重试，agy 时间按区间与步序核验。迁移后专项去掉了只验证旧传输和读屏的 5 项，保留其余回归路径。
 
-## Orca 与待批代码
+## Orca 与已审批代码
 
 - **Orca 原样**。`src/vendor/claude/trimmed-string.ts` 和 `ORCA-LICENSE`。
-- **Orca 裁剪**。`src/vendor/` 下的 `terminal-agent-prompt.ts`、`terminal-agent-prompt-guards.ts`、`agent-prompt-submission-verification.ts`。`src/vendor/claude/` 下的 `claude-transcript-root-prompt.ts`、`claude-transcript-prompt.ts`、`claude-transcript-turn-end.ts`、`claude-structured-item-translation.ts`、`claude-internal-message-content.ts`、`claude-pasted-content.ts`、`claude-tool-content.ts`、`transcript-turn-markers.ts`、`session-record-fields.ts`。
+- **Orca 裁剪**。`src/vendor/claude/` 下的 `claude-transcript-root-prompt.ts`、`claude-transcript-prompt.ts`、`claude-transcript-turn-end.ts`、`claude-structured-item-translation.ts`、`claude-internal-message-content.ts`、`claude-pasted-content.ts`、`claude-tool-content.ts`、`transcript-turn-markers.ts`、`session-record-fields.ts`。
 - **胶水**。`src/vendor/claude-transcript.ts`、`src/profile.ts`、`src/pty-host.ts` 组合上游解析器和 holder 端口。
-- **待批自写**。原包已有的 `src/index.ts` 90 行、`src/session.ts` 795 行、`src/transcript.ts` 85 行、`src/claude-profile.ts` 68 行、`src/mock-pty-host.ts` 96 行、`test/runtime.test.ts` 600 行，共 **1,734 行**。其中生产 1,134 行，测试 600 行。逐文件必要性和 Orca／OAR 对照在出处记录。 [PROVENANCE](PROVENANCE.md)
+- **迁移基线的审批记录**。追加 62 对 `src/index.ts` 90 行、`src/session.ts` 795 行、`src/transcript.ts` 85 行、`src/claude-profile.ts` 68 行、`src/mock-pty-host.ts` 96 行、`test/runtime.test.ts` 600 行，的合计 1,734 行作了审批，`session.ts` 为暂行批准。FIX-2 按下节裁剪和迁移，逐文件审批与 Orca／OAR 对照见出处记录。 [PROVENANCE](PROVENANCE.md)
+
+## FIX-2
+
+`c58c91a8` 上的四项复审探针先转为失败测试，然后验证修复。测试使用公开会话入口、Mock 和临时 JSONL。
+
+| 复审阻断 | 修复及判定 |
+| --- | --- |
+| 迟到的同轮工具步 | 发现已结案转录新增记录后，从冻结水位复用相同的根候选和终态裁决。先落工具步和结案后才落工具步均无有效 completed；后一种追加撤销证据。已证实独立的新根轮保留原结案。 |
+| OAR 顶层结果 | 直接返回 `sealSession` 的 `prompt`，让官方入口完成 UUID 检查和两态投影。适配器保留同 ID 在途控制，已写或部分写的细节进入 `response.body.native`。通过声明为官方 `Session` 的穷尽分支验证。 |
+| 路径检查 | 写前先调用 profile 的路径谓词，拒绝错误命名的已授权转录。实际入口用 `fixture.other` 验证零写，合法路径继续覆盖 full／compact 与整秒对账。 |
+| 跨 open 账本 | 未决状态只保存控制 ID、序号、摘要、原件范围和裁决引用。用户收件从已核验的原生输入恢复。完成正文由本 open 的 OAR 帧提供；关闭后将已完成状态缩为防重投记录。小缓冲新 open 无法取得旧正文，也不会为旧 ID 再写。 |
+
+Orca 的 `agent-prompt-submission-verification.ts` 以 lifecycle、hook 和屏幕输出判断提交活动，`terminal-agent-status-and-submission.ts` 依赖 Orca 的终端状态、worktree 和进程代串行。复查两者后，将前者的本地裁剪副本与重复的本地两段写／许可守卫一起移除，转录资格继续使用相同候选窗口裁决。 [PROVENANCE](PROVENANCE.md)
+
+### Holder 对接与验证
+
+- 按追加 63 注入 `OrcaPtyHost.send(sessionId, actionId, text, expect)`。`sessionId` 使用绑定的 PTY 地址，`actionId` 使用 OAR request ID。封套正文与预期快照只传一次。`response.body.native.write` 保留 holder 的 `{actionId,outcome,paste,submit}`，使用 holder 的 `zero/pasted/submitted/unknown` 总体判定。响应丢失时调用一次同 actionId 的只读 `getSendReceipt`；本包无额外写入、写锁或回执账本。
+- 当前 `OrcaPtyHost.nativeSessionFile()` 返回 `null`。整合仍需给会话注入获准的转录路径和可信的原生 working/done/Stop。对照到的 HOLDER-1 使用 owner 连接，能力 `terminalSendReceipts` 控制 v68 帧中的 `terminal.send` / `terminal.sendReceipt`。这层协议、token 和人工输入租约由 holder 所有。本卡对照实现签名并执行离线 Mock，真实跨进程联测由 HOLDER-1 验证。
+- 新探针修前骨架 50/53，agy 76/79。最终 `npm test` 骨架 53/53、agy 79/79。TypeScript 5.9.3 严格检查源码、测试及依赖声明通过。`profile.ts`、`pty-host.ts` 两套副本分别逐字节相同。`session.ts` 由 795 行减至 384 行，移入 `session-evidence.ts` 的是既有的观察与归属。删除了本地重复写入器、守卫和回执构造，两个包非空生产源码行数由 4,039 降为 3,688。按照去除逐字迁移、已复制 holder 定义、import 与注释的口径，新增或改写生产逻辑与胶水 149 行。
+- 按 `cube/base` 的 `ARCHITECTURE.md`，L2 只声明结构端口并消费 holder 回执。清除第二份物理写入、守卫与回执构造。agy 也移除了 `withAgyPtyHost` 装饰器及本地粘贴延时，只保留纯原生规则。生产源码无同层跨包 import，agy→骨架的跨包引用只在离线集成测试中。
+- AGY-STATE-1 中缺少 `continuationActive` 的普通 Stop，以及定时器和后台任务的「本轮已结束·等待后台」显示，列入整合待办。 [agy 整合待办](../tui-runtime-agy/REPORT.md#agy-state-1-整合待办)
