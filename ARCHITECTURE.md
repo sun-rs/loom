@@ -9,6 +9,7 @@ L2  runtime 适配
     packages/tui-runtime-agy   agy profile（Orca agy 规则）   ← profile 只做解码/判定，不碰 PTY
     (claude profile 位于 tui-runtime/src/claude-profile.ts，后续可独立成包)
 L1  PTY holder（独立进程，与 loom 解耦，loom 升级不影响）
+    packages/pty-holder-protocol 共享契约：Orca v68 协议/端点客户端/类型的复制件（唯一一份，holder 与 mirror 都依赖它；不含实现）
     packages/pty-holder         服务、端点、会话、快照/重连、分代、统一 send RPC、唯一人工输入租约、PtyHost 适配（唯一一份）
     packages/pty-holder-write   宿主内写入路径：画面/草稿、串行队列、两段写围栏、持久回执
     packages/pty-holder-mirror  镜像客户端（通用终端，不依赖 hc）
