@@ -606,3 +606,70 @@ test('FIX-2 5: recycling removes the public socket still owned by the generation
   await host.recycle();
   await assert.rejects(lstat(socket), { code: 'ENOENT' });
 });
+
+test('FIX-3 1: an active native read followed by an error never admits a second start', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Active without a started event' });
+  const { client } = await tui(t, socket, threadId);
+  const { client: admin } = await AppServerClient.connect(socket);
+  t.after(() => admin.close());
+
+  await admin.request('test/hold-start', {});
+  const pending = client.request('turn/start', messages('Original input', threadId));
+  void pending.catch(() => {});
+  assert.equal((await wireLog(client)).filter(packet => packet.method === 'turn/start').length, 1);
+  client.close();
+  await assert.rejects(pending);
+  await delay(100);
+  await admin.request('test/release-start', {});
+  const session = await open(t, host, threadId);
+  assert.equal(session.status().value.kind, 'idle');
+  await admin.request('test/read-then-fail', { threadId });
+
+  const result = await session.deliver('Must not start', { when: 'when_idle' });
+  assert.equal((await wireLog(admin)).filter(packet => packet.method === 'turn/start').length, 1);
+  assert.equal(result.landed, 'rejected');
+  assert.equal(object(object(result.result?.response.body).native).code, -32074);
+});
+
+for (const startsWhileWaiting of [false, true]) {
+  test('FIX-3 2: when_idle expires ' + (startsWhileWaiting ? 'after a retry enters OAR waiting' : 'during the first OAR wait'), async t => {
+    const { host } = await setup(t);
+    const { socket } = await host.ensure();
+    const { threadId } = await host.createThread({ name: 'Bounded when_idle' });
+    const session = await open(t, host, threadId);
+    const { client } = await tui(t, socket, threadId);
+    if (startsWhileWaiting) await client.request('test/hold-start', {});
+    const native = client.request('turn/start', messages('Original input', threadId));
+    try {
+      if (startsWhileWaiting) {
+        await wireLog(client);
+        assert.equal(session.status().value.kind, 'idle');
+      } else {
+        await native;
+        await until(() => session.status().value.kind === 'running', 'OAR observed the active turn');
+      }
+
+      const waiting = session.deliver('Expired input', { when: 'when_idle' });
+      if (startsWhileWaiting) {
+        await until(() => session.records().some(record => record.kind === 'response' &&
+          record.body.kind === 'rejected' && object(record.body.native).code === -32072), 'first attempt received guard busy');
+        await client.request('test/release-start', {});
+        await native;
+        await until(() => session.status().value.kind === 'running', 'OAR became active after guard busy');
+      }
+
+      const result = await Promise.race([waiting, delay(16_500, undefined, { ref: false })]);
+      assert.ok(result, 'caller receives a result at the 15s deadline');
+      assert.equal(result.landed, 'rejected');
+      assert.match(result.reason, /timed out/i);
+      await client.request('test/finish', { threadId });
+      await until(() => session.status().value.kind === 'idle', 'OAR receives the late completion');
+      await delay(300);
+      assert.equal((await wireLog(client)).filter(packet => packet.method === 'turn/start').length, 1);
+    } finally {
+      await session.dispose();
+    }
+  });
+}

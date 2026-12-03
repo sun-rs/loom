@@ -39,6 +39,7 @@ const peers = new Map<UnixWebSocket, Set<string>>();
 let held: (() => void) | undefined;
 let hold = false;
 let withholdThreadRead = false;
+let readThenFail: { threadId: unknown; remaining: number } | undefined;
 let slowInitialize = false;
 
 function threadView(thread: Thread, includeTurns = false): JsonObject {
@@ -214,6 +215,11 @@ server.on('upgrade', (req, socket, head) => {
       reply({});
       return;
     }
+    if (method === 'test/read-then-fail') {
+      readThenFail = { threadId: params.threadId, remaining: 1 };
+      reply({});
+      return;
+    }
     if (method === 'test/withhold-thread-read') {
       withholdThreadRead = true;
       reply({});
@@ -254,6 +260,10 @@ server.on('upgrade', (req, socket, head) => {
         reply({ goal: null });
         break;
       case 'thread/read':
+        if (readThenFail && readThenFail.threadId === thread.id && readThenFail.remaining-- <= 0) {
+          error('fixture thread/read failed');
+          break;
+        }
         if (!withholdThreadRead) reply({ thread: threadView(thread, params.includeTurns === true), readState: null });
         break;
       case 'thread/unsubscribe':

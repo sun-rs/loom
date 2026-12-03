@@ -173,7 +173,7 @@ export class ModelGuard {
             nativeStatus = field(await readThread(threadId), 'status', 'type');
             if (this.turns.runningOn(threadId) === priorTurn) this.turns.reconcile(threadId, nativeStatus);
           }
-          if (this.turns.awaitingStatus(threadId)) {
+          if (this.turns.awaitingStatus(threadId) && nativeStatus !== 'active') {
             return void await refuse(id, TURN_UNCONFIRMED, 'Native thread/read could not confirm idle after an unanswered start');
           }
           if (nativeStatus === 'active' || this.turns.runningOn(threadId) || this.turns.anyStartPending([threadId])) {

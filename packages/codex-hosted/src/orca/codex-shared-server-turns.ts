@@ -9,8 +9,7 @@ export class CodexSharedServerTurns {
   private readonly running = new Map<string, string>()
   private readonly recentlyCompleted = new Set<string>()
   private readonly pendingStarts = new Map<string, Set<Promise<unknown>>>()
-  /** Threads whose turn/start timed out unanswered: Codex may still run it, so a Stop stays
-   *  unproven until that turn is seen starting or the server exits. */
+  /** A start without a reply or a native active snapshot without an observed turn ID. */
   private readonly unansweredStarts = new Set<string>()
 
   trackStart(threadId: string, request: Promise<unknown>): void {
@@ -32,8 +31,8 @@ export class CodexSharedServerTurns {
   }
 
   noteStarted(threadId: string, turnId: string): void {
-    this.unansweredStarts.delete(threadId)
     if (!this.recentlyCompleted.has(turnId)) {
+      this.unansweredStarts.delete(threadId)
       this.running.set(threadId, turnId)
     }
   }
@@ -52,10 +51,11 @@ export class CodexSharedServerTurns {
   }
 
   reconcile(threadId: string, status: unknown): void {
-    if (status !== 'active' && status !== 'idle' && status !== 'notLoaded') return
+    if (status === 'active' && !this.running.has(threadId)) this.unansweredStarts.add(threadId)
+    if (status !== 'idle') return
     this.unansweredStarts.delete(threadId)
     const running = this.running.get(threadId)
-    if (status !== 'active' && running) this.complete(threadId, running)
+    if (running) this.complete(threadId, running)
   }
 
   runningOn(threadId: string): string | undefined {

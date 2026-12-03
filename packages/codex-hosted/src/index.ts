@@ -23,18 +23,27 @@ async function deliver(session: Session, input: string, options: DeliverOptions 
     ...options, inputId: options.inputId ?? randomUUID(),
     origin: options.origin ?? { kind: 'automation' as const, source: 'codex-hosted' },
   };
-  const busy = (result: DeliverResult) => result.landed === 'rejected' &&
-    object(object(result.result?.response.body).native).code === TURN_BUSY;
-  let result = await session.deliver(input, outgoing);
+  const busy = (result: DeliverResult['result']) => result?.kind === 'rejected' &&
+    object(object(result.response.body).native).code === TURN_BUSY;
   if (options.when === 'when_idle') {
-    const deadline = Date.now() + 15_000;
-    while (busy(result) && Date.now() < deadline) {
-      await delay(200);
-      result = await session.deliver(input, outgoing);
-    }
-    return result.landed === 'rejected' && busy(result) ? { ...result, reason: 'Timed out waiting for native Codex idle' } : result;
+    const timer = new AbortController();
+    const timeout: DeliverResult = { landed: 'rejected', code: 'busy', reason: 'Timed out waiting for native Codex idle', inputId: outgoing.inputId };
+    // The OAR prompt gate is immediate for a running session. Its when_idle helper has no cancellation.
+    const attempt = async (): Promise<DeliverResult> => {
+      while (!timer.signal.aborted) {
+        if (session.status().value.kind !== 'running') {
+          const result = await session.prompt(input, outgoing);
+          if (result.kind === 'accepted') return { landed: 'prompted', inputId: outgoing.inputId, result };
+          if (result.code !== 'busy' && !busy(result)) return { ...result, landed: 'rejected', inputId: outgoing.inputId, result };
+        }
+        await delay(200);
+      }
+      return timeout;
+    };
+    return Promise.race([delay(15_000, timeout, { signal: timer.signal }), attempt()]).finally(() => timer.abort());
   }
-  if (!busy(result)) return result;
+  const result = await session.deliver(input, outgoing);
+  if (!busy(result.result)) return result;
 
   if (options.when !== 'after_turn') {
     return { ...await session.steerOrQueue(input, outgoing), inputId: outgoing.inputId };

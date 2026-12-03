@@ -34,7 +34,7 @@ Orca 固定提交 833d887e，授权为 MIT。先从该提交逐文件复制，�
 | codex-shared-server-open-work.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-server-open-work.ts | 45c2ef5b980cfb0f1b1ce70381d9796b49dba781 | 保留受限 native thread/read 快照。删去全局命令目录扫描与 daemon hand-back 状态。 |
 | codex-shared-server-pool.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-server-pool.ts | 7c162f6a322336cea6a2d068554a210645de2120 | 保留按 key 选用 live server、记录停止、保留未证实退出及删除已退休实例。裁掉 Electron、Windows job 与 Orca 空闲回租。 |
 | codex-shared-server-requests.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-server-requests.ts | 62e26e9bf325ba75890bf3e243e37c5abaa97021 | 保留 server request 去重、一次应答和 resolved 识别。各 native socket 自带服务端路由，裁掉跨聊天转让。 |
-| codex-shared-server-turns.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-server-turns.ts | 8370430fafb0492ac71c9eb5760e1b526d056c5f | 保留 running、在途和未应答 start、已完成集合。用原生状态结算准入，移除未使用的 waiter 和逐输入历史匹配。 |
+| codex-shared-server-turns.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-server-turns.ts | 8370430fafb0492ac71c9eb5760e1b526d056c5f | 保留 running、在途和未应答 start、已完成集合。原生 active 快照缺 turn ID 时复用未应答集合保留占用，原生 idle 结算。移除未使用的 waiter 和逐输入历史匹配。 |
 | daemon-audit-eligibility.ts | 原样 | src/shared/terminal/daemon/daemon-audit-eligibility.ts | 4a5d28ca740353042fea0dfde02a467c478366d4 | 与上游字节一致。 |
 | daemon-endpoint-ownership.ts | 裁剪 | src/main/daemon/endpoint/publication/daemon-endpoint-ownership.ts | 1ade6cc52d40833caa24dbf9df53a980e0b7bb45 | 保留私有绑定、硬链接发布、死亡探测后二次复核、设备与 inode 证明。正常退出用相同 inode 证据清理本代的路径。 |
 | daemon-endpoint-probe.ts | 原样 | src/main/daemon/endpoint/publication/daemon-endpoint-probe.ts | 6f49163a1564a0deeabfa7a1fa46dac869edf499 | 与上游字节一致。 |
@@ -84,7 +84,7 @@ Super 先按追加 59 批准三块业务代码，FIX-2 复核后批准① 123 �
 | src/host.ts | 获批自写 ①②、胶水 | 保留宿主、命名和 TUI 参数入口，接 Orca 所有权和持久改路封禁。原管理实例复用已验证的代际标记。 |
 | src/rpc-policy.ts、src/rpc-policy-data.ts | 获批自写 ②、白名单数据 | 固定 Sol 的 RPC、字段及有效路由白名单，按本机 0.173.0 schema 与离线原生 TUI 的实际报文裁定空字段、关闭 hooks/plugins、只读查询及本地 Bedrock 提示。 |
 | src/guard.ts | 获批自写 ②③、胶水 | 复用 Orca turn、lease、server request 与快照读取，连接独立的 native peer。跨 peer 编辑和确认丢失时归属设为 unknown。 |
-| src/index.ts | 获批自写 ③、胶水 | 复用 OAR 0.130.1 公开 runtime/session、deliver、steerOrQueue、queue、rawEvents 和 runtime registry。只在跨 peer 准入拒绝后补充原生等待或投递，向 L3 暴露 Codex runtime factory。 |
+| src/index.ts | 获批自写 ③、胶水 | 复用 OAR 0.130.1 公开 runtime/session、deliver、steerOrQueue、queue、rawEvents 和 runtime registry。只在跨 peer 准入拒绝后补充原生等待或投递，向 L3 暴露 Codex runtime factory。FIX-3 为 when_idle 增加单一截止，继续复用 OAR 的单次 prompt，避免无法取消的 OAR idle 等待。 |
 | src/app-server-client.ts | 胶水 | L2 接入提供 Unix WS 和 JSON 解码给 Orca RPC 连接，L0 连接及快照层无向上导入。 |
 | src/unix-websocket.ts | 胶水 | 接 Orca WebSocket 生命周期和 ws@8.23.1，配置 Unix socket、upgrade 和 flush。删除原自写帧解析及构造。 |
 | src/bridge.ts | 胶水 | 原生 WS 与 OAR stdio 的接点。JSONL 分帧由 Orca 处理。 |

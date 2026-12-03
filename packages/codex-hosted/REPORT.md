@@ -168,3 +168,15 @@ FIX-1 真机记录独立提交为 `b5acbcc8`。本轮在相同 Orca、OAR 和 ws
 | ① | src/backend-entry.ts 1–9（6）、src/process-registration.ts 7–32（18）、src/ownership.ts 126–135（7）、src/supervisor.ts 48–57、101–105、111–154、205–209、218–231、261–264（59）、src/host.ts 116–119、132–140、178–199、243–249（23）、src/orca/daemon-endpoint-ownership.ts 232–240（7）、src/orca/codex-app-server-process-tree-kill.ts 15–21（3）。 |
 | ② | src/rpc-policy.ts 9–56（33）、src/supervisor.ts 58–61、80–99（18）、src/host.ts 201–202（1）、src/guard.ts 49、133–159、212、221–226、244–251（26）。 |
 | ③ | src/guard.ts 19–41、46–47、50、70–82、92–101、124、161–211、213、252–273、277–294（106）、src/index.ts 21–47、102–109（11）、src/orca/codex-shared-server-turns.ts 54–67（6）。 |
+
+## FIX-3
+
+复审的两个阻断均以公开接口复现。用模拟后端补三条用例，在 `992aba34` 上 0 通过、3 失败。断连后先读到 active 再遇原生读取错误时，后端收到第二个 `turn/start`。首次投递和忙态重试进入 OAR 等待后，两个调用在 16.5 秒观察窗内均未返回。
+
+- 没有 turn ID 的 active 快照仍保留占用证据。读取失败返回 `TURN_UNCONFIRMED`（`-32074`），原生 start 计数保持 1。后续匹配回合事件或原生 idle 快照按原生状态更新准入。
+- `when_idle` 在首次尝试前设置统一的 15 秒期限。每次尝试使用 OAR 的单次 `prompt`，避免把等待交给不支持取消的 OAR `when_idle`。达到期限时返回 `rejected`，OAR 代码为 `busy`，原因为 `Timed out waiting for native Codex idle`。两项截止测试均在迟到的回合完成后再次核对原生 start 计数仍为 1。已经交给 OAR 执行的单次 prompt 仍由原生回包或连接关闭结算，确认超时不证明这次尝试未送达。
+- 按追加 67 保留同一 peer 编辑时的原始归属。跨 peer 编辑仍标记为 `unknown`。
+
+专项三条用例全部通过。`npm test` 34 通过，0 失败，0 跳过。严格 TypeScript 检查通过，未用 `skipLibCheck`。本轮使用模拟后端。
+
+相对 `992aba34` 新增有效生产行 20 行，其中 `src/guard.ts` 1 行，`src/index.ts` 15 行，`src/orca/codex-shared-server-turns.ts` 4 行。沿用 FIX-2 审计基线复算后，① 123、② 78、③ 129，合计 **330 / 331**。③的 guard 区间与 FIX-2 相同（106 行），index 区间更新为 21–56、111–118（16 行），Orca turns 区间更新为 33–40、53–67（7 行）。
