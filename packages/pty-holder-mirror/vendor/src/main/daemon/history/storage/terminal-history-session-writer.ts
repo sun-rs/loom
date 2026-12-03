@@ -16,14 +16,14 @@ import {
   updateTerminalHistoryProbedCwd
 } from './terminal-history-metadata.ts'
 import { clearTerminalHistoryRecoveryProtectionAsync } from './terminal-history-recovery-quarantine.ts'
-import type { PendingOutputRecord } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-rpc-contract.ts'
-import type { TerminalSnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-snapshot.ts'
+import type { PendingOutputRecord } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import { TERMINAL_HISTORY_CHECKPOINT_MAX_BYTES } from './terminal-history-file-limits.ts'
 import { serializeTerminalCheckpointWithinLimit } from '../restoration/terminal-checkpoint-serializer.ts'
 import {
   PRIVATE_FILE_MODE,
   tightenPathModeAsync
-} from '../../endpoint/publication/daemon-private-file-modes.ts'
+} from '@loom/pty-holder-protocol/endpoint/publication/daemon-private-file-modes'
 import { tightenTerminalHistorySessionDirMode } from './terminal-history-session-files.ts'
 
 // Bound replay work and disk use; a full log requests a checkpoint before accepting more output.

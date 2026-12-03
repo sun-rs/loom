@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/history/restoration/terminal-history-cold-restore-info.ts
 
-import type { TerminalOscLinkRange } from '../../../../shared/terminal/links/terminal-osc-link-ranges.ts'
+import type { TerminalOscLinkRange } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/links/terminal-osc-link-ranges'
 import type { SessionMeta } from '../storage/terminal-history-metadata.ts'
-import type { TerminalModes } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-modes.ts'
-import type { TerminalOwner } from '../../../../shared/terminal/pty/lifecycle/terminal-owner.ts'
+import type { TerminalModes } from '@loom/pty-holder-protocol/protocol/terminal-modes'
+import type { TerminalOwner } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-owner'
 
 export type ColdRestoreInfo = {
   snapshotAnsi: string

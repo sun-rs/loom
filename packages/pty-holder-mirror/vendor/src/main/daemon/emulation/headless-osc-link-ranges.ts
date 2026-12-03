@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/emulation/headless-osc-link-ranges.ts
 
 import type { IBuffer, IBufferCell, IBufferLine, Terminal } from '@xterm/headless'
-import type { TerminalOscLinkRange } from '../../../shared/terminal/links/terminal-osc-link-ranges.ts'
+import type { TerminalOscLinkRange } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/links/terminal-osc-link-ranges'
 
 type TerminalWithOscLinks = Terminal & {
   _core?: {

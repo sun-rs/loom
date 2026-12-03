@@ -10,23 +10,31 @@ HOST-3 已交付基于 Orca v68 的通用终端镜像，专项验证通过，等
 
 ## 抽取与审批
 
-工作树为 `/Users/sun/Code/cube-wt/pty-host-3`，分支 `cube/pty-host-3`，起点 `03d68440`。功能提交为 `76006903`。从 Orca `833d887e90db420292bc6613006c615cd7e9e9a1` 复制 122 个带来源标记的源文件，47 个正文原样，75 个裁剪或重接导入。复用 DaemonClient、preserved endpoint 重探、incarnation 路由与 inputClosed、快照水位去重、待播上限、终端模式和 history 恢复。编排现为 202 物理行，查询及外层终端投影为 43 非空非导入行，均在 Super 批准范围内。见 [逐文件 PROVENANCE](PROVENANCE.md) 和 [Orca 复用评估](ORCA-REUSE-REVIEW.md)。
+工作树为 `/Users/sun/Code/cube-wt/pty-host-3`，分支 `cube/pty-host-3`，起点 `03d68440`。功能提交为 `76006903`。首轮从 Orca `833d887e90db420292bc6613006c615cd7e9e9a1` 抽取 122 个源文件。分层收口后镜像包保留 83 个，29 个正文原样，54 个裁剪或重接导入。复用 DaemonClient、preserved endpoint 重探、incarnation 路由与 inputClosed、快照水位去重、待播上限、终端模式和 history 恢复。编排现为 202 物理行，查询及外层终端投影为 43 非空非导入行，均在 Super 批准范围内。见 [逐文件 PROVENANCE](PROVENANCE.md) 和 [Orca 复用评估](ORCA-REUSE-REVIEW.md)。
 
 ## 专项验收
 
-在 `packages/pty-holder-mirror` 使用 macOS 上的 Node v25.9.0。固定复跑的 HOST-1 `dist/service.js` SHA256 为 `81507cdafc895a4f53213562605b18fb4be25bfb384b18ecc4192a7e67264e8a`，命令运行前后摘要一致。
+在 `packages/pty-holder-mirror` 使用 macOS 上的 Node v25.9.0。固定复跑的 HOST-1 `dist/service.js` SHA256 为 `5c16ae0e72bf1f1f130cfdf3c8f708ccd8e78be9a6b47869900cd34284476f24`，命令运行前后摘要一致。
 
 | 实际命令 | 结果 |
 | --- | --- |
-| `npm ci --ignore-scripts --no-audit --no-fund` | 退出 0，按锁文件安装。 |
-| `npm test` | 退出 0，3 项通过。验证 checkpoint 加增量恢复正常滚屏和备选屏，查询按每个可能切点分片，真实 Bash PTY 两镜像并行、只读写入和 resize 拒绝、租约竞争和转移、raw 粘贴/鼠标/焦点从镜像到 owner、DA1 只应答一次、客户端背压、v68 dataGap 触发补快照、真实 stream socket 断线恢复、关闭镜像后 PID/代际保留、旧镜像拒绝同名替代 PTY。 |
-| `npm run test:hc` | 退出 0，1 项通过。仅对新建的测试终端 `t4bm` 执行 hc run/read/kill，实际读到 `HOST3-HC-SNAPSHOT` 与 `HOST3-HC-LIVE`。关闭该镜像后，由 bash 启动的 cat 保持同一 PTY PID `53202`。 |
-| `git diff --cached --check` | 功能提交前退出 0。 |
+| `npm ci --ignore-scripts --no-audit --no-fund` | 退出 0，在包含共享 L0 包的验证布局按锁文件安装。 |
+| `PTY_HOLDER_ENTRY=…/dist/service.js npm test` | 退出 0，3 项通过。验证 checkpoint 加增量恢复正常滚屏和备选屏，查询按每个可能切点分片，真实 Bash PTY 两镜像并行、只读写入和 resize 拒绝、租约竞争和转移、raw 粘贴/鼠标/焦点从镜像到 owner、DA1 只应答一次、客户端背压、镜像客户端收到注入的 v68 dataGap 后触发补快照、真实 stream socket 断线恢复、关闭镜像后 PID/代际保留、旧镜像拒绝同名替代 PTY。 |
+| `PTY_HOLDER_ENTRY=…/dist/service.js npm run test:hc` | 退出 0，1 项通过。仅对新建的测试终端 `t4cg` 执行 hc run/read/kill，实际读到 `HOST3-HC-SNAPSHOT` 与 `HOST3-HC-LIVE`。关闭该镜像后，由 bash 启动的 cat 保持同一 PTY PID `25995`。 |
+| `git diff --cached --check` | 分层收口提交前退出 0。 |
+| `tsc --noEmit --strict`，Bundler 模块解析 | 退出 0，覆盖镜像生产入口和本包专项测试源码。 |
 
 并行期间的 HOST-1 构建 `39d99ea3776c…` 中，移除 transient-fact relay 后残留的 `onSessionData` 导致两项端到端命令 RED。HOST-1 移除旧调用后，以上同两条命令在固定修复构建上复跑均 GREEN。未跑全量，未启动 Claude、agy 或 Codex。
 
+## 分层收口
+
+根据 `cube/base` 的 [ARCHITECTURE.md](../../ARCHITECTURE.md)（`47ce61ab`），核对并修正两处依赖边界。
+
+- 生产入口、镜像编排和 Orca history 的一部分原先直接导入同层 HOST-1 的协议、端点与类型。收口后由 L0 的 `@loom/pty-holder-protocol`（`545ed6e9`）统一提供 v68 契约、端点和客户端，镜像删除了重复 transport 及相关 Orca 复制件。镜像保留 Orca 的显示、历史回放与重连装配。
+- 原集成测试进程内导入 HOST-1 服务与 HOST-2 工厂、回执账本，并调用宿主内部对象观察输出。收口后启动外部 holder，经 v68 socket 建会话、读屏、验证租约和查询、比对 PID 及 incarnation。协议帧的 `dataGap` 测试从镜像客户端事件入口注入，另用真实流 socket 关闭验证重连。`PTY_HOLDER_ENTRY` 可指定外部构建，缺省查同仓的 `packages/pty-holder/dist/service.js`。
+
+镜像保留普通终端查看和已有 v68 人工输入请求。PtyHost 适配、人工租约、统一 send 和动作回执账本的实现遵循 [架构分工](../../ARCHITECTURE.md)，本卡收口改动未扩展镜像功能。
+
 ## 集成边界
 
-- v68 协议与 holder 入口按并行约定临时使用 HOST-1 工作树绝对路径，统一审计合并时改为同仓引用。HOST-2 绝对引用只用于真实集成夹具。
-- 补充严格 TypeScript 检查可通过本包代码的类型分析，但编译整个导入图退出 2，原因是 HOST-1 的两处上游远程类型模块当前缺 `tweetnacl`。运行专项已通过。
 - 普通终端保留调用者的已有滚屏，因此覆盖重绘可能重复附加恢复的滚屏；镜像显示到同一 owner 网格，只读窗口更窄时仍由外层终端换行。专有 DCS/APC 等可能自动回复或改变外层终端的控制被过滤。DA1 已在真实 PTY 验证，扩展属性的回答依赖 owner 可用的属性证据。

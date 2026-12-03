@@ -1,8 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import type { ListSessionsResult } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-rpc-contract.ts'
-import type { DaemonCreateOrAttachResult } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-create-or-attach-result.ts'
-import { DaemonConnectionLostError, DaemonRequestTimeoutError, SessionNotFoundError, TerminalSessionOwnerUnverifiedError, isDaemonEndpointGoneError } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-errors.ts'
-import { DaemonClient, type DaemonClientOptions } from '../vendor/src/main/daemon/transport/client/daemon-client.ts'
+import type { ListSessionsResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { DaemonCreateOrAttachResult } from '@loom/pty-holder-protocol/protocol/daemon-create-or-attach-result'
+import { DaemonConnectionLostError, DaemonRequestTimeoutError, SessionNotFoundError, TerminalSessionOwnerUnverifiedError, isDaemonEndpointGoneError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
+import { DaemonClient, type DaemonClientOptions } from '@loom/pty-holder-protocol/transport/client/daemon-client'
 import { confirmPreservedEndpointLoss } from '../vendor/src/main/daemon/providers/adapter/daemon-preserved-endpoint-loss.ts'
 import { setupEventRouting } from '../vendor/src/main/daemon/providers/adapter/daemon-pty-adapter.ts'
 import { DaemonPtyInputClosedIncarnations } from '../vendor/src/main/daemon/providers/adapter/daemon-pty-input-closed-incarnations.ts'
@@ -170,10 +170,10 @@ export class MirrorSession {
     }
   }
 
-  async write(data: string): Promise<void> { await this.send('write', { data }) }
-  async resize(): Promise<void> { await this.send('resize', this.options.size()) }
+  async write(data: string): Promise<void> { await this.requestInput('write', { data }) }
+  async resize(): Promise<void> { await this.requestInput('resize', this.options.size()) }
 
-  private async send(type: 'write' | 'resize', payload: object): Promise<void> {
+  private async requestInput(type: 'write' | 'resize', payload: object): Promise<void> {
     const client = this.input
     if (!client) return
     try {

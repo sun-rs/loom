@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { getHistorySessionDirName } from './history-paths.ts'
-import { ensurePrivateDir } from '../../endpoint/publication/daemon-private-file-modes.ts'
+import { ensurePrivateDir } from '@loom/pty-holder-protocol/endpoint/publication/daemon-private-file-modes'
 import { clearReplayableTerminalHistorySessionFiles } from './terminal-history-session-files.ts'
 import {
   fingerprintTerminalHistorySession,
@@ -29,8 +29,8 @@ import {
   writeTerminalHistoryMeta,
   type SessionMeta
 } from './terminal-history-metadata.ts'
-import type { PendingOutputRecord } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-rpc-contract.ts'
-import type { TerminalSnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-snapshot.ts'
+import type { PendingOutputRecord } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import { TERMINAL_HISTORY_CHECKPOINT_MAX_BYTES } from './terminal-history-file-limits.ts'
 import { TerminalHistoryMutationTracker } from './terminal-history-mutation-tracker.ts'
 import type {

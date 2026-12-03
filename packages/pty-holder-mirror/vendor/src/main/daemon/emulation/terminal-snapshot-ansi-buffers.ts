@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/emulation/terminal-snapshot-ansi-buffers.ts
 
-import type { TerminalModes } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-modes.ts'
+import type { TerminalModes } from '@loom/pty-holder-protocol/protocol/terminal-modes'
 import { splitAtAlternateScreenEntry } from '../../../shared/terminal/protocol/escape/terminal-alternate-screen-split.ts'
 
 export function splitTerminalSnapshotAnsi(

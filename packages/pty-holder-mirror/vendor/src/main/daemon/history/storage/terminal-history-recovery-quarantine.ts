@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import {
   ensurePrivateDir,
   PRIVATE_FILE_MODE
-} from '../../endpoint/publication/daemon-private-file-modes.ts'
+} from '@loom/pty-holder-protocol/endpoint/publication/daemon-private-file-modes'
 import { getHistorySessionDirName } from './history-paths.ts'
 
 const QUARANTINE_DIR_NAME = '.recovery-quarantine'

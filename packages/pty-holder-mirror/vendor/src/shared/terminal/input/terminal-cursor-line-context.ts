@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/terminal/input/terminal-cursor-line-context.ts
 
-import type { TerminalCursorContext } from './terminal-composer-draft.ts'
+import type { TerminalCursorContext } from '@loom/pty-holder-protocol/terminal-cursor-context'
 import type { TerminalGridReadOptions } from '../viewport/terminal-line-applied-columns.ts'
 import { readTerminalGridCursorLineContext } from './terminal-grid-cursor-line-context.ts'
 

@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { access, readdir, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { removeHostTree } from '../../../filesystem/host-tree-removal.ts'
-import { ensurePrivateDirAsync } from '../../endpoint/publication/daemon-private-file-modes.ts'
+import { ensurePrivateDirAsync } from '@loom/pty-holder-protocol/endpoint/publication/daemon-private-file-modes'
 import { getHistorySessionDirName } from './history-paths.ts'
 import { getTerminalHistoryQuarantineOwnerDir } from './terminal-history-recovery-quarantine.ts'
 

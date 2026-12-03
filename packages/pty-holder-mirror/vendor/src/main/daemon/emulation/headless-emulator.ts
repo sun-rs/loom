@@ -15,7 +15,7 @@ import { advancePreScannedPartialEscapeTail } from '../../../shared/terminal/pro
 import { CONPTY_DA1_RESPONSE } from '../../../shared/terminal/protocol/queries/conpty-device-attributes.ts'
 import { resizeLikeOwnPty } from './conpty-reflow-viewport.ts'
 import { DESKTOP_TERMINAL_SCROLLBACK_ROWS_DEFAULT } from '../../../shared/terminal/replay/terminal-scrollback-policy.ts'
-import type { TerminalViewAttributes } from '../../../shared/terminal/protocol/queries/terminal-view-attributes.ts'
+import type { TerminalViewAttributes } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/protocol/queries/terminal-view-attributes'
 import { collectHeadlessOscLinkRanges } from './headless-osc-link-ranges.ts'
 import { readTerminalModes, trackModifyOtherKeys } from './headless-emulator-modes.ts'
 import { buildRehydrateSequences } from './terminal-mode-rehydrate-sequences.ts'
@@ -27,8 +27,8 @@ import {
   type TerminalViewAttributeResponder
 } from './terminal-view-attribute-responder.ts'
 import { installDeviceAttributesResponder } from './startup-device-attributes-responder.ts'
-import type { TerminalSnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-snapshot.ts'
-import type { TerminalOscLinkRange } from '../../../shared/terminal/links/terminal-osc-link-ranges.ts'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
+import type { TerminalOscLinkRange } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/links/terminal-osc-link-ranges'
 import { readTerminalCursorLineContext } from '../../../shared/terminal/input/terminal-cursor-line-context.ts'
 import type { TerminalGridReadOptions } from '../../../shared/terminal/viewport/terminal-line-applied-columns.ts'
 import {

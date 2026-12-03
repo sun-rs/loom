@@ -5,7 +5,7 @@
 import {
   SessionNotFoundError,
   TerminalSessionOwnerUnverifiedError
-} from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-errors.ts'
+} from '@loom/pty-holder-protocol/protocol/daemon-errors'
 
 
 type MirrorAttachOptions = {

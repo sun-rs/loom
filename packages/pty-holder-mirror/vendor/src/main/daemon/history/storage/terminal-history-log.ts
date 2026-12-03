@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/history/storage/terminal-history-log.ts
 
-import type { PendingOutputRecord } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-rpc-contract.ts'
+import type { PendingOutputRecord } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
 
 // Length-prefixed frames let recovery stop at a torn append while retaining complete records.
 

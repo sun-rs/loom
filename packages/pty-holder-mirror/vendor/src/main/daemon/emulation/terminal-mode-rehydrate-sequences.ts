@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/emulation/terminal-mode-rehydrate-sequences.ts
 
-import type { TerminalModes } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-modes.ts'
+import type { TerminalModes } from '@loom/pty-holder-protocol/protocol/terminal-modes'
 import { RESET_GRAPHIC_RENDITION } from '../../../shared/terminal/protocol/input-modes/terminal-mode-reset-profiles.ts'
 
 // Restore kitty flags separately after screen switches, which swap their state.

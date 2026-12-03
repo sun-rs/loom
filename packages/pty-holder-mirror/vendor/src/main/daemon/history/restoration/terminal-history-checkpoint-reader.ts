@@ -3,13 +3,13 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/history/restoration/terminal-history-checkpoint-reader.ts
 
 import { access } from 'node:fs/promises'
-import { isTerminalOscLinkRanges } from '../../../../shared/terminal/links/terminal-osc-link-ranges.ts'
+import { isTerminalOscLinkRanges } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/links/terminal-osc-link-ranges'
 import { readTerminalHistoryJsonAsync } from '../storage/terminal-history-file-reader.ts'
 import { TERMINAL_HISTORY_CHECKPOINT_MAX_BYTES } from '../storage/terminal-history-file-limits.ts'
 import { isValidTerminalHistorySize } from './terminal-history-dimensions.ts'
-import type { TerminalCheckpointFile } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-checkpoint-file.ts'
-import type { TerminalModes } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-modes.ts'
-import { parseTerminalOwner } from '../../../../shared/terminal/pty/lifecycle/terminal-owner.ts'
+import type { TerminalCheckpointFile } from '@loom/pty-holder-protocol/protocol/daemon-checkpoint-file'
+import type { TerminalModes } from '@loom/pty-holder-protocol/protocol/terminal-modes'
+import { parseTerminalOwner } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-owner'
 
 export type TerminalHistoryCheckpointRead =
   | { status: 'missing' }

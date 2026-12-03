@@ -1,4 +1,4 @@
-import type { TerminalSnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-snapshot.ts'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import { buildMainModelSnapshotReplayWrites } from '../vendor/src/renderer/src/components/terminal-pane/snapshots/terminal-snapshot-replay-paint.ts'
 import { ABORT_TRUNCATED_CONTROL_STRING, PROCESS_BOUNDARY_GROUND, buildKittyKeyboardRestore } from '../vendor/src/shared/terminal/protocol/input-modes/terminal-mode-reset-profiles.ts'
 import { C1_TO_7BIT_PREFIX, capPartialEscapeTail, extractPartialEscapeTail } from '../vendor/src/shared/terminal/protocol/escape/terminal-partial-escape-tail.ts'

@@ -8,7 +8,7 @@ import {
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
   tightenPathMode
-} from '../../endpoint/publication/daemon-private-file-modes.ts'
+} from '@loom/pty-holder-protocol/endpoint/publication/daemon-private-file-modes'
 
 export const TERMINAL_HISTORY_SESSION_FILE_NAMES = [
   'checkpoint.json',

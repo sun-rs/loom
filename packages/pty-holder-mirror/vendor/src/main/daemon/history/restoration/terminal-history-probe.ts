@@ -6,7 +6,7 @@ import { hasTerminalHistoryRecoveryProtectionAsync } from '../storage/terminal-h
 import { readTerminalHistoryMetaAsync } from '../storage/terminal-history-metadata.ts'
 import { isValidTerminalHistorySize } from './terminal-history-dimensions.ts'
 import type { ColdRestoreReplayWriter } from './cold-restore-replay-writer.ts'
-import type { PendingOutputRecord } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-rpc-contract.ts'
+import type { PendingOutputRecord } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
 
 export type RestorableHistoryProbe =
   | { status: 'none' }

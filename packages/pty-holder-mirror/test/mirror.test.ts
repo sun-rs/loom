@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
-import type { DaemonCreateOrAttachResult } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-create-or-attach-result.ts'
-import { getDaemonSocketPath, getDaemonTokenPath, getMirrorTokenPath } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/launch/daemon-spawner.ts'
-import { serve } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/dist/service.js'
-import { createOwnerInputFactory } from '/Users/sun/Code/cube-wt/pty-host-2/packages/pty-holder-write/owner-input-factory.ts'
-import { ReceiptLedger } from '/Users/sun/Code/cube-wt/pty-host-2/packages/pty-holder-write/write-receipts.ts'
+import type { DaemonCreateOrAttachResult } from '@loom/pty-holder-protocol/protocol/daemon-create-or-attach-result'
+import { getDaemonSocketPath, getDaemonTokenPath, getMirrorTokenPath } from '@loom/pty-holder-protocol/endpoint/daemon-endpoint-paths'
+import type { ListSessionsResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { DaemonEvent } from '@loom/pty-holder-protocol/protocol/daemon-stream-events'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
+import { startExternalHolder } from './external-holder.ts'
 import { MirrorSession } from '../src/mirror-session.ts'
 import { TerminalDisplayFilter } from '../src/terminal-display.ts'
-import { DaemonClient } from '../vendor/src/main/daemon/transport/client/daemon-client.ts'
+import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-client'
 
 const command = `
 for ((i=1;i<=32;i++)); do printf 'host3 history %03d\\n' "$i"; done
@@ -19,10 +19,17 @@ while IFS= read -rs message; do
   if [[ "$message" == 'test-da1' ]]; then
     printf '\\e[c'
     if IFS= read -rs -t 3 -d c response; then
-      printf 'host3 reply received\\n'
+      if IFS= read -rs -t 1 -d c duplicate; then
+        printf 'host3 duplicate reply\\n'
+      else
+        printf 'host3 reply received\\n'
+      fi
     fi
   else
     printf 'cat:%s\\n' "$message"
+    if [[ "$message" == $'\\e[200~pasted-汉字\\e[201~\\e[<0;1;1M\\e[I' ]]; then
+      printf 'host3 raw bytes match\\n'
+    fi
   fi
 done
 `
@@ -58,29 +65,7 @@ test('Orca escape boundaries keep split queries away from the outer terminal', (
 
 test('v68 mirror leases, multicasting, queries, slow readers and disconnect recovery on a real PTY', { timeout: 16000 }, async (t) => {
   const root = await mkdtemp('/tmp/lh3-test-')
-  const ledger = new ReceiptLedger(join(root, 'actions.sqlite'))
-  const physicalWrites: string[] = []
-  let automaticReplies = 0
-  const factory = createOwnerInputFactory({ receipts: ledger })
-  const server = await serve(root, {
-    ownerInputFactory(session, manualInputHeld) {
-      const input = factory(session, manualInputHeld)
-      return {
-        invalidate: () => input.invalidate(),
-        observeOutput: () => input.observeOutput(),
-        manualWrite: (data, admit) => {
-          physicalWrites.push(data)
-          return input.manualWrite(data, admit)
-        },
-        resize: (cols, rows, admit) => input.resize(cols, rows, admit),
-        automaticReply: (data) => {
-          automaticReplies++
-          return input.automaticReply(data)
-        }
-      }
-    }
-  })
-
+  let holder: Awaited<ReturnType<typeof startExternalHolder>> | undefined
   const clients: DaemonClient[] = []
   const mirrors: MirrorSession[] = []
   t.after(async () => {
@@ -90,11 +75,11 @@ test('v68 mirror leases, multicasting, queries, slow readers and disconnect reco
     for (const client of clients) {
       client.disconnect()
     }
-    await server.shutdown()
-    ledger.close()
+    await holder?.stop()
     await rm(root, { recursive: true, force: true })
   })
 
+  holder = await startExternalHolder(root)
   const base = { socketPath: getDaemonSocketPath(root) }
   const connect = async (tokenPath: string) => {
     const client = new DaemonClient({ ...base, tokenPath })
@@ -115,8 +100,8 @@ test('v68 mirror leases, multicasting, queries, slow readers and disconnect reco
   }
   const created = await owner.request<DaemonCreateOrAttachResult>('createOrAttach', spawn)
   assert.ok(created.incarnationId)
-  const tty = () => server.host.getSession(sessionId)
-  await until(() => tty().getSnapshot()?.snapshotAnsi.includes('host3 live') === true, 'bash provides live screen')
+  const snapshot = await owner.request<{ snapshot: TerminalSnapshot }>('getSnapshot', { sessionId })
+  assert.ok(snapshot.snapshot)
 
   function openMirror(observe: boolean) {
     const sink = { output: '', paints: 0, stallOn: '', resume: () => {} }
@@ -155,6 +140,7 @@ test('v68 mirror leases, multicasting, queries, slow readers and disconnect reco
   const reader = openMirror(true)
   const writer = openMirror(false)
   await reader.mirror.start()
+  await until(() => reader.sink.output.includes('host3 live'), 'bash provides live screen')
   await writer.mirror.start()
   assert.ok(writer.mirror.readyForInput, 'manual attach successfully acquires the lease')
   assert.equal(reader.mirror.readyForInput, false)
@@ -171,18 +157,17 @@ test('v68 mirror leases, multicasting, queries, slow readers and disconnect reco
   await competitor.request('createOrAttach', attach)
   await assert.rejects(competitor.request('write', { sessionId, data: 'refused\n' }), /lease/)
   await assert.rejects(competitor.request('resize', attach), /already held/)
-  assert.ok(!physicalWrites.join('').includes('refused'))
 
   const input = '\x1b[200~pasted-汉字\x1b[201~\x1b[<0;1;1M\x1b[I\n'
   await writer.mirror.write(input)
-  assert.ok(physicalWrites.includes(input), 'PTY master receives raw paste, mouse and focus in order')
+  await until(() => reader.sink.output.includes('host3 raw bytes match'), 'bash receives raw paste, mouse and focus in order')
+  assert.ok(!reader.sink.output.includes('refused'), 'refused input never reaches bash')
   await until(() => reader.sink.output.includes('pasted-汉字'), 'read-only mirror sees writer output')
   await until(() => writer.sink.output.includes('pasted-汉字'), 'writer mirror sees its own output')
 
-  const beforeQuery = automaticReplies
   await writer.mirror.write('test-da1\n')
   await until(() => reader.sink.output.includes('host3 reply received'), 'owner answers DA1')
-  assert.equal(automaticReplies, beforeQuery + 1)
+  assert.ok(!reader.sink.output.includes('host3 duplicate reply'))
   assert.ok(!reader.sink.output.includes('\x1b[c'))
   assert.ok(!writer.sink.output.includes('\x1b[c'))
 
@@ -202,17 +187,16 @@ test('v68 mirror leases, multicasting, queries, slow readers and disconnect reco
   const readerTransport = () =>
     (reader.mirror as unknown as { connection?: DaemonClient }).connection
   const beforeMarker = reader.sink.paints
-  const markerClient = readerTransport()!
-  server.streamDataBatcher.enqueueControlEvent(markerClient.clientId, sessionId, {
-    type: 'event',
-    event: 'dataGap',
-    sessionId,
-    payload: { droppedChars: 17 }
-  })
-  server.streamDataBatcher.flush(markerClient.clientId)
-  await until(() => reader.sink.paints > beforeMarker, 'a v68 dataGap triggers a fresh snapshot')
+  const { eventListeners } = readerTransport()! as unknown as {
+    eventListeners: { each: (call: (listener: (event: DaemonEvent) => void) => void) => void }
+  }
+  eventListeners.each((listener) => listener({
+    type: 'event', event: 'dataGap', sessionId, payload: { droppedChars: 17 }
+  }))
+  await until(() => reader.sink.paints > beforeMarker, 'a client-side v68 dataGap triggers a fresh snapshot')
 
-  server.connections.get(readerTransport()!.clientId).streamSocket.destroy()
+  const { streamSocket } = readerTransport()! as unknown as { streamSocket: { destroy(): void } }
+  streamSocket.destroy()
   const beforeDrop = reader.sink.paints
   await writer.mirror.write('after-stream-loss\n')
   await until(
@@ -225,8 +209,10 @@ test('v68 mirror leases, multicasting, queries, slow readers and disconnect reco
   await competitor.request('resize', { sessionId, cols: 70, rows: 10 })
   await competitor.request('write', { sessionId, data: 'new-lease\n' })
   await until(() => reader.sink.output.includes('new-lease'), 'new manual lease can write')
-  assert.equal(tty().pid, created.pid)
-  assert.equal(tty().incarnationId, created.incarnationId)
+  const { sessions } = await owner.request<ListSessionsResult>('listSessions', undefined)
+  const surviving = sessions.find((session) => session.sessionId === sessionId)
+  assert.equal(surviving?.pid, created.pid)
+  assert.equal(surviving?.incarnationId, created.incarnationId)
 
   // Simulate replacing the old PTY while the observer has independently dropped its connection.
   reader.sink.stallOn = 'hold-old-mirror'

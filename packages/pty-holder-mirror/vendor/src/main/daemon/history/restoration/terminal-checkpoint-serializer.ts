@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/history/restoration/terminal-checkpoint-serializer.ts
 
-import { clampToSafeSplitIndex } from '../../transport/framing/daemon-stream-data-split.ts'
-import type { TerminalCheckpointFile } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-checkpoint-file.ts'
-import type { TerminalSnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-snapshot.ts'
+import { clampToSafeSplitIndex } from '@loom/pty-holder-protocol/transport/framing/daemon-stream-data-split'
+import type { TerminalCheckpointFile } from '@loom/pty-holder-protocol/protocol/daemon-checkpoint-file'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import { ColdRestoreReplayWriter } from './cold-restore-replay-writer.ts'
 import { HeadlessEmulator } from '../../emulation/headless-emulator.ts'
 

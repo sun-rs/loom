@@ -16,7 +16,7 @@ import {
   PRIVATE_FILE_MODE,
   tightenPathMode,
   tightenPathModeAsync
-} from '../../endpoint/publication/daemon-private-file-modes.ts'
+} from '@loom/pty-holder-protocol/endpoint/publication/daemon-private-file-modes'
 
 export type SessionMeta = {
   cwd: string

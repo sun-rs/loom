@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/terminal/protocol/queries/terminal-reply-query-extraction.ts
 
 // Salvage reply-eliciting queries before renderer restore/main bulk-drop paths discard bytes; otherwise querying programs can wait forever.
-import { parseTerminalOscColorQuery } from './terminal-osc-color-reply.ts'
+import { parseTerminalOscColorQuery } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/protocol/queries/terminal-osc-color-reply'
 
 export const HIDDEN_STARTUP_RENDERER_QUERY_PENDING_CHARS = 64
 

@@ -4,7 +4,7 @@
 
 import type { Terminal } from '@xterm/headless'
 import { readTerminalMouseEncoding } from '../../../shared/terminal/protocol/input-modes/terminal-mouse-encoding.ts'
-import type { TerminalModes } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-modes.ts'
+import type { TerminalModes } from '@loom/pty-holder-protocol/protocol/terminal-modes'
 
 type TerminalWithKittyKeyboard = Terminal & {
   // Kitty flags are absent from public IModes; read the service updated by CSI u.

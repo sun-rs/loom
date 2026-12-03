@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/providers/adapter/daemon-preserved-endpoint-loss.ts
 
-import { isDaemonEndpointGoneError } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-errors.ts'
+import { isDaemonEndpointGoneError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 
 /**
  * Delays between reconnect attempts after a preserved daemon's connection drops; the last repeats.

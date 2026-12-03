@@ -4,9 +4,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { test } from 'node:test'
-import { getDaemonSocketPath, getDaemonTokenPath } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/launch/daemon-spawner.ts'
-import { serve } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/dist/service.js'
-import { DaemonClient } from '../vendor/src/main/daemon/transport/client/daemon-client.ts'
+import { getDaemonSocketPath, getDaemonTokenPath } from '@loom/pty-holder-protocol/endpoint/daemon-endpoint-paths'
+import type { ListSessionsResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import { startExternalHolder } from './external-holder.ts'
+import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-client'
 
 const execFile = promisify(execFileCallback)
 test('optional hc terminal displays host snapshot and live output', { timeout: 20000 }, async () => {
@@ -14,10 +15,11 @@ test('optional hc terminal displays host snapshot and live output', { timeout: 2
   const sessionId = 'hc-read-mirror'
   const oldLine = 'HOST3-HC-SNAPSHOT'
   const liveLine = 'HOST3-HC-LIVE'
-  const server = await serve(root)
+  let holder: Awaited<ReturnType<typeof startExternalHolder>> | undefined
   const owner = new DaemonClient({ socketPath: getDaemonSocketPath(root), tokenPath: getDaemonTokenPath(root) })
   let address: string | undefined
   try {
+    holder = await startExternalHolder(root)
     await owner.ensureConnected()
     const created = await owner.request<{ pid: number }>('createOrAttach', {
       sessionId,
@@ -34,9 +36,10 @@ test('optional hc terminal displays host snapshot and live output', { timeout: 2
       '/bin/bash', '--noprofile', '--norc', '-c', 'exec "$@"', 'bash',
       cli, 'attach', sessionId, '--observe', '--runtime-dir', root
     ], { timeout: 8000 })
-    const launched = JSON.parse(launch.stdout)
+    const launched: { address?: unknown } = JSON.parse(launch.stdout)
+    assert.ok(typeof launched.address === 'string')
+    assert.match(launched.address, /^t[0-9a-z]+$/)
     address = launched.address
-    assert.match(address, /^t[0-9a-z]+$/)
     await owner.request('write', { sessionId, data: `${liveLine}\n` })
     let screen = (await execFile('hc', ['read', address, '--lines', '40'], { timeout: 4000 })).stdout
     let progress = ''
@@ -51,7 +54,8 @@ test('optional hc terminal displays host snapshot and live output', { timeout: 2
       assert.fail(JSON.stringify({ screen, progress, info: JSON.parse(status.stdout) }))
     }
     await execFile('hc', ['kill', address], { timeout: 8000 })
-    assert.equal(server.host.getSession(sessionId).pid, created.pid)
+    const { sessions } = await owner.request<ListSessionsResult>('listSessions', undefined)
+    assert.equal(sessions.find((session) => session.sessionId === sessionId)?.pid, created.pid)
     console.log(`hc ${address} read ${oldLine} and ${liveLine}; PTY PID ${created.pid} survived mirror close`)
     address = undefined
   } finally {
@@ -59,7 +63,7 @@ test('optional hc terminal displays host snapshot and live output', { timeout: 2
       await execFile('hc', ['kill', address], { timeout: 8000 }).catch(() => {})
     }
     owner.disconnect()
-    await server.shutdown()
+    await holder?.stop()
     await rm(root, { recursive: true, force: true })
   }
 })

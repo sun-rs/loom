@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/terminal/protocol/queries/terminal-reply-query-scan.ts
 
 import { findCsiFinalByteIndex } from './terminal-reply-query-extraction.ts'
-import { parseTerminalOscColorQuery } from './terminal-osc-color-reply.ts'
+import { parseTerminalOscColorQuery } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/protocol/queries/terminal-osc-color-reply'
 
 const ESC = '\x1b'
 const MAX_PENDING_QUERY_CHARS = 4096

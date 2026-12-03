@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/terminal/protocol/input-modes/terminal-mode-reset-profiles.ts
 
-import { CURSOR_SHOW_SEQUENCE as SHOW_CURSOR } from '../escape/terminal-cursor-restore.ts'
+import { CURSOR_SHOW_SEQUENCE as SHOW_CURSOR } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/protocol/escape/terminal-cursor-restore'
 import { FOCUS_REPORTING_DISABLE_SEQUENCE as RESET_FOCUS_REPORTING } from './terminal-focus-reports.ts'
 // Share renderer replay and daemon cold-restore mode contracts; duplicated literals drifted (#12101).
 
