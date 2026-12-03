@@ -2,27 +2,11 @@
 // Copyright (c) 2026 Lovecast Inc. See LICENSE.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/terminal/input/terminal-composer-draft.ts
 
+import type { TerminalCursorContext } from '@loom/pty-holder-protocol/terminal-cursor-context'
 import { detectDshComposerDraft } from './dsh-composer-draft.ts'
 import { isStockPlaceholder } from './terminal-composer-stock-placeholder.ts'
 
-export type TerminalCursorContext = {
-  rows: string[]
-  typedRows: string[]
-  promptGlyphBoldRows: boolean[]
-  rowsWrapped?: boolean[]
-  rowsBelow: string[]
-  typedRowsBelow: string[]
-  rowsBelowWrapped?: boolean[]
-  rowsBelowCustomForeground?: boolean[]
-  beforeCursor: string
-  afterCursor: string
-  rawAfterCursor: string
-  cursorHidden: boolean
-  cursorViewportRow: number
-  /** Read only while the native cursor is hidden; absent means unknown. */
-  activeBuffer?: 'normal' | 'alternate'
-  cursorInverse?: boolean
-}
+export type { TerminalCursorContext } from '@loom/pty-holder-protocol/terminal-cursor-context'
 
 export type TerminalComposerDraft = {
   text: string

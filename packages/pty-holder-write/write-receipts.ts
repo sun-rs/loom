@@ -2,15 +2,9 @@ import { closeSync, openSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 
-export type WriteStage = 'paste' | 'submit'
+import type { ActionReceipts, WriteReceipt, WriteStage } from '@loom/pty-holder-protocol/write-receipts'
 
-export type WriteReceipt =
-  | { outcome: 'full'; requested: number; written: number }
-  | { outcome: 'zero'; requested: number; written: 0; reason: string }
-  | { outcome: 'partial'; requested: number; written: number; reason: 'partial_write' }
-  | { outcome: 'unknown'; requested: number | null; written: null; reason: string }
-
-export type ActionReceipts = Readonly<Record<WriteStage, WriteReceipt>>
+export type { ActionReceipts, WriteReceipt, WriteStage } from '@loom/pty-holder-protocol/write-receipts'
 
 type ReceiptRow = {
   fingerprint: string

@@ -1,35 +1,25 @@
 import { writeSync } from 'node:fs'
-import type { PtySnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/pty-host-contract.ts'
-import { OwnerInput, type OwnerView } from './owner-input.ts'
+import type { PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
+import type { OwnerWriteSession } from '@loom/pty-holder-protocol/write-port'
+import { OwnerInput } from './owner-input.ts'
 import type { ReceiptLedger } from './write-receipts.ts'
-
-export type OwnerSession = {
-  readonly sessionId: string
-  readonly pid: number
-  readonly incarnationId: string
-  readonly isTerminating: boolean
-  getMasterFd(): number | null
-  readOwnerWriteScreen(): Pick<OwnerView, 'screen' | 'cursor' | 'observedOutputSequence'>
-  write(data: string, sink: (data: string) => number): number
-  resize(cols: number, rows: number): void
-}
 
 export type OwnerInputFactoryOptions = {
   receipts: ReceiptLedger
   /** Supply only an owner-verified foreground program, connection and focus observation. */
-  readAuthority?(session: OwnerSession): { status: PtySnapshot; focused: boolean } | null
+  readAuthority?(session: OwnerWriteSession): { status: PtySnapshot; focused: boolean } | null
   onSubmitWritten?(sessionId: string, actionId: string): void
 }
 
 type Factory = {
-  (session: OwnerSession, manualInputHeld: () => boolean): OwnerInput
-  get(session: OwnerSession): OwnerInput | undefined
+  (session: OwnerWriteSession, manualInputHeld: () => boolean): OwnerInput
+  get(session: OwnerWriteSession): OwnerInput | undefined
 }
 
 export function createOwnerInputFactory(options: OwnerInputFactoryOptions): Factory {
-  const inputs = new WeakMap<OwnerSession, OwnerInput>()
+  const inputs = new WeakMap<OwnerWriteSession, OwnerInput>()
 
-  function create(session: OwnerSession, manualInputHeld: () => boolean): OwnerInput {
+  function create(session: OwnerWriteSession, manualInputHeld: () => boolean): OwnerInput {
     const existing = inputs.get(session)
     if (existing) return existing
 
@@ -64,5 +54,5 @@ export function createOwnerInputFactory(options: OwnerInputFactoryOptions): Fact
     return input
   }
 
-  return Object.assign(create, { get: (session: OwnerSession) => inputs.get(session) })
+  return Object.assign(create, { get: (session: OwnerWriteSession) => inputs.get(session) })
 }

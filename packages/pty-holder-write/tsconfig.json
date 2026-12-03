@@ -9,11 +9,7 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["node"],
-    "paths": {
-      "tweetnacl": ["./node_modules/tweetnacl/nacl.d.ts"],
-      "ws": ["./node_modules/@types/ws/index.d.ts"]
-    }
+    "types": ["node"]
   },
   "include": ["*.ts", "test/*.ts", "fixtures/*.ts"]
 }

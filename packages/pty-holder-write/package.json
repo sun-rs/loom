@@ -1,5 +1,5 @@
 {
-  "name": "@loom/pty-host-write",
+  "name": "@loom/pty-holder-write",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -13,15 +13,18 @@
     "test": "node --import tsx --test test/owner-input.test.ts"
   },
   "dependencies": {
+    "@loom/pty-holder-protocol": "file:../pty-holder-protocol",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "24.10.1",
-    "@types/ws": "8.18.2",
     "@xterm/headless": "6.1.0-beta.338",
     "node-pty": "1.1.0",
     "tsx": "4.21.0",
-    "tweetnacl": "1.0.3",
     "typescript": "5.9.3"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./*": "./*.ts"
   }
 }

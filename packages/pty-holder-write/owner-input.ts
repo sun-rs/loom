@@ -3,10 +3,9 @@ import {
   sameFence,
   type DraftState,
   type PtySnapshot
-} from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/pty-host-contract.ts'
-import type { ResizeRequest, WriteRequest } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/daemon-rpc-contract.ts'
-import type { TerminalVisibleProjectionSnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-snapshot.ts'
-import type { TerminalCursorContext } from './upstream/src/shared/terminal/input/terminal-composer-draft.ts'
+} from '@loom/pty-holder-protocol/pty-host-contract'
+import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
+import type { OwnerWriteSession } from '@loom/pty-holder-protocol/write-port'
 import {
   AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS,
   isCompleteAgentPromptDraft,
@@ -28,12 +27,9 @@ import {
   unknownReceipt
 } from './write-receipts.ts'
 
-export type OwnerView = {
+/** The raw output waterline must match the parsed screen waterline before writing. */
+export type OwnerView = ReturnType<OwnerWriteSession['readOwnerWriteScreen']> & {
   status: PtySnapshot
-  screen: TerminalVisibleProjectionSnapshot | null
-  cursor: TerminalCursorContext | null
-  /** Latest raw output waterline. Must equal the parsed screen waterline to permit a write. */
-  observedOutputSequence: number
   focused: boolean
 }
 
@@ -261,7 +257,7 @@ export class OwnerInput {
     }
   }
 
-  manualWrite(data: WriteRequest['payload']['data'], admit?: Admission): Promise<number> {
+  manualWrite(data: string, admit?: Admission): Promise<number> {
     return this.queue.run(() => {
       if (admit?.() === false) throw new Error('input_not_admitted')
       this.invalidate()
@@ -272,7 +268,7 @@ export class OwnerInput {
     })
   }
 
-  resize(cols: ResizeRequest['payload']['cols'], rows: ResizeRequest['payload']['rows'], admit?: Admission): Promise<void> {
+  resize(cols: number, rows: number, admit?: Admission): Promise<void> {
     return this.queue.run(() => {
       if (admit?.() === false) throw new Error('input_not_admitted')
       this.invalidate()

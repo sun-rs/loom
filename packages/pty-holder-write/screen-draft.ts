@@ -1,4 +1,4 @@
-import type { TerminalVisibleProjectionSnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/protocol/terminal-snapshot.ts'
+import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import {
   readCompleteClaudeComposerText,
   type TerminalCursorContext

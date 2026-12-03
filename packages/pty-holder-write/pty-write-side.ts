@@ -2,7 +2,8 @@ import type {
   DraftState,
   PtyEffect,
   PtySnapshot
-} from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/pty-host-contract.ts'
+} from '@loom/pty-holder-protocol/pty-host-contract'
+import type { WritePort } from '@loom/pty-holder-protocol/write-port'
 import type { OwnerInput } from './owner-input.ts'
 import { preparePaste } from './paste-payload.ts'
 import { getTerminalPasteIngestMs } from './upstream/src/shared/agent-launch/startup/agent-prompt-injection.ts'
@@ -56,4 +57,22 @@ export async function submit(
 
 export function releaseWrite(owner: OwnerInput, actionId: string): Promise<void> {
   return owner.releaseWrite(actionId)
+}
+
+/** One port delegates every action to the same physical session owner. */
+export function createWritePort(owner: OwnerInput): WritePort {
+  return {
+    manualWrite: (data, admit) => owner.manualWrite(data, admit),
+    resize: (cols, rows, admit) => owner.resize(cols, rows, admit),
+    automaticReply: (data) => owner.automaticReply(data),
+    observeOutput: () => owner.observeOutput(),
+    invalidate: () => owner.invalidate(),
+    inspectDraft: (actionId, expect, pastedText, isCurrent) =>
+      inspectDraft(owner, actionId, expect, pastedText, isCurrent),
+    paste: (actionId, expect, text) => paste(owner, actionId, expect, text),
+    submit: (actionId, expect) => submit(owner, actionId, expect),
+    releaseWrite: (actionId) => releaseWrite(owner, actionId),
+    skipWrite: (actionId, stage, reason) => owner.skipWrite(actionId, stage, reason),
+    lookupReceipt: (actionId) => owner.lookupReceipt(actionId)
+  }
 }

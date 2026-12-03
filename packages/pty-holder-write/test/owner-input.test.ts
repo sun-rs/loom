@@ -8,8 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
 import xterm from '@xterm/headless'
 import { spawn } from 'node-pty'
-import type { PtySnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/pty-host-contract.ts'
-import { createOwnerInputFactory, OwnerInput, ReceiptLedger, inspectDraft, paste as writePaste, releaseWrite, submit } from '../index.ts'
+import type { PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
+import { createOwnerInputFactory, createWritePort, OwnerInput, ReceiptLedger, inspectDraft, paste as writePaste, releaseWrite, submit } from '../index.ts'
 import type { OwnerView } from '../owner-input.ts'
 import { projectTerminalVisibleLines } from '../upstream/src/main/daemon/emulation/terminal-screen-projection.ts'
 import { readHeadlessTerminalRows } from '../upstream/src/main/daemon/emulation/headless-terminal-rows.ts'
@@ -410,11 +410,17 @@ test('the factory passes authorized keys and resize to the same owner', async (t
   let manualHeld = true
   const owner = factory(session, () => manualHeld)
   assert.equal(factory.get(session), owner)
-  assert.equal(await inspectDraft(owner, fixtureAction, f.status), 'unknown')
+  const port = createWritePort(owner)
+  assert.equal(await port.inspectDraft(fixtureAction, f.status), 'unknown')
   manualHeld = false
-  assert.equal(await inspectDraft(owner, fixtureAction, f.status), 'empty')
-  assert.equal(await owner.manualWrite('m', () => { events.push('authorized') }), 1)
-  await owner.resize(90, 30)
+  assert.equal(await port.inspectDraft(fixtureAction, f.status), 'empty')
+  assert.equal(await port.manualWrite('m', () => {
+    events.push('authorized')
+    return true
+  }), 1)
+  await port.resize(90, 30)
+  assert.equal((await port.paste(fixtureAction, f.status, fixtureText)).kind, 'refused')
+  assert.equal(port.lookupReceipt(fixtureAction).paste.outcome, 'zero')
   await f.waitForPaint('❯ m')
   assert.deepEqual(events, ['authorized', 'manual:m', 'resize:90x30'])
 })
