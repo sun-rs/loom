@@ -2,16 +2,17 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-orca_checkout=${ORCA_UPSTREAM:-/Users/sun/Code/exp-relay/orca-upstream}
-printf 'OAR latest: '
-npm view @botiverse/oar version
+if [[ "${1:-}" != --test-only ]]; then
+  orca_checkout=${ORCA_UPSTREAM:-/Users/sun/Code/exp-relay/orca-upstream}
+  printf 'OAR latest: '
+  npm view @botiverse/oar version
 
-git -C "$orca_checkout" fetch
-orca_tip=$(git -C "$orca_checkout" rev-parse --verify 'origin/main^{commit}')
-printf 'Orca tip: %s\n' "$orca_tip"
+  git -C "$orca_checkout" fetch
+  orca_tip=$(git -C "$orca_checkout" rev-parse --verify 'origin/main^{commit}')
+  printf 'Orca tip: %s\n' "$orca_tip"
 
-# Compare upstream blobs. Local differences also include the intentional package crops.
-python3 - "$orca_checkout" "$orca_tip" "${ORCA_BASE:-}" <<'PY'
+  # Compare upstream blobs. Local differences also include the intentional package crops.
+  python3 - "$orca_checkout" "$orca_tip" "${ORCA_BASE:-}" <<'PY'
 import re
 import subprocess
 import sys
@@ -90,12 +91,15 @@ for provenance in sorted(Path('packages').glob('*/PROVENANCE.md')):
             changed += 1
     print(f'  {changed} upstream changes')
 PY
+fi
 
+# Local file: links resolve imports from their own package directories.
 for lock in packages/*/package-lock.json; do
   npm ci --prefix "$(dirname "$lock")" --no-audit --no-fund
 done
 
-node --input-type=module <<'JS'
+if [[ "${1:-}" != --test-only ]]; then
+  node --input-type=module <<'JS'
 import { readFileSync, writeFileSync, globSync } from 'node:fs';
 const lock = JSON.parse(readFileSync('packages/cube/package-lock.json', 'utf8'));
 const packages = Object.fromEntries(globSync('packages/*/PROVENANCE.md').sort().map(path => [path.split('/')[1], path]));
@@ -104,6 +108,7 @@ const orca = readFileSync(packages['pty-holder'], 'utf8').match(/stablyai\/orca@
 const upstream = { oar: lock.packages['node_modules/@botiverse/oar'].version, orca, syncedAt: new Date().toISOString(), packages };
 writeFileSync('UPSTREAM.json', JSON.stringify(upstream, null, 2) + '\n');
 JS
+fi
 
 ordered=()
 for name in pty-holder-protocol pty-holder pty-holder-write pty-holder-mirror; do

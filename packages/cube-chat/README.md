@@ -1,10 +1,10 @@
 # Cube Chat
 
-在仓库根目录用 Node 24 或更新版本安装依赖。
+在仓库根目录用 Node 24 或更新版本安装全部包的依赖，再构建 holder。
 
 ```sh
-for package in pty-holder-write pty-holder tui-runtime tui-runtime-agy codex-hosted cube cube-chat; do
-  npm ci --prefix "packages/$package"
+for lock in packages/*/package-lock.json; do
+  npm ci --prefix "$(dirname "$lock")"
 done
 npm run --prefix packages/pty-holder build
 
