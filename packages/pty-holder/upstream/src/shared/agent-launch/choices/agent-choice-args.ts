@@ -3,8 +3,8 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/choices/agent-choice-args.ts
 
 import { PERMISSION_LAUNCH_GRAMMARS } from '../permissions/agent-permission-args'
-import type { AgentStartupShell } from '../startup/tui-agent-startup-shell'
-import type { TuiAgent } from '../catalog/tui-agent'
+import type { AgentStartupShell } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import { analyzeChoiceArgs, type ChoiceOccurrence } from './agent-choice-args-analysis'
 import {
   composeAgentLaunchModel,

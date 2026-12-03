@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/terminal/pty/ingress/pty-startup-reply-echo-shapes.ts
 
-import type { PtyOwnerBackend } from '../lifecycle/pty-owner-backend'
+import type { PtyOwnerBackend } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-owner-backend'
 
 // Echo shapes are independent of the writer; match them within coalesced output (#12112, #13137).
 

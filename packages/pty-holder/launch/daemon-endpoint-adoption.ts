@@ -3,8 +3,8 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/launch/daemon-endpoint-adoption.ts
 
 import { readFileSync } from 'node:fs'
-import { DaemonClient } from '../transport/client/daemon-client'
-import type { DaemonEndpointIdentity } from '../protocol/daemon-hello-protocol'
+import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-client'
+import type { DaemonEndpointIdentity } from '@loom/pty-holder-protocol/protocol/daemon-hello-protocol'
 import { readDaemonProcessIncarnation } from '../endpoint/identity/daemon-ready-identity'
 import {
   type DaemonPidFile,

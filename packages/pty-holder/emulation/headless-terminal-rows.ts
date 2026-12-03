@@ -8,7 +8,7 @@ import {
   translateClippedTerminalLine,
   type TerminalGridReadOptions
 } from '../upstream/src/shared/terminal/viewport/terminal-line-applied-columns'
-import type { RuntimeTerminalRowMetadata } from '../upstream/src/shared/terminal/runtime/runtime-terminal-contracts'
+import type { RuntimeTerminalRowMetadata } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/runtime/runtime-terminal-contracts'
 
 export type HeadlessTerminalRow = { text: string; metadata: RuntimeTerminalRowMetadata }
 

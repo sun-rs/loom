@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/providers/pty/process-info.ts
 
-import type { AgentSessionOwnerBinding } from '../../../shared/agent-session/lifecycle/operations/agent-session-host-authority'
-import type { PtyIncarnationId } from '../../../shared/terminal/pty/lifecycle/pty-incarnation'
+import type { AgentSessionOwnerBinding } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
+import type { PtyIncarnationId } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-incarnation'
 import type { ForegroundProcessEvidence } from '../../../shared/terminal/pty/foreground/foreground-process-evidence'
-import type { WslGuestRoot } from '../../../shared/shell/wsl/wsl-guest-root-marker'
+import type { WslGuestRoot } from '@loom/pty-holder-protocol/upstream/src/shared/shell/wsl/wsl-guest-root-marker'
 
 export type PtyProcessInfo = {
   id: string

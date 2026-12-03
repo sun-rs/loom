@@ -7,7 +7,7 @@ import type {
   AgentJournalAgentHandoffItem,
   AgentJournalAgentStartItem as PublicAgentStartItem
 } from './agent-session/journal/agent-journal-creation-facts'
-import type { AgentType } from './agent-status/contracts/agent-status-types'
+import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import type { AutomationBotResultsTo } from './automation-bot-target'
 import type { BotAutomationFacts } from './bots/bot-automation-rows'
 import type { BotOwnTool } from './bot-tools'

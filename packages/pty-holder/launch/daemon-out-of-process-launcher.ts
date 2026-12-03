@@ -4,17 +4,17 @@
 
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
-import { DaemonClient } from '../transport/client/daemon-client'
+import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-client'
 import { DaemonEndpointOwnershipError, holdDaemonAdoptionLease } from './daemon-endpoint-adoption'
 import { DaemonEndpointUnavailableError, launchDaemonChild } from './daemon-launched-child'
 import { DAEMON_RECOVERY_BUDGET_MS, daemonRecoveryProbeTimeoutMs } from './daemon-recovery-budget'
 import { cleanupDaemonForProtocol } from './daemon-protocol-cleanup'
 import { getDaemonPidPath, type DaemonLauncher, type DaemonProcessHandle } from './daemon-spawner'
-import { PROTOCOL_VERSION } from '../protocol/daemon-protocol-version'
+import { PROTOCOL_VERSION } from '@loom/pty-holder-protocol/protocol/daemon-protocol-version'
 import { prepareDaemonReplacement } from './daemon-replacement-preflight'
-import { ensureDaemonSocketDir, ensureOwnedPrivateDir } from '../endpoint/publication/daemon-socket-endpoint-path'
-import { endpointIsProvenDead, probeSocketConnect } from '../endpoint/publication/daemon-endpoint-probe'
-import type { DaemonEndpointIdentity } from '../protocol/daemon-hello-protocol'
+import { ensureDaemonSocketDir, ensureOwnedPrivateDir } from '@loom/pty-holder-protocol/endpoint/publication/daemon-socket-endpoint-path'
+import { endpointIsProvenDead, probeSocketConnect } from '@loom/pty-holder-protocol/endpoint/publication/daemon-endpoint-probe'
+import type { DaemonEndpointIdentity } from '@loom/pty-holder-protocol/protocol/daemon-hello-protocol'
 
 export type DaemonLaunchPolicy = {
   entryPath: string

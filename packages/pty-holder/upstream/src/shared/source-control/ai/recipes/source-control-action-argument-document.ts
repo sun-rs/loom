@@ -6,9 +6,9 @@ import { analyzeAgentChoiceArgs } from '../../../agent-launch/choices/agent-choi
 import { reconcileAgentChoiceArgsDetailed } from '../../../agent-launch/choices/agent-choice-reconciliation'
 import type { AgentDedicatedChoices } from '../../../agent-launch/choices/agent-launch-choices'
 import { PERMISSION_LAUNCH_GRAMMARS } from '../../../agent-launch/permissions/agent-permission-args'
-import { tokenizeStartupCommand } from '../../../agent-launch/startup/tui-agent-startup-shell'
-import { isTuiAgent } from '../../../agent-launch/catalog/tui-agent-config'
-import type { TuiAgent } from '../../../agent-launch/catalog/tui-agent'
+import { tokenizeStartupCommand } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { SourceControlActionRecipe } from './source-control-ai-actions'
 
 export type ActionArgumentChoices = {

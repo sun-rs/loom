@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/choices/agent-choice-settings.ts
 
-import { findOptionOccurrence } from '../../cli/command-option-occurrence'
+import { findOptionOccurrence } from '@loom/pty-holder-protocol/upstream/src/shared/cli/command-option-occurrence'
 import {
   agentRequiredValueOptions,
   removeAgentArgOption
-} from '../../agent-session/options/launch/agent-session-option-agent-args'
-import type { AgentType } from '../../agent-status/contracts/agent-status-types'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/options/launch/agent-session-option-agent-args'
+import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 
 export function readAgentChoiceSettings(
   value: string | undefined

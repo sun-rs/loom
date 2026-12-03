@@ -1,19 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import {
-  inspectDraft as inspectOwnerDraft, paste as pasteAtOwner, submit as submitAtOwner,
-  releaseWrite as releaseOwnerWrite
-} from '@loom/pty-holder-write/pty-write-side'
-import type { OwnerInput } from '@loom/pty-holder-write/owner-input'
-import { sameFence, type DraftState, type PtyBinding, type PtyEffect, type PtyHost, type PtyObservation, type PtySnapshot } from './pty-host-contract'
-import type { DaemonCreateOrAttachResult } from './protocol/daemon-create-or-attach-result'
-import type { ListSessionsResult } from './protocol/daemon-rpc-contract'
-import type { DaemonEvent, DataEvent } from './protocol/daemon-stream-events'
-import type { TerminalSnapshot } from './protocol/terminal-snapshot'
-import { getDaemonSocketPath, getMirrorTokenPath } from './launch/daemon-spawner'
-import { ensureDaemonSocketDir } from './endpoint/publication/daemon-socket-endpoint-path'
+import type { WritePort } from '@loom/pty-holder-protocol/write-port'
+import { sameBinding, sameFence, type DraftState, type PtyBinding, type PtyEffect, type PtyHost, type PtyObservation, type PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
+import type { DaemonCreateOrAttachResult } from '@loom/pty-holder-protocol/protocol/daemon-create-or-attach-result'
+import type { ListSessionsResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { DaemonEvent, DataEvent } from '@loom/pty-holder-protocol/protocol/daemon-stream-events'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
+import { getDaemonSocketPath, getMirrorTokenPath } from '@loom/pty-holder-protocol/endpoint/daemon-endpoint-paths'
+import { ensureDaemonSocketDir } from '@loom/pty-holder-protocol/endpoint/publication/daemon-socket-endpoint-path'
 import { providerSequenceFromCreateOrAttach } from './providers/adapter/daemon-pty-provider-sequence'
 import { removeDaemonListener, notifyDaemonAuditListeners } from './observability/daemon-listener-registry'
-import { DaemonClient } from './transport/client/daemon-client'
+import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-client'
+import { writeTerminalAgentPrompt } from './upstream/src/main/runtime/terminal/input/terminal-agent-prompt'
+import { holderSendResult, isMissingWriteReceipt, type HolderSendResult } from './holder-send-result'
 
 export type OrcaObservationTarget = {
   runtimeDir: string
@@ -47,7 +45,8 @@ export class OrcaPtyHost implements PtyHost {
 
   constructor(
     private readonly target: OrcaObservationTarget,
-    private readonly owner?: OwnerInput
+    private readonly owner?: WritePort,
+    private readonly admitOwnerWrite?: () => boolean
   ) {
     if (target.binding.coreId !== target.launchNonce || !target.incarnationId || !target.launchNonce) {
       throw new Error('An exact PTY owner and incarnation are required')
@@ -126,17 +125,17 @@ export class OrcaPtyHost implements PtyHost {
   }
 
   async inspectDraft(expected: PtySnapshot, pastedText?: string): Promise<DraftState> {
-    if (!this.owner || !this.current || !sameFence(expected, this.current)) return 'unknown'
+    if (!this.owner || !this.writeFenceIsCurrent(expected)) return 'unknown'
     if (pastedText === undefined && !this.writeScope) this.beginWrite(randomUUID())
     const scope = this.writeScope
     if (!scope) return 'unknown'
     if (pastedText === undefined) scope.inspected = true
-    return inspectOwnerDraft(this.owner, scope.actionId, expected, pastedText,
-      () => this.writeScope === scope && !!this.current && sameFence(expected, this.current))
+    return this.owner.inspectDraft(scope.actionId, expected, pastedText,
+      () => this.writeScope === scope && this.writeFenceIsCurrent(expected))
   }
 
   async paste(expected: PtySnapshot, text: string): Promise<PtyEffect> {
-    if (!this.owner || !this.current || !sameFence(expected, this.current)) {
+    if (!this.owner || !this.writeFenceIsCurrent(expected)) {
       return { kind: 'refused', reason: 'PTY write authority is unavailable' }
     }
     if (!this.writeScope) this.beginWrite(randomUUID())
@@ -144,23 +143,71 @@ export class OrcaPtyHost implements PtyHost {
     if (!scope.inspected && await this.inspectDraft(expected) !== 'empty') {
       return { kind: 'refused', reason: 'PTY draft is unverified' }
     }
-    if (this.writeScope !== scope || !this.current || !sameFence(expected, this.current)) {
+    if (this.writeScope !== scope || !this.writeFenceIsCurrent(expected)) {
       return { kind: 'refused', reason: 'PTY write scope expired' }
     }
-    return pasteAtOwner(this.owner, scope.actionId, expected, text)
+    return this.owner.paste(scope.actionId, expected, text)
   }
 
   async submit(expected: PtySnapshot): Promise<PtyEffect> {
-    if (!this.owner || !this.writeScope || !this.current || !sameFence(expected, this.current)) {
+    if (!this.owner || !this.writeScope || !this.writeFenceIsCurrent(expected)) {
       return { kind: 'refused', reason: 'PTY write authority is unavailable' }
     }
-    return submitAtOwner(this.owner, this.writeScope.actionId, expected)
+    return this.owner.submit(this.writeScope.actionId, expected)
   }
 
   async releaseWrite(): Promise<void> {
     const scope = this.writeScope
     this.writeScope = undefined
-    if (this.owner && scope) await releaseOwnerWrite(this.owner, scope.actionId)
+    if (this.owner && scope) await this.owner.releaseWrite(scope.actionId)
+  }
+
+  async send(sessionId: string, actionId: string, text: string, expect: PtySnapshot): Promise<HolderSendResult> {
+    if (this.disposed || sessionId !== this.binding.address || !sameBinding(this.binding, expect.binding)) {
+      throw new Error('Terminal send binding is not current')
+    }
+    if (!this.owner) {
+      await this.status()
+      if (!this.client.supportsTerminalSend()) throw new Error('Terminal send capability is unavailable')
+      const result = await this.client.request<{ send: HolderSendResult }>('terminal.send', {
+        terminal: sessionId, expectedIncarnationId: this.target.incarnationId,
+        actionId, text, enter: true, agentPrompt: true, expect
+      })
+      return result.send
+    }
+    const owner = this.owner
+    const prior = owner.lookupReceipt(actionId)
+    if (!isMissingWriteReceipt(prior.paste) || !isMissingWriteReceipt(prior.submit)) {
+      return holderSendResult(actionId, prior)
+    }
+    this.beginWrite(actionId)
+    try {
+      await writeTerminalAgentPrompt({
+        inspectDraft: (expected, pastedText) => this.inspectDraft(expected, pastedText),
+        paste: (expected, prompt) => this.paste(expected, prompt),
+        submit: (expected) => this.submit(expected),
+        skipWrite: (stage, reason) => owner.skipWrite(actionId, stage, reason)
+      }, text, expect)
+      return holderSendResult(actionId, owner.lookupReceipt(actionId))
+    } finally {
+      await this.releaseWrite()
+    }
+  }
+
+  async getSendReceipt(sessionId: string, actionId: string): Promise<HolderSendResult> {
+    if (this.disposed || sessionId !== this.binding.address) throw new Error('Terminal receipt binding is invalid')
+    if (this.owner) return holderSendResult(actionId, this.owner.lookupReceipt(actionId))
+    await this.client.ensureConnected()
+    if (!this.client.supportsTerminalSend()) throw new Error('Terminal send capability is unavailable')
+    const result = await this.client.request<{ send: HolderSendResult }>(
+      'terminal.sendReceipt', { terminal: sessionId, actionId }
+    )
+    return result.send
+  }
+
+  private writeFenceIsCurrent(expected: PtySnapshot): boolean {
+    if (this.admitOwnerWrite) return this.admitOwnerWrite() && sameBinding(this.binding, expected.binding)
+    return !!this.current && sameFence(expected, this.current)
   }
 
   lookupReceipt(actionId: string) {

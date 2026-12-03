@@ -15,7 +15,7 @@ import type { StructuredAgentSessionProjectedStatus } from './structured-agent-s
 import type { StructuredAgentSessionLatestRequest } from '../requests/structured-agent-session-latest-request'
 import type { AgentSessionStatusSummary } from '../agent-session-wire'
 import type { AgentMainAgentStatus } from '../../agent-status/lifecycle/main-agent-status'
-import type { AgentStatusState } from '../../agent-status/contracts/agent-status-types'
+import type { AgentStatusState } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import { isUnansweredStructuredAgentSessionDispatch } from '../requests/structured-agent-session-unanswered-dispatch'
 
 /** Undefined when the journal records no edge that dates `status`; readers keep their own rule. */

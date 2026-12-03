@@ -6,8 +6,8 @@ import type { PtyForegroundGroupReader } from '../../../shared/terminal/pty/ingr
 import {
   getCommandTokenPathBasename,
   getFirstCommandToken
-} from '../../../shared/shell/command-resolution/command-token-scanner'
-import { recognizeAgentProcessFromCommandLine } from '../../../shared/agent-status/process/agent-process-recognition'
+} from '@loom/pty-holder-protocol/upstream/src/shared/shell/command-resolution/command-token-scanner'
+import { recognizeAgentProcessFromCommandLine } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import { selectForegroundProcessCandidate } from '../../../shared/agent-status/process/foreground-process-selection'
 import { resolveOuterWrapperForegroundProcess } from '../../../shared/agent-status/process/foreground-wrapper-agent'
 import {

@@ -6,7 +6,7 @@ import {
   recognizeAgentProcess,
   recognizeAgentProcessFromCommandLine,
   type RecognizedAgentProcess
-} from './agent-process-recognition'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import { getSyntheticAgentTitleProfile } from '../title/synthetic-agent-title'
 
 export type ForegroundAgentCandidate = {

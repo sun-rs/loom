@@ -5,24 +5,8 @@
 import { detectDshComposerDraft } from './dsh-composer-draft'
 import { isStockPlaceholder } from './terminal-composer-stock-placeholder'
 
-export type TerminalCursorContext = {
-  rows: string[]
-  typedRows: string[]
-  promptGlyphBoldRows: boolean[]
-  rowsWrapped?: boolean[]
-  rowsBelow: string[]
-  typedRowsBelow: string[]
-  rowsBelowWrapped?: boolean[]
-  rowsBelowCustomForeground?: boolean[]
-  beforeCursor: string
-  afterCursor: string
-  rawAfterCursor: string
-  cursorHidden: boolean
-  cursorViewportRow: number
-  /** Read only while the native cursor is hidden; absent means unknown. */
-  activeBuffer?: 'normal' | 'alternate'
-  cursorInverse?: boolean
-}
+import type { TerminalCursorContext } from '@loom/pty-holder-protocol/terminal-cursor-context'
+export type { TerminalCursorContext } from '@loom/pty-holder-protocol/terminal-cursor-context'
 
 export type TerminalComposerDraft = {
   text: string

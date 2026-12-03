@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/terminal-host/terminal-host-agent-session-claim.ts
 
-import { terminalStartError } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-start-failure'
-import type { TerminalExitCause } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+import { terminalStartError } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-start-failure'
+import type { TerminalExitCause } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
 import type { TerminalCreationWork } from './terminal-creation-work'
 import type { ClaimedAgentPtyOwnerRegistry } from '../upstream/src/shared/agent-session/lifecycle/leases/claimed-agent-pty-owner'
 import type { PtyCreationDisposition } from '../upstream/src/shared/terminal/pty/lifecycle/pty-creation-disposition'
-import type { AgentSessionOwnerBinding } from '../upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
-import type { SpawnIntent } from '../upstream/src/shared/terminal/pty/admission/spawn-admission-contract'
+import type { AgentSessionOwnerBinding } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
+import type { SpawnIntent } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/admission/spawn-admission-contract'
 import type { CreateOrAttachOptions, CreateOrAttachResult } from './terminal-host-create-contract'
 
 export type InternalCreateOrAttachOptions = CreateOrAttachOptions & {

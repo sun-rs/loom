@@ -9,7 +9,7 @@ import {
   quoteStartupArg,
   tokenizeStartupCommand,
   type AgentStartupShell
-} from './tui-agent-startup-shell'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
 
 const QUERY_ENV_LIMIT = 24_000
 const QUERY_PLACEHOLDER = '__ORCA_HERMES_STARTUP_QUERY__'

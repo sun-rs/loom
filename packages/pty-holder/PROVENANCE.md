@@ -4,16 +4,20 @@ Orca 基线为 `stablyai/orca@833d887e90db420292bc6613006c615cd7e9e9a1`，MIT �
 
 Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租约接线、service 组装与验收。被否决的自写 `generation-endpoint.ts` 和 `generations.ts` 已删除。同协议复用与陈旧替换、旧协议分端点都由表中复制裁剪的 Orca 模块承担。
 
+Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁剪、PtyHost 写阶段接线，以及由 HOST-2 在账本旁持久化零写入。追加 64 迁出 [共享契约包](../pty-holder-protocol/PROVENANCE.md)，唯一组合根为 service.ts。
+
 ## 胶水与获批自写
 
 | 文件 | 标记 | 来源与用途 |
 | --- | --- | --- |
-| `service.ts` | 胶水 | 按 Orca 启动 argv、ready IPC、PID 辅助和 DaemonServer 组装 Unix holder，接 HOST-2 工厂与角色 token。 |
-| `orca-pty-host.ts` | 获批自写 | PtyHost 与授权绑定生命周期胶水。复用 Orca DaemonClient 的 disconnect/hello/连接，复用 adapter 的序列抽取与 listener registry。写操作全数委派 HOST-2；此处只管理关联的 action ID。 |
+| `service.ts` | 胶水 | 按 Orca 启动 argv、ready IPC、PID 辅助和 DaemonServer 组装 Unix holder，接 HOST-2 工厂与角色 token；沿用 Orca `src/main/daemon/daemon-entry.ts` 在资源关闭后退出的信号处理与空闲回调。 |
+| `orca-pty-host.ts` | 获批自写 | PtyHost 与授权绑定生命周期胶水。复用 Orca DaemonClient 的 disconnect/hello/连接，复用 adapter 的序列抽取与 listener registry。订阅复用上述读取路径。追加 63 的发送复用该适配和 Orca 提示词阶段编排，按 actionId 委托 WritePort。 |
 | `owner-session-input.ts` | 获批自写 | 在复制的 session-input-path 与请求路由上接多镜像角色、会话代、租约与 HOST-2 队列二次入场核验。 |
 | `owner-mirror-leases.ts` | 获批自写（转入原样） | 原为同批 HOST-3 的 owner 镜像租约草稿。按 Super 批准整文件移入 HOLDER，由 owner-session-input 持有唯一实例。HOST-3 删除其源文件。 |
-| `owner-input-port.ts` | 胶水 | Session 到 HOST-2 物理 owner 队列的局部接口。 |
-| `pty-host-contract.ts` | 原样 | 来自卡面提供的 `agent-tui-runtime/src/pty-host.ts` 本地副本，结构和比较函数无改动，构建与运行不导入 Loom runtime。 |
+| `owner-input-port.ts` | 胶水 | holder 的端点身份和回执读取注入配置，写端口在共享契约包。 |
+| `holder-send-result.ts` | 胶水 | 从权威两段账本读数装配 send RPC 返回值，不再写账。 |
+| `test/send.test.ts` | 获批自写（验收） | 用两个独立进程验证认证发送、弹窗扣 Enter 和 actionId 回查。 |
+| `fixtures/fake-composer.ts` | 原样 | 从 HOST-2 专项样本复制的假 composer。 |
 | `test/host.test.ts` | 获批自写（验收） | 用 Orca v68 客户端替换实验原型 smoke 的原型协议和 FD 场景，驱动独立测试进程和 Bash/cat。 |
 | `build.mjs` | 胶水 | Node ESM 构建适配，node-pty 保持原生依赖。 |
 | `index.ts` | 胶水 | 汇出独立 holder 启动、v68 客户端和唯一 PtyHost 适配。 |
@@ -50,15 +54,11 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `endpoint/identity/daemon-ready-identity.ts` | 原样 | `src/main/daemon/endpoint/identity/daemon-ready-identity.ts` | 仅来源头／目录导入。 |
 | `endpoint/publication/daemon-endpoint-lifecycle.ts` | 原样 | `src/main/daemon/endpoint/publication/daemon-endpoint-lifecycle.ts` | 仅来源头／目录导入。 |
 | `endpoint/publication/daemon-endpoint-ownership.ts` | 原样 | `src/main/daemon/endpoint/publication/daemon-endpoint-ownership.ts` | 仅来源头／目录导入。 |
-| `endpoint/publication/daemon-endpoint-probe.ts` | 原样 | `src/main/daemon/endpoint/publication/daemon-endpoint-probe.ts` | 仅来源头／目录导入。 |
-| `endpoint/publication/daemon-private-file-modes.ts` | 原样 | `src/main/daemon/endpoint/publication/daemon-private-file-modes.ts` | 仅来源头／目录导入。 |
-| `endpoint/publication/daemon-socket-endpoint-path.ts` | 裁剪 | `src/main/daemon/endpoint/publication/daemon-socket-endpoint-path.ts` | 替换超长 socket 回退目录前缀，隔开 Orca 桌面与 holder 命名空间；保留私有目录所有权和长度检查。 |
 | `health/daemon-async-io-probe.ts` | 原样 | `src/main/daemon/health/daemon-async-io-probe.ts` | 仅来源头／目录导入。 |
 | `health/daemon-health-identity.ts` | 原样 | `src/main/daemon/health/daemon-health-identity.ts` | 仅来源头／目录导入。 |
-| `health/daemon-health-requests.ts` | 裁剪 | `src/main/daemon/health/daemon-health-requests.ts` | 移除 macOS 系统 DNS 与 Full Disk Access 查询实现，保留 v68 请求定义与 ping、PTY spawn、I/O 自检。 |
+| `health/daemon-health-requests.ts` | 裁剪 | `src/main/daemon/health/daemon-health-requests.ts` | 移除 macOS 系统 DNS 与 Full Disk Access 查询实现，保留 ping、PTY spawn、I/O 自检，v68 请求定义迁到契约包。 |
 | `health/daemon-health.ts` | 原样 | `src/main/daemon/health/daemon-health.ts` | 仅来源头／目录导入。 |
 | `history/seed-transfer/terminal-history-seed-chunks.ts` | 原样 | `src/main/daemon/history/seed-transfer/terminal-history-seed-chunks.ts` | 仅来源头／目录导入。 |
-| `history/seed-transfer/terminal-history-seed-transfer-protocol.ts` | 原样 | `src/main/daemon/history/seed-transfer/terminal-history-seed-transfer-protocol.ts` | 仅来源头／目录导入。 |
 | `history/seed-transfer/terminal-history-seed-transfer-registry.ts` | 原样 | `src/main/daemon/history/seed-transfer/terminal-history-seed-transfer-registry.ts` | 仅来源头／目录导入。 |
 | `history/storage/terminal-history-file-limits.ts` | 原样 | `src/main/daemon/history/storage/terminal-history-file-limits.ts` | 仅来源头／目录导入。 |
 | `launch/daemon-command-arguments.ts` | 原样 | `src/main/daemon/launch/daemon-command-arguments.ts` | 仅来源头／目录导入。 |
@@ -70,7 +70,7 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `launch/daemon-recovery-budget.ts` | 原样 | `src/main/daemon/launch/daemon-recovery-budget.ts` | 仅来源头／目录导入。 |
 | `launch/daemon-replacement-preflight.ts` | 裁剪 | `src/main/daemon/launch/daemon-replacement-preflight.ts` | 保留陈旧安装触发 idle-only 替换的判断；去掉桌面 telemetry、AppImage/TCC/DNS、退化本地 PTY 和 PID 终止路径。 |
 | `launch/daemon-respawn-throttle.ts` | 原样 | `src/main/daemon/launch/daemon-respawn-throttle.ts` | 仅来源头／目录导入。 |
-| `launch/daemon-spawner.ts` | 裁剪 | `src/main/daemon/launch/daemon-spawner.ts` | 保留协议路径、认证 PID 记录、端点 artifact 归属操作；接入协议选择、镜像 token 路径和关闭前放认领。 |
+| `launch/daemon-spawner.ts` | 裁剪 | `src/main/daemon/launch/daemon-spawner.ts` | 保留认证 PID 记录、端点 artifact 归属操作和关闭前释放认领；版本化路径和镜像 token 路径移至共享包。 |
 | `observability/daemon-file-log.ts` | 原样 | `src/main/daemon/observability/daemon-file-log.ts` | 仅来源头／目录导入。 |
 | `observability/daemon-listener-registry.ts` | 原样 | `src/main/daemon/observability/daemon-listener-registry.ts` | 仅来源头／目录导入。 |
 | `observability/session-exit-log-fields.ts` | 原样 | `src/main/daemon/observability/session-exit-log-fields.ts` | 仅来源头／目录导入。 |
@@ -81,33 +81,12 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `process-scopes/terminal-memory-limits.ts` | 原样 | `src/main/daemon/process-scopes/terminal-memory-limits.ts` | 仅来源头／目录导入。 |
 | `process-scopes/terminal-scopes-runtime.ts` | 原样 | `src/main/daemon/process-scopes/terminal-scopes-runtime.ts` | 仅来源头／目录导入。 |
 | `process-scopes/terminal-scopes.ts` | 原样 | `src/main/daemon/process-scopes/terminal-scopes.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-checkpoint-file.ts` | 原样 | `src/main/daemon/protocol/daemon-checkpoint-file.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-create-or-attach-result.ts` | 原样 | `src/main/daemon/protocol/daemon-create-or-attach-result.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-errors.ts` | 原样 | `src/main/daemon/protocol/daemon-errors.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-fenced-kill-request.ts` | 原样 | `src/main/daemon/protocol/daemon-fenced-kill-request.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-foreground-process-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-foreground-process-protocol.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-hello-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-hello-protocol.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-history-replay-pty.ts` | 原样 | `src/main/daemon/protocol/daemon-history-replay-pty.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-launch-note-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-launch-note-protocol.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-protocol-version.ts` | 原样 | `src/main/daemon/protocol/daemon-protocol-version.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-provider-process-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-provider-process-protocol.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-provider-relay-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-provider-relay-protocol.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-pty-owner-query-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-pty-owner-query-protocol.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-pty-router-events.ts` | 原样 | `src/main/daemon/protocol/daemon-pty-router-events.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-pty-size.ts` | 原样 | `src/main/daemon/protocol/daemon-pty-size.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-rpc-contract.ts` | 原样 | `src/main/daemon/protocol/daemon-rpc-contract.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-session-info.ts` | 原样 | `src/main/daemon/protocol/daemon-session-info.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-stream-events.ts` | 原样 | `src/main/daemon/protocol/daemon-stream-events.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-tool-relay-front-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-tool-relay-front-protocol.ts` | 仅来源头／目录导入。 |
-| `protocol/terminal-modes.ts` | 原样 | `src/main/daemon/protocol/terminal-modes.ts` | 仅来源头／目录导入。 |
-| `protocol/terminal-snapshot.ts` | 原样 | `src/main/daemon/protocol/terminal-snapshot.ts` | 仅来源头／目录导入。 |
 | `providers/adapter/daemon-pty-provider-sequence.ts` | 原样 | `src/main/daemon/providers/adapter/daemon-pty-provider-sequence.ts` | 仅来源头／目录导入。 |
 | `providers/routing/daemon-legacy-adapters.ts` | 裁剪 | `src/main/daemon/providers/routing/daemon-legacy-adapters.ts` | 保留 Orca 的旧协议枚举、attachOnly 版本下限和按协议目录发现；用复制的 DaemonClient 提供旧协议客户端，省去桌面 history adapter 和 PID/文件清扫。 |
 | `pty-subprocess/daemon-pty-physical-owner.ts` | 裁剪 | `src/main/daemon/pty-subprocess/daemon-pty-physical-owner.ts` | 去掉 Windows ConPTY job、早期输出诊断与特殊回收；保留 POSIX PTY 所有权、退出监听、组进程终止和清理。 |
 | `pty-subprocess/foreground-fallback-process.ts` | 原样 | `src/main/daemon/pty-subprocess/foreground-fallback-process.ts` | 仅来源头／目录导入。 |
 | `pty-subprocess/foreground-process-tracker.ts` | 原样 | `src/main/daemon/pty-subprocess/foreground-process-tracker.ts` | 仅来源头／目录导入。 |
 | `pty-subprocess/native-pty-spawn.ts` | 裁剪 | `src/main/daemon/pty-subprocess/native-pty-spawn.ts` | 保留 Unix node-pty spawn 与 macOS TCC wrapper，去掉 Windows job、ConPTY fallback、WSL argv、重复 spawn。 |
-| `pty-subprocess/node-pty-error-hints.ts` | 原样 | `src/main/daemon/pty-subprocess/node-pty-error-hints.ts` | 仅来源头／目录导入。 |
 | `pty-subprocess/pre-listener-events.ts` | 原样 | `src/main/daemon/pty-subprocess/pre-listener-events.ts` | 仅来源头／目录导入。 |
 | `pty-subprocess/pty-foreground-tracker-types.ts` | 原样 | `src/main/daemon/pty-subprocess/pty-foreground-tracker-types.ts` | 仅来源头／目录导入。 |
 | `pty-subprocess/pty-shell-foreground-confirmation.ts` | 原样 | `src/main/daemon/pty-subprocess/pty-shell-foreground-confirmation.ts` | 仅来源头／目录导入。 |
@@ -118,7 +97,7 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `pty-subprocess/spawn-file-foreground-process.ts` | 原样 | `src/main/daemon/pty-subprocess/spawn-file-foreground-process.ts` | 仅来源头／目录导入。 |
 | `pty-subprocess/spawn-preflight.ts` | 裁剪 | `src/main/daemon/pty-subprocess/spawn-preflight.ts` | 去掉 Windows cwd 与 ConPTY probe，保留 Unix cwd/helper 检查、临时 /bin/sh 的 PTY 真自检。 |
 | `pty-subprocess/subprocess-handle.ts` | 裁剪 | `src/main/daemon/pty-subprocess/subprocess-handle.ts` | 摘除 ConPTY/job/WinPTY 分支和对启动输入试读的耦合；保留 Unix master、订阅、输入关闭、组信号和 FD 情况。 |
-| `server/daemon-client-connections.ts` | 裁剪 | `src/main/daemon/server/daemon-client-connections.ts` | 保留 Orca v68 hello、control/stream 配对和 binary 协商；移除 provider/tool relay，接入同 socket 的 owner/observe/manual token、换流断开清理。 |
+| `server/daemon-client-connections.ts` | 裁剪 | `src/main/daemon/server/daemon-client-connections.ts` | 保留 Orca v68 hello、control/stream 配对和 binary 协商；按追加 63 向 owner 控制连接发布可选发送回执能力；移除 provider/tool relay，接入同 socket 的 owner/observe/manual token、换流断开清理。 |
 | `server/daemon-client-frame-guards.ts` | 原样 | `src/main/daemon/server/daemon-client-frame-guards.ts` | 仅来源头／目录导入。 |
 | `server/daemon-control-request.ts` | 原样 | `src/main/daemon/server/daemon-control-request.ts` | 仅来源头／目录导入。 |
 | `server/daemon-hello-fence.ts` | 原样 | `src/main/daemon/server/daemon-hello-fence.ts` | 仅来源头／目录导入。 |
@@ -182,19 +161,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `terminal-host/terminal-host-tombstones.ts` | 原样 | `src/main/daemon/terminal-host/terminal-host-tombstones.ts` | 仅来源头／目录导入。 |
 | `terminal-host/terminal-host.ts` | 裁剪 | `src/main/daemon/terminal-host/terminal-host.ts` | 删除桌面 foreground watchers、process inspection 和 FD export；保留 Session owner map、create/attach/write/resize/termination 和退出回收。 |
 | `terminal-host/terminal-session-teardown.ts` | 裁剪 | `src/main/daemon/terminal-host/terminal-session-teardown.ts` | 移除 Windows job 终止参数，保留 POSIX 子进程/组回收和取消期间的 teardown 所有权。 |
-| `transport/client/daemon-client-hello-handshake.ts` | 原样 | `src/main/daemon/transport/client/daemon-client-hello-handshake.ts` | 仅来源头／目录导入。 |
-| `transport/client/daemon-client-listener-registry.ts` | 原样 | `src/main/daemon/transport/client/daemon-client-listener-registry.ts` | 仅来源头／目录导入。 |
-| `transport/client/daemon-client-ndjson-readers.ts` | 原样 | `src/main/daemon/transport/client/daemon-client-ndjson-readers.ts` | 仅来源头／目录导入。 |
-| `transport/client/daemon-client-notify-settlement.ts` | 原样 | `src/main/daemon/transport/client/daemon-client-notify-settlement.ts` | 仅来源头／目录导入。 |
-| `transport/client/daemon-client-pending-requests.ts` | 原样 | `src/main/daemon/transport/client/daemon-client-pending-requests.ts` | 仅来源头／目录导入。 |
-| `transport/client/daemon-client-rpc-request.ts` | 原样 | `src/main/daemon/transport/client/daemon-client-rpc-request.ts` | 仅来源头／目录导入。 |
-| `transport/client/daemon-client-socket-connect.ts` | 原样 | `src/main/daemon/transport/client/daemon-client-socket-connect.ts` | 仅来源头／目录导入。 |
-| `transport/client/daemon-client-token.ts` | 原样 | `src/main/daemon/transport/client/daemon-client-token.ts` | 仅来源头／目录导入。 |
-| `transport/client/daemon-client.ts` | 原样 | `src/main/daemon/transport/client/daemon-client.ts` | 仅来源头／目录导入。 |
-| `transport/client/daemon-responsive-deadline.ts` | 原样 | `src/main/daemon/transport/client/daemon-responsive-deadline.ts` | 仅来源头／目录导入。 |
-| `transport/framing/daemon-stream-binary-framing.ts` | 原样 | `src/main/daemon/transport/framing/daemon-stream-binary-framing.ts` | 仅来源头／目录导入。 |
-| `transport/framing/daemon-stream-data-split.ts` | 原样 | `src/main/daemon/transport/framing/daemon-stream-data-split.ts` | 仅来源头／目录导入。 |
-| `transport/framing/daemon-stream-ingest-turn-bound.ts` | 原样 | `src/main/daemon/transport/framing/daemon-stream-ingest-turn-bound.ts` | 仅来源头／目录导入。 |
 | `transport/stream/daemon-stream-backlog-probe.ts` | 裁剪 | `src/main/daemon/transport/stream/daemon-stream-backlog-probe.ts` | 移除桌面后台遥测定期采样和元事实；保留原 backlog 事件记录接口。 |
 | `transport/stream/daemon-stream-backpressure.ts` | 原样 | `src/main/daemon/transport/stream/daemon-stream-backpressure.ts` | 仅来源头／目录导入。 |
 | `transport/stream/daemon-stream-data-batch.ts` | 原样 | `src/main/daemon/transport/stream/daemon-stream-data-batch.ts` | 仅来源头／目录导入。 |
@@ -230,7 +196,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/main/providers/local-pty/local-pty-executable-spawn.ts` | 原样 | `src/main/providers/local-pty/local-pty-executable-spawn.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/pty/events.ts` | 原样 | `src/main/providers/pty/events.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/pty/process-info.ts` | 原样 | `src/main/providers/pty/process-info.ts` | 仅来源头／目录导入。 |
-| `upstream/src/main/providers/pty/process-inspection.ts` | 原样 | `src/main/providers/pty/process-inspection.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/pty/provider-contract.ts` | 原样 | `src/main/providers/pty/provider-contract.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/pty/spawn-result.ts` | 原样 | `src/main/providers/pty/spawn-result.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/shell-launch/macos/login-session-pty-probe.ts` | 原样 | `src/main/providers/shell-launch/macos/login-session-pty-probe.ts` | 仅来源头／目录导入。 |
@@ -285,6 +250,8 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/main/pty/shell-startup/zsh-deferred-startup-line-init.ts` | 原样 | `src/main/pty/shell-startup/zsh-deferred-startup-line-init.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/pty/shell-startup/zsh-startup-wrapper-builder.ts` | 原样 | `src/main/pty/shell-startup/zsh-startup-wrapper-builder.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/pty/shell-startup/zsh-wrapper-dir-ownership.ts` | 原样 | `src/main/pty/shell-startup/zsh-wrapper-dir-ownership.ts` | 仅来源头／目录导入。 |
+| `upstream/src/main/runtime/rpc/methods/terminal/terminal-send-method.ts` | 裁剪 | `src/main/runtime/rpc/methods/terminal/terminal-send-method.ts` | 追加 63 批准。保留 Orca terminal.send 方法形状、校验、长度上限与处理器，把功能裁为 holder 端单会话 owner 级阶段写入及回执查询。 |
+| `upstream/src/main/runtime/terminal/input/terminal-agent-prompt.ts` | 裁剪 | `src/main/runtime/terminal/input/terminal-agent-prompt.ts` | 追加 63 批准。保留粘贴、复核、Enter 的顺序；裁去 OMP 单帧、Windows offload、自动重投和等待 turn，接已批准的 HOST-2 写阶段与跳过回执。 |
 | `upstream/src/main/startup/linux-runtime/linux-rttime-limit.ts` | 原样 | `src/main/startup/linux-runtime/linux-rttime-limit.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/windows/bundled-conpty-fallback.ts` | 原样 | `src/main/windows/bundled-conpty-fallback.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/windows/conpty-spawn-time.ts` | 原样 | `src/main/windows/conpty-spawn-time.ts` | 仅来源头／目录导入。 |
@@ -335,22 +302,17 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/agent-hook-listener/configuration/agent-hook-types.ts` | 原样 | `src/shared/agent-hook-listener/configuration/agent-hook-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-hook-listener/providers/claude/claude-hook-plugin.ts` | 原样 | `src/shared/agent-hook-listener/providers/claude/claude-hook-plugin.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-hook-listener/providers/claude/view/claude-agent-view.ts` | 原样 | `src/shared/agent-hook-listener/providers/claude/view/claude-agent-view.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-hook-listener/transport/agent-hook-relay.ts` | 裁剪 | `src/shared/agent-hook-listener/transport/agent-hook-relay.ts` | 保留原 AgentHookSource 词表/匹配；移除上层 SSH hook relay 报文与截断逻辑。 |
 | `upstream/src/shared/agent-hook-listener/transport/agent-hook-scrub-safe-env.ts` | 原样 | `src/shared/agent-hook-listener/transport/agent-hook-scrub-safe-env.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-journal-orca-card-items.ts` | 原样 | `src/shared/agent-journal-orca-card-items.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/catalog/agent-cli-installation-problem.ts` | 原样 | `src/shared/agent-launch/catalog/agent-cli-installation-problem.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/catalog/tui-agent-config-types.ts` | 原样 | `src/shared/agent-launch/catalog/tui-agent-config-types.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/catalog/tui-agent-config.ts` | 原样 | `src/shared/agent-launch/catalog/tui-agent-config.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/catalog/tui-agent-display-names.ts` | 原样 | `src/shared/agent-launch/catalog/tui-agent-display-names.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/catalog/tui-agent-selection.ts` | 原样 | `src/shared/agent-launch/catalog/tui-agent-selection.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/catalog/tui-agent.ts` | 原样 | `src/shared/agent-launch/catalog/tui-agent.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-choice-args-analysis.ts` | 原样 | `src/shared/agent-launch/choices/agent-choice-args-analysis.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-choice-args.ts` | 原样 | `src/shared/agent-launch/choices/agent-choice-args.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-choice-cli-apply.ts` | 原样 | `src/shared/agent-launch/choices/agent-choice-cli-apply.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-choice-layers.ts` | 原样 | `src/shared/agent-launch/choices/agent-choice-layers.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-choice-reconciliation.ts` | 原样 | `src/shared/agent-launch/choices/agent-choice-reconciliation.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-choice-settings.ts` | 原样 | `src/shared/agent-launch/choices/agent-choice-settings.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/choices/agent-effort-level.ts` | 原样 | `src/shared/agent-launch/choices/agent-effort-level.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-launch-choices.ts` | 原样 | `src/shared/agent-launch/choices/agent-launch-choices.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-launch-profile.ts` | 原样 | `src/shared/agent-launch/choices/agent-launch-profile.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/structured-native-chat-launch-route.ts` | 原样 | `src/shared/agent-launch/choices/structured-native-chat-launch-route.ts` | 仅来源头／目录导入。 |
@@ -382,22 +344,15 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/agent-launch/startup/argv-prompt-separator.ts` | 原样 | `src/shared/agent-launch/startup/argv-prompt-separator.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/automation-extra-agent-args.ts` | 原样 | `src/shared/agent-launch/startup/automation-extra-agent-args.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/claude-agent-teams-tmux-compat.ts` | 原样 | `src/shared/agent-launch/startup/claude-agent-teams-tmux-compat.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/startup/claude-chat-entrypoint.ts` | 原样 | `src/shared/agent-launch/startup/claude-chat-entrypoint.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/codex-cli-installation.ts` | 原样 | `src/shared/agent-launch/startup/codex-cli-installation.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/startup/codex-startup-delivery.ts` | 原样 | `src/shared/agent-launch/startup/codex-startup-delivery.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/startup/codex-startup-image-command.ts` | 原样 | `src/shared/agent-launch/startup/codex-startup-image-command.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/flag-prompt-startup.ts` | 原样 | `src/shared/agent-launch/startup/flag-prompt-startup.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/hermes-startup-query.ts` | 原样 | `src/shared/agent-launch/startup/hermes-startup-query.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/startup/omp-draft-launch.ts` | 原样 | `src/shared/agent-launch/startup/omp-draft-launch.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/startup/omp-fresh-launch.ts` | 原样 | `src/shared/agent-launch/startup/omp-fresh-launch.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/opencode-cli-version.ts` | 原样 | `src/shared/agent-launch/startup/opencode-cli-version.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/opencode-startup-prompt.ts` | 原样 | `src/shared/agent-launch/startup/opencode-startup-prompt.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/startup/parent-agent-session-env.ts` | 原样 | `src/shared/agent-launch/startup/parent-agent-session-env.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/setup-runner-command.ts` | 原样 | `src/shared/agent-launch/startup/setup-runner-command.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/startup-line-prompt-carry.ts` | 原样 | `src/shared/agent-launch/startup/startup-line-prompt-carry.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/tui-agent-launch-command-override.ts` | 原样 | `src/shared/agent-launch/startup/tui-agent-launch-command-override.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/tui-agent-launch-command.ts` | 原样 | `src/shared/agent-launch/startup/tui-agent-launch-command.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/startup/tui-agent-startup-shell.ts` | 原样 | `src/shared/agent-launch/startup/tui-agent-startup-shell.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/tui-agent-startup.ts` | 原样 | `src/shared/agent-launch/startup/tui-agent-startup.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/agent-session-attachments.ts` | 原样 | `src/shared/agent-session/agent-session-attachments.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/agent-session-model-catalog-wire.ts` | 原样 | `src/shared/agent-session/agent-session-model-catalog-wire.ts` | 仅来源头／目录导入。 |
@@ -469,7 +424,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/agent-session/journal/provider-timeline-item-key.ts` | 原样 | `src/shared/agent-session/journal/provider-timeline-item-key.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/accounts/agent-session-account-home.ts` | 原样 | `src/shared/agent-session/lifecycle/accounts/agent-session-account-home.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/agent-session-record.ts` | 原样 | `src/shared/agent-session/lifecycle/agent-session-record.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/lifecycle/agent-session-resume.ts` | 裁剪 | `src/shared/agent-session/lifecycle/agent-session-resume.ts` | 移除桌面睡眠记录、状态缓存和复建启动会话结构，保留原启动 note 类型、agent/provider session 识别。 |
 | `upstream/src/shared/agent-session/lifecycle/agent-session-run-placement.ts` | 原样 | `src/shared/agent-session/lifecycle/agent-session-run-placement.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/launch/agent-session-setup-commands.ts` | 原样 | `src/shared/agent-session/lifecycle/launch/agent-session-setup-commands.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/launch/agent-session-sign-in-override.ts` | 原样 | `src/shared/agent-session/lifecycle/launch/agent-session-sign-in-override.ts` | 仅来源头／目录导入。 |
@@ -478,7 +432,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/agent-session/lifecycle/leases/claimed-agent-pty-owner-snapshot.ts` | 原样 | `src/shared/agent-session/lifecycle/leases/claimed-agent-pty-owner-snapshot.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/leases/claimed-agent-pty-owner.ts` | 原样 | `src/shared/agent-session/lifecycle/leases/claimed-agent-pty-owner.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/operations/agent-session-create-capabilities.ts` | 原样 | `src/shared/agent-session/lifecycle/operations/agent-session-create-capabilities.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority.ts` | 裁剪 | `src/shared/agent-session/lifecycle/operations/agent-session-host-authority.ts` | 移除上层 Runtime create/ensure 请求和 desktop 遥连类型；保留 v68 claim/surface/owner 类型与运行时验证。 |
 | `upstream/src/shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding.ts` | 原样 | `src/shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-replacement.ts` | 原样 | `src/shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-replacement.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle.ts` | 原样 | `src/shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle.ts` | 仅来源头／目录导入。 |
@@ -490,8 +443,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/agent-session/lifecycle/records/agent-session-stored-agent.ts` | 原样 | `src/shared/agent-session/lifecycle/records/agent-session-stored-agent.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/records/agent-session-turn-record.ts` | 原样 | `src/shared/agent-session/lifecycle/records/agent-session-turn-record.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/resume/agent-session-resume-runtime-capabilities.ts` | 原样 | `src/shared/agent-session/lifecycle/resume/agent-session-resume-runtime-capabilities.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/lifecycle/resume/provider-session-live-settings.ts` | 原样 | `src/shared/agent-session/lifecycle/resume/provider-session-live-settings.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/lifecycle/resume/sleeping-agent-launch-config.ts` | 原样 | `src/shared/agent-session/lifecycle/resume/sleeping-agent-launch-config.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/rewind/agent-session-rewind-reasons.ts` | 原样 | `src/shared/agent-session/lifecycle/rewind/agent-session-rewind-reasons.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/rewind/agent-session-rewind.ts` | 原样 | `src/shared/agent-session/lifecycle/rewind/agent-session-rewind.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/lifecycle/stopping/agent-session-continue-interrupted-capability.ts` | 原样 | `src/shared/agent-session/lifecycle/stopping/agent-session-continue-interrupted-capability.ts` | 仅来源头／目录导入。 |
@@ -514,7 +465,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-opencode.ts` | 原样 | `src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-opencode.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-pi.ts` | 原样 | `src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-pi.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-types.ts` | 原样 | `src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-types.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/options/launch/agent-session-option-agent-args.ts` | 原样 | `src/shared/agent-session/options/launch/agent-session-option-agent-args.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/options/launch/agent-session-option-launch.ts` | 原样 | `src/shared/agent-session/options/launch/agent-session-option-launch.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/options/model-catalog/agent-model-catalog-ownership.ts` | 原样 | `src/shared/agent-session/options/model-catalog/agent-model-catalog-ownership.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/options/model-catalog/agent-session-model-option.ts` | 原样 | `src/shared/agent-session/options/model-catalog/agent-session-model-option.ts` | 仅来源头／目录导入。 |
@@ -569,36 +519,19 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/agent-status/contracts/agent-status-field-normalization.ts` | 原样 | `src/shared/agent-status/contracts/agent-status-field-normalization.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/contracts/agent-status-run.ts` | 原样 | `src/shared/agent-status/contracts/agent-status-run.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/contracts/agent-status-subject.ts` | 原样 | `src/shared/agent-status/contracts/agent-status-subject.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/contracts/agent-status-types.ts` | 裁剪 | `src/shared/agent-status/contracts/agent-status-types.ts` | 保留原 agent 类型、状态与轻量围栏枚举，去掉应用 hook 状态投影/解析，holder 不从上层原始记录重建状态。 |
 | `upstream/src/shared/agent-status/identity/pane-agent-evidence-sources.ts` | 原样 | `src/shared/agent-status/identity/pane-agent-evidence-sources.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/identity/pane-agent-identity-adapter.ts` | 原样 | `src/shared/agent-status/identity/pane-agent-identity-adapter.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/identity/pane-agent-identity-resolver.ts` | 原样 | `src/shared/agent-status/identity/pane-agent-identity-resolver.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/identity/terminal-agent.ts` | 原样 | `src/shared/agent-status/identity/terminal-agent.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/lifecycle/agent-main-agent-verdict.ts` | 原样 | `src/shared/agent-status/lifecycle/agent-main-agent-verdict.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/lifecycle/agent-transitions.ts` | 原样 | `src/shared/agent-status/lifecycle/agent-transitions.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/lifecycle/agent-turn-outcome.ts` | 原样 | `src/shared/agent-status/lifecycle/agent-turn-outcome.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/lifecycle/main-agent-status.ts` | 原样 | `src/shared/agent-status/lifecycle/main-agent-status.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/presentation/agent-turn-lifecycle-text.ts` | 原样 | `src/shared/agent-status/presentation/agent-turn-lifecycle-text.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/presentation/agent-type-label.ts` | 原样 | `src/shared/agent-status/presentation/agent-type-label.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/agent-command-line-entrypoint.ts` | 原样 | `src/shared/agent-status/process/agent-command-line-entrypoint.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/agent-headless-command.ts` | 原样 | `src/shared/agent-status/process/agent-headless-command.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/agent-node-entrypoint-identities.ts` | 原样 | `src/shared/agent-status/process/agent-node-entrypoint-identities.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/agent-node-package-entrypoints.ts` | 原样 | `src/shared/agent-status/process/agent-node-package-entrypoints.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/agent-process-recognition.ts` | 原样 | `src/shared/agent-status/process/agent-process-recognition.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/ante-headless-command.ts` | 原样 | `src/shared/agent-status/process/ante-headless-command.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/codebuddy-headless-command.ts` | 原样 | `src/shared/agent-status/process/codebuddy-headless-command.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/dsb-headless-command.ts` | 原样 | `src/shared/agent-status/process/dsb-headless-command.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/dsh-launch-command.ts` | 原样 | `src/shared/agent-status/process/dsh-launch-command.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/process/foreground-process-selection.ts` | 原样 | `src/shared/agent-status/process/foreground-process-selection.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/process/foreground-wrapper-agent.ts` | 原样 | `src/shared/agent-status/process/foreground-wrapper-agent.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/muse-headless-command.ts` | 原样 | `src/shared/agent-status/process/muse-headless-command.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/node-interpreter-options.ts` | 原样 | `src/shared/agent-status/process/node-interpreter-options.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/process/opencode-headless-command.ts` | 原样 | `src/shared/agent-status/process/opencode-headless-command.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/prime-agent-headless-command.ts` | 原样 | `src/shared/agent-status/process/prime-agent-headless-command.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/print-mode-headless-command.ts` | 原样 | `src/shared/agent-status/process/print-mode-headless-command.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/qoder-headless-command.ts` | 原样 | `src/shared/agent-status/process/qoder-headless-command.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/process/shell-process-detection.ts` | 原样 | `src/shared/agent-status/process/shell-process-detection.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/process/zcode-headless-command.ts` | 原样 | `src/shared/agent-status/process/zcode-headless-command.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/title/agent-name-token-match.ts` | 原样 | `src/shared/agent-status/title/agent-name-token-match.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/title/agent-title-core.ts` | 原样 | `src/shared/agent-status/title/agent-title-core.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/title/agent-title-decoration.ts` | 原样 | `src/shared/agent-status/title/agent-title-decoration.ts` | 仅来源头／目录导入。 |
@@ -623,7 +556,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/ai-vault/contracts/ai-vault-types.ts` | 原样 | `src/shared/ai-vault/contracts/ai-vault-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/ai-vault/scanning/ai-vault-scan-issue-copy.ts` | 原样 | `src/shared/ai-vault/scanning/ai-vault-scan-issue-copy.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/ai-vault/search/ai-vault-search-settings.ts` | 原样 | `src/shared/ai-vault/search/ai-vault-search-settings.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/app-lifecycle/app-environment.ts` | 原样 | `src/shared/app-lifecycle/app-environment.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/app-lifecycle/computer-awake-mode.ts` | 原样 | `src/shared/app-lifecycle/computer-awake-mode.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/app-lifecycle/identity/app-icon.ts` | 原样 | `src/shared/app-lifecycle/identity/app-icon.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/app-lifecycle/identity/app-version.ts` | 原样 | `src/shared/app-lifecycle/identity/app-version.ts` | 仅来源头／目录导入。 |
@@ -713,8 +645,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/browser/navigation/browser-link-opening-settings.ts` | 原样 | `src/shared/browser/navigation/browser-link-opening-settings.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/browser/passwords/browser-passwords-types.ts` | 原样 | `src/shared/browser/passwords/browser-passwords-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/browser/profiles/browser-profile-scope.ts` | 原样 | `src/shared/browser/profiles/browser-profile-scope.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/cli/command-option-occurrence.ts` | 原样 | `src/shared/cli/command-option-occurrence.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/cli/orca-cli-command-name.ts` | 原样 | `src/shared/cli/orca-cli-command-name.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/clipboard/clipboard-text.ts` | 原样 | `src/shared/clipboard/clipboard-text.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/clipboard/remote-viewer-clipboard-env.ts` | 原样 | `src/shared/clipboard/remote-viewer-clipboard-env.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/collections/grouped-by.ts` | 原样 | `src/shared/collections/grouped-by.ts` | 仅来源头／目录导入。 |
@@ -724,7 +654,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/composio/composio-setup-card.ts` | 原样 | `src/shared/composio/composio-setup-card.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/concurrency/abort-signal-reason.ts` | 原样 | `src/shared/concurrency/abort-signal-reason.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/concurrency/deadline-settle-notifier.ts` | 原样 | `src/shared/concurrency/deadline-settle-notifier.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/concurrency/event-loop-yield.ts` | 原样 | `src/shared/concurrency/event-loop-yield.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/concurrency/priority-semaphore.ts` | 原样 | `src/shared/concurrency/priority-semaphore.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/concurrency/promise-settlement-waiters.ts` | 原样 | `src/shared/concurrency/promise-settlement-waiters.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/concurrency/promise-timeout-fallback.ts` | 原样 | `src/shared/concurrency/promise-timeout-fallback.ts` | 仅来源头／目录导入。 |
@@ -760,7 +689,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/editor/saving/editor-save-settings.ts` | 原样 | `src/shared/editor/saving/editor-save-settings.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/emulator/emulator-opening-preferences.ts` | 原样 | `src/shared/emulator/emulator-opening-preferences.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/errors/classified-error.ts` | 原样 | `src/shared/errors/classified-error.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/errors/errno-code.ts` | 原样 | `src/shared/errors/errno-code.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/errors/error-message.ts` | 原样 | `src/shared/errors/error-message.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/execution-host/execution-host.ts` | 裁剪 | `src/shared/execution-host/execution-host.ts` | 去掉桌面设置选择焦点环境，保留原 host ID 处理。 |
 | `upstream/src/shared/execution-host/host-setting-overrides.ts` | 原样 | `src/shared/execution-host/host-setting-overrides.ts` | 仅来源头／目录导入。 |
@@ -791,7 +719,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/github/accounts/account-binding.ts` | 原样 | `src/shared/github/accounts/account-binding.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/github/projects/project-types.ts` | 原样 | `src/shared/github/projects/project-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/github/pull-requests/pull-request-types.ts` | 原样 | `src/shared/github/pull-requests/pull-request-types.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/github/repositories/links.ts` | 原样 | `src/shared/github/repositories/links.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/github/repositories/repository-identity-key.ts` | 原样 | `src/shared/github/repositories/repository-identity-key.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/github/repositories/repository-identity.ts` | 原样 | `src/shared/github/repositories/repository-identity.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/gitlab/gitlab-types.ts` | 原样 | `src/shared/gitlab/gitlab-types.ts` | 仅来源头／目录导入。 |
@@ -810,9 +737,7 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/jira/jira-project-reference.ts` | 原样 | `src/shared/jira/jira-project-reference.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/jira/jira-source-host.ts` | 原样 | `src/shared/jira/jira-source-host.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/jira/jira-types.ts` | 原样 | `src/shared/jira/jira-types.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/json-stream/bounded-utf8-prefix.ts` | 原样 | `src/shared/json-stream/bounded-utf8-prefix.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/json-stream/json-text-structure-limit.ts` | 原样 | `src/shared/json-stream/json-text-structure-limit.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/json-stream/main-process-ndjson-framer.ts` | 原样 | `src/shared/json-stream/main-process-ndjson-framer.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/keybindings/global-settings.ts` | 原样 | `src/shared/keybindings/global-settings.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/keybindings/keybinding-diagnostic-copy.ts` | 原样 | `src/shared/keybindings/keybinding-diagnostic-copy.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/keybindings/types.ts` | 原样 | `src/shared/keybindings/types.ts` | 仅来源头／目录导入。 |
@@ -848,7 +773,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/native-chat/transcript/turns/native-chat-turn-status.ts` | 原样 | `src/shared/native-chat/transcript/turns/native-chat-turn-status.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/visuals/native-chat-visual-directive.ts` | 原样 | `src/shared/native-chat/visuals/native-chat-visual-directive.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/network/tailnet-address.ts` | 原样 | `src/shared/network/tailnet-address.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/network/unix-socket-path-limit.ts` | 原样 | `src/shared/network/unix-socket-path-limit.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/new-tab-menu/new-tab-menu-layout.ts` | 原样 | `src/shared/new-tab-menu/new-tab-menu-layout.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/notifications/notification-settings-types.ts` | 原样 | `src/shared/notifications/notification-settings-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/notifications/notification-source.ts` | 原样 | `src/shared/notifications/notification-source.ts` | 仅来源头／目录导入。 |
@@ -930,24 +854,21 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/rpc-contract/bots-lifecycle-params.ts` | 原样 | `src/shared/rpc-contract/bots-lifecycle-params.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/rpc-contract/bots-params.ts` | 原样 | `src/shared/rpc-contract/bots-params.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/rpc-contract/rpc-param-primitives.ts` | 原样 | `src/shared/rpc-contract/rpc-param-primitives.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/rpc-contract/terminal/terminal-handle-params.ts` | 裁剪 | `src/shared/rpc-contract/terminal/terminal-handle-params.ts` | 追加 63 批准。保留终端句柄、incarnation、text/enter/agentPrompt；限制为 owner 两段写形态，加入 actionId 与状态围栏及回执查询参数。 |
 | `upstream/src/shared/schema/lazy-zod-schema.ts` | 原样 | `src/shared/schema/lazy-zod-schema.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/secure-storage/secret-at-rest-protection.ts` | 原样 | `src/shared/secure-storage/secret-at-rest-protection.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/settings/floating-workspace-settings-types.ts` | 原样 | `src/shared/settings/floating-workspace-settings-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/settings/global-settings-base.ts` | 原样 | `src/shared/settings/global-settings-base.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/settings/global-settings-types.ts` | 原样 | `src/shared/settings/global-settings-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/settings/workspace-chat-history-settings.ts` | 原样 | `src/shared/settings/workspace-chat-history-settings.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/shell/command-resolution/command-token-scanner.ts` | 原样 | `src/shared/shell/command-resolution/command-token-scanner.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/fish-cwd-report.ts` | 原样 | `src/shared/shell/fish-cwd-report.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/agents/claude-shell-function.ts` | 原样 | `src/shared/shell/launch/agents/claude-shell-function.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/agents/codex-shell-function.ts` | 原样 | `src/shared/shell/launch/agents/codex-shell-function.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/agents/managed-data-account-shell.ts` | 原样 | `src/shared/shell/launch/agents/managed-data-account-shell.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/agents/powershell-agent-wrappers.ts` | 原样 | `src/shared/shell/launch/agents/powershell-agent-wrappers.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/shell/launch/command-environment.ts` | 原样 | `src/shared/shell/launch/command-environment.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/shell/launch/environment-overlay.ts` | 原样 | `src/shared/shell/launch/environment-overlay.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/orca-cli-shell-path.ts` | 原样 | `src/shared/shell/launch/orca-cli-shell-path.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/posix-stdout-fence.ts` | 原样 | `src/shared/shell/launch/posix-stdout-fence.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/powershell-command-encoding.ts` | 原样 | `src/shared/shell/launch/powershell-command-encoding.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/shell/launch/powershell-native-argument.ts` | 原样 | `src/shared/shell/launch/powershell-native-argument.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/shell-argument-quoting.ts` | 原样 | `src/shared/shell/launch/shell-argument-quoting.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/startup-command-staging.ts` | 原样 | `src/shared/shell/launch/startup-command-staging.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/startup-command-submission.ts` | 原样 | `src/shared/shell/launch/startup-command-submission.ts` | 仅来源头／目录导入。 |
@@ -956,7 +877,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/shell/launch/windows-environment-expansion.ts` | 原样 | `src/shared/shell/launch/windows-environment-expansion.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/windows-terminal-shell.ts` | 原样 | `src/shared/shell/launch/windows-terminal-shell.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/wsl/wsl-env.ts` | 原样 | `src/shared/shell/wsl/wsl-env.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/shell/wsl/wsl-guest-root-marker.ts` | 裁剪 | `src/shared/shell/wsl/wsl-guest-root-marker.ts` | 仅保留 v68 inventory 的 WslGuestRoot 类型，移除 Windows/WSL bootstrap 与观察实现。 |
 | `upstream/src/shared/shell/wsl/wsl-login-shell-command.ts` | 原样 | `src/shared/shell/wsl/wsl-login-shell-command.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/sidebar-list/sorting/sort-stamps.ts` | 原样 | `src/shared/sidebar-list/sorting/sort-stamps.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/skills/packages/skill-package-manifest.ts` | 原样 | `src/shared/skills/packages/skill-package-manifest.ts` | 仅来源头／目录导入。 |
@@ -965,8 +885,6 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/source-control/ai/generation/commit-message-agent-specs-secondary.ts` | 原样 | `src/shared/source-control/ai/generation/commit-message-agent-specs-secondary.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/source-control/ai/generation/commit-message-ai-types.ts` | 原样 | `src/shared/source-control/ai/generation/commit-message-ai-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/source-control/ai/generation/commit-message-model-parsers.ts` | 原样 | `src/shared/source-control/ai/generation/commit-message-model-parsers.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/source-control/ai/generation/commit-message-prompt.ts` | 原样 | `src/shared/source-control/ai/generation/commit-message-prompt.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/source-control/ai/generation/generation-argument.ts` | 原样 | `src/shared/source-control/ai/generation/generation-argument.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/source-control/ai/recipes/source-control-action-argument-document.ts` | 原样 | `src/shared/source-control/ai/recipes/source-control-action-argument-document.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/source-control/ai/recipes/source-control-action-model-selection.ts` | 原样 | `src/shared/source-control/ai/recipes/source-control-action-model-selection.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/source-control/ai/recipes/source-control-ai-actions.ts` | 原样 | `src/shared/source-control/ai/recipes/source-control-ai-actions.ts` | 仅来源头／目录导入。 |
@@ -981,41 +899,26 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/telemetry/schemas/telemetry-property-schemas.ts` | 原样 | `src/shared/telemetry/schemas/telemetry-property-schemas.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/telemetry/schemas/telemetry-protected-milestone-schemas.ts` | 原样 | `src/shared/telemetry/schemas/telemetry-protected-milestone-schemas.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/telemetry/telemetry-settings-types.ts` | 原样 | `src/shared/telemetry/telemetry-settings-types.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal-themes/classic.ts` | 原样 | `src/shared/terminal-themes/classic.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal-themes/defaults.ts` | 原样 | `src/shared/terminal-themes/defaults.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal-themes/popular-dark-core.ts` | 原样 | `src/shared/terminal-themes/popular-dark-core.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal-themes/popular-dark-extended.ts` | 原样 | `src/shared/terminal-themes/popular-dark-extended.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal-themes/popular-dark.ts` | 原样 | `src/shared/terminal-themes/popular-dark.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal-themes/popular-light.ts` | 原样 | `src/shared/terminal-themes/popular-light.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal-themes/terminal-color-overrides.ts` | 原样 | `src/shared/terminal-themes/terminal-color-overrides.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal-themes/terminal-custom-themes.ts` | 原样 | `src/shared/terminal-themes/terminal-custom-themes.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal-themes/terminal-theme-catalog-merge.ts` | 原样 | `src/shared/terminal-themes/terminal-theme-catalog-merge.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal-themes/terminal-theme-catalog.ts` | 原样 | `src/shared/terminal-themes/terminal-theme-catalog.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal-themes/terminal-theme-defaults.ts` | 原样 | `src/shared/terminal-themes/terminal-theme-defaults.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal-themes/types.ts` | 原样 | `src/shared/terminal-themes/types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/appearance/terminal-bold-bright-settings.ts` | 原样 | `src/shared/terminal/appearance/terminal-bold-bright-settings.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/appearance/terminal-scroll-settings.ts` | 原样 | `src/shared/terminal/appearance/terminal-scroll-settings.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/appearance/terminal-unicode-provider.ts` | 原样 | `src/shared/terminal/appearance/terminal-unicode-provider.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/daemon/daemon-async-io-health.ts` | 原样 | `src/shared/terminal/daemon/daemon-async-io-health.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/daemon/daemon-audit-eligibility.ts` | 原样 | `src/shared/terminal/daemon/daemon-audit-eligibility.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/images/terminal-image-protocol.ts` | 原样 | `src/shared/terminal/images/terminal-image-protocol.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/input/dsh-composer-draft.ts` | 原样 | `src/shared/terminal/input/dsh-composer-draft.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/input/image-paste-following-text.ts` | 原样 | `src/shared/terminal/input/image-paste-following-text.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/input/terminal-composer-draft.ts` | 原样 | `src/shared/terminal/input/terminal-composer-draft.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/terminal/input/terminal-composer-draft.ts` | 裁剪 | `src/shared/terminal/input/terminal-composer-draft.ts` | 只迁移 TerminalCursorContext 声明到共享契约，原 composer 识别保持。 |
 | `upstream/src/shared/terminal/input/terminal-composer-stock-placeholder.ts` | 原样 | `src/shared/terminal/input/terminal-composer-stock-placeholder.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/input/terminal-cursor-line-context.ts` | 原样 | `src/shared/terminal/input/terminal-cursor-line-context.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/input/terminal-grid-cursor-line-context.ts` | 原样 | `src/shared/terminal/input/terminal-grid-cursor-line-context.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/terminal/input/terminal-input.ts` | 原样 | `src/shared/terminal/input/terminal-input.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/input/terminal-untyped-input.ts` | 原样 | `src/shared/terminal/input/terminal-untyped-input.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/links/terminal-github-pr-link-detector.ts` | 原样 | `src/shared/terminal/links/terminal-github-pr-link-detector.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/links/terminal-osc-link-ranges.ts` | 原样 | `src/shared/terminal/links/terminal-osc-link-ranges.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/output/osc7-path-text.ts` | 原样 | `src/shared/terminal/output/osc7-path-text.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/output/shell-ready-marker-timing.ts` | 原样 | `src/shared/terminal/output/shell-ready-marker-timing.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/output/terminal-osc133-command-finished.ts` | 原样 | `src/shared/terminal/output/terminal-osc133-command-finished.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/protocol/escape/terminal-alternate-screen-split.ts` | 原样 | `src/shared/terminal/protocol/escape/terminal-alternate-screen-split.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/protocol/escape/terminal-cursor-restore.ts` | 原样 | `src/shared/terminal/protocol/escape/terminal-cursor-restore.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/protocol/escape/terminal-escape-introducer.ts` | 原样 | `src/shared/terminal/protocol/escape/terminal-escape-introducer.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/protocol/escape/terminal-partial-escape-tail.ts` | 原样 | `src/shared/terminal/protocol/escape/terminal-partial-escape-tail.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/protocol/escape/terminal-synchronized-output-scan.ts` | 原样 | `src/shared/terminal/protocol/escape/terminal-synchronized-output-scan.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/protocol/input-modes/terminal-focus-reports.ts` | 原样 | `src/shared/terminal/protocol/input-modes/terminal-focus-reports.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/protocol/input-modes/terminal-kitty-keyboard-flags.ts` | 原样 | `src/shared/terminal/protocol/input-modes/terminal-kitty-keyboard-flags.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/protocol/input-modes/terminal-kitty-keyboard-mode-tracker.ts` | 原样 | `src/shared/terminal/protocol/input-modes/terminal-kitty-keyboard-mode-tracker.ts` | 仅来源头／目录导入。 |
@@ -1024,54 +927,36 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/terminal/protocol/queries/conpty-device-attributes.ts` | 原样 | `src/shared/terminal/protocol/queries/conpty-device-attributes.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/protocol/queries/terminal-osc-appearance-query.ts` | 原样 | `src/shared/terminal/protocol/queries/terminal-osc-appearance-query.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/protocol/queries/terminal-osc-color-override-tracker.ts` | 原样 | `src/shared/terminal/protocol/queries/terminal-osc-color-override-tracker.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/protocol/queries/terminal-osc-color-reply.ts` | 原样 | `src/shared/terminal/protocol/queries/terminal-osc-color-reply.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/protocol/queries/terminal-query-reply.ts` | 原样 | `src/shared/terminal/protocol/queries/terminal-query-reply.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/protocol/queries/terminal-reply-query-extraction.ts` | 原样 | `src/shared/terminal/protocol/queries/terminal-reply-query-extraction.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/protocol/queries/terminal-view-attributes.ts` | 原样 | `src/shared/terminal/protocol/queries/terminal-view-attributes.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/admission/spawn-admission-contract.ts` | 原样 | `src/shared/terminal/pty/admission/spawn-admission-contract.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/flow-control/long-pause-log-limiter.ts` | 原样 | `src/shared/terminal/pty/flow-control/long-pause-log-limiter.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/foreground/foreground-process-evidence.ts` | 原样 | `src/shared/terminal/pty/foreground/foreground-process-evidence.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-ingress-held-span.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-ingress-held-span.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-ingress-torn-holds.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-ingress-torn-holds.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/ingress/pty-owner-color-query-colors.ts` | 裁剪 | `src/shared/terminal/pty/ingress/pty-owner-color-query-colors.ts` | 由同一个 Orca 默认深色主题条目提取颜色，去掉未使用的桌面/插件全局设置依赖；保留原 OSC 颜色查验。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-owner-color-query-replies.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-owner-color-query-replies.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-query-asker-presence.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-query-asker-presence.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-query-asker-wait.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-query-asker-wait.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-contract.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-startup-ingress-contract.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-intent.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-startup-ingress-intent.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-startup-ingress.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-startup-ingress.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-startup-query.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-startup-query.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-startup-reply-delivery.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-startup-reply-delivery.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-startup-reply-echo-shapes.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-startup-reply-echo-shapes.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/terminal-query-reply-delivery.ts` | 原样 | `src/shared/terminal/pty/ingress/terminal-query-reply-delivery.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/pty-creation-disposition.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-creation-disposition.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/lifecycle/pty-fenced-termination.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-fenced-termination.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/lifecycle/pty-incarnation.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-incarnation.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/lifecycle/pty-owner-backend.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-owner-backend.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/pty-session-id-format.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-session-id-format.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/lifecycle/pty-write-settlement.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-write-settlement.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/retired-pty-incarnations.ts` | 原样 | `src/shared/terminal/pty/lifecycle/retired-pty-incarnations.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-exit-cause.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/terminal-foreground-observation.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-foreground-observation.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/lifecycle/terminal-owner.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-owner.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/terminal-process-inspection.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-process-inspection.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/lifecycle/terminal-spawn-error-copy.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-spawn-error-copy.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/lifecycle/terminal-start-failure.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-start-failure.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/native-process/posix-controlling-terminal.ts` | 原样 | `src/shared/terminal/pty/native-process/posix-controlling-terminal.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/native-process/pty-process-ceiling-state.ts` | 原样 | `src/shared/terminal/pty/native-process/pty-process-ceiling-state.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo.ts` | 原样 | `src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/native-process/xterm-conpty-options.ts` | 原样 | `src/shared/terminal/pty/native-process/xterm-conpty-options.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/quick-commands/terminal-quick-command-types.ts` | 原样 | `src/shared/terminal/quick-commands/terminal-quick-command-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/replay/terminal-scrollback-policy.ts` | 原样 | `src/shared/terminal/replay/terminal-scrollback-policy.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/replay/terminal-serialize-absolute-cursor.ts` | 原样 | `src/shared/terminal/replay/terminal-serialize-absolute-cursor.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/runtime-policy/terminal-limit-policy.ts` | 原样 | `src/shared/terminal/runtime-policy/terminal-limit-policy.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/runtime/runtime-terminal-contracts.ts` | 裁剪 | `src/shared/terminal/runtime/runtime-terminal-contracts.ts` | 从完整 Orca 契约中仅保留逐字原有的可见行、投影与 presentation 类型，去掉桌面/远程 Runtime 类型。 |
 | `upstream/src/shared/terminal/terminal-handle-prefix.ts` | 原样 | `src/shared/terminal/terminal-handle-prefix.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/viewport/terminal-line-applied-columns.ts` | 原样 | `src/shared/terminal/viewport/terminal-line-applied-columns.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/viewport/terminal-viewport.ts` | 原样 | `src/shared/terminal/viewport/terminal-viewport.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/text-generation/launch/claude-background-run-isolation.ts` | 原样 | `src/shared/text-generation/launch/claude-background-run-isolation.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/text/own-retained-string.ts` | 原样 | `src/shared/text/own-retained-string.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/text/owned-utf16-suffix.ts` | 原样 | `src/shared/text/owned-utf16-suffix.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/text/sentence-joining.ts` | 原样 | `src/shared/text/sentence-joining.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/text/surrogate-safe-text-slice.ts` | 原样 | `src/shared/text/surrogate-safe-text-slice.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/text/utf8-byte-limits.ts` | 原样 | `src/shared/text/utf8-byte-limits.ts` | 仅来源头／目录导入。 |
@@ -1082,10 +967,7 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `upstream/src/shared/work-items/task-providers.ts` | 原样 | `src/shared/work-items/task-providers.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/work-items/task-source-context.ts` | 原样 | `src/shared/work-items/task-source-context.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/workspace-cleanup/workspace-cleanup-policy.ts` | 原样 | `src/shared/workspace-cleanup/workspace-cleanup-policy.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/workspace-layout/stable-pane-id.ts` | 原样 | `src/shared/workspace-layout/stable-pane-id.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/workspace-layout/tab-groups/tab-types.ts` | 原样 | `src/shared/workspace-layout/tab-groups/tab-types.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/workspace-layout/terminal-surface-id.ts` | 原样 | `src/shared/workspace-layout/terminal-surface-id.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/workspace-layout/terminal-surfaces/terminal-tab-id.ts` | 原样 | `src/shared/workspace-layout/terminal-surfaces/terminal-tab-id.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/workspace-setup/orca-yaml-hook-types.ts` | 原样 | `src/shared/workspace-setup/orca-yaml-hook-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/workspace-setup/setup-script-import-providers.ts` | 原样 | `src/shared/workspace-setup/setup-script-import-providers.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/workspace/creation/workspace-source.ts` | 原样 | `src/shared/workspace/creation/workspace-source.ts` | 仅来源头／目录导入。 |

@@ -3,9 +3,9 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/sessions/session-options.ts
 
 import type { SubprocessHandle } from './session-subprocess-handle'
-import type { TuiAgent } from '../upstream/src/shared/agent-launch/catalog/tui-agent'
-import type { PtyStartupIngressIntent } from '../upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-intent'
-import type { PtyOwnerBackend } from '../upstream/src/shared/terminal/pty/lifecycle/pty-owner-backend'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
+import type { PtyStartupIngressIntent } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-intent'
+import type { PtyOwnerBackend } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-owner-backend'
 
 import type { Session } from './session'
 

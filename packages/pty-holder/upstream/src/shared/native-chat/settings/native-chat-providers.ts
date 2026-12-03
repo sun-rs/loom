@@ -5,7 +5,7 @@
 // Persist the default surface independently from per-agent overrides.
 
 import type { GlobalSettings } from '../../settings/global-settings-types'
-import type { TuiAgent } from '../../agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import { isStructuredAgentId } from '../../agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import type { AgentDefaultSurface } from './native-chat-appearance-settings'
 import type { NativeChatDefaultSettings } from '../../agent-launch/choices/structured-native-chat-launch-route'

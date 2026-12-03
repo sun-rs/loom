@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/shell/launch/windows-cmd-runner-delayed-launch.ts
 
 import { encodePowerShellCommand } from './powershell-command-encoding'
-import { quotePowerShellLiteral } from './powershell-native-argument'
+import { quotePowerShellLiteral } from '@loom/pty-holder-protocol/upstream/src/shared/shell/launch/powershell-native-argument'
 
 // Pane shells parse before cmd: cmd expands %VAR% inside quotes, while PowerShell can leave space-free native arguments unquoted or expand $/backticks first.
 const WINDOWS_RUNNER_PATH_CMD_GUARD_PATTERN = /[%&|<>^()!,;=$`]/

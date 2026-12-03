@@ -30,8 +30,8 @@ import {
   quoteStartupArg,
   tokenizeStartupCommand,
   type AgentStartupShell
-} from '../startup/tui-agent-startup-shell'
-import type { TuiAgent } from '../catalog/tui-agent'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 export type AgentLaunchProfileProjection = {
   target: 'terminal' | 'structured' | 'legacy-permission'

@@ -10,7 +10,7 @@ import {
   CODEX_KITTY_WINDOW_ID,
   ORCA_IMAGE_PROTOCOL_ENV,
   ORCA_IMAGE_PROTOCOL_VALUE
-} from '../../../terminal/images/terminal-image-protocol'
+} from '@loom/pty-holder-protocol/upstream/src/shared/terminal/images/terminal-image-protocol'
 
 // Embed launch-prep/--no-daemon wrappers on all hosts. Codex 0.156+ otherwise shares CODEX_HOME servers with the first tab’s Orca hooks/env and lifetime (#22873). agents/queue/--remote require sharing; any -c opts out.
 const CODEX_SHARED_SERVER_ARGS = ['agents', 'queue', '--remote'] as const

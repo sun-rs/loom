@@ -6,8 +6,8 @@ import type { PendingTerminalCreation } from './terminal-creation-work'
 import { shutdownTerminalHostSessions } from './terminal-host-session-shutdown'
 import type { TerminalSessionTeardown } from './terminal-session-teardown'
 import type { Session } from '../sessions/session'
-import type { TakePendingOutputResult } from '../protocol/daemon-rpc-contract'
-import type { TerminalSnapshot } from '../protocol/terminal-snapshot'
+import type { TakePendingOutputResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 
 type FinalCheckpoint = (
   sessionId: string,

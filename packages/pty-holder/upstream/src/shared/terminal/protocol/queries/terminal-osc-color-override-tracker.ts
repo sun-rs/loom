@@ -5,14 +5,14 @@
 import {
   findOscTerminatorStart,
   type TerminalOscColorQueryReplyColors
-} from './terminal-osc-color-reply'
+} from '@loom/pty-holder-protocol/upstream/src/shared/terminal/protocol/queries/terminal-osc-color-reply'
 import { MAX_APPEARANCE_OSC_BODY_CHARS } from './terminal-osc-appearance-query'
 import {
   parseXColorSpec,
   TERMINAL_VIEW_ANSI_COLOR_COUNT,
   terminalViewRgbToCssHex,
   type TerminalViewRgb
-} from './terminal-view-attributes'
+} from '@loom/pty-holder-protocol/upstream/src/shared/terminal/protocol/queries/terminal-view-attributes'
 
 // Why a bound: a torn OSC is held across reads, and a runaway one must not grow forever.
 const MAX_PENDING_OSC_CHARS = 256

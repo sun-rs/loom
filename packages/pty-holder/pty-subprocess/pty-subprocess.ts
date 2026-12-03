@@ -5,8 +5,8 @@
 import type { PtyCreationDisposition } from '../upstream/src/shared/terminal/pty/lifecycle/pty-creation-disposition'
 import { TerminalCreationWork } from '../terminal-host/terminal-creation-work'
 import type { SubprocessHandle } from '../sessions/session-subprocess-handle'
-import { normalizePtySize } from '../protocol/daemon-pty-size'
-import { TerminalAttachCanceledError } from '../protocol/daemon-errors'
+import { normalizePtySize } from '@loom/pty-holder-protocol/protocol/daemon-pty-size'
+import { TerminalAttachCanceledError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 import { createDaemonPtyEnvironment } from './spawn-environment'
 import { createPtyShellLaunchPlan } from './shell-launch-plan'
 import { spawnNativeDaemonPty } from './native-pty-spawn'
@@ -16,8 +16,8 @@ import {
   runPtySpawnHealthProbe
 } from './spawn-preflight'
 import { createDaemonPtySubprocessHandle } from './subprocess-handle'
-import type { StartupCommandDelivery } from '../upstream/src/shared/agent-launch/startup/codex-startup-delivery'
-import type { TuiAgent } from '../upstream/src/shared/agent-launch/catalog/tui-agent'
+import type { StartupCommandDelivery } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/codex-startup-delivery'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 const PTY_SPAWN_HEALTH_RETRY_ATTEMPTS = 2
 

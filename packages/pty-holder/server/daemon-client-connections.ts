@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/server/daemon-client-connections.ts
 
-import { daemonHelloResizeModel } from '../protocol/daemon-history-replay-pty'
+import { daemonHelloResizeModel } from '@loom/pty-holder-protocol/protocol/daemon-history-replay-pty'
 import type { Socket } from 'node:net'
 import { StringDecoder } from 'node:string_decoder'
 import { isDaemonRequestFrame, isHelloFrame } from './daemon-client-frame-guards'
@@ -11,13 +11,13 @@ import type { DaemonStreamDataBatcher } from '../transport/stream/daemon-stream-
 import {
   createNdjsonParser,
   encodeNdjson
-} from '../upstream/src/shared/json-stream/main-process-ndjson-framer'
+} from '@loom/pty-holder-protocol/upstream/src/shared/json-stream/main-process-ndjson-framer'
 import {
   BINARY_STREAM_FRAMING,
   type DaemonStreamFraming
-} from '../transport/framing/daemon-stream-binary-framing'
-import type { DaemonRequest } from '../protocol/daemon-rpc-contract'
-import type { HelloMessage } from '../protocol/daemon-hello-protocol'
+} from '@loom/pty-holder-protocol/transport/framing/daemon-stream-binary-framing'
+import type { DaemonRequest } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { HelloMessage } from '@loom/pty-holder-protocol/protocol/daemon-hello-protocol'
 import { retryableHelloRefusal } from './daemon-hello-fence'
 
 // Kernel probe timing can exceed this idle delay; producer-stall recovery has its own bound.
@@ -38,6 +38,7 @@ export type ConnectedDaemonClient = {
 type DaemonClientConnectionOptions = {
   token: string
   mirrorTokens?: { observe: string; manual: string }
+  terminalSendReceipts?: boolean
   protocolVersion: number
   identity: {
     launchNonce: string | null
@@ -181,6 +182,9 @@ export class DaemonClientConnections {
         ...(streamFraming === BINARY_STREAM_FRAMING ? { streamFraming } : {}),
         ...daemonHelloResizeModel(),
         ...(hello.role === 'control' ? { visibleProjectionSnapshots: true } : {}),
+        ...(hello.role === 'control' && access === 'owner' && this.options.terminalSendReceipts
+          ? { terminalSendReceipts: true }
+          : {}),
         ...(identity.launchNonce && identity.startedAtMs
           ? {
               daemonIdentity: {

@@ -4,15 +4,15 @@
 
 import { terminalSessionExitCode } from './terminal-host-returned-process'
 import { spawnAndPublishSession } from './terminal-host-session-publish'
-import { getDaemonSessionResultMetadata } from '../protocol/daemon-create-or-attach-result'
-import { normalizePtySize } from '../protocol/daemon-pty-size'
+import { getDaemonSessionResultMetadata } from '@loom/pty-holder-protocol/protocol/daemon-create-or-attach-result'
+import { normalizePtySize } from '@loom/pty-holder-protocol/protocol/daemon-pty-size'
 import type { Session } from '../sessions/session'
 import type { InternalCreateOrAttachOptions } from './terminal-host-agent-session-claim'
 import type { CreateOrAttachResult } from './terminal-host-create-contract'
 import type { TerminalHostOptions } from './terminal-host-options'
 import type { TerminalHostTombstones } from './terminal-host-tombstones'
 import type { TerminalSessionTeardown } from './terminal-session-teardown'
-import { TerminalAttachCanceledError, SessionNotFoundError } from '../protocol/daemon-errors'
+import { TerminalAttachCanceledError, SessionNotFoundError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 import { waitForTerminalAttachOperation } from './terminal-attach-cancellation'
 
 import { attachSessionInputViewer, isSessionInputClosed } from '../sessions/session-input-path'

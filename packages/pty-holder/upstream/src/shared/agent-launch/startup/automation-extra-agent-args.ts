@@ -5,17 +5,17 @@
 import {
   agentArgTerminatorIndex,
   removeAgentArgOption
-} from '../../agent-session/options/launch/agent-session-option-agent-args'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/options/launch/agent-session-option-agent-args'
 import { getAgentSessionOptionLaunchCatalog } from '../../agent-session/options/agent-session-option-catalog'
 import { COPILOT_EFFORT_LEVELS } from '../../agent-session/options/catalog-providers/agent-session-option-catalog-copilot'
 import { PI_THINKING_LEVELS } from '../../agent-session/options/reconciliation/structured-agent-session-effective-effort'
-import { findOptionOccurrence } from '../../cli/command-option-occurrence'
+import { findOptionOccurrence } from '@loom/pty-holder-protocol/upstream/src/shared/cli/command-option-occurrence'
 import {
   quoteStartupArg,
   tokenizeStartupCommand,
   type AgentStartupShell
-} from './tui-agent-startup-shell'
-import type { TuiAgent } from '../catalog/tui-agent'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import { TUI_AGENT_DISPLAY_NAMES } from '../catalog/tui-agent-display-names'
 
 export const EXTRA_AGENT_ARGS_MAX_BYTES = 4096

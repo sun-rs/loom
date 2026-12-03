@@ -32,7 +32,7 @@ import type {
 import type { NotificationSettings } from '../notifications/notification-settings-types'
 import type { CtrlTabOrderMode } from '../workspace-layout/tab-groups/tab-types'
 import type { TerminalQuickCommand } from '../terminal/quick-commands/terminal-quick-command-types'
-import type { TuiAgent } from '../agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { ZcodePlanSite } from '../agent-accounts/usage-credentials/zcode-plan-sites'
 import type { GitDiffEncoding } from '../git/diff/git-diff-encoding'
 import type {

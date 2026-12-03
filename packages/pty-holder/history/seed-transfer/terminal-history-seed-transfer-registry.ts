@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { TERMINAL_HISTORY_CHECKPOINT_MAX_BYTES } from '../storage/terminal-history-file-limits'
 import { TERMINAL_HISTORY_SEED_CHUNK_CODE_UNITS } from './terminal-history-seed-chunks'
-import type { TerminalHistorySeedTransferManifest } from './terminal-history-seed-transfer-protocol'
+import type { TerminalHistorySeedTransferManifest } from '@loom/pty-holder-protocol/history/seed-transfer/terminal-history-seed-transfer-protocol'
 
 const MAX_TRANSFERS = 8
 const MAX_CHUNKS = 4096

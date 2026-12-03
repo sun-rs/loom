@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/terminal-host/terminal-host.ts
 
-import type { DaemonLaunchNoteChange } from '../protocol/daemon-launch-note-protocol'
+import type { DaemonLaunchNoteChange } from '@loom/pty-holder-protocol/protocol/daemon-launch-note-protocol'
 import { terminalSessionExitCode } from './terminal-host-returned-process'
 import { runTerminalCreation, type PendingTerminalCreation } from './terminal-creation-work'
 import type { Session } from '../sessions/session'
-import type { SessionInfo } from '../protocol/daemon-session-info'
-import type { TakePendingOutputResult } from '../protocol/daemon-rpc-contract'
-import type { TerminalSnapshot, TerminalSnapshotReadOptions } from '../protocol/terminal-snapshot'
+import type { SessionInfo } from '@loom/pty-holder-protocol/protocol/daemon-session-info'
+import type { TakePendingOutputResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalSnapshot, TerminalSnapshotReadOptions } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import type { CreateOrAttachResult } from './terminal-host-create-contract'
 import type { TerminalHostOptions } from './terminal-host-options'
 import { recordTerminalHostSessionExit } from './terminal-host-session-exit'
@@ -33,7 +33,7 @@ import {
   hasLiveTerminalHostSessions
 } from './terminal-host-session-listing'
 import { createOrAttachTerminalSession } from './terminal-host-session-create'
-import { TerminalAttachCanceledError } from '../protocol/daemon-errors'
+import { TerminalAttachCanceledError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 
 import {
   confirmTerminalHostForegroundProcess,

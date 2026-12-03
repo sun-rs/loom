@@ -8,7 +8,7 @@ import type { ArchiveHookOverride } from './removal/archive-hook-removal-gate'
 import type { WorkspaceSource } from '../workspace/creation/workspace-source'
 import type { TaskSourceContext } from '../work-items/task-source-context'
 import type { WorkspaceKey } from '../workspace/identity/workspace-scope'
-import type { TuiAgent } from '../agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type {
   GitPushTarget,
   GitWorktreeInfo,

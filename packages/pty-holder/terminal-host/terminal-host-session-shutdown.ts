@@ -3,8 +3,8 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/terminal-host/terminal-host-session-shutdown.ts
 
 import type { Session } from '../sessions/session'
-import type { TakePendingOutputResult } from '../protocol/daemon-rpc-contract'
-import type { TerminalSnapshot } from '../protocol/terminal-snapshot'
+import type { TakePendingOutputResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import { killWithDescendantSweep } from '../upstream/src/main/pty/process-retirement/pty-descendant-termination'
 import { terminateShutdownDescendants } from '../sessions/terminal-descendant-shutdown'
 

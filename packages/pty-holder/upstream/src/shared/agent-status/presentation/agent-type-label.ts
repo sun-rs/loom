@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-status/presentation/agent-type-label.ts
 
-import type { AgentType } from '../contracts/agent-status-types'
+import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 
 // Share agent names across desktop and mobile.
 const WELL_KNOWN_LABELS: Record<string, string> = {

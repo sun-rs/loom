@@ -12,7 +12,7 @@ import {
 import { PendingPtyGroupSweep } from '../upstream/src/main/pty/process-retirement/pending-pty-group-sweep'
 import { SessionTerminationController } from '../sessions/session-termination-controller'
 import { shutdownOwnedTerminalProcess } from '../terminal-host/terminal-host-session-shutdown'
-import { resolveProcessExitCause } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+import { resolveProcessExitCause } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
 
 export function createDaemonPtyPhysicalOwner(proc: pty.IPty) {
   const nativeProc: DisposableNativePty = proc

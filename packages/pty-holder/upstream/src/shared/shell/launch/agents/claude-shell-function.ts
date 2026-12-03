@@ -5,7 +5,7 @@
 import {
   ORCA_IMAGE_PROTOCOL_ENV,
   ORCA_IMAGE_PROTOCOL_VALUE
-} from '../../../terminal/images/terminal-image-protocol'
+} from '@loom/pty-holder-protocol/upstream/src/shared/terminal/images/terminal-image-protocol'
 import {
   CLAUDE_HOOK_PLUGIN_DIR_ENV,
   CLAUDE_MANAGED_HOOK_COMMAND_PATTERN

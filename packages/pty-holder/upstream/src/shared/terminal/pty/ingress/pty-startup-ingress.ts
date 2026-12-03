@@ -5,7 +5,7 @@
 import { nextQueryCandidate, parsePtyStartupQuery } from './pty-startup-query'
 import { PtyOwnerColorQueryReplies } from './pty-owner-color-query-replies'
 import { TerminalKittyKeyboardModeTracker } from '../../protocol/input-modes/terminal-kitty-keyboard-mode-tracker'
-import type { PtyOwnerBackend } from '../lifecycle/pty-owner-backend'
+import type { PtyOwnerBackend } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-owner-backend'
 import { PtyStartupReplyDelivery } from './pty-startup-reply-delivery'
 import { PtyQueryAskerWait } from './pty-query-asker-wait'
 import type { PtyQueryAskerVerdict } from './pty-query-asker-presence'
@@ -20,7 +20,7 @@ import {
   type PtyStartupIngressOptions
 } from './pty-startup-ingress-contract'
 
-import './pty-startup-ingress-intent'
+import '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-intent'
 
 // Why a default: every PTY has a startup window, because it bounds the long echo watch.
 const DEFAULT_STARTUP_WINDOW_MS = 5_000

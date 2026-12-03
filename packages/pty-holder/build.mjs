@@ -3,6 +3,7 @@ import { build } from 'esbuild'
 
 const result = await build({
   absWorkingDir: new URL('.', import.meta.url).pathname,
+  tsconfig: 'tsconfig.json',
   entryPoints: ['service.ts', 'index.ts'],
   bundle: true,
   outdir: 'dist',

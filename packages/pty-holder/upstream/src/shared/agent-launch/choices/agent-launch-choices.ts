@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/choices/agent-launch-choices.ts
 
-import { isTuiAgent } from '../catalog/tui-agent-config'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
 import { isAgentSessionOptions } from '../../agent-session/lifecycle/agent-session-record'
-import type { TuiAgent } from '../catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { AgentPermissionChoice } from '../permissions/tui-agent-permission-choice'
 
 export type AgentModelOptionChoices = { model?: string; options?: Record<string, string> }

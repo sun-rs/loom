@@ -5,19 +5,19 @@
 import {
   resolveProcessExitCause,
   type TerminalExitCause
-} from '../upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
-import type { XtermConptyOptions } from '../upstream/src/shared/terminal/pty/native-process/xterm-conpty-options'
+} from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+import type { XtermConptyOptions } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/native-process/xterm-conpty-options'
 import { HeadlessEmulator } from '../emulation/headless-emulator'
 import { projectTerminalVisibleLines } from '../emulation/terminal-screen-projection'
 import { StartupDeviceAttributesQueryFilter } from '../emulation/startup-device-attributes-responder'
-import { normalizePtySize } from '../protocol/daemon-pty-size'
+import { normalizePtySize } from '@loom/pty-holder-protocol/protocol/daemon-pty-size'
 import type { PtyIngressEmission } from '../upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-contract'
-import type { PendingOutputRecord, TakePendingOutputResult } from '../protocol/daemon-rpc-contract'
+import type { PendingOutputRecord, TakePendingOutputResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
 import type {
   TerminalSnapshot,
   TerminalVisibleProjectionSnapshot
-} from '../protocol/terminal-snapshot'
-import type { TerminalOwner } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-owner'
+} from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
+import type { TerminalOwner } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-owner'
 import type { SubprocessHandle } from './session-subprocess-handle'
 import { nudgePowerShellPromptRepaint } from './session-powershell-prompt-repaint'
 

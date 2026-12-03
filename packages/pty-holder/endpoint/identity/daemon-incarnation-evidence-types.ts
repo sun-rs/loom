@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/endpoint/identity/daemon-incarnation-evidence-types.ts
 
-import type { DaemonEndpointIdentity } from '../../protocol/daemon-hello-protocol'
+import type { DaemonEndpointIdentity } from '@loom/pty-holder-protocol/protocol/daemon-hello-protocol'
 import type {
   DaemonAuditGoneReason,
   DaemonEvidenceSource,

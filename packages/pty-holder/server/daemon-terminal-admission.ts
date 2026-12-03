@@ -21,16 +21,16 @@ import type {
   CreateOrAttachResult
 } from '../terminal-host/terminal-host-create-contract'
 import type { TerminalHost } from '../terminal-host/terminal-host'
-import { isTuiAgent } from '../upstream/src/shared/agent-launch/catalog/tui-agent-config'
-import { isSpawnIntent } from '../upstream/src/shared/terminal/pty/admission/spawn-admission-contract'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import { isSpawnIntent } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/admission/spawn-admission-contract'
 import '../upstream/src/shared/terminal/pty/ingress/pty-startup-ingress'
-import { parsePtyStartupIngressIntent } from '../upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-intent'
+import { parsePtyStartupIngressIntent } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-intent'
 import {
   isAgentSessionExecutionClaim,
   isAgentSessionSurfaceBinding
-} from '../upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
-import type { DaemonRequest } from '../protocol/daemon-rpc-contract'
-import { TerminalAttachCanceledError } from '../protocol/daemon-errors'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
+import type { DaemonRequest } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import { TerminalAttachCanceledError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 import { sessionExitCauseLogFields } from '../observability/session-exit-log-fields'
 
 type CreateOrAttachRequest = Extract<DaemonRequest, { type: 'createOrAttach' }>

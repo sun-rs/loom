@@ -3,13 +3,13 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/server/daemon-request-router.ts
 
 import type { OwnerSessionInput } from '../owner-session-input'
-import { parseDaemonLaunchNoteChange } from '../protocol/daemon-launch-note-protocol'
+import { parseDaemonLaunchNoteChange } from '@loom/pty-holder-protocol/protocol/daemon-launch-note-protocol'
 import { handleDaemonTerminalKill } from './daemon-terminal-kill'
 import {
   answerShutdownIfIdle
 } from './daemon-shutdown-requests'
 import { performance } from 'node:perf_hooks'
-import { setPtyOwnerHostColors } from '../upstream/src/shared/terminal/pty/ingress/pty-owner-color-query-colors'
+import { setPtyOwnerHostColors } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/ingress/pty-owner-color-query-colors'
 import type { ConnectedDaemonClient, DaemonClientConnections } from './daemon-client-connections'
 import type { DaemonFileLog } from '../observability/daemon-file-log'
 import type { DaemonPtySpawnPreparations } from './daemon-pty-spawn-preparations'
@@ -21,9 +21,9 @@ import type { DaemonTerminalAdmission } from './daemon-terminal-admission'
 import { DaemonHealthRequests } from '../health/daemon-health-requests'
 import type { TerminalHistorySeedTransferRegistry } from '../history/seed-transfer/terminal-history-seed-transfer-registry'
 import type { TerminalHost } from '../terminal-host/terminal-host'
-import { SessionNotFoundError } from '../protocol/daemon-errors'
-import { HOST_LOST_EXIT_CAUSE } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
-import type { DaemonRequest, GetSnapshotRequest } from '../protocol/daemon-rpc-contract'
+import { SessionNotFoundError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
+import { HOST_LOST_EXIT_CAUSE } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+import type { DaemonRequest, GetSnapshotRequest } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
 
 export type DaemonRequestRouterOptions = {
   host: TerminalHost

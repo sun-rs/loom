@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,18 +8,18 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
-import type { DaemonCreateOrAttachResult } from '../protocol/daemon-create-or-attach-result'
-import type { DaemonEvent, DataEvent } from '../protocol/daemon-stream-events'
-import type { ListSessionsResult } from '../protocol/daemon-rpc-contract'
-import type { TerminalSnapshot } from '../protocol/terminal-snapshot'
-import { probeSocketConnect } from '../endpoint/publication/daemon-endpoint-probe'
+import type { DaemonCreateOrAttachResult } from '@loom/pty-holder-protocol/protocol/daemon-create-or-attach-result'
+import type { DaemonEvent, DataEvent } from '@loom/pty-holder-protocol/protocol/daemon-stream-events'
+import type { ListSessionsResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
+import { probeSocketConnect } from '@loom/pty-holder-protocol/endpoint/publication/daemon-endpoint-probe'
 import { createOutOfProcessLauncher } from '../launch/daemon-out-of-process-launcher'
 import { DaemonSpawner, getDaemonSocketPath, getDaemonTokenPath, getMirrorTokenPath } from '../launch/daemon-spawner'
 import { cleanupDaemonForProtocol } from '../launch/daemon-protocol-cleanup'
 import { createLegacyDaemonAdapters } from '../providers/routing/daemon-legacy-adapters'
-import { PROTOCOL_VERSION } from '../protocol/daemon-protocol-version'
-import type { DaemonEndpointIdentity } from '../protocol/daemon-hello-protocol'
-import { DaemonClient } from '../transport/client/daemon-client'
+import { PROTOCOL_VERSION } from '@loom/pty-holder-protocol/protocol/daemon-protocol-version'
+import type { DaemonEndpointIdentity } from '@loom/pty-holder-protocol/protocol/daemon-hello-protocol'
+import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-client'
 import { checkDaemonHealthWithCoverage } from '../health/daemon-health'
 
 const entry = fileURLToPath(new URL('../dist/service.js', import.meta.url))
@@ -109,10 +110,12 @@ function fixture(t: TestContext) {
       protocols.add(protocolVersion)
       const child = spawn(process.execPath, ['--input-type=module', '-e', `
         import { serve } from ${JSON.stringify(entry)};
-        await serve(process.argv[1], { protocolVersion: Number(process.argv[2]) });
+        await serve(process.argv[1], { protocolVersion: Number(process.argv[2]), onIdleShutdown: () => process.exit(0) });
       `, root, String(protocolVersion)], { stdio: 'ignore', detached: true })
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(20_000) })
       child.unref()
       await eventually(() => probeSocketConnect(getDaemonSocketPath(root, protocolVersion)), (value) => value === 'connected')
+      return { exited }
     }
   }
 }
@@ -219,7 +222,7 @@ test('a mismatched protocol is rejected without touching the serving endpoint', 
 test('legacy and current protocol owners coexist; legacy retires only after its child exits', async (t) => {
   const f = fixture(t)
   const oldVersion = PROTOCOL_VERSION - 1
-  await f.startLegacy(oldVersion)
+  const { exited } = await f.startLegacy(oldVersion)
   const { client: legacy, owner: old } = await f.connect(oldVersion)
   const created = await create(legacy, f.root)
   legacy.disconnect()
@@ -247,6 +250,7 @@ test('legacy and current protocol owners coexist; legacy retires only after its 
   }
   assert.equal(await eventually(() => f.retire(oldVersion, old), Boolean), true)
   assert.equal(await eventually(() => probeSocketConnect(getDaemonSocketPath(f.root, oldVersion)), (outcome) => outcome === 'refused'), 'refused')
+  assert.deepEqual(await exited, [0, null])
   assert.equal((await attach(newClient, 'new-pty')).pid, fresh.pid)
 })
 
@@ -276,7 +280,7 @@ test('a stale installation on the same protocol preserves a live owner and repla
 
 test('loom runtime v1 exits and v2 takes over the same fake TUI without restarting the holder', async (t) => {
   const f = fixture(t)
-  const clientPath = fileURLToPath(new URL('../transport/client/daemon-client.ts', import.meta.url))
+  const clientPath = fileURLToPath(new URL('../dist/index.js', import.meta.url))
   const script = `
     import { DaemonClient } from ${JSON.stringify(clientPath)};
     const [socketPath, tokenPath, root, phase] = process.argv.slice(1);
@@ -326,7 +330,7 @@ test('PtyHost cuts status with the attach snapshot, emits a gap and resumes at a
       nativeId: 'fake-cat', profile: 'test'
     }
   })
-  const events: import('../pty-host-contract').PtyObservation[] = []
+  const events: import('@loom/pty-holder-protocol/pty-host-contract').PtyObservation[] = []
   const unsubscribe = host.subscribe((event) => events.push(event))
   try {
     const before = await host.status()

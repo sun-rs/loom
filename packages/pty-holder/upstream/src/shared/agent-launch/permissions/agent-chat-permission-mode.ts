@@ -10,8 +10,8 @@ import {
   resolveAgentPermission,
   type AgentPermissionSettings
 } from './tui-agent-permission-choice'
-import { isTuiAgent } from '../catalog/tui-agent-config'
-import type { TuiAgent } from '../catalog/tui-agent'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 /** A chat's own permission choice. Saved in chat records and settings: never rename a value. */
 export type AgentChatPermissionChoice = 'own' | AgentChatPermissionMode

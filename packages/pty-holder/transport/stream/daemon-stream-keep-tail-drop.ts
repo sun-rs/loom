@@ -3,10 +3,10 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/transport/stream/daemon-stream-keep-tail-drop.ts
 
 /** Thin the monitoring stream while retaining the complete daemon model for snapshot recovery. */
-import { clampToSafeSplitIndex } from '../framing/daemon-stream-data-split'
+import { clampToSafeSplitIndex } from '@loom/pty-holder-protocol/transport/framing/daemon-stream-data-split'
 import { recordDaemonStreamBacklogEvent } from './daemon-stream-backlog-probe'
 import type { PendingStreamDataBatch } from './daemon-stream-data-batch'
-import type { DataGapEvent } from '../../protocol/daemon-stream-events'
+import type { DataGapEvent } from '@loom/pty-holder-protocol/protocol/daemon-stream-events'
 import {
   accountDaemonStreamEntry,
   releaseDaemonStreamEntry

@@ -5,7 +5,7 @@
 import {
   parseTerminalOscColorQuery,
   type TerminalOscColorQueryParseResult
-} from '../../protocol/queries/terminal-osc-color-reply'
+} from '@loom/pty-holder-protocol/upstream/src/shared/terminal/protocol/queries/terminal-osc-color-reply'
 import {
   parseTerminalOscAppearanceQuery,
   type TerminalOscAppearanceQueryParseResult

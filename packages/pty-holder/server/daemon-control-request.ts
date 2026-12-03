@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/server/daemon-control-request.ts
 
-import { readTerminalStartFailure } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-start-failure'
+import { readTerminalStartFailure } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-start-failure'
 import type { Socket } from 'node:net'
-import { NOTIFY_PREFIX, type DaemonRequest } from '../protocol/daemon-rpc-contract'
-import { encodeNdjson } from '../upstream/src/shared/json-stream/main-process-ndjson-framer'
+import { NOTIFY_PREFIX, type DaemonRequest } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import { encodeNdjson } from '@loom/pty-holder-protocol/upstream/src/shared/json-stream/main-process-ndjson-framer'
 
 export async function answerDaemonControlRequest(
   socket: Socket,

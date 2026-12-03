@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/server/daemon-terminal-kill.ts
 
-import { SessionNotFoundError } from '../protocol/daemon-errors'
-import type { KillRequest } from '../protocol/daemon-rpc-contract'
+import { SessionNotFoundError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
+import type { KillRequest } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
 import type { TerminalHost } from '../terminal-host/terminal-host'
 import type { DaemonPtySpawnPreparations } from './daemon-pty-spawn-preparations'
 import type { DaemonSessionAttachments } from './daemon-session-attachments'

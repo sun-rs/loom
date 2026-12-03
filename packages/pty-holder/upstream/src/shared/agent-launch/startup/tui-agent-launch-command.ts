@@ -17,14 +17,14 @@ import {
 import type { AgentLaunchProfileSettings } from '../choices/tui-agent-launch-defaults'
 import { readLaunchPermissionChoice } from '../permissions/tui-agent-permission-choice'
 import type { SessionOptionValue } from '../../native-chat/input/native-chat-session-options'
-import { agentArgTerminatorIndex } from '../../agent-session/options/launch/agent-session-option-agent-args'
-import { getTuiAgentLaunchCommand, TUI_AGENT_CONFIG } from '../catalog/tui-agent-config'
+import { agentArgTerminatorIndex } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/options/launch/agent-session-option-agent-args'
+import { getTuiAgentLaunchCommand, TUI_AGENT_CONFIG } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
 import {
   quoteStartupArg,
   tokenizeStartupCommand,
   type AgentStartupShell
-} from './tui-agent-startup-shell'
-import type { TuiAgent } from '../catalog/tui-agent'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import {
   STARTUP_UPDATE_PROMPT_SUPPRESSION_ARGS,
   STARTUP_UPDATE_PROMPT_SUPPRESSION_ENV

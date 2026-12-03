@@ -3,8 +3,8 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/terminal-host/terminal-host-session-inspection-operations.ts
 
 import type { Session } from '../sessions/session'
-import type { TakePendingOutputResult } from '../protocol/daemon-rpc-contract'
-import type { TerminalSnapshot, TerminalSnapshotReadOptions } from '../protocol/terminal-snapshot'
+import type { TakePendingOutputResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalSnapshot, TerminalSnapshotReadOptions } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 
 export async function confirmTerminalHostForegroundProcess(
   session: Session | undefined,

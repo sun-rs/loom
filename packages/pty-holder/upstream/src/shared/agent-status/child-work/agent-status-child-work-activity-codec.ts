@@ -12,7 +12,7 @@ import {
   type AgentChildWorkResidency
 } from './agent-status-child-work'
 import { AGENT_STATUS_TOOL_INPUT_MAX_LENGTH } from '../contracts/agent-status-field-normalization'
-import { AGENT_STATUS_TOOL_NAME_MAX_LENGTH } from '../contracts/agent-status-types'
+import { AGENT_STATUS_TOOL_NAME_MAX_LENGTH } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import {
   hasOnlyKeys,
   isBoundedString,

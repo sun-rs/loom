@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/providers/foreground/agent-process.ts
 
-import { recognizeAgentProcessFromCommandLine } from '../../../shared/agent-status/process/agent-process-recognition'
+import { recognizeAgentProcessFromCommandLine } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import { resolveOuterWrapperForegroundProcess } from '../../../shared/agent-status/process/foreground-wrapper-agent'
 import {
   unreadableArgvName,

@@ -2,14 +2,14 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/providers/routing/daemon-legacy-adapters.ts
 
-import { probeSocketConnect as probeSocket } from '../../endpoint/publication/daemon-endpoint-probe'
-import { ensureDaemonSocketDir } from '../../endpoint/publication/daemon-socket-endpoint-path'
-import { DaemonClient } from '../../transport/client/daemon-client'
+import { probeSocketConnect as probeSocket } from '@loom/pty-holder-protocol/endpoint/publication/daemon-endpoint-probe'
+import { ensureDaemonSocketDir } from '@loom/pty-holder-protocol/endpoint/publication/daemon-socket-endpoint-path'
+import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-client'
 import { getDaemonSocketPath, getDaemonTokenPath } from '../../launch/daemon-spawner'
 import {
   PREVIOUS_DAEMON_PROTOCOL_VERSIONS,
   STABLE_PANE_ATTACH_ONLY_DAEMON_PROTOCOL_VERSION
-} from '../../protocol/daemon-protocol-version'
+} from '@loom/pty-holder-protocol/protocol/daemon-protocol-version'
 
 /** Keep each legacy owner on its original protocol and endpoint. */
 export async function createLegacyDaemonAdapters(

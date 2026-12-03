@@ -36,7 +36,7 @@ import type {
   AgentSessionSwitchProviderResult
 } from './lifecycle/provider-switch/agent-session-provider-switch'
 export type { AgentSessionPendingProviderSwitchSummary, AgentSessionSwitchProviderResult }
-import type { AgentProviderSessionMetadata } from './lifecycle/agent-session-resume'
+import type { AgentProviderSessionMetadata } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/agent-session-resume'
 import type { NativeChatSubagentEntry } from '../native-chat/native-chat-types'
 import type { AgentSessionStatusPermissionFields } from './options/permissions/agent-session-status-permission-fields'
 import type { StructuredAgentSessionProjectedStatus } from './view/structured-agent-session-projection'

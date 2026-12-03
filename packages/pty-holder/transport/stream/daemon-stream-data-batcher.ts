@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/transport/stream/daemon-stream-data-batcher.ts
 
 import type { Socket } from 'node:net'
-import { NDJSON_MAX_LINE_BYTES } from '../../upstream/src/shared/json-stream/main-process-ndjson-framer'
+import { NDJSON_MAX_LINE_BYTES } from '@loom/pty-holder-protocol/upstream/src/shared/json-stream/main-process-ndjson-framer'
 import { recordDaemonStreamBacklogEvent } from './daemon-stream-backlog-probe'
 import { DaemonStreamBackpressure } from './daemon-stream-backpressure'
 import {
@@ -14,12 +14,12 @@ import { DaemonStreamHeldRefill } from './daemon-stream-held-refill'
 import {
   clampToSafeBulkWriteSplitIndex,
   streamFramesFor
-} from '../framing/daemon-stream-data-split'
+} from '@loom/pty-holder-protocol/transport/framing/daemon-stream-data-split'
 import {
   createPendingStreamDataBatch,
   type PendingStreamDataBatch
 } from './daemon-stream-data-batch'
-import type { DaemonEvent } from '../../protocol/daemon-stream-events'
+import type { DaemonEvent } from '@loom/pty-holder-protocol/protocol/daemon-stream-events'
 import {
   appendDaemonStreamData,
   flushDaemonStreamSession,

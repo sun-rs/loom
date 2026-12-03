@@ -5,7 +5,7 @@
 import { win32 as pathWin32 } from 'node:path'
 import { isTerminalScopeWrapper } from '../process-scopes/terminal-scopes-runtime'
 import { isShellProcess } from '../upstream/src/shared/agent-status/process/shell-process-detection'
-import { isAgentForegroundWrapperProcess } from '../upstream/src/shared/agent-status/process/agent-process-recognition'
+import { isAgentForegroundWrapperProcess } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import { shouldInspectOuterWrapperForegroundName } from '../upstream/src/shared/agent-status/process/foreground-wrapper-agent'
 
 function normalizeForegroundProcessName(processName: string | null | undefined): string | null {

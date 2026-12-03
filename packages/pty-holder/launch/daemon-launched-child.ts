@@ -4,7 +4,7 @@
 
 import type { ChildProcess } from 'node:child_process'
 import { DAEMON_EXIT_ENDPOINT_OCCUPIED } from '../endpoint/publication/daemon-endpoint-ownership'
-import type { DaemonEndpointIdentity } from '../protocol/daemon-hello-protocol'
+import type { DaemonEndpointIdentity } from '@loom/pty-holder-protocol/protocol/daemon-hello-protocol'
 import {
   spawnDaemonChildProcess,
   type DaemonChildSpawnOptions

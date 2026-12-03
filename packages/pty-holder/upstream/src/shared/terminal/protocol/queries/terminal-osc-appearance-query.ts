@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/terminal/protocol/queries/terminal-osc-appearance-query.ts
 
-import { findOscTerminatorStart, parseTerminalOscTerminator } from './terminal-osc-color-reply'
+import { findOscTerminatorStart, parseTerminalOscTerminator } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/protocol/queries/terminal-osc-color-reply'
 
 export type TerminalOscSpecialColorSlot = 'foreground' | 'background' | 'cursor'
 

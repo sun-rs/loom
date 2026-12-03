@@ -11,7 +11,7 @@ import {
   AGENT_STATUS_TOOL_INPUT_MAX_LENGTH,
   normalizeOptionalField
 } from '../../agent-status/contracts/agent-status-field-normalization'
-import { AGENT_STATUS_TOOL_NAME_MAX_LENGTH } from '../../agent-status/contracts/agent-status-types'
+import { AGENT_STATUS_TOOL_NAME_MAX_LENGTH } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 
 /** What the prompts waiting on the person ask, so a list can say it without the chat's rows:
  *  the first one's approval tool and command line, or question text, and whether all are questions. */

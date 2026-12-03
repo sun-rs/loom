@@ -4,7 +4,7 @@
 
 import type { ClaimedAgentPtyOwnerRegistry } from '../upstream/src/shared/agent-session/lifecycle/leases/claimed-agent-pty-owner'
 import type { Session } from '../sessions/session'
-import type { SessionInfo } from '../protocol/daemon-session-info'
+import type { SessionInfo } from '@loom/pty-holder-protocol/protocol/daemon-session-info'
 
 // Why a side table: only the listing reads it, and Session is at its max-lines cap.
 const spawnPaneKeys = new WeakMap<Session, string>()

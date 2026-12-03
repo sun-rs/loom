@@ -3,11 +3,11 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/terminal-host/terminal-host-options.ts
 
 import type { PtyCreationDisposition } from '../upstream/src/shared/terminal/pty/lifecycle/pty-creation-disposition'
-import type { StartupCommandDelivery } from '../upstream/src/shared/agent-launch/startup/codex-startup-delivery'
-import type { TuiAgent } from '../upstream/src/shared/agent-launch/catalog/tui-agent'
+import type { StartupCommandDelivery } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/codex-startup-delivery'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { SubprocessHandle } from '../sessions/session-subprocess-handle'
-import type { TakePendingOutputResult } from '../protocol/daemon-rpc-contract'
-import type { TerminalSnapshot } from '../protocol/terminal-snapshot'
+import type { TakePendingOutputResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 
 import type { Session } from '../sessions/session'
 

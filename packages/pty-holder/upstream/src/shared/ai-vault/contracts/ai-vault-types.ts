@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/ai-vault/contracts/ai-vault-types.ts
 
 import type { AiVaultScanIssueText } from '../scanning/ai-vault-scan-issue-copy'
-import type { TuiAgent } from '../../agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { AgentSessionAccountHome } from '../../agent-session/lifecycle/accounts/agent-session-account-home'
 import type { ExecutionHostId, ExecutionHostScope } from '../../execution-host/execution-host'
 

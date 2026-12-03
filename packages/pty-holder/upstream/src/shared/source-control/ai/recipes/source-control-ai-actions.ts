@@ -9,8 +9,8 @@ import {
   type ActionArgumentChoices
 } from './source-control-action-argument-document'
 import { isCustomAgentId, type CustomAgentId } from '../generation/commit-message-agent-spec'
-import { isTuiAgent } from '../../../agent-launch/catalog/tui-agent-config'
-import type { TuiAgent } from '../../../agent-launch/catalog/tui-agent'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { AgentPermissionChoice } from '../../../agent-launch/permissions/tui-agent-permission-choice'
 import {
   isRecord,

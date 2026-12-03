@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-session/journal/agent-session-journal-identity.ts
 
-import type { AgentType } from '../../agent-status/contracts/agent-status-types'
+import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import type { AgentSessionProviderHandle } from '../lifecycle/provider-handles/agent-session-provider-handle'
 
 /** Epoch-qualified position in one journal. `sequence` 0 means "before the first row". */

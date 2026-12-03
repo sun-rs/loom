@@ -2,30 +2,30 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/providers/pty/provider-contract.ts
 
-import type { DaemonLaunchNoteChange } from '../../../../../protocol/daemon-launch-note-protocol'
+import type { DaemonLaunchNoteChange } from '@loom/pty-holder-protocol/protocol/daemon-launch-note-protocol'
 import type {
   PtyFencedTerminationRequest,
   PtyFencedTerminationOutcome
-} from '../../../shared/terminal/pty/lifecycle/pty-fenced-termination'
-import type { SpawnIntent } from '../../../shared/terminal/pty/admission/spawn-admission-contract'
-import type { TuiAgent } from '../../../shared/agent-launch/catalog/tui-agent'
+} from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-fenced-termination'
+import type { SpawnIntent } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/admission/spawn-admission-contract'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { AgentWorkspaceTrustSpawnRequest } from '../../../shared/agent-launch/permissions/agent-workspace-trust-spawn-request'
-import type { PtyStartupIngressIntent } from '../../../shared/terminal/pty/ingress/pty-startup-ingress-intent'
-import type { TerminalOscColorQueryReplyColors } from '../../../shared/terminal/protocol/queries/terminal-osc-color-reply'
-import type { StartupCommandDelivery } from '../../../shared/agent-launch/startup/codex-startup-delivery'
-import type { TerminalOscLinkRange } from '../../../shared/terminal/links/terminal-osc-link-ranges'
+import type { PtyStartupIngressIntent } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-intent'
+import type { TerminalOscColorQueryReplyColors } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/protocol/queries/terminal-osc-color-reply'
+import type { StartupCommandDelivery } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/codex-startup-delivery'
+import type { TerminalOscLinkRange } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/links/terminal-osc-link-ranges'
 import type { PtyBackgroundStreamEvent, PtyDataEvent } from './events'
 import type { PtySpawnResult } from './spawn-result'
-import type { PtyIncarnationId } from '../../../shared/terminal/pty/lifecycle/pty-incarnation'
+import type { PtyIncarnationId } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-incarnation'
 import type {
   AgentSessionExecutionClaim,
   AgentSessionSurfaceBinding
-} from '../../../shared/agent-session/lifecycle/operations/agent-session-host-authority'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
 import type { PtyProcessInfo } from './process-info'
-import type { TerminalExitCause } from '../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
-import type { TerminalOwner } from '../../../shared/terminal/pty/lifecycle/terminal-owner'
-import type { WriteSettlement } from '../../../shared/terminal/pty/lifecycle/pty-write-settlement'
-import type { RuntimeTerminalProjection } from '../../../shared/terminal/runtime/runtime-terminal-contracts'
+import type { TerminalExitCause } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+import type { TerminalOwner } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-owner'
+import type { WriteSettlement } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-write-settlement'
+import type { RuntimeTerminalProjection } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/runtime/runtime-terminal-contracts'
 
 export type PtyProviderBufferSnapshotOptions = {
   scrollbackRows?: number

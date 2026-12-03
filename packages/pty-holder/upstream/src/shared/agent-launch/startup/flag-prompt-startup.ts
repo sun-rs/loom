@@ -3,11 +3,11 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/startup/flag-prompt-startup.ts
 
 import type { AgentStartupPlan } from './tui-agent-startup'
-import type { SleepingAgentLaunchConfig } from '../../agent-session/lifecycle/agent-session-resume'
+import type { SleepingAgentLaunchConfig } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/agent-session-resume'
 import type { SessionOptionValue } from '../../native-chat/input/native-chat-session-options'
-import type { TuiAgent } from '../catalog/tui-agent'
-import { TUI_AGENT_CONFIG } from '../catalog/tui-agent-config'
-import { tokenizeStartupCommand, type AgentStartupShell } from './tui-agent-startup-shell'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
+import { TUI_AGENT_CONFIG } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import { tokenizeStartupCommand, type AgentStartupShell } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
 import { findOpenCodeRunCommand } from '../../agent-status/process/opencode-headless-command'
 import { openCodeStartupPromptEnv } from './opencode-startup-prompt'
 

@@ -12,7 +12,7 @@ import {
   type DaemonEndpointOwnershipState,
   type DaemonSocketIdentity
 } from './daemon-endpoint-ownership'
-import { probeSocketConnect } from './daemon-endpoint-probe'
+import { probeSocketConnect } from '@loom/pty-holder-protocol/endpoint/publication/daemon-endpoint-probe'
 import { unlinkOwnedDaemonPidFile, unlinkOwnedDaemonTokenFile } from '../../launch/daemon-spawner'
 
 type DaemonEndpointLifecycleOptions = {

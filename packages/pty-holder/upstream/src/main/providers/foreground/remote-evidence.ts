@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/providers/foreground/remote-evidence.ts
 
 import { hasControllingTty } from '../../../shared/terminal/pty/native-process/posix-controlling-terminal'
-import { recognizeAgentProcessFromCommandLine } from '../../../shared/agent-status/process/agent-process-recognition'
+import { recognizeAgentProcessFromCommandLine } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import type {
   PosixFence,
   RemoteForegroundEvidence,

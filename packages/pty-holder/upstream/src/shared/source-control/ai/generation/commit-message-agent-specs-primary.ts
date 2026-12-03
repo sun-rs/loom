@@ -6,7 +6,7 @@ import {
   claudeBackgroundArgs,
   claudeTextGenerationToolArgs
 } from '../../../text-generation/launch/claude-background-run-isolation'
-import type { TuiAgent } from '../../../agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type {
   CommitMessageAgentSpec,
   CommitMessageModel,

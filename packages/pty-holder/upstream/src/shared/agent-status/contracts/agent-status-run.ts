@@ -5,8 +5,8 @@
 import {
   isAgentHookSource,
   type AgentHookSource
-} from '../../agent-hook-listener/transport/agent-hook-relay'
-import type { AgentProviderSessionKey } from '../../agent-session/lifecycle/agent-session-resume'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-hook-listener/transport/agent-hook-relay'
+import type { AgentProviderSessionKey } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/agent-session-resume'
 
 export const AGENT_STATUS_PROVIDER_SESSION_CHAIN_MAX = 256
 

@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/keybindings/types.ts
 
 import type { KeybindingReasonCode } from './keybinding-diagnostic-copy'
-import type { TuiAgent } from '../agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 export type KeybindingScope =
   | 'global'

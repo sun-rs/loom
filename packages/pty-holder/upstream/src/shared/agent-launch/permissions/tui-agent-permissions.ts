@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/permissions/tui-agent-permissions.ts
 
-import { TUI_AGENT_CONFIG } from '../catalog/tui-agent-config'
-import type { TuiAgent } from '../catalog/tui-agent'
+import { TUI_AGENT_CONFIG } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 export type AgentPermissionMode = 'yolo' | 'manual' | 'auto' | 'mixed'
 

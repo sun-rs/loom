@@ -7,13 +7,25 @@
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["node"],
+    "types": [
+      "node"
+    ],
     "paths": {
-      "@loom/pty-holder-write/*": [
-        "../pty-holder-write/*",
-        "../../../pty-host-2/packages/pty-holder-write/*"
+      "@loom/pty-holder-protocol": [
+        "../pty-holder-protocol/index.ts"
+      ],
+      "@loom/pty-holder-protocol/*": [
+        "../pty-holder-protocol/*"
+      ],
+      "@loom/pty-holder-write": [
+        "../pty-holder-write/index.ts",
+        "../../../pty-host-2/packages/pty-holder-write/index.ts"
       ]
     }
   },
-  "include": ["index.ts", "service.ts", "test/*.ts"]
+  "include": [
+    "index.ts",
+    "service.ts",
+    "test/*.ts"
+  ]
 }

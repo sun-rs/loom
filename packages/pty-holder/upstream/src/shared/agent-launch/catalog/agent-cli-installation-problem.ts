@@ -4,8 +4,8 @@
 
 import { isValidAppVersion } from '../../app-lifecycle/identity/app-version'
 import type { CodexInstallationProblem } from '../startup/codex-cli-installation'
-import type { TuiAgent } from './tui-agent'
-import { isTuiAgent } from './tui-agent-config'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
 
 /** Name the agent in installation refusals so replays/mobile can identify it without chat context. */
 export type AgentCliInstallationProblem = {

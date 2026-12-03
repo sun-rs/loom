@@ -24,7 +24,7 @@ import {
 } from './providers/pi-compatible-synthetic-title'
 import { resolveCanonicalPaneAgentIdentity } from '../identity/pane-agent-identity-adapter'
 import { memoizeTitleClassification } from './terminal-title-classification-memo'
-import type { TerminalAgent } from '../identity/terminal-agent'
+import type { TerminalAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/identity/terminal-agent'
 
 export const CLAUDE_IDLE = '\u2733' // ✳ (eight-spoked asterisk — Claude Code idle prefix)
 const CLAUDE_MANAGEMENT_TITLE_RE =

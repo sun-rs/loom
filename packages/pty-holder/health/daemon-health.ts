@@ -6,15 +6,15 @@ import { randomUUID } from 'node:crypto'
 import type { OrcadDaemonHealthVerdict } from '../upstream/src/shared/remote-runtime/orcad-distribution/orcad-health-types'
 import { existsSync, readFileSync } from 'node:fs'
 import { connect, type Socket } from 'node:net'
-import { encodeNdjson } from '../upstream/src/shared/json-stream/main-process-ndjson-framer'
+import { encodeNdjson } from '@loom/pty-holder-protocol/upstream/src/shared/json-stream/main-process-ndjson-framer'
 import { ptySpawnHealthPlatformCoverage } from './daemon-health-identity'
-import { daemonSocketDirIsTrusted } from '../endpoint/publication/daemon-socket-endpoint-path'
-import { PROTOCOL_VERSION } from '../protocol/daemon-protocol-version'
-import type { HelloMessage, HelloResponse } from '../protocol/daemon-hello-protocol'
+import { daemonSocketDirIsTrusted } from '@loom/pty-holder-protocol/endpoint/publication/daemon-socket-endpoint-path'
+import { PROTOCOL_VERSION } from '@loom/pty-holder-protocol/protocol/daemon-protocol-version'
+import type { HelloMessage, HelloResponse } from '@loom/pty-holder-protocol/protocol/daemon-hello-protocol'
 import type {
   SystemResolverHealth,
   SystemResolverHealthResult
-} from '../protocol/daemon-rpc-contract'
+} from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
 
 const HEALTH_CHECK_TIMEOUT_MS = 3_000
 const RESOLVER_HEALTH_CHECK_TIMEOUT_MS = 3_000

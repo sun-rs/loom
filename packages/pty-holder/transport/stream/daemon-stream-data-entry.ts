@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/transport/stream/daemon-stream-data-entry.ts
 
 import type { PendingStreamDataBatch } from './daemon-stream-data-batch'
-import type { StreamFrames, StreamWriteChunk } from '../framing/daemon-stream-data-split'
+import type { StreamFrames, StreamWriteChunk } from '@loom/pty-holder-protocol/transport/framing/daemon-stream-data-split'
 import { accountDaemonStreamEntry } from './daemon-stream-entry-accounting'
 
 export type DaemonStreamEnqueueOptions = {

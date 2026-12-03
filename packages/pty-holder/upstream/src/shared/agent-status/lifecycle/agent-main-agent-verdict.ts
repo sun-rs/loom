@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-status/lifecycle/agent-main-agent-verdict.ts
 
 import { isAgentTurnOutcome, type AgentTurnOutcome } from './agent-turn-outcome'
-import type { AgentStatusState } from '../contracts/agent-status-types'
+import type { AgentStatusState } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import type { AgentMainAgentStatus } from './main-agent-status'
 
 export type AgentMainAgentVerdictSource = {

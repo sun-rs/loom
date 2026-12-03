@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/editor/formatting/editor-formatter.ts
 
 import { z } from 'zod'
-import { tokenizeCustomCommandTemplate } from '../../source-control/ai/generation/commit-message-prompt'
+import { tokenizeCustomCommandTemplate } from '@loom/pty-holder-protocol/upstream/src/shared/source-control/ai/generation/commit-message-prompt'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 
 export const editorFormatterSchema = lazyZodSchema(() =>

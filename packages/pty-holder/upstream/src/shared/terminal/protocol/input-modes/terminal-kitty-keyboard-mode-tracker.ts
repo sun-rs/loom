@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/terminal/protocol/input-modes/terminal-kitty-keyboard-mode-tracker.ts
 
-import { ownRetainedString } from '../../../text/own-retained-string'
+import { ownRetainedString } from '@loom/pty-holder-protocol/upstream/src/shared/text/own-retained-string'
 import { parseTerminalKittyKeyboardFlags } from './terminal-kitty-keyboard-flags'
 
 // Carry split PTY/SSH escapes while bounding malformed streams.

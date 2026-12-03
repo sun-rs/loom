@@ -9,7 +9,7 @@ import {
   nodePtyNativeBuildEntryDir,
   usesNodePtySpawnHelper
 } from '../../orcad/native-runtime/node-pty-spawn-helper'
-import { TERMINAL_SPAWN_ISSUE_REQUEST } from '../../../shared/terminal/pty/lifecycle/terminal-spawn-error-copy'
+import { TERMINAL_SPAWN_ISSUE_REQUEST } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-spawn-error-copy'
 import {
   hostReportsChildExitStatus,
   wrapShellSpawnForMacosTccAttribution

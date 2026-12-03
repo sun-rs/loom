@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/sessions/session-shell-ready-barrier.ts
 
-import { shellReadyMarkerComesFromLineEditor } from '../upstream/src/shared/terminal/output/shell-ready-marker-timing'
+import { shellReadyMarkerComesFromLineEditor } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/output/shell-ready-marker-timing'
 import { extractOnlyTerminalQueryReplies } from '../upstream/src/shared/terminal/protocol/queries/terminal-query-reply'
 import {
   installDeviceAttributesResponder,
@@ -18,7 +18,7 @@ import {
 import type { HeadlessEmulator } from '../emulation/headless-emulator'
 import type { SubprocessHandle } from './session-subprocess-handle'
 import { basename } from 'node:path'
-import type { ShellReadyState } from '../protocol/daemon-rpc-contract'
+import type { ShellReadyState } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
 
 const SHELL_READY_TIMEOUT_MS = 15_000
 // Ctrl+U kills typed text left of the cursor in zsh, bash and fish, the only shells this barrier holds commands for.

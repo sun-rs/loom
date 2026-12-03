@@ -6,7 +6,7 @@ import type { PosixIdlePtyGuard } from '../upstream/src/main/pty/process-retirem
 import type { PtyForegroundGroupReader } from '../upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-contract'
 import type { TerminalForegroundSample } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-foreground-observation'
 import type { PtyChildProcessVerdict } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-process-inspection'
-import type { TerminalExitCause } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+import type { TerminalExitCause } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
 
 import type { JobTerminationOutcome } from '../upstream/src/main/windows/windows-pty-job'
 

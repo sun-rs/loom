@@ -2,19 +2,19 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/terminal-host/terminal-host-create-contract.ts
 
-import type { DaemonLaunchNote } from '../protocol/daemon-launch-note-protocol'
-import type { StartupCommandDelivery } from '../upstream/src/shared/agent-launch/startup/codex-startup-delivery'
-import type { TuiAgent } from '../upstream/src/shared/agent-launch/catalog/tui-agent'
-import type { ShellReadyState } from '../protocol/daemon-rpc-contract'
-import type { TerminalSnapshot } from '../protocol/terminal-snapshot'
-import type { PtyStartupIngressIntent } from '../upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-intent'
+import type { DaemonLaunchNote } from '@loom/pty-holder-protocol/protocol/daemon-launch-note-protocol'
+import type { StartupCommandDelivery } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/codex-startup-delivery'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
+import type { ShellReadyState } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
+import type { PtyStartupIngressIntent } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-intent'
 import type {
   AgentSessionClaimedSpawnResult,
   AgentSessionExecutionClaim,
   AgentSessionSurfaceBinding
-} from '../upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
-import type { PtyIncarnationId } from '../upstream/src/shared/terminal/pty/lifecycle/pty-incarnation'
-import type { TerminalExitCause } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
+import type { PtyIncarnationId } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-incarnation'
+import type { TerminalExitCause } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
 
 export type CreateOrAttachOptions = {
   sessionId: string

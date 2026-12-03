@@ -2,16 +2,16 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/providers/pty/spawn-result.ts
 
-import type { DaemonLaunchNote } from '../../../../../protocol/daemon-launch-note-protocol'
-import type { TerminalExitCause } from '../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
-import type { TerminalLaunchResult } from '../../../shared/agent-session/lifecycle/agent-session-resume'
-import type { TerminalOscLinkRange } from '../../../shared/terminal/links/terminal-osc-link-ranges'
-import type { TuiAgent } from '../../../shared/agent-launch/catalog/tui-agent'
-import type { AgentSessionClaimedSpawnResult } from '../../../shared/agent-session/lifecycle/operations/agent-session-host-authority'
-import type { PtyIncarnationId } from '../../../shared/terminal/pty/lifecycle/pty-incarnation'
-import type { TerminalOwner } from '../../../shared/terminal/pty/lifecycle/terminal-owner'
+import type { DaemonLaunchNote } from '@loom/pty-holder-protocol/protocol/daemon-launch-note-protocol'
+import type { TerminalExitCause } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+import type { TerminalLaunchResult } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/agent-session-resume'
+import type { TerminalOscLinkRange } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/links/terminal-osc-link-ranges'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
+import type { AgentSessionClaimedSpawnResult } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
+import type { PtyIncarnationId } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-incarnation'
+import type { TerminalOwner } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-owner'
 import type { OpenCodeCliCapabilities } from '../../../shared/agent-launch/startup/opencode-cli-version'
-import type { HostTerminalUsage } from '../../../shared/terminal/runtime-policy/terminal-limit-policy'
+import type { HostTerminalUsage } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/runtime-policy/terminal-limit-policy'
 
 export type PtySpawnResult = TerminalLaunchResult & {
   /** Execution-host probe; absent on older hosts and reattachments. */

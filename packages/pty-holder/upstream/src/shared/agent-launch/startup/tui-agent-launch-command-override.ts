@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/startup/tui-agent-launch-command-override.ts
 
 import type { GlobalSettings } from '../../settings/global-settings-types'
-import type { TuiAgent } from '../catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import { parseAgentCommand } from './agent-command-plan'
 
 /** Literal program and prefix; chat never evaluates shell syntax. */

@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/workspace-layout/tab-groups/tab-types.ts
 
 import type { AiVaultSessionTitle } from '../../ai-vault/contracts/ai-vault-session-title'
-import type { AgentType } from '../../agent-status/contracts/agent-status-types'
+import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import type { ExecutionHostId } from '../../execution-host/execution-host'
 
 export type TabGroupSplitDirection = 'horizontal' | 'vertical'

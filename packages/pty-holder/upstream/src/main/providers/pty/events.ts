@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/providers/pty/events.ts
 
-import type { TerminalGitHubPRLink } from '../../../shared/terminal/links/terminal-github-pr-link-detector'
+import type { TerminalGitHubPRLink } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/links/terminal-github-pr-link-detector'
 
 export type PtyDataEvent = {
   id: string

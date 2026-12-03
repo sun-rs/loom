@@ -4,8 +4,8 @@
 
 import { isOpenCodeRunCommand } from '../../agent-status/process/opencode-headless-command'
 import { sha256 } from '../../hashing/sha256'
-import { tokenizeStartupCommand, type AgentStartupShell } from './tui-agent-startup-shell'
-import type { TuiAgent } from '../catalog/tui-agent'
+import { tokenizeStartupCommand, type AgentStartupShell } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 export const OPENCODE_STARTUP_PROMPT_SHA256_ENV = 'ORCA_OPENCODE_STARTUP_PROMPT_SHA256'
 export const OPENCODE_STARTUP_PROMPT_NONCE_ENV = 'ORCA_OPENCODE_STARTUP_PROMPT_NONCE'

@@ -14,8 +14,8 @@ import type {
   PaneAgentRunKey
 } from './pane-agent-identity-resolver'
 
-import type { TerminalAgent } from './terminal-agent'
-import type { TuiAgent } from '../../agent-launch/catalog/tui-agent'
+import type { TerminalAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/identity/terminal-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 /** All adapters delegate here so ranking, ambiguity and run eligibility cannot drift. */
 

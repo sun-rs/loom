@@ -8,7 +8,7 @@ import {
   isPosixStartupShell,
   tokenizeStartupCommand,
   type AgentStartupShell
-} from './tui-agent-startup-shell'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
 
 const POSIX_ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 

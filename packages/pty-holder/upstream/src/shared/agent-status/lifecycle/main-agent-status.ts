@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-status/lifecycle/main-agent-status.ts
 
-import type { AgentStatusState } from '../contracts/agent-status-types'
+import type { AgentStatusState } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import type { AgentTurnOutcome } from './agent-turn-outcome'
 
 /** Main agent state, distinct from the row’s child-folded state (a settled main agent with live children still reads working).

@@ -11,7 +11,7 @@ import {
   TERMINAL_VIEW_ANSI_COLOR_COUNT,
   type TerminalViewAttributes,
   type TerminalViewRgb
-} from '../upstream/src/shared/terminal/protocol/queries/terminal-view-attributes'
+} from '@loom/pty-holder-protocol/upstream/src/shared/terminal/protocol/queries/terminal-view-attributes'
 import { installProgramStatusQueryResponder } from '../upstream/src/shared/program-status/query-responder'
 
 type ViewAttributeParser = Pick<Terminal['parser'], 'registerOscHandler' | 'registerCsiHandler'>

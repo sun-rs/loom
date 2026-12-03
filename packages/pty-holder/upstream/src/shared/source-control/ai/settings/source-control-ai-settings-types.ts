@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/source-control/ai/settings/source-control-ai-settings-types.ts
 
 import type { CommitMessageAiModelCapability } from '../generation/commit-message-ai-types'
-import type { TuiAgent } from '../../../agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { CustomAgentId } from '../generation/commit-message-agent-spec'
 import type {
   SourceControlAiActionDefaults,

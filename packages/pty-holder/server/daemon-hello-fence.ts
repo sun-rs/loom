@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/server/daemon-hello-fence.ts
 
 import type { Socket } from 'node:net'
-import { encodeNdjson } from '../upstream/src/shared/json-stream/main-process-ndjson-framer'
+import { encodeNdjson } from '@loom/pty-holder-protocol/upstream/src/shared/json-stream/main-process-ndjson-framer'
 
 /** The refusal a client retries: it reconnects and says hello again. */
 export function retryableHelloRefusal(): string {

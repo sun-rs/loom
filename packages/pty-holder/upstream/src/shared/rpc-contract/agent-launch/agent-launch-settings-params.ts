@@ -4,9 +4,9 @@
 
 import * as z from 'zod'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
-import { isTuiAgent } from '../../agent-launch/catalog/tui-agent-config'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
 import { AGENT_PERMISSION_CHOICES } from '../../agent-launch/permissions/tui-agent-permission-choice'
-import type { TuiAgent } from '../../agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 const Agent = lazyZodSchema(() =>
   z.custom<TuiAgent>((value) => typeof value === 'string' && isTuiAgent(value))

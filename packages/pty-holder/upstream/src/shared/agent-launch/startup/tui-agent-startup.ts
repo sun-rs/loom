@@ -2,23 +2,23 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/startup/tui-agent-startup.ts
 
-import { withFreshOmpLaunch, isFreshOmpLaunchCommand } from './omp-fresh-launch'
-import { withOmpDraftCleanup } from './omp-draft-launch'
+import { withFreshOmpLaunch, isFreshOmpLaunchCommand } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/omp-fresh-launch'
+import { withOmpDraftCleanup } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/omp-draft-launch'
 import '../../agent-status/process/shell-process-detection'
-import type { SleepingAgentLaunchConfig } from '../../agent-session/lifecycle/agent-session-resume'
+import type { SleepingAgentLaunchConfig } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/agent-session-resume'
 import {
   clearEnvCommand,
   commandSeparator,
   quoteStartupArg,
   resolveStartupShell,
   type AgentStartupShell
-} from './tui-agent-startup-shell'
-import { TUI_AGENT_CONFIG } from '../catalog/tui-agent-config'
-import type { StartupCommandDelivery } from './codex-startup-delivery'
-import { buildSleepingAgentLaunchConfig } from '../../agent-session/lifecycle/resume/sleeping-agent-launch-config'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
+import { TUI_AGENT_CONFIG } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import type { StartupCommandDelivery } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/codex-startup-delivery'
+import { buildSleepingAgentLaunchConfig } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/resume/sleeping-agent-launch-config'
 import { planHermesStartupQuery } from './hermes-startup-query'
 import { inlineAgentDraftFitsPlatform } from './agent-draft-platform-limit'
-import type { TuiAgent } from '../catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { SessionOptionValue } from '../../native-chat/input/native-chat-session-options'
 import { resolveAgentLaunchCommand } from './tui-agent-launch-command'
 import { argvPromptSeparator } from './argv-prompt-separator'

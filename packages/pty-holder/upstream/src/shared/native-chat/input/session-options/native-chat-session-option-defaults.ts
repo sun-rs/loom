@@ -3,8 +3,8 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/native-chat/input/session-options/native-chat-session-option-defaults.ts
 
 import { resolveAgentChoiceLayers } from '../../../agent-launch/choices/agent-choice-layers'
-import { isTuiAgent } from '../../../agent-launch/catalog/tui-agent-config'
-import type { AgentType } from '../../../agent-status/contracts/agent-status-types'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import {
   isAgentChatPermissionChoice,
   newChatPermissionModeForSettings,

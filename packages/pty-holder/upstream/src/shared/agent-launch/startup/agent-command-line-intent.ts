@@ -6,11 +6,11 @@ import {
   COMMAND_TOKEN_SCAN_MAX_CHARS,
   getCommandTokenPathBasename,
   getFirstCommandToken
-} from '../../shell/command-resolution/command-token-scanner'
+} from '@loom/pty-holder-protocol/upstream/src/shared/shell/command-resolution/command-token-scanner'
 import {
   recognizeAgentProcessFromCommandLine,
   type RecognizedAgentProcess
-} from '../../agent-status/process/agent-process-recognition'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 
 const SLEEP_PREFIX =
   /^[ \t]*(?:sleep|\/bin\/sleep|\/usr\/bin\/sleep)[ \t]+(?:\d+(?:\.\d+)?|\.\d+)[smhd]?[ \t]*&&[ \t]*/

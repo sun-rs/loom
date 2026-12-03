@@ -4,7 +4,8 @@
 
 import type { DaemonFileLog } from '../observability/daemon-file-log'
 import type { TerminalHostOptions } from '../terminal-host/terminal-host-options'
-import type { OwnerInputFactory } from '../owner-input-port'
+import type { OwnerPromptAccess } from '../owner-input-port'
+import type { OwnerWriteFactory } from '@loom/pty-holder-protocol/write-port'
 
 export type DaemonServerOptions = {
   socketPath: string
@@ -25,7 +26,8 @@ export type DaemonServerOptions = {
   onAuthenticatedClientPair?: () => void
   log?: DaemonFileLog
   mirrorTokens?: { observe: string; manual: string }
-  ownerInputFactory?: OwnerInputFactory
+  ownerInputFactory?: OwnerWriteFactory
+  ownerPrompt?: OwnerPromptAccess
   disposeOwnerInput?: () => void
   spawnSubprocess: TerminalHostOptions['spawnSubprocess']
 }

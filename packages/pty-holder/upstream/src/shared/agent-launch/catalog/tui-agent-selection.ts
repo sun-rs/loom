@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/catalog/tui-agent-selection.ts
 
-import type { TuiAgent } from './tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { GlobalSettings } from '../../settings/global-settings-types'
-import { isTuiAgent } from './tui-agent-config'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
 
 export function installedAgentRefusal(
   agent: TuiAgent,

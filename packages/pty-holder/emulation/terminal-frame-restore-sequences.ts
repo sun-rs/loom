@@ -11,7 +11,7 @@ import {
   type SavedCursorRegister
 } from '../upstream/src/shared/terminal/replay/terminal-serialize-absolute-cursor'
 
-import type { TerminalModes } from '../protocol/terminal-modes'
+import type { TerminalModes } from '@loom/pty-holder-protocol/protocol/terminal-modes'
 
 export function buildFrameRestoreSnapshotFields(
   serializer: SerializeAddon,

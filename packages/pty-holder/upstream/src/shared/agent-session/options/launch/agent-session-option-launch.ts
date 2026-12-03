@@ -11,7 +11,7 @@ import {
   hasAgentModelOptionValues,
   yieldAgentChoicesToArgs
 } from '../../../agent-launch/choices/agent-choice-layers'
-import type { AgentType } from '../../../agent-status/contracts/agent-status-types'
+import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import {
   findCatalogModel,
   getAgentSessionOptionLaunchCatalog
@@ -28,11 +28,11 @@ import {
   readLaunchPermissionChoice,
   agentPermissionHasTerminalChoice
 } from '../../../agent-launch/permissions/tui-agent-permission-choice'
-import { isTuiAgent } from '../../../agent-launch/catalog/tui-agent-config'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
 import {
   quoteStartupArg,
   tokenizeStartupCommand
-} from '../../../agent-launch/startup/tui-agent-startup-shell'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
 import { decodeCatalogOptionValue } from '../selection/structured-agent-session-option-codec'
 
 export type ResolvedSessionOptionLaunch = {

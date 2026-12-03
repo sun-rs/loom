@@ -2,15 +2,15 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/startup/argv-prompt-separator.ts
 
-import { agentArgTerminatorIndex } from '../../agent-session/options/launch/agent-session-option-agent-args'
-import { TUI_AGENT_CONFIG } from '../catalog/tui-agent-config'
-import type { TuiAgent } from '../catalog/tui-agent'
+import { agentArgTerminatorIndex } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/options/launch/agent-session-option-agent-args'
+import { TUI_AGENT_CONFIG } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import { findClaudeExecutableIndex } from './agent-resume-launch-command'
 import {
   quoteStartupArg,
   tokenizeStartupCommand,
   type AgentStartupShell
-} from './tui-agent-startup-shell'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
 
 /** Tokens the agent parses as its own options, or null when a separator must not be added. */
 function agentOptionTokens(

@@ -3,13 +3,13 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/choices/agent-choice-layers.ts
 
 import { agentChoiceSettingsOccurrences } from './agent-choice-settings'
-import type { AgentType } from '../../agent-status/contracts/agent-status-types'
+import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import type { CatalogOptionApply } from '../../agent-session/options/catalog-providers/agent-session-option-catalog-types'
 import type { AgentDedicatedChoices } from './agent-launch-choices'
 import { normalizeAgentModelOptionChoices } from './agent-launch-choices'
 import { getAgentSessionOptionLaunchCatalog } from '../../agent-session/options/agent-session-option-catalog'
-import { tokenizeStartupCommand, type AgentStartupShell } from '../startup/tui-agent-startup-shell'
-import type { TuiAgent } from '../catalog/tui-agent'
+import { tokenizeStartupCommand, type AgentStartupShell } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 export type AgentChoiceLayersInput = {
   agent: TuiAgent

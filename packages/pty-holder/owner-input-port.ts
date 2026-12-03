@@ -1,14 +1,8 @@
-import type { Session } from './sessions/session'
+import type { ActionReceipts } from '@loom/pty-holder-protocol/write-receipts'
 
-export type OwnerInputPort = {
-  manualWrite(data: string, admit?: () => boolean): Promise<number>
-  resize(cols: number, rows: number, admit?: () => boolean): Promise<unknown>
-  automaticReply(data: string): Promise<unknown>
-  observeOutput(): void
-  invalidate(): void
+export type OwnerPromptAccess = {
+  runtimeDir: string
+  protocolVersion: number
+  launchNonce: string
+  lookup(sessionId: string, actionId: string): ActionReceipts
 }
-
-export type OwnerInputFactory = (
-  session: Session,
-  manualInputHeld: () => boolean
-) => OwnerInputPort

@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-types.ts
 
 import type { AgentChoiceCliForm } from '../../../agent-launch/choices/agent-launch-choices'
-import type { AgentType } from '../../../agent-status/contracts/agent-status-types'
+import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import type {
   SessionOptionDescriptor,
   SessionOptionSelectChoice,

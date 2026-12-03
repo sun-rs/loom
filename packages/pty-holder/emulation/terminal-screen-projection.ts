@@ -5,7 +5,7 @@
 import { detectTerminalComposerDraft } from '../upstream/src/shared/terminal/input/terminal-composer-draft'
 import type { HeadlessEmulator } from './headless-emulator'
 import type { HeadlessTerminalRow } from './headless-terminal-rows'
-import type { RuntimeTerminalRowMetadata } from '../upstream/src/shared/terminal/runtime/runtime-terminal-contracts'
+import type { RuntimeTerminalRowMetadata } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/runtime/runtime-terminal-contracts'
 import type { TerminalGridReadOptions } from '../upstream/src/shared/terminal/viewport/terminal-line-applied-columns'
 
 type TerminalProjectionEmulator = Pick<

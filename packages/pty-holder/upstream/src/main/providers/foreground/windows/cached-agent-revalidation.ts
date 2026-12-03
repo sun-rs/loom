@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/providers/foreground/windows/cached-agent-revalidation.ts
 
 import { isShellProcess } from '../../../../shared/agent-status/process/shell-process-detection'
-import { recognizeAgentProcessFromCommandLine } from '../../../../shared/agent-status/process/agent-process-recognition'
+import { recognizeAgentProcessFromCommandLine } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import type { AgentForegroundProcessResolution } from '../agent-process'
 
 /** Unanchored job evidence may outlive console agents; cap it at five renderer confirm ladders (30s).

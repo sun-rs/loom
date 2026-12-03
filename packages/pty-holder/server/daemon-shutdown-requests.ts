@@ -6,7 +6,7 @@ import type { DaemonRequestRouterOptions } from './daemon-request-router'
 
 type ShutdownOptions = Pick<
   DaemonRequestRouterOptions,
-  'connections' | 'admission' | 'host' | 'lifecycle' | 'log'
+  'connections' | 'admission' | 'host' | 'lifecycle' | 'log' | 'ownerInput'
 >
 
 /** Idle retirement admits only the requesting connection and requires settled creation. */
@@ -18,6 +18,7 @@ export function daemonIdleExceptSessions(options: ShutdownOptions, clientId: str
     client.streamSocket !== null &&
     options.connections.size === 1 &&
     options.admission.inFlight === 0 &&
+    options.ownerInput.inFlight === 0 &&
     !options.host.hasPendingCreations() &&
     options.connections.hasOnlyTransportsFor(client)
   )

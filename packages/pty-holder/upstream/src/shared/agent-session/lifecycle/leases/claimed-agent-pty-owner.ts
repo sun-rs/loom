@@ -10,7 +10,7 @@ import type {
   AgentSessionExecutionClaim,
   AgentSessionOwnerBinding,
   AgentSessionSurfaceBinding
-} from '../operations/agent-session-host-authority'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
 import {
   agentSessionClaimKey,
   agentSessionClaimsEqual,

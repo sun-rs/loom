@@ -9,7 +9,7 @@ import {
 import type { TerminalHostSessionCreateDependencies } from './terminal-host-session-create'
 import { enumerateDirectoryOnce } from '../permissions/directory-enumeration-probe'
 import type { InternalCreateOrAttachOptions } from './terminal-host-agent-session-claim'
-import { TerminalAttachCanceledError } from '../protocol/daemon-errors'
+import { TerminalAttachCanceledError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 import { sharedPromiseSettlementWaiters } from '../upstream/src/shared/concurrency/promise-settlement-waiters'
 
 export function createSessionExitHandler(

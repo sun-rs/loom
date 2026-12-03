@@ -3,11 +3,11 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/choices/agent-choice-cli-apply.ts
 
 import { parse as parseToml } from 'smol-toml'
-import type { AgentType } from '../../agent-status/contracts/agent-status-types'
+import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import type { AgentChoiceCliForm } from './agent-launch-choices'
 import type { CatalogOptionApply } from '../../agent-session/options/catalog-providers/agent-session-option-catalog-types'
 import { mergeAgentChoiceSettings, withoutInlineAgentChoiceSettings } from './agent-choice-settings'
-import { removeAgentArgOption } from '../../agent-session/options/launch/agent-session-option-agent-args'
+import { removeAgentArgOption } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/options/launch/agent-session-option-agent-args'
 
 type ChoiceCliArgumentForm = Exclude<AgentChoiceCliForm, { kind: 'recipe' }>
 

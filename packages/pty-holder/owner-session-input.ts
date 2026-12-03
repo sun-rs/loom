@@ -1,21 +1,30 @@
 import { MirrorLeases } from './owner-mirror-leases'
-import type { OwnerInputFactory, OwnerInputPort } from './owner-input-port'
-import { isValidPtySize } from './protocol/daemon-pty-size'
-import type { DaemonRequest } from './protocol/daemon-rpc-contract'
+import type { OwnerPromptAccess } from './owner-input-port'
+import type { OwnerWriteFactory, WritePort } from '@loom/pty-holder-protocol/write-port'
+import { isValidPtySize } from '@loom/pty-holder-protocol/protocol/daemon-pty-size'
+import type { DaemonRequest } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
 import type { ConnectedDaemonClient } from './server/daemon-client-connections'
 import type { Session } from './sessions/session'
 import type { TerminalHost } from './terminal-host/terminal-host'
+import type { TerminalSendParameters } from './upstream/src/main/runtime/rpc/methods/terminal/terminal-send-method'
+import { OrcaPtyHost } from './orca-pty-host'
+import { holderSendResult } from './holder-send-result'
 
 /** Authenticated v68 requests use the attachment's incarnation, including after queueing. */
 export class OwnerSessionInput {
   private readonly attached = new Map<ConnectedDaemonClient, Map<string, { incarnation: string }>>()
   private readonly leases = new MirrorLeases()
-  private readonly ports = new WeakMap<Session, OwnerInputPort>()
+  private readonly ports = new WeakMap<Session, WritePort>()
+  private readonly activeSends = new Set<Session>()
 
   constructor(
     private readonly host: TerminalHost,
-    private readonly factory?: OwnerInputFactory
+    private readonly factory?: OwnerWriteFactory
   ) {}
+
+  get inFlight(): number {
+    return this.activeSends.size
+  }
 
   authorize(connection: ConnectedDaemonClient, request: DaemonRequest): void {
     if (connection.access === 'owner') return
@@ -103,6 +112,37 @@ export class OwnerSessionInput {
     else this.host.resize(sessionId, cols, rows)
   }
 
+  async send(connection: ConnectedDaemonClient, params: TerminalSendParameters, prompt: OwnerPromptAccess) {
+    const { terminal, expectedIncarnationId, actionId, text, expect } = params
+    const session = this.current(connection, terminal)
+    if (session.incarnationId !== expectedIncarnationId || prompt.launchNonce !== expect.binding.coreId ||
+        expect.binding.address !== terminal || expect.binding.pid !== session.pid ||
+        expect.binding.createdMs !== session.createdAt || expect.binding.cwd !== session.getCwd()) {
+      throw new Error('Terminal send binding is not current')
+    }
+    const owner = this.ports.get(session)
+    if (!owner) throw new Error('Terminal send owner is unavailable')
+    if (this.activeSends.has(session)) return holderSendResult(actionId, owner.lookupReceipt(actionId))
+    const admit = this.captureAdmission(connection, session)
+    const adapter = new OrcaPtyHost({
+      runtimeDir: prompt.runtimeDir, protocolVersion: prompt.protocolVersion, launchNonce: prompt.launchNonce,
+      incarnationId: session.incarnationId, binding: expect.binding
+    }, owner, () => {
+      try {
+        return admit()
+      } catch {
+        return false
+      }
+    })
+    this.activeSends.add(session)
+    try {
+      return await adapter.send(terminal, actionId, text, expect)
+    } finally {
+      this.activeSends.delete(session)
+      await adapter.dispose()
+    }
+  }
+
   private current(connection: ConnectedDaemonClient, sessionId: string, expected?: Session): Session {
     const session = this.host.getSession(sessionId)
     if (
@@ -135,7 +175,7 @@ export class OwnerSessionInput {
     }
   }
 
-  port(session: Session): OwnerInputPort | undefined {
+  port(session: Session): WritePort | undefined {
     let port = this.ports.get(session)
     if (!port && this.factory) {
       port = this.factory(session, () => this.leases.held(session.sessionId, session.incarnationId))

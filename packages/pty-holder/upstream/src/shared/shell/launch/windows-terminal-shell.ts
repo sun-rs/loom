@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/shell/launch/windows-terminal-shell.ts
 
-import type { AgentStartupShell } from '../../agent-launch/startup/tui-agent-startup-shell'
+import type { AgentStartupShell } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
 
 export const WINDOWS_GIT_BASH_SHELL = 'git-bash'
 

@@ -6,7 +6,7 @@ import type { IPty } from 'node-pty'
 import {
   getCommandTokenPathBasename,
   getFirstCommandToken
-} from '../upstream/src/shared/shell/command-resolution/command-token-scanner'
+} from '@loom/pty-holder-protocol/upstream/src/shared/shell/command-resolution/command-token-scanner'
 import {
   collectDescendantsFromIndex,
   getProcessTableIndex

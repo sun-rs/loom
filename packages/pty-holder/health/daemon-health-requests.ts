@@ -6,30 +6,9 @@ import { ptySpawnHealthPlatformCoverage } from './daemon-health-identity'
 import { checkDaemonAsyncIo } from './daemon-async-io-probe'
 import type { DaemonFileLog } from '../observability/daemon-file-log'
 
-export type PingRequest = {
-  id: string
-  type: 'ping'
-}
-
-export type SystemResolverHealthRequest = {
-  id: string
-  type: 'systemResolverHealth'
-}
-
-export type PtySpawnHealthRequest = {
-  id: string
-  type: 'ptySpawnHealth'
-}
-
-export type AsyncIoHealthRequest = {
-  id: string
-  type: 'asyncIoHealth'
-}
-
-export type FullDiskAccessStatusRequest = {
-  id: string
-  type: 'fullDiskAccessStatus'
-}
+import type {
+  AsyncIoHealthRequest, PingRequest, PtySpawnHealthRequest
+} from '@loom/pty-holder-protocol/health/daemon-health-request-protocol'
 
 type HealthRequest =
   | PingRequest

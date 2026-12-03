@@ -2,28 +2,31 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createOwnerInputFactory } from '@loom/pty-holder-write/owner-input-factory'
-import { ReceiptLedger } from '@loom/pty-holder-write/write-receipts'
+import { createOwnerInputFactory, createWritePort, ReceiptLedger } from '@loom/pty-holder-write'
+import type { PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
+import type { OwnerWriteFactory, OwnerWriteSession } from '@loom/pty-holder-protocol/write-port'
 import { DAEMON_EXIT_ENDPOINT_OCCUPIED, DaemonEndpointUnavailableError } from './endpoint/publication/daemon-endpoint-ownership'
-import { ensureDaemonSocketDir, ensureOwnedPrivateDir } from './endpoint/publication/daemon-socket-endpoint-path'
+import { ensureDaemonSocketDir, ensureOwnedPrivateDir } from '@loom/pty-holder-protocol/endpoint/publication/daemon-socket-endpoint-path'
 import { readCurrentDaemonReadyIdentity } from './endpoint/identity/daemon-ready-identity'
 import { parseArgs } from './launch/daemon-command-arguments'
 import {
   getDaemonPidPath, getDaemonSocketPath, getDaemonTokenPath,
-  getMirrorTokenPath, replaceDaemonPidFile, unlinkOwnedDaemonTokenFile
-} from './launch/daemon-spawner'
-import { PROTOCOL_VERSION } from './protocol/daemon-protocol-version'
+  getMirrorTokenPath
+} from '@loom/pty-holder-protocol/endpoint/daemon-endpoint-paths'
+import { replaceDaemonPidFile, unlinkOwnedDaemonTokenFile } from './launch/daemon-spawner'
+import { PROTOCOL_VERSION } from '@loom/pty-holder-protocol/protocol/daemon-protocol-version'
 import { DaemonServer } from './server/daemon-server'
-import type { OwnerInputFactory } from './owner-input-port'
 import { createPtySubprocess } from './pty-subprocess/pty-subprocess'
 
 export type HolderServeOptions = {
-  ownerInputFactory?: OwnerInputFactory
+  ownerInputFactory?: OwnerWriteFactory
+  readAuthority?(session: OwnerWriteSession): { status: PtySnapshot; focused: boolean } | null
   protocolVersion?: number
   launchNonce?: string
   entryPath?: string
   appVersion?: string
   spawnerExecPath?: string
+  onIdleShutdown?: () => void
 }
 
 export async function serve(runtimeDir: string, options: HolderServeOptions = {}) {
@@ -45,20 +48,27 @@ export async function serve(runtimeDir: string, options: HolderServeOptions = {}
   }
   let receipts: ReceiptLedger | undefined
   let defaultFactory: ReturnType<typeof createOwnerInputFactory> | undefined
-  const factory: OwnerInputFactory = options.ownerInputFactory ?? ((session, manualInputHeld) => {
+  const getReceipts = () => receipts ??= new ReceiptLedger(join(runtimeDir, 'write-receipts.sqlite'))
+  const factory: OwnerWriteFactory = options.ownerInputFactory ?? ((session, manualInputHeld) => {
     if (!defaultFactory) {
-      receipts = new ReceiptLedger(join(runtimeDir, 'write-receipts.sqlite'))
-      defaultFactory = createOwnerInputFactory({ receipts })
+      defaultFactory = createOwnerInputFactory({ receipts: getReceipts(), readAuthority: options.readAuthority })
     }
-    return defaultFactory(session, manualInputHeld)
+    return createWritePort(defaultFactory(session, manualInputHeld))
   })
   const server = new DaemonServer({
     socketPath, tokenPath, pidPath, launchNonce, protocolVersion, entryPath, appVersion,
     startedAtMs: readyIdentity.startedAtMs,
     spawnerExecPath: options.spawnerExecPath ?? process.execPath,
     spawnSubprocess: createPtySubprocess,
+    onIdleShutdown: options.onIdleShutdown,
     mirrorTokens,
     ownerInputFactory: factory,
+    ...(protocolVersion >= PROTOCOL_VERSION && !options.ownerInputFactory ? {
+      ownerPrompt: {
+        runtimeDir, protocolVersion, launchNonce,
+        lookup: (sessionId, actionId) => getReceipts().lookup(sessionId, actionId)
+      }
+    } : {}),
     disposeOwnerInput: () => {
       receipts?.close()
       unlinkOwnedDaemonTokenFile(mirrorTokenPaths.observe, mirrorTokens.observe)
@@ -85,10 +95,11 @@ async function main(): Promise<void> {
       (args.pidPath && args.pidPath !== getDaemonPidPath(runtimeDir))) {
     throw new Error('Use the Orca endpoint paths for this holder protocol')
   }
-  const server = await serve(runtimeDir, args)
-  const stop = () => void server.shutdown().catch((error: unknown) => {
+  // Orca daemon-entry exits after orderly retirement or signal-triggered resource disposal.
+  const server = await serve(runtimeDir, { ...args, onIdleShutdown: () => process.exit(0) })
+  const stop = () => void server.shutdown().then(() => process.exit(0), (error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error))
-    process.exitCode = 1
+    process.exit(1)
   })
   process.once('SIGTERM', stop)
   process.once('SIGINT', stop)

@@ -5,7 +5,7 @@
 import {
   resolveUnreportedExitCause,
   type TerminalExitCause
-} from '../upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+} from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
 import type { SessionOptions } from './session-options'
 
 export function createSessionInitialOutput({

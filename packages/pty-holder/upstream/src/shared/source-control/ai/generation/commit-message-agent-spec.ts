@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/source-control/ai/generation/commit-message-agent-spec.ts
 
-import type { GenerationArgument } from './generation-argument'
+import type { GenerationArgument } from '@loom/pty-holder-protocol/upstream/src/shared/source-control/ai/generation/generation-argument'
 import {
   OMP_MODEL_LIST_ARGS,
   parseOmpModelList
 } from '../../../agent-session/options/model-catalog/omp-model-list-probe'
-import type { TuiAgent } from '../../../agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import { isTuiAgentEnabled } from '../../../agent-launch/catalog/tui-agent-selection'
 import { labelFromModelId } from '../../../agent-session/options/model-catalog/model-id-label'
 import { buildPrimaryCommitMessageAgentSpecs } from './commit-message-agent-specs-primary'

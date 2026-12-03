@@ -5,7 +5,7 @@
 import {
   resolveProcessExitCause,
   type TerminalExitCause
-} from '../upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+} from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
 
 const PENDING_PRE_LISTENER_DATA_MAX_CHARS = 512 * 1024
 

@@ -8,8 +8,8 @@ import { SessionOutputPlane } from './session-output-plane'
 import { TerminalShellRecoveryBarrier } from '../shell-readiness/terminal-shell-recovery-barrier'
 import { release } from 'node:os'
 import type { SessionOptions } from './session-options'
-import { windowsPtyForOwnerBackend } from '../upstream/src/shared/terminal/pty/native-process/xterm-conpty-options'
-import { agentSuppressesOscColorQueryReplies } from '../upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import { windowsPtyForOwnerBackend } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/native-process/xterm-conpty-options'
+import { agentSuppressesOscColorQueryReplies } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
 import { PtyStartupIngress } from '../upstream/src/shared/terminal/pty/ingress/pty-startup-ingress'
 
 /** Couple barrier emissions and snapshot ownership so neither can lag the output plane. */

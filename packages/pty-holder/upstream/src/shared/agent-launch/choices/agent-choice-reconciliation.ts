@@ -15,7 +15,7 @@ import {
   type AgentDedicatedChoices
 } from './agent-launch-choices'
 import { agentPermissionChoices } from '../permissions/tui-agent-permission-choice'
-import type { TuiAgent } from '../catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 export type AgentChoiceArgsInput = {
   agent: TuiAgent

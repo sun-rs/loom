@@ -24,7 +24,7 @@ import {
   readAgentSessionExpiredAttachments,
   type AgentSessionExpiredAttachment
 } from './agent-session-expired-attachments'
-import type { TuiAgent } from '../../agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import { TUI_AGENT_DISPLAY_NAMES } from '../../agent-launch/catalog/tui-agent-display-names'
 import type {
   AgentSessionOwnerVerdict,

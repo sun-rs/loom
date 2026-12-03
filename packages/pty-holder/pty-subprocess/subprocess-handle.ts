@@ -5,7 +5,7 @@
 import { createDaemonPtyPhysicalOwner } from './daemon-pty-physical-owner'
 import type { DisposableNativePty } from './native-pty-spawn'
 import type * as pty from 'node-pty'
-import type { RecognizedAgentProcess } from '../upstream/src/shared/agent-status/process/agent-process-recognition'
+import type { RecognizedAgentProcess } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import { readPtySlavePath } from '../upstream/src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo'
 import { signalPosixPtyForegroundGroup } from '../upstream/src/main/pty/process-retirement/posix-pty-foreground-group'
 import {
@@ -14,7 +14,7 @@ import {
   ptyForegroundGroupReader
 } from '../upstream/src/main/pty/process-retirement/pty-master-foreground-observation'
 import { readPtsName } from '../upstream/src/main/pty/process-retirement/node-pty-pts-name'
-import { isValidPtySize } from '../protocol/daemon-pty-size'
+import { isValidPtySize } from '@loom/pty-holder-protocol/protocol/daemon-pty-size'
 import type { SubprocessHandle } from '../sessions/session-subprocess-handle'
 import { createPtyForegroundProcessTracker } from './foreground-process-tracker'
 import { PtyPreListenerEvents } from './pre-listener-events'

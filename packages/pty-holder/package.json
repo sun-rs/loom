@@ -13,7 +13,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "test": "npm run build && node --import tsx --test test/host.test.ts",
+    "test": "npm run build && node --import tsx --test test/host.test.ts test/send.test.ts",
     "check": "tsc --project tsconfig.json"
   },
   "dependencies": {
@@ -26,6 +26,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@loom/pty-holder-protocol": "file:../pty-holder-protocol",
     "@types/node": "24.10.1",
     "esbuild": "0.27.3",
     "tsx": "4.21.0",

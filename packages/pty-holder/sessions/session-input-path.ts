@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/sessions/session-input-path.ts
 
-import { SessionInputClosedError } from '../protocol/daemon-errors'
+import { SessionInputClosedError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 import type { Session } from './session'
 import type { SubprocessHandle } from './session-subprocess-handle'
 import type { CreateOrAttachOptions } from '../terminal-host/terminal-host-create-contract'

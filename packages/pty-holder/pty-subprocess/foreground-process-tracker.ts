@@ -20,7 +20,7 @@ import {
   isAgentForegroundWrapperProcess,
   recognizeAgentProcess,
   type RecognizedAgentProcess
-} from '../upstream/src/shared/agent-status/process/agent-process-recognition'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import { shouldInspectOuterWrapperForegroundProcess } from '../upstream/src/shared/agent-status/process/foreground-wrapper-agent'
 import { isShellProcess } from '../upstream/src/shared/agent-status/process/shell-process-detection'
 import {

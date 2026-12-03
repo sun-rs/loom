@@ -3,8 +3,8 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/server/daemon-client-frame-guards.ts
 
 // Validate parsed JSON before socket handlers access it; malformed frames must not crash the daemon.
-import type { DaemonRequest } from '../protocol/daemon-rpc-contract'
-import type { HelloMessage } from '../protocol/daemon-hello-protocol'
+import type { DaemonRequest } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { HelloMessage } from '@loom/pty-holder-protocol/protocol/daemon-hello-protocol'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/transport/stream/daemon-stream-data-batch.ts
 
-import type { DaemonEvent } from '../../protocol/daemon-stream-events'
+import type { DaemonEvent } from '@loom/pty-holder-protocol/protocol/daemon-stream-events'
 
 // Keep control events at their stream position; empty payloads do not exempt their metadata from backpressure.
 export type StreamQueueEntry = {

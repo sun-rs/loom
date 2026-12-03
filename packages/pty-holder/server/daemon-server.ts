@@ -22,15 +22,19 @@ import { TerminalHost } from '../terminal-host/terminal-host'
 import {
   CLEAN_DISCONNECT_PROTOCOL_VERSION,
   PROTOCOL_VERSION
-} from '../protocol/daemon-protocol-version'
-import type { DaemonRequest } from '../protocol/daemon-rpc-contract'
+} from '@loom/pty-holder-protocol/protocol/daemon-protocol-version'
+import type { DaemonRequest } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
 import { answerDaemonControlRequest } from './daemon-control-request'
 import { OwnerSessionInput } from '../owner-session-input'
+import type { OwnerPromptAccess } from '../owner-input-port'
+import { holderSendResult } from '../holder-send-result'
+import { TERMINAL_SEND_METHOD, TERMINAL_SEND_RECEIPT_METHOD } from '../upstream/src/main/runtime/rpc/methods/terminal/terminal-send-method'
 
 export class DaemonServer {
   private readonly log: DaemonFileLog
   readonly host: TerminalHost
   private readonly ownerInput: OwnerSessionInput
+  private readonly ownerPrompt?: OwnerPromptAccess
   private readonly disposeOwnerInput: () => void
   private readonly streamDataBatcher: DaemonStreamDataBatcher
   private readonly attachments: DaemonSessionAttachments
@@ -44,6 +48,7 @@ export class DaemonServer {
 
   constructor(options: DaemonServerOptions) {
     this.log = options.log ?? createNoopDaemonFileLog()
+    this.ownerPrompt = options.ownerPrompt
     this.disposeOwnerInput = options.disposeOwnerInput ?? (() => {})
     this.host = new TerminalHost({
       spawnSubprocess: options.spawnSubprocess,
@@ -78,6 +83,7 @@ export class DaemonServer {
     this.connections = new DaemonClientConnections({
       token,
       mirrorTokens: options.mirrorTokens,
+      terminalSendReceipts: this.ownerPrompt !== undefined,
       protocolVersion,
       identity: {
         launchNonce,
@@ -176,6 +182,7 @@ export class DaemonServer {
     const noClients = this.connections.transportCount === 0 && this.connections.size === 0
     return (
       this.admission.inFlight === 0 &&
+      this.ownerInput.inFlight === 0 &&
       !this.host.hasLiveSessions() &&
       !this.host.hasPendingCreations() &&
       (this.endpoint.lost || noClients)
@@ -210,8 +217,22 @@ export class DaemonServer {
       socket,
       request,
       async () => {
-        if (this.connections.get(clientId)?.controlSocket !== socket) {
-          throw new Error('Control connection was replaced')
+        const connection = this.connections.get(clientId)
+        if (connection?.controlSocket !== socket) throw new Error('Control connection was replaced')
+        const method: string = request.type
+        if (method === TERMINAL_SEND_METHOD.name || method === TERMINAL_SEND_RECEIPT_METHOD.name) {
+          const prompt = this.ownerPrompt
+          if (connection.access !== 'owner' || !prompt) throw new Error('Terminal send is unavailable')
+          const payload = 'payload' in request ? request.payload : undefined
+          const holder = {
+            send: (params: Parameters<OwnerSessionInput['send']>[1]) =>
+              this.ownerInput.send(connection, params, prompt),
+            receipt: (sessionId: string, actionId: string) =>
+              holderSendResult(actionId, prompt.lookup(sessionId, actionId))
+          }
+          return method === TERMINAL_SEND_METHOD.name
+            ? TERMINAL_SEND_METHOD.handler(payload, holder)
+            : TERMINAL_SEND_RECEIPT_METHOD.handler(payload, holder)
         }
         return this.requestRouter.route(clientId, request)
       },

@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/launch/daemon-protocol-cleanup.ts
 
-import { endpointIsProvenDead, probeSocketConnect } from '../endpoint/publication/daemon-endpoint-probe'
-import type { DaemonEndpointIdentity } from '../protocol/daemon-hello-protocol'
+import { endpointIsProvenDead, probeSocketConnect } from '@loom/pty-holder-protocol/endpoint/publication/daemon-endpoint-probe'
+import type { DaemonEndpointIdentity } from '@loom/pty-holder-protocol/protocol/daemon-hello-protocol'
 import { sameEndpointIdentity } from '../endpoint/identity/daemon-endpoint-incarnation'
-import type { DaemonClient } from '../transport/client/daemon-client'
+import type { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-client'
 
 /** Atomically retire via the authenticated idle fence. The endpoint belongs to its publisher. */
 export async function cleanupDaemonForProtocol(

@@ -1,0 +1,78 @@
+const profile = process.argv[2]
+const scenario = process.argv[3]
+const startPaste = '\x1b[200~'
+const endPaste = '\x1b[201~'
+const rule = '────────────────────'
+const prompt = profile === 'agy' ? '> ' : '❯ '
+let pending = ''
+let draft = ''
+let modal = false
+let busy = false
+let enters = 0
+
+function paint(): void {
+  const rows = draft.split('\n')
+  const draftRows = rows.map((row, index) => (index === 0 ? prompt : '  ') + row)
+  const body = [
+    'fake composer · Enter count ' + enters,
+    rule,
+    ...draftRows,
+    rule,
+    profile === 'agy' ? '? for shortcuts' : ''
+  ]
+  if (busy) body.push('BUSY')
+  if (modal) {
+    if (profile === 'agy') body.push(
+      'Tool', rule, 'Requesting permission for:', 'fake command',
+      'Run this command?', '> 1. Yes, run command', '2. No, cancel', '↑/↓ Enter confirm'
+    )
+    else body.push('Do you want to proceed?', '❯ 1. Yes', '   2. No', 'Enter to select')
+  }
+  const cursorRow = modal ? body.length : 2 + rows.length
+  const cursorColumn = modal ? 1 : 3 + [...(rows.at(-1) ?? '')].length
+  process.stdout.write('\x1b[?2004h\x1b[H\x1b[2J' + body.join('\r\n') +
+    '\x1b[' + cursorRow + ';' + cursorColumn + 'H')
+}
+
+function receive(data: string): void {
+  pending += data
+  while (pending) {
+    if (pending.startsWith(startPaste)) {
+      const end = pending.indexOf(endPaste, startPaste.length)
+      if (end === -1) return
+      draft = pending.slice(startPaste.length, end)
+      if (scenario === 'alter-whitespace') draft += ' '
+      pending = pending.slice(end + endPaste.length)
+      modal = scenario === 'popup' || scenario === 'transient-popup'
+      busy = scenario === 'busy'
+      paint()
+      if (scenario === 'transient-popup') {
+        setTimeout(() => {
+          modal = false
+          paint()
+        }, 80)
+      }
+      continue
+    }
+    if (startPaste.startsWith(pending)) return
+    const key = pending[0]
+    pending = pending.slice(1)
+    if (key === '\r') {
+      enters += 1
+      draft = ''
+      modal = false
+    } else if (key === '\x1b') {
+      modal = false
+    } else {
+      draft += key
+    }
+    paint()
+  }
+}
+
+process.stdin.setRawMode(true)
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', receive)
+paint()
+
+export {}

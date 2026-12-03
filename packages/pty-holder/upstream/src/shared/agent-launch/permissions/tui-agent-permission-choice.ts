@@ -4,13 +4,13 @@
 
 import { agentChatPermissionModes } from './agent-chat-permission-support'
 import type { AgentChatPermissionMode } from './agent-chat-permission-mode'
-import { isTuiAgent, TUI_AGENT_CONFIG } from '../catalog/tui-agent-config'
+import { isTuiAgent, TUI_AGENT_CONFIG } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
 import {
   AUTO_TUI_AGENT_ARGS,
   YOLO_TUI_AGENT_ARGS,
   YOLO_TUI_AGENT_ENV
 } from './tui-agent-permissions'
-import type { TuiAgent } from '../catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 
 /** Persisted values must remain stable; own adds no permission flag and uses the agent’s config, while other choices share chat modes. */
 export type AgentPermissionChoice = 'own' | AgentChatPermissionMode

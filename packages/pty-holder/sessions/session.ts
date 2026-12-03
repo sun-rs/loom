@@ -5,7 +5,7 @@
 import type { PosixIdlePtyGuard } from '../upstream/src/main/pty/process-retirement/idle-pty-teardown-refusal'
 import { detachSessionInputViewer } from './session-input-path'
 import { createSessionInitialOutput } from './session-initial-output'
-import { isValidPtySize } from '../protocol/daemon-pty-size'
+import { isValidPtySize } from '@loom/pty-holder-protocol/protocol/daemon-pty-size'
 import type { SessionOutputPlane, AttachedClient } from './session-output-plane'
 import { createSessionOutputPipeline, createSessionShellReady } from './session-output-pipeline'
 import { SessionProducerPause, type StreamStallHandler } from './session-producer-pause'
@@ -15,7 +15,7 @@ import type { TerminalShellRecoveryBarrier } from '../shell-readiness/terminal-s
 import { SessionTerminationController } from './session-termination-controller'
 import { SessionProcessInspection } from './session-process-inspection'
 import type { SessionOptions } from './session-options'
-import type { TuiAgent } from '../upstream/src/shared/agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import { randomUUID } from 'node:crypto'
 import type { PtyStartupIngress } from '../upstream/src/shared/terminal/pty/ingress/pty-startup-ingress'
 
@@ -23,9 +23,9 @@ import type {
   SessionState,
   ShellReadyState,
   TakePendingOutputResult
-} from '../protocol/daemon-rpc-contract'
-import type { TerminalSnapshot } from '../protocol/terminal-snapshot'
-import type { TerminalExitCause } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
+} from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
+import type { TerminalExitCause } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
 
 export class Session extends SessionProcessInspection {
   readonly sessionId: string

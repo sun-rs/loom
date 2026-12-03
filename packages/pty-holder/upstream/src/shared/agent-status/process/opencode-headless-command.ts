@@ -5,9 +5,9 @@
 import {
   ENV_VALUE_FLAGS,
   extractLeadingEnvAssignments
-} from '../../shell/launch/command-environment'
-import { getCommandTokenPathBasename } from '../../shell/command-resolution/command-token-scanner'
-import type { AgentStartupShell } from '../../agent-launch/startup/tui-agent-startup-shell'
+} from '@loom/pty-holder-protocol/upstream/src/shared/shell/launch/command-environment'
+import { getCommandTokenPathBasename } from '@loom/pty-holder-protocol/upstream/src/shared/shell/command-resolution/command-token-scanner'
+import type { AgentStartupShell } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
 
 const RUN_VALUE_FLAGS = new Set([
   '--log-level',

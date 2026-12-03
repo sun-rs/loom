@@ -23,17 +23,17 @@ import {
   mergeGitConfigEnvProtocol
 } from '../upstream/src/shared/git/commands/git-credential-prompt-env'
 import { TERMINAL_GIT_CREDENTIAL_GUARD_POLICY_ENV } from '../upstream/src/shared/shell/launch/terminal-git-credential-guard'
-import { ORCA_IMAGE_PROTOCOL_ENV } from '../upstream/src/shared/terminal/images/terminal-image-protocol'
+import { ORCA_IMAGE_PROTOCOL_ENV } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/images/terminal-image-protocol'
 import {
   expandWindowsEnvironmentVariables,
   expandWindowsPathEnvironmentVariables
 } from '../upstream/src/shared/shell/launch/windows-environment-expansion'
 import { applyScrubSafeAgentEnvAliases } from '../upstream/src/shared/agent-hook-listener/transport/agent-hook-scrub-safe-env'
-import type { TuiAgent } from '../upstream/src/shared/agent-launch/catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { PtySubprocessOptions } from './pty-subprocess'
 import { REMOTE_VIEWER_CLIPBOARD_ENV } from '../upstream/src/shared/clipboard/remote-viewer-clipboard-env'
 import { ORCAD_SERVER_LAUNCH_ENV_KEYS } from '../upstream/src/shared/remote-runtime/serve-supervisor/orcad-server-launch-env'
-import { stripInheritedAgentSessionEnv } from '../upstream/src/shared/agent-launch/startup/parent-agent-session-env'
+import { stripInheritedAgentSessionEnv } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/parent-agent-session-env'
 
 const PANE_IDENTITY_ENV_KEYS = [
   'ORCA_PANE_KEY',

@@ -16,7 +16,7 @@ import { isShellProcess } from '../upstream/src/shared/agent-status/process/shel
 import {
   getCommandTokenPathBasename,
   getFirstCommandToken
-} from '../upstream/src/shared/shell/command-resolution/command-token-scanner'
+} from '@loom/pty-holder-protocol/upstream/src/shared/shell/command-resolution/command-token-scanner'
 import {
   collectDescendantsFromIndex,
   getProcessTableIndex
@@ -32,7 +32,7 @@ import {
 } from '../upstream/src/shared/process-observation/tables/process-table-snapshot-reader'
 import { selectForegroundProcessCandidate } from '../upstream/src/shared/agent-status/process/foreground-process-selection'
 import { resolveOuterWrapperForegroundProcess } from '../upstream/src/shared/agent-status/process/foreground-wrapper-agent'
-import { recognizeAgentProcess } from '../upstream/src/shared/agent-status/process/agent-process-recognition'
+import { recognizeAgentProcess } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import {
   resolveAgentForegroundProcessWithAvailability,
   type AgentForegroundProcessResolution

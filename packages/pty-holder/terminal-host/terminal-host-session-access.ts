@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/terminal-host/terminal-host-session-access.ts
 
-import { SessionNotFoundError } from '../protocol/daemon-errors'
+import { SessionNotFoundError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 import type { Session } from '../sessions/session'
 
 export function getAliveTerminalHostSession(

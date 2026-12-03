@@ -39,7 +39,7 @@ import {
   SYNTHETIC_AGENT_TITLE_AGENTS,
   SYNTHETIC_AGENT_TITLE_PROFILES
 } from './synthetic-agent-title'
-import type { TerminalAgent } from '../identity/terminal-agent'
+import type { TerminalAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/identity/terminal-agent'
 import {
   agentForNativeFrame,
   agentForNamedTitlePrefix,

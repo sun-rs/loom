@@ -7,7 +7,7 @@ import {
   closesAppOsc133Zone,
   withOsc133Output
 } from '../upstream/src/shared/terminal/output/terminal-osc133-command-finished'
-import type { TerminalOwner } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-owner'
+import type { TerminalOwner } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-owner'
 import { TerminalArmedInputModes } from './terminal-armed-input-modes'
 import { TerminalShellPromptPhase } from './terminal-shell-prompt-phase'
 

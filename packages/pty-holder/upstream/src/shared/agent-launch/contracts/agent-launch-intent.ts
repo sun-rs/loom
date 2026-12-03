@@ -4,7 +4,7 @@
 
 /** One launch intent for desktop/mobile/CLI/orchestration; the host resolves settings and per-launch feasibility once and reports the created surface. */
 
-import type { TuiAgent } from '../catalog/tui-agent'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { AgentLaunchSurface } from './agent-launch-surface'
 import type { SetupTrustMismatch } from '../../worktree/create-types'
 

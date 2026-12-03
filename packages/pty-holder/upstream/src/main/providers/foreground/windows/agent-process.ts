@@ -8,7 +8,7 @@ import {
   recognizeAgentProcess,
   recognizeAgentProcessFromCommandLine,
   type RecognizedAgentProcess
-} from '../../../../shared/agent-status/process/agent-process-recognition'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import {
   resolveOuterWrapperForegroundIdentity,
   shouldInspectOuterWrapperForegroundProcess

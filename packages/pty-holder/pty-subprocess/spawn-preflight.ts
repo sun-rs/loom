@@ -14,7 +14,7 @@ import {
   WorkingDirectoryValidationAbortedError
 } from '../upstream/src/main/providers/working-directory/validation'
 import { resolveSafePtyDefaultCwd } from '../upstream/src/main/providers/working-directory/default-cwd'
-import { TerminalAttachCanceledError, DaemonProtocolError } from '../protocol/daemon-errors'
+import { TerminalAttachCanceledError, DaemonProtocolError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 
 import { checkDaemonAsyncIo } from '../health/daemon-async-io-probe'
 

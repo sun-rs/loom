@@ -12,7 +12,7 @@ import { selectShellStartupFeatures } from '../upstream/src/main/pty/shell-start
 import {
   recognizeAgentProcessFromCommandLine,
   type RecognizedAgentProcess
-} from '../upstream/src/shared/agent-status/process/agent-process-recognition'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import { getShellLaunchConfig, resolvePtyShellPath } from '../shell-readiness/shell-ready'
 import { finalizeDaemonPtyEnvironment, rescrubDaemonPtyEnvironment } from './spawn-environment'
 import type { PtySubprocessOptions } from './pty-subprocess'

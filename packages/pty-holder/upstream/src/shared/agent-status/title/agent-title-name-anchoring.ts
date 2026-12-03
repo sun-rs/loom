@@ -10,7 +10,7 @@ import {
 } from './agent-name-token-match'
 import { isCursorAgentTitle } from './agent-title-core'
 import { stripLeadingAgentTitleDecorationOrEmpty } from './agent-title-decoration'
-import type { TerminalAgent } from '../identity/terminal-agent'
+import type { TerminalAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/identity/terminal-agent'
 import { TUI_AGENT_DISPLAY_NAMES } from '../../agent-launch/catalog/tui-agent-display-names'
 
 /** Names matched as whole tokens, paired with the agent each identifies. */

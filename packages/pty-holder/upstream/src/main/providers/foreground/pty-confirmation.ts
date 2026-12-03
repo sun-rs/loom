@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/providers/foreground/pty-confirmation.ts
 
 import type { IPty } from 'node-pty'
-import { recognizeAgentProcess } from '../../../shared/agent-status/process/agent-process-recognition'
+import { recognizeAgentProcess } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/process/agent-process-recognition'
 import { shouldInspectOuterWrapperForegroundProcess } from '../../../shared/agent-status/process/foreground-wrapper-agent'
 import { ptyShellProcessId } from '../../windows/windows-pty-job'
 import { createPtyForegroundResolver } from '../../../../../pty-subprocess/spawn-file-foreground-process'

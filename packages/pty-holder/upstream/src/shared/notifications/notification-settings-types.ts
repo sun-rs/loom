@@ -11,7 +11,7 @@ import {
   isAgentSessionExecutionLocation,
   type AgentSessionExecutionLocation
 } from '../agent-session/lifecycle/agent-session-record'
-import type { AgentStatusState, AgentType } from '../agent-status/contracts/agent-status-types'
+import type { AgentStatusState, AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 import type { AgentSessionFailureFact } from '../agent-session/failures/agent-session-failure'
 import type { AgentTurnOutcome } from '../agent-status/lifecycle/agent-turn-outcome'
 import type { ExecutionHostId } from '../execution-host/execution-host'

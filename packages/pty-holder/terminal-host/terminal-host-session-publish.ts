@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/terminal-host/terminal-host-session-publish.ts
 
-import { terminalStartError } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-start-failure'
+import { terminalStartError } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-start-failure'
 import type { PtyCreationDisposition } from '../upstream/src/shared/terminal/pty/lifecycle/pty-creation-disposition'
 import type { SubprocessHandle } from '../sessions/session-subprocess-handle'
 import { buildStartupCommandSubmission } from '../upstream/src/shared/shell/launch/startup-command-submission'
@@ -11,8 +11,8 @@ import {
   startupStagingFailureNotice,
   type StartupCommandStaging
 } from '../upstream/src/shared/shell/launch/startup-command-staging'
-import { resolvePtyOwnerBackend } from '../upstream/src/shared/terminal/pty/lifecycle/pty-owner-backend'
-import { getDaemonSessionResultMetadata } from '../protocol/daemon-create-or-attach-result'
+import { resolvePtyOwnerBackend } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-owner-backend'
+import { getDaemonSessionResultMetadata } from '@loom/pty-holder-protocol/protocol/daemon-create-or-attach-result'
 import { Session } from '../sessions/session'
 import {
   observeReturnedTerminalProcess,
@@ -23,7 +23,7 @@ import { shellPathSupportsPtyStartupBarrier } from '../shell-readiness/shell-rea
 import type { InternalCreateOrAttachOptions } from './terminal-host-agent-session-claim'
 import type { CreateOrAttachResult } from './terminal-host-create-contract'
 import { resolveDaemonSessionScrollbackRows } from '../sessions/daemon-session-scrollback-window'
-import { TerminalAttachCanceledError } from '../protocol/daemon-errors'
+import { TerminalAttachCanceledError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 import { recordSessionSpawnPaneKey } from './terminal-host-session-listing'
 import {
   attachSessionInputViewer,

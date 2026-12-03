@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/startup/agent-resume-launch-command.ts
 
-import type { ResumableTuiAgent } from '../../agent-session/lifecycle/agent-session-resume'
+import type { ResumableTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/agent-session-resume'
 import { findAgentExecutableIndex, isAgentExecutableToken } from './agent-executable-args'
 import {
   quoteStartupArg,
   tokenizeStartupCommand,
   type AgentStartupShell
-} from './tui-agent-startup-shell'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
 
 function isClaudeResumeSelector(token: string): boolean {
   if (token === '--resume' || token.startsWith('--resume=')) {

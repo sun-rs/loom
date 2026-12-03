@@ -7,8 +7,8 @@ import {
   type AgentDedicatedChoices
 } from '../../../agent-launch/choices/agent-launch-choices'
 import { agentPermissionChoices } from '../../../agent-launch/permissions/tui-agent-permission-choice'
-import { isTuiAgent } from '../../../agent-launch/catalog/tui-agent-config'
-import type { TuiAgent } from '../../../agent-launch/catalog/tui-agent'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type {
   ActionChoiceValue,
   ActionModelSelection,

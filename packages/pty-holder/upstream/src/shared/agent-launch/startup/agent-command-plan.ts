@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/startup/agent-command-plan.ts
 
-import { extractLeadingEnvAssignments } from '../../shell/launch/command-environment'
+import { extractLeadingEnvAssignments } from '@loom/pty-holder-protocol/upstream/src/shared/shell/launch/command-environment'
 import {
   tokenizeCustomCommandTemplate,
   type CommandTemplateBackslash
-} from '../../source-control/ai/generation/commit-message-prompt'
+} from '@loom/pty-holder-protocol/upstream/src/shared/source-control/ai/generation/commit-message-prompt'
 
 export function parseAgentCommand(
   defaultBinary: string,

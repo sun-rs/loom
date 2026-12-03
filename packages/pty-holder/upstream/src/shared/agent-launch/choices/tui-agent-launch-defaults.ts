@@ -8,7 +8,7 @@ import {
   permissionEnvNameMatches
 } from '../permissions/agent-permission-env'
 import type { GlobalSettings } from '../../settings/global-settings-types'
-import { isTuiAgent } from '../catalog/tui-agent-config'
+import { isTuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent-config'
 import { YOLO_TUI_AGENT_ARGS, YOLO_TUI_AGENT_ENV } from '../permissions/tui-agent-permissions'
 import {
   readLaunchPermissionChoice,
@@ -24,8 +24,8 @@ import {
   resolveStartupShell,
   tokenizeStartupCommand,
   type AgentStartupShell
-} from '../startup/tui-agent-startup-shell'
-import type { TuiAgent } from '../catalog/tui-agent'
+} from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/tui-agent-startup-shell'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import { resolveLocalWindowsAgentStartupShell } from '../../shell/launch/windows-terminal-shell'
 
 const UNSUPPORTED_TUI_AGENT_ARGS: Partial<Record<TuiAgent, readonly string[]>> = {
