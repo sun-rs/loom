@@ -163,10 +163,17 @@ test('recorded Claude tool chain binds exactly once across blocked and resumed P
   assert.equal(s.session.turnEndAfter(send.seq + 1, inputId).kind, 'verifying');
   s.advance('idle', 590, 2);
   s.advance('working', 720, 2);
-  await s.write([s.input(s.wire(), randomUUID(), 700)]);
-  s.advance('done', 900, 3);
+  const reused = s.input(s.wire(), randomUUID(), 700);
+  await s.write([reused]);
+  const conflicts = () => s.session.records().filter((r) => r.kind === 'frame' && r.body.type === 'tui/input-conflict');
   await s.session.refresh();
-  assert.equal(s.session.records().filter((r) => r.kind === 'frame' && r.body.type === 'tui/input-conflict').length, 1);
+  const notices = conflicts();
+  assert.equal(notices.length, 1);
+  await s.write([s.final(reused.uuid, { offset: 900 })]);
+  await s.session.refresh();
+  await s.write([s.input('later human input', randomUUID(), 1100)]);
+  await s.session.refresh();
+  assert.deepEqual(conflicts(), notices);
   assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 1);
   assert.equal(s.session.turnEndAfter(send.seq, inputId).kind, 'ended');
 });
@@ -654,4 +661,53 @@ test('a lost send response is recovered by holder action id without a second sen
   assert.equal(result.kind, 'accepted');
   assert.deepEqual(actions, [[s.host.binding.address, result.requestId]]);
   assert.deepEqual(s.host.writes.map((write) => write.kind), ['paste', 'submit']);
+});
+
+test('a missing submit receipt during send can be reconciled without a second send', async (t) => {
+  for (const mode of ['holder submitted', 'native evidence', 'holder zero'] as const) await t.test(mode, async (t) => {
+    const s = await setup(t);
+    const inputId = randomUUID();
+    const pasted = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const send = s.host.send.bind(s.host);
+    let sends = 0;
+    let pending!: Promise<HolderSendResult>;
+    let final: HolderSendResult | undefined;
+    s.host.afterPaste = () => { pasted.resolve(); return resume.promise; };
+    s.host.send = async (...args) => {
+      sends++;
+      pending = send(...args);
+      await pasted.promise;
+      throw new Error('lost send response');
+    };
+    Object.assign(s.host, { async getSendReceipt(_sessionId: string, actionId: string): Promise<HolderSendResult> {
+      const size = Buffer.byteLength(s.wire());
+      return final ?? { actionId, outcome: 'pasted', paste: { outcome: 'full', requested: size, written: size },
+        submit: { outcome: 'unknown', requested: null, written: null, reason: 'receipt_missing' } };
+    } });
+    const result = await s.session.promptVerified(body, { inputId });
+    const initialEnter = s.session.inputStatus(inputId)?.enter;
+    assert.deepEqual(s.host.writes.map((write) => write.kind), ['paste']);
+    if (mode === 'holder zero') s.host.submit = async () => ({ kind: 'refused', reason: 'zero_enter' });
+    resume.resolve();
+    const finished = await pending;
+    assert.equal(finished.outcome, mode === 'holder zero' ? 'pasted' : 'submitted');
+    if (mode !== 'native evidence') final = finished;
+    await s.session.refresh();
+    const enter = { 'holder submitted': 'written', 'native evidence': 'unknown', 'holder zero': 'not_sent' };
+    assert.equal(s.session.inputStatus(inputId)?.enter, enter[mode]);
+    const root = s.input();
+    s.advance('working', 150);
+    await s.write([root, s.final(root.uuid)]);
+    s.advance('done', 500, 1);
+    await s.session.refresh();
+    assert.equal(initialEnter, 'unknown');
+    if (mode === 'holder zero') verifyNoReceipt(s, inputId, result.seq);
+    else {
+      assert.equal(s.session.turnEndAfter(result.seq, inputId).kind, 'ended');
+      assert.equal(s.events().filter((event) => event.kind === 'user_message').length, 1);
+    }
+    assert.deepEqual(s.host.writes.map((write) => write.kind), mode === 'holder zero' ? ['paste'] : ['paste', 'submit']);
+    assert.equal(sends, 1);
+  });
 });

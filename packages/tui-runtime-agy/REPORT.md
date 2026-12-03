@@ -38,3 +38,7 @@ Super 的 FIX-2 审批及 agy 适配保留的上游原件已写入出处记录�
 
 - **接纳缺 continuation 字段的常规 Stop。** 本机 40 份录制中的 270 条 agy Stop 都缺少 `continuationActive`，其中 255 条是 `fullyIdle=true + NO_TOOL_CALL`。当前 `resolveAgyEnd` 要求 `continuationActive === false`，这会使证据齐备的正常轮也持续 verifying。整合时按 Orca 的 agy 根 Stop 规则判定同轮终态，覆盖缺字段的录制、真正续跑、失败与取消。 [AGY-STATE-1 第 1、2、5 节](</Users/sun/Code/exp-relay/agy-state/REPORT.md>)
 - **显示「本轮已结束·等待后台」。** 整合时整文件复制再裁剪 Orca 的 `antigravity-events.ts`、`agent-lead-status-fold.ts` 和 `antigravity.json` 托盘规则。当前轮前台结束且定时器或后台任务仍挂起时显示该状态。同一根会话出现新的前台活动后恢复 working。验收用同一时间线覆盖根 Stop、OSC、可信托盘快照及复醒。 [AGY-STATE-1 第 1、2、5 节](</Users/sun/Code/exp-relay/agy-state/REPORT.md>)
+
+## FIX-3
+
+相同原生时间和步号的旧工具步在独立新根之后补落，仍由 agy profile 否决旧完成。没有旧反证的独立轮保留旧完成。agy 80/80，严格 TypeScript 检查与接口字节比对通过。 [骨架 FIX-3](../tui-runtime/REPORT.md#fix-3)

@@ -47,3 +47,11 @@ Orca 的 `agent-prompt-submission-verification.ts` 以 lifecycle、hook 和屏�
 - 新探针修前骨架 50/53，agy 76/79。最终 `npm test` 骨架 53/53、agy 79/79。TypeScript 5.9.3 严格检查源码、测试及依赖声明通过。`profile.ts`、`pty-host.ts` 两套副本分别逐字节相同。`session.ts` 由 795 行减至 384 行，移入 `session-evidence.ts` 的是既有的观察与归属。删除了本地重复写入器、守卫和回执构造，两个包非空生产源码行数由 4,039 降为 3,688。按照去除逐字迁移、已复制 holder 定义、import 与注释的口径，新增或改写生产逻辑与胶水 149 行。
 - 按 `cube/base` 的 `ARCHITECTURE.md`，L2 只声明结构端口并消费 holder 回执。清除第二份物理写入、守卫与回执构造。agy 也移除了 `withAgyPtyHost` 装饰器及本地粘贴延时，只保留纯原生规则。生产源码无同层跨包 import，agy→骨架的跨包引用只在离线集成测试中。
 - AGY-STATE-1 中缺少 `continuationActive` 的普通 Stop，以及定时器和后台任务的「本轮已结束·等待后台」显示，列入整合待办。 [agy 整合待办](../tui-runtime-agy/REPORT.md#agy-state-1-整合待办)
+
+## FIX-3
+
+- 旧工具步即使在独立新根之后落盘，原生时间在旧轮边界内仍交由原 profile 裁决。审计水位止于首条排除记录之前。早落、结案后落和新根后落均使旧轮待核实。没有旧轮反证时保留完成。
+- `submit=unknown/receipt_missing` 保持 Enter 暂未知。原 actionId 的后续只读回执可在原生 working 之前确认提交或明确零写。已有 working 覆盖的轮也可用唯一原生根输入和终态完成对账。Mock 时序测试中的原发送只调用一次。
+- 独立轮的旧标记复用按 `generation/start/end` 发布一次冲突帧。追加该轮回复和普通人工输入后仍只有原通知，旧轮保持完成。
+
+在 `a0e65e70` 上先复现三项失败。修复后两包 `npm test` 为骨架 57/57、agy 80/80。两包严格 TypeScript 检查包含依赖声明，`profile.ts` 与 `pty-host.ts` 的两份副本逐字节一致。`session.ts` 385 行，生产 diff 新增侧 32 行，含改写和注释。 [FIX-2 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-2-AUDIT.md>)

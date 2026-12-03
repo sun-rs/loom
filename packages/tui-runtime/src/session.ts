@@ -176,8 +176,9 @@ export function createTuiSession(
         return { kind: 'rejected', code: 'runtime_refused', reason: attempt.refused, native: { write } };
       }
       const submit = write?.submit;
+      attempt.submitReceiptMissing = submit?.outcome === 'unknown' && submit.reason === 'receipt_missing';
       attempt.enter = write?.outcome === 'submitted' ? 'written' :
-        write?.outcome === 'pasted' || submit?.outcome === 'zero' ? 'not_sent' : 'unknown';
+        submit?.outcome === 'zero' ? 'not_sent' : 'unknown';
       attempt.submitInvoked = attempt.enter !== 'not_sent';
       if (write?.paste.outcome === 'full') attempt.phases = ['input_accepted'];
       const reason = submit && 'reason' in submit ? submit.reason : 'holder_write_effect_unknown';

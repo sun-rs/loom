@@ -196,23 +196,30 @@ for (const [name, { stop, state }] of Object.entries(badTerminal)) {
 }
 
 test('agy denies same-window tool evidence in either flush order and preserves an independent next round', async (t) => {
-  for (const mode of ['before done', 'after done', 'independent next round'] as const) await t.test(mode, async (t) => {
+  for (const mode of ['before done', 'after done', 'after next root', 'independent next round'] as const) await t.test(mode, async (t) => {
     const f = await setup(t);
     const written = await f.prompt();
     f.advance('working', 0);
     await f.root(0, f.matched());
     await f.answer(1);
     const tool = { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'RUNNING', tool_calls: [{ name: 'read_file' }] };
-    const created_at = new Date(initialTime + 3).toISOString();
-    if (mode === 'before done') await f.row(2, { ...tool, created_at });
+    const oldTool = () => appendFile(f.transcript, JSON.stringify({
+      ...tool, step_index: 2, created_at: new Date(initialTime + 3).toISOString(),
+    }) + '\n');
+    if (mode === 'before done') await oldTool();
     f.settleRound(terminal());
     await f.session.refresh();
     if (mode !== 'before done') assert.equal(f.outcome(written.seq).kind, 'ended');
-    if (mode === 'after done') await f.row(2, { ...tool, created_at });
-    if (mode === 'independent next round') {
+    if (mode === 'after done') await oldTool();
+    else {
       f.advance('working', 1);
-      await f.root(2, 'independent user input');
-      await f.row(3, tool);
+      await f.root(3, 'independent user input');
+      await f.session.refresh();
+      if (mode === 'after next root') {
+        assert.equal(f.outcome(written.seq).kind, 'ended');
+        await oldTool();
+      }
+      await f.row(4, tool);
     }
     await f.session.refresh();
     assert.equal(f.outcome(written.seq).kind, mode === 'independent next round' ? 'ended' : 'verifying');

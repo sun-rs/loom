@@ -21,6 +21,7 @@ export type Attempt = {
   readonly sentAfter: number;
   phases: readonly PromptStage[];
   submitInvoked: boolean;
+  submitReceiptMissing?: boolean;
   writePending: boolean;
   enter: TuiInputStatus['enter'];
   receipt?: TuiInputReceipt;
@@ -28,6 +29,7 @@ export type Attempt = {
   resolution?: TuiInputResolution;
   round?: Round;
   audited?: TranscriptWatermark;
+  reportedReuse?: Set<string>;
   refused?: string;
   issue?: string;
   conflict?: string;
@@ -288,8 +290,24 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       a.round !== undefined && (!!a.round.boundary || (a.openId === openId && a.round === round && !gap));
   }
 
+  function needsSubmitReceipt(a: Attempt): boolean {
+    return a.submitReceiptMissing === true && !a.receipt && !a.writePending && !a.conflict && unresolved(a);
+  }
+
   async function reconcile(a: Attempt, path: string | null, readRevision: number,
     read: (binding: PtyBinding, from: TranscriptWatermark) => Promise<TranscriptBatch | null>): Promise<void> {
+    if (stopped || readRevision !== revision) return;
+    if (needsSubmitReceipt(a) && host.getSendReceipt) {
+      const write = await Promise.try(() => host.getSendReceipt?.(binding.address, a.request.id)).catch(() => undefined);
+      if (stopped || readRevision !== revision || !needsSubmitReceipt(a)) return;
+      if (write?.actionId === a.request.id && (write.outcome === 'submitted' || write.submit.outcome === 'zero')) {
+        a.submitReceiptMissing = false;
+        a.submitInvoked = write.outcome === 'submitted';
+        a.enter = a.submitInvoked ? 'written' : 'not_sent';
+        a.issue = write.submit.outcome === 'zero' ? write.submit.reason : 'native_receipt_pending';
+        frame('input', { ...inputState(a), write }, [], undefined, a.request.id);
+      }
+    }
     const r = a.round;
     if (stopped || readRevision !== revision || !r || !canReconcile(a)) return;
     if (path !== a.path) {
@@ -303,7 +321,6 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     const batch = await read(a.baseline.binding, a.from);
     if (stopped || revision !== readRevision || !canReconcile(a)) return;
     if (!batch || batch.trailing) return;
-    const priorEnd = a.audited?.end ?? a.from.end;
     const roots = batch.entries.filter(isRoot);
     const independent = roots.filter((entry) => isIndependentRoot(entry, r));
     const candidates = roots.filter((entry) => !isIndependentRoot(entry, r) &&
@@ -312,6 +329,11 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     const reportReuse = () => {
       for (const entry of independent) {
         if (entry.kind === 'input' && matchesInput(entry.text, a)) {
+          const { generation, start, end } = entry.position;
+          const position = JSON.stringify([generation, start, end]);
+          const reported = a.reportedReuse ??= new Set();
+          if (reported.has(position)) continue;
+          reported.add(position);
           frame('input-conflict', { ...inputState(a), reason: 'marker_reused', position: entry.position, nextStarted: r.nextStarted },
             [], undefined, a.request.id);
         }
@@ -349,8 +371,11 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!a.receipt) publishReceipt(a, r, root, root.observedAt, rootWatermark);
     if (stopped || readRevision !== revision || a.conflict || a.resolution || !r.boundary) return;
 
+    const boundaryTime = r.boundary.observedAt ?? Infinity;
     const nextRoot = roots.find((entry) => !candidates.includes(entry));
-    const window = nextRoot ? batch.entries.filter((e) => e.position.start < nextRoot.position.start) : batch.entries;
+    // Old evidence can flush after the next root. Keep the audited prefix before the first excluded row.
+    const window = nextRoot ? batch.entries.filter((entry) => entry.position.start < nextRoot.position.start ||
+      (entry.observedAt !== undefined && entry.observedAt <= boundaryTime)) : batch.entries;
     const trace = traceEnds(window, root);
     if (!trace || trace.ends.length > 1) {
       if (a.result) markConflict(a, 'conflicting_native_turn_end');
@@ -367,7 +392,6 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     const ref = decoded ?? derived?.anchor;
     const anchor = ref && entries.find((entry) => entry.id === ref.id && samePosition(entry.position, ref.position));
     const earliestRoot = Math.max(a.sentAfter, root.observedAt);
-    const boundaryTime = r.boundary.observedAt ?? Infinity;
     if (!end || !anchor || !isCompatible(end, r.boundary) || anchor.position.generation !== root.position.generation ||
         anchor.position.start < root.position.end || (latestNativeTime(end) ?? -Infinity) < earliestRoot ||
         (end.observedAt ?? Infinity) > boundaryTime || (latestNativeTime(anchor) ?? -Infinity) < earliestRoot ||
@@ -375,7 +399,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       if (a.result) markConflict(a, 'conflicting_native_turn_end');
       return;
     }
-    a.audited = batch.watermark;
+    a.audited = nextRoot ? batch.watermarkAt(nextRoot.position.start) : batch.watermark;
     if (!a.result) finalFrame(a, r, root, anchor, end);
     reportReuse();
   }
@@ -388,11 +412,11 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       try {
         while (scanAgain && !stopped) {
           scanAgain = false;
-          const candidates = [...attempts.values()].filter(canReconcile);
+          const candidates = [...attempts.values()].filter((a) => needsSubmitReceipt(a) || canReconcile(a));
           if (!candidates.length) continue;
           const readRevision = revision;
           let path: string | null;
-          try { path = await host.nativeSessionFile(); } catch { continue; }
+          try { path = await host.nativeSessionFile(); } catch { path = null; }
           const reads = new Map<string, Promise<TranscriptBatch | null>>();
           const read = (source: PtyBinding, from: TranscriptWatermark) => {
             const key = JSON.stringify([source, from.generation, from.end, from.digest]);

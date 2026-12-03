@@ -48,15 +48,17 @@ sed '1,/^ \*\/$/d' src/vendor/claude/claude-transcript-turn-end.ts | sed '1{/^$/
 
 追加 62 批准原有组合代码和测试，`session.ts` 获暂行批准并要求在 FIX-2 去重。Super 在 FIX-2 授权消息中批准 ≤150 行新增或改写的生产逻辑与胶水、约 100 行复现测试。授权限于同窗反证再裁决、正文无关的跨 open 账本、官方 OAR 控制结果与原生回执、profile 路径拒写，以及 holder 端口和 Mock。条件是 `session.ts` ≤400 行、包内生产自写总量不增加；生产物理两段写由 holder 的统一 `send` 提供。
 
+Super 的 FIX-3 授权覆盖审计阻断 1–3，生产自写上限 40 行。本轮沿用原 profile、OAR 投影和 holder 端口，新增侧共 32 行，含改写及注释。变动限定于转录窗口与水位、读取既有 holder action 回执，以及按原生位置避免重复通知。这三项跨源组合在 Orca／OAR 中没有直接对应实现。 [FIX-2 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-2-AUDIT.md>)
+
 | 本地文件 | 标记 | 行数 | 为什么 Orca／OAR 没有可直接复制的对应实现 |
 | --- | --- | ---: | --- |
 | `src/index.ts` | 获批自写 | 87 | 已用 OAR `defineRuntime` 和 registry。OAR 把拥有者仲裁交给应用，Orca 的终端拥有权绑定其运行时与终端实例。这里的两种应用租约和同进程跨 open 未决账本槽是项目规则。 |
-| `src/session.ts` | 获批自写 | 384 | 保留 OAR kernel 和 `sealSession`，委托 holder 写入。OAR 的控制与等待使用自己的原生事件，Orca 的提交跟踪靠其终端生命周期。两者都没有将 holder 快照与两种 JSONL 的冻结标记、候选窗口、迟到撤销及人工核销关联成 OAR 会话的实现。 |
-| `src/session-evidence.ts` | 获批自写 | 448 | 从原 session 提出已审批的观察与原生归属，沿用同一终态裁决处理迟到反证。跨 open 账本只引用原生坐标和控制身份。 |
+| `src/session.ts` | 获批自写 | 385 | 保留 OAR kernel 和 `sealSession`，委托 holder 写入。OAR 的控制与等待使用自己的原生事件，Orca 的提交跟踪靠其终端生命周期。两者都没有将 holder 快照与两种 JSONL 的冻结标记、候选窗口、迟到撤销及人工核销关联成 OAR 会话的实现。 |
+| `src/session-evidence.ts` | 获批自写 | 472 | 从原 session 提出已审批的观察与原生归属，沿用同一终态裁决处理迟到反证。跨 open 账本只引用原生坐标和控制身份。FIX-3 对齐窗口和审计水位，只读复核在途回执，并以原生坐标限制标记复用通知。 |
 | `src/transcript.ts` | 获批自写 | 85 | 对照 Orca `claude-transcript-cursor.ts` 和 `transcript-poll.ts` 的轮询及偏移接口，其目标为读回 provider 历史。这里还需要授权文件的普通文件校验、文件代、LF 水位及冻结前缀 SHA-256 验证，OAR 没有通用 JSONL 对账端口。 |
 | `src/claude-profile.ts` | 获批自写 | 68 | 已复用 Orca 的消息、错误和终态谓词。这里增加 `PtyBinding` 绑定过滤及字节坐标与原生因果链的 OAR 终态映射。Orca 现有读口输出 journal/UI 行，OAR 的 Claude adapter 消费结构化通道。 |
 | `src/mock-pty-host.ts` | 获批自写 | 134 | 仅供测试注入状态、草稿和物理写故障，OAR scripted 在已归一化事件处注入。统一发送结果投影函数从 HOST-1 `holder-send-result.ts` 复制，供 Mock 使用。 |
-| `test/runtime.test.ts` | 获批自写 | 657 | 沿用已录制 JSONL 与 OAR NDJSON，其他断言是本卡特有的 holder／OAR 组合与迟到对账回归，Orca／OAR 的专项测试没有这些跨源行为。提交时序专项使用 Mock 模拟统一 send 阶段回执。 |
+| `test/runtime.test.ts` | 获批自写 | 713 | 沿用已录制 JSONL 与 OAR NDJSON，其他断言是本卡特有的 holder／OAR 组合与迟到对账回归，Orca／OAR 的专项测试没有这些跨源行为。提交时序专项使用 Mock 模拟统一 send 阶段回执。 |
 
 ## 迁移文件与样本
 
