@@ -5,6 +5,7 @@
   "packages": {
     "codex-hosted": "packages/codex-hosted/PROVENANCE.md",
     "cube": "packages/cube/PROVENANCE.md",
+    "cube-chat": "packages/cube-chat/PROVENANCE.md",
     "cube-switch": "packages/cube-switch/PROVENANCE.md",
     "pty-holder-mirror": "packages/pty-holder-mirror/PROVENANCE.md",
     "pty-holder-protocol": "packages/pty-holder-protocol/PROVENANCE.md",

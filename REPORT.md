@@ -113,3 +113,25 @@ agy 缺少 `continuationActive` 的普通 Stop 能结案。后台托盘与静默
 - 本包 16 项测试覆盖 Claude → Codex → agy → Claude、部分回复、开段失败与回退、开段期间出现新回合、确定拒绝后重试、回执不明后重新打开、超预算省略及完整输入。Cube 8 项测试包含联跑，使用现有模拟 Claude/agy TUI 和模拟 Codex app-server 验证公开投递路径。先安装 `packages/cube-switch` 和 Cube 及其依赖，再分别执行两包的 `npm test`。本轮使用模拟进程。
 - 跨厂商传递文本和可归属的历史来源。附件、原生工具调用状态、运行时权限、推理状态和待答审批留在原段。回切以新会话接续文本。首版入口是库 API，聊天选择器由上层接入。
 - 首版由一个宿主控制会话及同一段记录文件。跨进程写锁、托管 TUI 手工草稿及写租约的统一读接口、迟到历史回填和旧原生历史回补仍缺。串流重开后可用记录取决于 OAR 保留范围。TUI 持久回执目前没有独立的只读 Session 查询，重开后缺乏确认的输入继续待确认。
+
+## CUBE-CHAT-TUI-1
+
+### 终端组件选型
+
+| 候选 | 许可证、依赖与复制边界 |
+| --- | --- |
+| Pi 的 pi-tui | MIT。选定 `@earendil-works/pi-tui@1.8.0`，Node ≥22.19，三个直接依赖。复制 npm 发布包的运行时 `dist` 与许可证，裁掉可选原生扩展，复用差分渲染、编辑器和 Markdown。 [发布包](https://www.npmjs.com/package/@earendil-works/pi-tui/v/1.8.0) · [组件文档](https://upd.dev/badlogic/pi-mono/src/branch/stable/packages/coding-agent/docs/tui.md) |
+| OAR #1151 | OAR 0.143.0 为 Apache-2.0。社区议题提供 observe 投影和会话控制的接线思路，未附可复制的成品。 [议题](https://github.com/botiverse/oar/issues/1151) |
+| Ink | MIT，支持 Node，需引入 React 和渲染依赖，另需多行编辑组件。 [包清单](https://github.com/vadimdemedes/ink/blob/master/package.json) |
+| OpenCode / OpenTUI | MIT，Zig 原生渲染层与各平台产物增加移植成本。 [OpenTUI](https://github.com/anomalyco/opentui) |
+| Kimi Code | MIT，现有组件基于 Pi 的分支，带自己的原生扩展。 [组件包](https://github.com/MoonshotAI/kimi-code/tree/main/packages/pi-tui) |
+
+### 实现与边界
+
+`cube-chat` 通过 Cube 注册表打开 OAR Session，使用公共 observe 折叠对话、用户输入、工具、任务及请求。支持多行输入、增量回复、Esc 中断，以及支持 OAR `answerQuestion` 的 runtime 提问。OAR 0.143.0 没有通用审批回答控制。holder 忙时由界面在内存排队，收到可信 idle 后继续。托管和 holder 路径沿用 Session dispose 的释放行为。重接显示新观测流提供的记录，增量粒度由 runtime 决定。 [使用说明](packages/cube-chat/README.md) · [来源与追加 85](packages/cube-chat/PROVENANCE.md)
+
+### 模拟验证
+
+- Cube Chat 3/3，Cube 注册表 7/7，Codex hosted 12/12，TUI runtime 117/117。覆盖流式渲染、工具摘要、多行输入、steer、模拟 holder 排队、提问、Esc 和释放。Cube 既有回归使用假 Claude／agy 与独立 holder、模拟 Codex app-server。Cube Chat 严格 TypeScript 检查通过。
+- hc 终端 `t4f0` 实际运行 OAR scripted。读屏确认输入两行 `hold` 和 `line`，助手从 `First chunk` 更新到 `First chunk + second chunk`，显示 `Tool · demo-tool · ok`。Esc 后显示 `Interrupted` 并回到 idle，Ctrl+C 退出码 0。
+- 94 份 pi-tui 发布文件与 tarball 逐字节一致。新增自写程序 348 行，含交互测试、Cube 接线与跟进脚本。未启动真实 agent 或读取凭据。

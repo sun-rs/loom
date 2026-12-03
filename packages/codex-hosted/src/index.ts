@@ -18,6 +18,7 @@ const SESSION_OPTIONS = new Set(['cwd', 'resume', 'model', 'retainedBytes']);
 export function createCodexHostedRuntime(host?: AppServerHost) {
   return defineRuntime({
     id: 'codex-hosted',
+    refusedSessionOptions: { userQuestions: 'Hosted Codex owns its question settings' },
     async installation(): Promise<ExecutableInstallation> {
       if (!host) throw new Error('codex-hosted requires an AppServerHost');
       return { kind: 'available', via: 'executable', command: BRIDGE, version: (await host.ensure()).version };

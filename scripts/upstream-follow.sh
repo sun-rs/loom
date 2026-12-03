@@ -35,6 +35,8 @@ def blobs(revision):
 
 for provenance in sorted(Path('packages').glob('*/PROVENANCE.md')):
     package = provenance.parent
+    if package.name == 'cube-chat':
+        continue  # Its vendored Pi release is pinned independently of Orca.
     document = provenance.read_text()
     orca_pin = re.search(r'(?im)^.*\borca\b[^\n]*?\b([a-f0-9]{40})\b', document)
     if orca_pin is None:
