@@ -1,0 +1,30 @@
+{
+  "name": "@loom/pty-holder-write",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "postinstall": "node test/prepare-node-pty.ts",
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test test/owner-input.test.ts"
+  },
+  "dependencies": {
+    "@loom/pty-holder-protocol": "file:../pty-holder-protocol",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@xterm/headless": "6.1.0-beta.338",
+    "node-pty": "1.1.0",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./*": "./*.ts"
+  }
+}

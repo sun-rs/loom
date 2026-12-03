@@ -1,0 +1,360 @@
+import { createHash } from 'node:crypto'
+import {
+  sameFence,
+  type DraftState,
+  type PtySnapshot
+} from '@loom/pty-holder-protocol/pty-host-contract'
+import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
+import type { OwnerWriteSession } from '@loom/pty-holder-protocol/write-port'
+import {
+  AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS,
+  isCompleteAgentPromptDraft,
+  getTerminalPasteIngestMs
+} from './upstream/src/shared/agent-launch/startup/agent-prompt-injection.ts'
+import {
+  writeTerminalAgentPromptPaste,
+  writeTerminalAgentPromptSubmit
+} from './upstream/src/main/runtime/terminal/input/terminal-agent-prompt.ts'
+import { isHeadlessScreenLagging } from './upstream/src/main/runtime/terminal/wait/blocked-tail-screen-clear.ts'
+import { OwnerQueue } from './owner-queue.ts'
+import { pasteText, preparePaste } from './paste-payload.ts'
+import { readScreenDraft } from './screen-draft.ts'
+import {
+  type ActionReceipts,
+  type ReceiptLedger,
+  type WriteReceipt,
+  type WriteStage,
+  readActionReceipts,
+  unknownReceipt
+} from './write-receipts.ts'
+
+/** The raw output waterline must match the parsed screen waterline before writing. */
+export type OwnerView = ReturnType<OwnerWriteSession['readOwnerWriteScreen']> & {
+  status: PtySnapshot
+  focused: boolean
+}
+
+export type OwnerInputOptions = {
+  receipts: ReceiptLedger
+  /** Durable logical ID. An incarnation change invalidates custody, while prior receipts remain queryable. */
+  sessionId: string
+  /** Return one synchronous view coherent with the physical owner and foreground program. */
+  readView(): OwnerView
+  /** One nonblocking system write to the same master FD, returning its actual count. */
+  writeSync(bytes: Buffer): number
+  /** Optional synchronous route through the daemon’s existing manual-input admission. */
+  manualWriteSync?(bytes: Buffer): number
+  resizeSync(cols: number, rows: number): void
+  onSubmitWritten?(actionId: string): void
+}
+
+type CompleteView = OwnerView & { screen: TerminalVisibleProjectionSnapshot }
+
+type Ticket = Pick<TerminalVisibleProjectionSnapshot, 'cols' | 'rows'> & {
+  actionId: string
+  fence: PtySnapshot
+  outputSequence: number
+  generation: number
+  alternateScreen: boolean
+  pasted?: { text: string; readyAt: number; exactOutputSequence?: number }
+}
+
+type Admission = () => boolean | void
+
+function currentScreen(view: OwnerView): view is CompleteView {
+  return view.screen !== null && Number.isSafeInteger(view.observedOutputSequence) &&
+    view.observedOutputSequence >= 0 && !isHeadlessScreenLagging(view.screen, view.observedOutputSequence)
+}
+
+function snapshotFence(value: PtySnapshot): PtySnapshot {
+  return { ...value, binding: { ...value.binding } }
+}
+
+function matchesFence(view: OwnerView, expected: PtySnapshot): boolean {
+  return view.focused && view.status.state === 'idle' && sameFence(view.status, expected)
+}
+
+function matchesScreen(view: CompleteView, ticket?: Ticket): boolean {
+  const { cols, rows, modes } = view.screen
+  if (!ticket) return modes.bracketedPaste
+  const output = view.observedOutputSequence
+  const matchesOutput = ticket.pasted
+    ? output >= (ticket.pasted.exactOutputSequence ?? ticket.outputSequence)
+    : output === ticket.outputSequence
+  return matchesOutput && modes.bracketedPaste && cols === ticket.cols &&
+    rows === ticket.rows && modes.alternateScreen === ticket.alternateScreen
+}
+
+function zero(requested: number, reason: string): WriteReceipt {
+  return { outcome: 'zero', requested, written: 0, reason }
+}
+
+function countReceipt(requested: number, written: number): WriteReceipt {
+  if (!Number.isSafeInteger(written) || written < 0 || written > requested) {
+    return unknownReceipt('invalid_system_write_count', requested)
+  }
+  if (written === 0) return zero(requested, 'system_write_zero')
+  if (written < requested) return { outcome: 'partial', requested, written, reason: 'partial_write' }
+  return { outcome: 'full', requested, written }
+}
+
+/** One instance per live physical PTY. All sources reach the master through this instance. */
+export class OwnerInput {
+  private readonly queue = new OwnerQueue()
+  private ticket: Ticket | undefined
+  // One watermark for revocations, including human input and resize.
+  private generation = 0
+
+  constructor(private readonly options: OwnerInputOptions) {}
+
+  /** Also valid at a synchronous attach, focus, lifecycle or output-gap boundary. */
+  invalidate(): void {
+    this.generation += 1
+    this.ticket = undefined
+  }
+
+  /** Call at caught-up output boundaries so a short-lived modal revokes a paste ticket too. */
+  observeOutput(): void {
+    const ticket = this.ticket
+    if (!ticket) return
+    try {
+      const view = this.options.readView()
+      if (ticket.generation !== this.generation) return
+      if (!matchesFence(view, ticket.fence)) {
+        this.invalidate()
+        return
+      }
+      if (!currentScreen(view)) return
+      if (!matchesScreen(view, ticket)) {
+        this.invalidate()
+        return
+      }
+      const draft = readScreenDraft(view.status.binding.profile, view.screen, view.cursor, ticket.pasted?.text)
+      if (draft.kind === 'blocked') {
+        this.invalidate()
+        return
+      }
+      const staged = ticket.pasted
+      if (staged && draft.kind === 'draft' && view.observedOutputSequence > ticket.outputSequence) {
+        if (isCompleteAgentPromptDraft(draft.text, staged.text)) {
+          staged.exactOutputSequence = view.observedOutputSequence
+        } else if (staged.exactOutputSequence !== undefined) {
+          this.invalidate()
+        }
+      }
+    } catch {
+      this.invalidate()
+    }
+  }
+
+  inspectDraft(actionId: string, expected: PtySnapshot, pastedText?: string): Promise<DraftState> {
+    return this.queue.run(() => {
+      try {
+        return this.inspectDraftNow(actionId, expected, pastedText)
+      } catch {
+        if (this.ticket?.actionId === actionId) this.invalidate()
+        return 'unknown'
+      }
+    })
+  }
+
+  paste(actionId: string, expected: PtySnapshot, input: string): Promise<WriteReceipt> {
+    const fence = snapshotFence(expected)
+    return this.queue.run(() => {
+      const paste = preparePaste(input)
+      const requested = paste?.bytes.length ?? 0
+      const fingerprint = createHash('sha256')
+        .update(JSON.stringify([fence.binding.programEpoch, paste !== null, paste?.text ?? input]))
+        .digest('hex')
+      return this.withReceipt(actionId, 'paste', fingerprint, requested, (write) => {
+        const ticket = this.ticket
+        if (!paste || !ticket || ticket.pasted) return zero(requested, 'paste_without_empty_ticket')
+        const written = writeTerminalAgentPromptPaste(paste.bytes, {
+          assertWritable: () => {
+            const checked = this.checkTicket(ticket, actionId, fence)
+            if (!checked || this.inspectContent(checked) !== 'empty' || this.ticket !== ticket) {
+              throw new Error('empty_composer_fence_changed')
+            }
+          },
+          write
+        })
+        const receipt = countReceipt(requested, written)
+        if (receipt.outcome === 'full' && this.ticket === ticket) {
+          ticket.pasted = {
+            text: paste.text,
+            readyAt: performance.now() + AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS +
+              getTerminalPasteIngestMs(process.platform, requested)
+          }
+        }
+        return receipt
+      })
+    })
+  }
+
+  submit(actionId: string, expected: PtySnapshot): Promise<WriteReceipt> {
+    const fence = snapshotFence(expected)
+    return this.queue.run(() => {
+      let writtenAndNotified = false
+      const receipt = this.withReceipt(actionId, 'submit', fence.binding.programEpoch, 1, (write) => {
+        const ticket = this.ticket
+        const pasted = ticket?.pasted
+        if (!ticket || !pasted) {
+          return zero(1, 'submit_without_paste_ticket')
+        }
+        let view: CompleteView | null = null
+        let withheldFor: string | null = null
+        const written = writeTerminalAgentPromptSubmit({
+          assertWritable: () => {
+            view = this.checkTicket(ticket, actionId, fence)
+          },
+          checkSubmitHoldNow: () => {
+            if (!view || performance.now() < pasted.readyAt ||
+                view.observedOutputSequence <= ticket.outputSequence ||
+                this.inspectContent(view, pasted.text) !== 'exact' || this.ticket !== ticket) {
+              withheldFor = 'submit_composer_or_fence_changed'
+            }
+            return withheldFor
+          },
+          write,
+          onSubmitWritten: () => { writtenAndNotified = true }
+        })
+        return withheldFor ? zero(1, withheldFor) : countReceipt(1, written)
+      })
+      if (writtenAndNotified && receipt.outcome === 'full') {
+        try {
+          this.options.onSubmitWritten?.(actionId)
+        } catch {
+          // The already-persisted physical receipt remains authoritative.
+        }
+      }
+      return receipt
+    })
+  }
+
+  releaseWrite(actionId: string): Promise<void> {
+    return this.queue.run(() => {
+      if (this.ticket?.actionId === actionId) this.invalidate()
+    })
+  }
+
+  skipWrite(actionId: string, stage: WriteStage, reason: string): Promise<WriteReceipt> {
+    return this.queue.run(() => {
+      try {
+        return this.options.receipts.recordSkip(this.options.sessionId, actionId, stage, reason)
+      } catch {
+        return unknownReceipt('receipt_store_unavailable', stage === 'paste' ? 0 : 1)
+      }
+    })
+  }
+
+  lookupReceipt(actionId: string): ActionReceipts {
+    return readActionReceipts(() => this.options.receipts.lookup(this.options.sessionId, actionId))
+  }
+
+  manualWrite(data: string, admit?: Admission): Promise<number> {
+    return this.queue.run(() => {
+      if (admit?.() === false) throw new Error('input_not_admitted')
+      this.invalidate()
+      const bytes = Buffer.from(data, 'utf8')
+      return this.options.manualWriteSync
+        ? this.options.manualWriteSync(bytes)
+        : this.options.writeSync(bytes)
+    })
+  }
+
+  resize(cols: number, rows: number, admit?: Admission): Promise<void> {
+    return this.queue.run(() => {
+      if (admit?.() === false) throw new Error('input_not_admitted')
+      this.invalidate()
+      this.options.resizeSync(cols, rows)
+    })
+  }
+
+  automaticReply(data: string): Promise<number> {
+    return this.queue.run(() => {
+      this.invalidate()
+      return this.options.writeSync(Buffer.from(data, 'utf8'))
+    })
+  }
+
+  private inspectDraftNow(actionId: string, expected: PtySnapshot, pastedText?: string): DraftState {
+    const beforeRead = this.generation
+    const view = this.options.readView()
+    if (beforeRead !== this.generation) return 'unknown'
+    if (this.ticket && !matchesFence(view, this.ticket.fence)) this.invalidate()
+    const ticket = this.ticket
+    if (ticket && ticket.actionId !== actionId) return 'blocked'
+    if (!matchesFence(view, expected)) {
+      if (ticket) this.invalidate()
+      return view.status.state === 'blocked' || view.status.state === 'working' ? 'blocked' : 'unknown'
+    }
+    if (!currentScreen(view)) return 'unknown'
+    if (!matchesScreen(view, ticket)) {
+      if (ticket) this.invalidate()
+      return 'unknown'
+    }
+
+    const staged = ticket?.pasted
+    if (pastedText !== undefined && staged?.text !== pasteText(pastedText)) return 'unknown'
+    if (pastedText === undefined && staged) return 'blocked'
+    const result = this.inspectContent(view, staged?.text)
+    if (result === 'blocked' && ticket) this.invalidate()
+    if (result === 'blocked') return result
+    if (ticket && staged) {
+      if (result !== 'exact' || view.observedOutputSequence <= ticket.outputSequence) return 'unknown'
+      staged.exactOutputSequence = view.observedOutputSequence
+      return performance.now() >= staged.readyAt ? 'exact' : 'unknown'
+    }
+    if (result !== 'empty') return result
+    const { cols, rows, modes } = view.screen
+    this.ticket ??= {
+      actionId, fence: snapshotFence(expected), generation: this.generation,
+      outputSequence: view.observedOutputSequence, cols, rows, alternateScreen: modes.alternateScreen
+    }
+    return 'empty'
+  }
+
+  private withReceipt(
+    actionId: string, stage: WriteStage, fingerprint: string, requested: number,
+    attempt: (write: (bytes: Buffer) => number) => WriteReceipt
+  ): WriteReceipt {
+    const { receipts, sessionId } = this.options
+    let result: WriteReceipt
+    try {
+      const claim = receipts.claim(sessionId, actionId, stage, fingerprint, requested)
+      if (claim.kind === 'existing') return claim.receipt
+      let systemWriteInvoked = false
+      try {
+        result = attempt((bytes) => {
+          systemWriteInvoked = true
+          return this.options.writeSync(bytes)
+        })
+      } catch {
+        result = systemWriteInvoked
+          ? unknownReceipt('system_write_threw', requested)
+          : zero(requested, stage === 'submit' ? 'submit_preflight_failed' : 'paste_preflight_failed')
+      }
+      receipts.complete(sessionId, actionId, stage, result)
+    } catch {
+      result = unknownReceipt('receipt_store_unavailable', requested)
+    }
+    if ((stage === 'submit' || result.outcome !== 'full') && this.ticket?.actionId === actionId) {
+      this.invalidate()
+    }
+    return result
+  }
+
+  private checkTicket(ticket: Ticket, actionId: string, expected: PtySnapshot): CompleteView | null {
+    if (ticket.actionId !== actionId || !sameFence(ticket.fence, expected)) return null
+    const view = this.options.readView()
+    return ticket.generation === this.generation && matchesFence(view, ticket.fence) &&
+      currentScreen(view) && matchesScreen(view, ticket) ? view : null
+  }
+
+  private inspectContent(view: CompleteView, expectedText?: string): DraftState {
+    const draft = readScreenDraft(view.status.binding.profile, view.screen, view.cursor, expectedText)
+    if (draft.kind !== 'draft') return draft.kind
+    if (expectedText === undefined) return draft.text === '' ? 'empty' : 'blocked'
+    return isCompleteAgentPromptDraft(draft.text, expectedText) ? 'exact' : 'unknown'
+  }
+}
