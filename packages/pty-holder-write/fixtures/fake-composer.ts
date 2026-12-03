@@ -9,12 +9,17 @@ let draft = ''
 let modal = false
 let busy = false
 let enters = 0
+let pastedBytes = 0
 
 function paint(): void {
   const rows = draft.split('\n')
+  const fold = draft && (scenario === 'folded' || scenario === 'bad-fold-count')
+  // Orca's agy PTY fixture paints the chip over the idle > caret.
   const draftRows = rows.map((row, index) => (index === 0 ? prompt : '  ') + row)
+  if (fold) draftRows.splice(0, draftRows.length,
+    (profile === 'agy' ? '' : prompt) + `[Pasted text #1 +${rows.length - 1 + (scenario === 'bad-fold-count' ? 7 : 0)} lines]`)
   const body = [
-    'fake composer · Enter count ' + enters,
+    'fake composer · Enter count ' + enters + (pastedBytes ? ' · Paste bytes ' + pastedBytes : ''),
     rule,
     ...draftRows,
     rule,
@@ -28,8 +33,8 @@ function paint(): void {
     )
     else body.push('Do you want to proceed?', '❯ 1. Yes', '   2. No', 'Enter to select')
   }
-  const cursorRow = modal ? body.length : 2 + rows.length
-  const cursorColumn = modal ? 1 : 3 + [...(rows.at(-1) ?? '')].length
+  const cursorRow = modal ? body.length : 2 + draftRows.length
+  const cursorColumn = modal ? 1 : 1 + [...draftRows.at(-1)!].length
   process.stdout.write('\x1b[?2004h\x1b[H\x1b[2J' + body.join('\r\n') +
     '\x1b[' + cursorRow + ';' + cursorColumn + 'H')
 }
@@ -41,6 +46,7 @@ function receive(data: string): void {
       const end = pending.indexOf(endPaste, startPaste.length)
       if (end === -1) return
       draft = pending.slice(startPaste.length, end)
+      pastedBytes = Buffer.byteLength(draft)
       if (scenario === 'alter-whitespace') draft += ' '
       pending = pending.slice(end + endPaste.length)
       modal = scenario === 'popup' || scenario === 'transient-popup'

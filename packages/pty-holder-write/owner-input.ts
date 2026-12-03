@@ -9,6 +9,7 @@ import type { OwnerWriteSession } from '@loom/pty-holder-protocol/write-port'
 import {
   AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS,
   isCompleteAgentPromptDraft,
+  isFoldedAgentPromptDraft,
   getTerminalPasteIngestMs
 } from './upstream/src/shared/agent-launch/startup/agent-prompt-injection.ts'
 import {
@@ -136,7 +137,7 @@ export class OwnerInput {
       }
       const staged = ticket.pasted
       if (staged && draft.kind === 'draft' && view.observedOutputSequence > ticket.outputSequence) {
-        if (isCompleteAgentPromptDraft(draft.text, staged.text)) {
+        if (isCompleteAgentPromptDraft(draft.text, staged.text) || isFoldedAgentPromptDraft(draft.text, staged.text)) {
           staged.exactOutputSequence = view.observedOutputSequence
         } else if (staged.exactOutputSequence !== undefined) {
           this.invalidate()
@@ -169,7 +170,7 @@ export class OwnerInput {
       return this.withReceipt(actionId, 'paste', fingerprint, requested, (write) => {
         const ticket = this.ticket
         if (!paste || !ticket || ticket.pasted) return zero(requested, 'paste_without_empty_ticket')
-        const written = writeTerminalAgentPromptPaste(paste.bytes, {
+        const written = writeTerminalAgentPromptPaste(paste.text, requested, {
           assertWritable: () => {
             const checked = this.checkTicket(ticket, actionId, fence)
             if (!checked || this.inspectContent(checked) !== 'empty' || this.ticket !== ticket) {
@@ -355,6 +356,6 @@ export class OwnerInput {
     const draft = readScreenDraft(view.status.binding.profile, view.screen, view.cursor, expectedText)
     if (draft.kind !== 'draft') return draft.kind
     if (expectedText === undefined) return draft.text === '' ? 'empty' : 'blocked'
-    return isCompleteAgentPromptDraft(draft.text, expectedText) ? 'exact' : 'unknown'
+    return isCompleteAgentPromptDraft(draft.text, expectedText) || isFoldedAgentPromptDraft(draft.text, expectedText) ? 'exact' : 'unknown'
   }
 }

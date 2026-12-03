@@ -93,3 +93,19 @@ Enter 后，holder 报告 idle，脱敏画面如下
 | ③ 换 Node 进程按原 inputId 重投 ① | 首轮没有原生接收，真机场景未执行。 |
 
 各次 holder 和 Claude 进程均已退出。完整脱敏记录保存在本地。 [首次方向键记录](</tmp/cube-claude-smoke.mXW5ow/approved-trust-evidence.log>) · [确认前后画面及首次回执](</tmp/cube-claude-smoke.mXW5ow/approved-trust-retry-evidence.log>) · [稳定画面复验](</tmp/cube-claude-smoke.mXW5ow/approved-trust-settle-evidence.log>)
+
+### Claude 真机冒烟补测
+
+Claude Code v2.1.331 实际画面是边框内的 `❯ ` 空行，页脚有 `auto mode on` 和 `◐ medium · /effort`。脱敏回放确认，空闲画面的 normal buffer 光标隐藏且无反色。holder 原来的额外反色检查拒绝了 Orca composer 已识别的空框。查验 Orca 当时的 `origin/main`（`3bcb500e`），对应 composer 与占位规则相对 `60f0d458` 无变化。现有 Orca 规则通过空框及粘贴后草稿回放，alternate buffer 仍要求反色光标。录制回放夹具时扣住了所有 Enter。 [Composer 回放夹具](../pty-holder-write/fixtures/claude-2.1.331-composer.json)
+
+长粘贴恢复 Orca `60f0d458` 的 UTF-8 分块和文本粘贴 chip。owner 继续短写的剩余字节，并在装载时间加 500 ms 的上限内重试背压。在贴满整帧、画面追平、票据和输入框守卫通过后，才允许单独写 Enter。Claude 和 agy 假 CLI 的 1、8、32 KiB 测试均注入 1,022 字节短写和一次 `EAGAIN`，核对整帧、回执和一次 Enter。另有折叠行数不符的拒写测试。Composer 修复增加 1 行生产代码。长粘贴增加 40 行生产逻辑与胶水（含调整过的 chip 两行，复用的分块函数及出处头另计）。 [写入侧来源](../pty-holder-write/PROVENANCE.md)
+
+全程使用已信任空目录 `/private/tmp/cube-claude-smoke.mXW5ow/cwd`。外部 holder 原样继承父环境。三次 `ps` 记录 holder → 已批准的 Claude 入口 PID 对分别为 `51358 → 51411`、`3558 → 3567`、`32565 → 32580`。入口 `/Users/sun/.local/bin/claude` 为 `claude-protected` 软链，观察到的唯一参数为 `--session-id <uuid>`。三次启动均直接进入已信任工作区，弹窗按键为零。所有 holder 和 Claude 进程已回收。
+
+| 场景 | 真机结果 |
+| --- | --- |
+| 短问答 | 两次短问答均写满 203 字节粘贴帧和 1 字节 Enter，均有匹配的原生输入回执，画面及转录均有 `42`，原生 assistant 行为 `end_turn`。OAR 仍报 `verifying / conflicting_native_turn_end`。本次转录还包含 Claude 2.1.331 的 `attachment` 和 `api-request-*` 等原生记录，当前 profile 对其未分类，白名单裁决无法证明整窗。 |
+| 约 3 KiB 的长提示与中断 | 短问答结案阻断了同一个原生会话的下一轮，长提示在同一空目录的新 Claude 会话执行。提示正文 3,106 字节，holder 粘贴帧 3,291/3,291、Enter 1/1，取得原生输入回执。独立 Node 进程接回同一正在 working 的 Claude PID 32580，经 holder 发送 Esc（`1b`），返回 `accepted`。本次原生记录只有输入轮，无明确中断终态，`aborted` 未验证。 |
+| 按原 inputId 重投 | 独立 Node 进程接回短问答所在 Claude PID 3567。返回同一 actionId 的 `accepted`，SQLite 两阶段回执记录逐项一致，转录中对应 inputId 只有一条原生输入。 |
+
+实际提交 3 轮（两次短问答、一次长提示）。重投未写入。回放、holder、cube 与两套 runtime 测试共 290 项通过，holder、writer 与两套 runtime 的严格 TypeScript 检查通过。 [首次短问答](</tmp/cube-claude-smoke.mXW5ow/fixed-smoke-evidence.log>) · [短问答重投](</tmp/cube-claude-smoke.mXW5ow/fixed-smoke-reattach.log>) · [长粘贴与跨进程 Esc](</tmp/cube-claude-smoke.mXW5ow/fixed-smoke-long-only.log>)

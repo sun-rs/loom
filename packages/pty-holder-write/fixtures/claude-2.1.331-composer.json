@@ -1,0 +1,42 @@
+{
+  "idle": {
+    "cursor": {
+      "promptGlyphBoldRows": [false,false,false,false,false,false,false],
+      "rowsWrapped": [false,false,false,false,false,false,false],
+      "rowsBelowWrapped": [false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false],
+      "rowsBelowCustomForeground": [true,true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false],
+      "cursorHidden": true,
+      "cursorViewportRow": 6,
+      "activeBuffer": "normal",
+      "cursorInverse": false,
+      "rows": ["","","","","","────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","❯ "],
+      "typedRows": ["","","","","","────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","❯"],
+      "rowsBelow": ["────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents                                                                                                                                                                       ◐ medium · /effort","","","","","","","","","","","","","","","","","","","","",""],
+      "typedRowsBelow": ["────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents                                                                                                                                                                       ◐ medium · /effort","","","","","","","","","","","","","","","","","","","","",""],
+      "beforeCursor": "❯ ",
+      "afterCursor": "",
+      "rawAfterCursor": ""
+    },
+    "screen": {"outputSequence":1323,"cols":240,"rows":30,"modes":{"bracketedPaste":true,"mouseTracking":false,"mouseTrackingMode":"none","sgrMouseMode":false,"sgrMousePixelsMode":false,"applicationCursor":false,"alternateScreen":false,"kittyKeyboardFlags":5,"modifyOtherKeys":2},"visibleProjection":{"lines":["────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","❯","────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents                                                                                                                                                                       ◐ medium · /effort"]}}
+  },
+  "pasted": {
+    "cursor": {
+      "promptGlyphBoldRows": [false,false,false,false,false,false,false,false],
+      "rowsWrapped": [false,false,false,false,false,false,false,false],
+      "rowsBelowWrapped": [false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false],
+      "rowsBelowCustomForeground": [true,true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false],
+      "cursorHidden": true,
+      "cursorViewportRow": 7,
+      "activeBuffer": "normal",
+      "cursorInverse": true,
+      "rows": ["","","","","","────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","❯ [tui-oar:v1 attempt=00000000-0000-0000-0000-000000000000 input=00000000-0000-0000-0000-000000000000 sha256=0000000000000000000000000000000000000000000000000000000000000000]","  只回复数字 42 "],
+      "typedRows": ["","","","","","────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","❯ [tui-oar:v1 attempt=00000000-0000-0000-0000-000000000000 input=00000000-0000-0000-0000-000000000000 sha256=0000000000000000000000000000000000000000000000000000000000000000]","  只回复数字 42"],
+      "rowsBelow": ["────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","  ⏵⏵ auto mode on (shift+tab to cycle)                                                                                                                                                                                   ctrl+g to edit in Vim","","","","","","","","","","","","","","","","","","","",""],
+      "typedRowsBelow": ["────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","  ⏵⏵ auto mode on (shift+tab to cycle)                                                                                                                                                                                   ctrl+g to edit in Vim","","","","","","","","","","","","","","","","","","","",""],
+      "beforeCursor": "  只回复数字 42",
+      "afterCursor": "",
+      "rawAfterCursor": " "
+    },
+    "screen": {"outputSequence":2001,"cols":240,"rows":30,"modes":{"bracketedPaste":true,"mouseTracking":false,"mouseTrackingMode":"none","sgrMouseMode":false,"sgrMousePixelsMode":false,"applicationCursor":false,"alternateScreen":false,"kittyKeyboardFlags":5,"modifyOtherKeys":2},"visibleProjection":{"lines":["────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","❯","────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────","  ⏵⏵ auto mode on (shift+tab to cycle)                                                                                                                                                                                   ctrl+g to edit in Vim"]}}
+  }
+}

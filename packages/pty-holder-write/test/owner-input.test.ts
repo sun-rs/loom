@@ -14,6 +14,10 @@ import type { OwnerView } from '../owner-input.ts'
 import { projectTerminalVisibleLines } from '../upstream/src/main/daemon/emulation/terminal-screen-projection.ts'
 import { readHeadlessTerminalRows } from '../upstream/src/main/daemon/emulation/headless-terminal-rows.ts'
 import { readTerminalCursorLineContext } from '../upstream/src/shared/terminal/input/terminal-cursor-line-context.ts'
+import { readScreenDraft } from '../screen-draft.ts'
+import claudeComposer from '../fixtures/claude-2.1.331-composer.json' with { type: 'json' }
+import type { TerminalCursorContext } from '@loom/pty-holder-protocol/terminal-cursor-context'
+import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 
 const { Terminal } = xterm
 const fakeCli = fileURLToPath(new URL('../fixtures/fake-composer.ts', import.meta.url))
@@ -68,6 +72,8 @@ async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude'
     manualHeld: false,
     outputUnapplied: false,
     maxWrite: Infinity,
+    remainingWrite: Infinity,
+    backpressureAt: 0,
     zeroSystemWrite: false,
     writeFault: false,
     enqueueOnRead: undefined as (() => void) | undefined
@@ -100,11 +106,21 @@ async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude'
     receipts, sessionId: 'S', readView: view,
     writeSync(bytes) {
       trace.push(bytes.toString())
-      writes.push(Buffer.from(bytes))
-      if (controls.writeFault) throw new Error('injected system write fault')
-      if (controls.zeroSystemWrite) return 0
-      const length = Math.min(bytes.length, controls.maxWrite)
-      return writeSync(fd, bytes, 0, length)
+      if (controls.writeFault || controls.zeroSystemWrite) {
+        writes.push(Buffer.from(bytes))
+        if (controls.writeFault) throw new Error('injected system write fault')
+        return 0
+      }
+      if (controls.backpressureAt === writes.length && writes.length !== 0) {
+        controls.backpressureAt = 0
+        throw Object.assign(new Error('injected PTY backpressure'), { code: 'EAGAIN' })
+      }
+      const length = Math.min(bytes.length, controls.maxWrite, controls.remainingWrite)
+      if (!length) return 0
+      const written = writeSync(fd, bytes, 0, length)
+      controls.remainingWrite -= written
+      writes.push(Buffer.from(bytes.subarray(0, written)))
+      return written
     },
     resizeSync(cols, rows) {
       trace.push('resize')
@@ -150,6 +166,22 @@ async function stage(fixture: Fixture, text = fixtureText): Promise<void> {
   await paste(fixture, text)
   assert.equal(await inspectDraft(fixture.owner, fixtureAction, fixture.status, text), 'exact')
 }
+
+test('Claude 2.1.331 composer replays focused idle and pasted draft with the auto mode footer', () => {
+  const replay = (stage: keyof typeof claudeComposer) => ({
+    ...claudeComposer[stage],
+    cursor: claudeComposer[stage].cursor as TerminalCursorContext
+  })
+  const idle = replay('idle')
+  const pasted = replay('pasted')
+  const draft = pasted.cursor.rows.at(-2)!.slice(2) + '\n只回复数字 42'
+  const screen = (frame: typeof idle): TerminalVisibleProjectionSnapshot => ({
+    ...frame.screen, cwd: null, modes: { ...frame.screen.modes, mouseTrackingMode: 'none' }
+  })
+  assert.deepEqual(readScreenDraft('claude', screen(idle), idle.cursor), { kind: 'draft', text: '' })
+  assert.deepEqual(readScreenDraft('claude', screen(pasted), pasted.cursor, draft), { kind: 'draft', text: draft })
+  assert.deepEqual(readScreenDraft('claude', screen(idle), { ...idle.cursor, activeBuffer: 'alternate' }), { kind: 'unknown' })
+})
 
 test('receipt reads degrade identically on ledger open and lookup failures', (t) => {
   const directory = tempDirectory(t)
@@ -302,15 +334,59 @@ test('a projection behind raw output cannot authorize Enter', async (t) => {
   assert.equal(f.writes.length, 1)
 })
 
+function longPrompt(bytes: number): string {
+  const line = '终'.repeat(10) + ' hello'
+  return (line + '\n').repeat(5) + 'x'.repeat(bytes - 5 * (Buffer.byteLength(line) + 1))
+}
+
+for (const profile of ['claude', 'agy']) {
+  for (const bytes of [1024, 8192, 32768]) {
+    test(`${profile} ${bytes / 1024} KiB folded paste writes every byte despite PTY backpressure`, async (t) => {
+      const f = await fakeOwner(t, 'folded', profile)
+      const text = longPrompt(bytes)
+      f.controls.maxWrite = 1022
+      f.controls.backpressureAt = 1
+      await paste(f, text)
+      await f.waitForPaint('Paste bytes ' + bytes)
+      assert.deepEqual(Buffer.concat(f.writes), Buffer.from('\x1b[200~' + text + '\x1b[201~'))
+      assert.deepEqual(f.owner.lookupReceipt(fixtureAction).paste, {
+        outcome: 'full', requested: bytes + 12, written: bytes + 12
+      })
+      assert.equal(await inspectDraft(f.owner, fixtureAction, f.status, text), 'exact')
+      assert.deepEqual(await submit(f.owner, fixtureAction, f.status), { kind: 'accepted' })
+      await f.waitForPaint('Enter count 1')
+      assert.deepEqual(f.submitted, [fixtureAction])
+    })
+  }
+
+  test(`${profile} attributes a folded PTY echo only after this action's paste`, async (t) => {
+    const f = await fakeOwner(t, 'folded', profile)
+    const text = longPrompt(480)
+    await paste(f, text)
+    await f.waitForPaint('Paste bytes 480')
+    assert.equal(await inspectDraft(f.owner, fixtureAction, f.status, text), 'exact')
+  })
+
+  test(`${profile} keeps Enter withheld if the folded paste count differs`, async (t) => {
+    const f = await fakeOwner(t, 'bad-fold-count', profile)
+    const text = longPrompt(480)
+    await paste(f, text)
+    await f.waitForPaint('Paste bytes 480')
+    assert.equal(await f.owner.inspectDraft(fixtureAction, f.status, text), 'unknown')
+    assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, 'refused')
+    assert.deepEqual(f.submitted, [])
+  })
+}
+
 test('a short system write is recorded by byte count and does not authorize submit', async (t) => {
   const f = await fakeOwner(t)
   assert.equal(await inspectDraft(f.owner, fixtureAction, f.status), 'empty')
-  f.controls.maxWrite = 8
+  f.controls.remainingWrite = 8
   assert.deepEqual(await writePaste(f.owner, fixtureAction, f.status, '汉字'), { kind: 'unknown', reason: 'partial_write' })
   assert.deepEqual(f.owner.lookupReceipt(fixtureAction).paste, {
     outcome: 'partial', requested: 18, written: 8, reason: 'partial_write'
   })
-  f.controls.maxWrite = Infinity
+  f.controls.remainingWrite = Infinity
   assert.equal((await writePaste(f.owner, fixtureAction, f.status, '汉字')).kind, 'unknown')
   assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, 'refused')
   assert.equal(f.writes.length, 1)

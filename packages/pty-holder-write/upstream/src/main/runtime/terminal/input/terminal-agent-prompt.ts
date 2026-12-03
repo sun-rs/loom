@@ -2,17 +2,34 @@
 // Copyright (c) 2026 Lovecast Inc. See LICENSE.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/runtime/terminal/input/terminal-agent-prompt.ts
 
-import { AGENT_PROMPT_SUBMIT } from '../../../../shared/agent-launch/startup/agent-prompt-injection.ts'
+import { AGENT_PROMPT_SUBMIT, getAgentPromptSubmitDelayMs, iterateAgentPromptPasteChunks } from '../../../../shared/agent-launch/startup/agent-prompt-injection.ts'
 
 type PromptWrite = {
   assertWritable(): void
   write(bytes: Buffer): number
 }
 
-export function writeTerminalAgentPromptPaste(pastePayload: Buffer, options: PromptWrite): number {
-  // Claude can lose the start of a large bracketed paste split across writes; send the whole frame together.
+const backpressureWait = new Int32Array(new SharedArrayBuffer(4))
+
+export function writeTerminalAgentPromptPaste(text: string, byteLength: number, options: PromptWrite): number {
   options.assertWritable()
-  return options.write(pastePayload)
+  const deadline = performance.now() + getAgentPromptSubmitDelayMs(process.platform, byteLength)
+  let total = 0
+  for (const chunk of iterateAgentPromptPasteChunks(text)) {
+    for (let remaining = Buffer.from(chunk, 'utf8'); remaining.length;) {
+      try {
+        const written = options.write(remaining)
+        if (!Number.isSafeInteger(written) || written < 1 || written > remaining.length) return written === 0 ? total : NaN
+        total += written
+        remaining = remaining.subarray(written)
+      } catch (error) {
+        if (!['EAGAIN', 'EWOULDBLOCK', 'EINTR'].includes((error as NodeJS.ErrnoException)?.code ?? '')) throw error
+        if (performance.now() >= deadline) return total
+        Atomics.wait(backpressureWait, 0, 0, 1)
+      }
+    }
+  }
+  return total
 }
 
 const ENTER = Buffer.from(AGENT_PROMPT_SUBMIT, 'utf8')
