@@ -24,6 +24,7 @@ import type { TerminalHost } from '../terminal-host/terminal-host'
 import { SessionNotFoundError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
 import { HOST_LOST_EXIT_CAUSE } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
 import type { DaemonRequest, GetSnapshotRequest } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { DaemonServerOptions } from './daemon-server-options'
 
 export type DaemonRequestRouterOptions = {
   host: TerminalHost
@@ -37,6 +38,7 @@ export type DaemonRequestRouterOptions = {
   streamDataBatcher: DaemonStreamDataBatcher
   ptySpawnHealthCheck: () => Promise<void>
   log: DaemonFileLog
+  readAgent?: DaemonServerOptions['readAgent']
 }
 
 export class DaemonRequestRouter {
@@ -159,7 +161,7 @@ export class DaemonRequestRouter {
       case 'shutdownIfIdle':
         return answerShutdownIfIdle(this.options, clientId, request.id)
       case 'getSnapshot':
-        return this.getSnapshot(request.payload)
+        return this.getSnapshot(request.payload, client.access === 'owner')
       case 'getSize':
         return { size: this.options.host.getAppliedSize(request.payload.sessionId) }
       case 'takePendingOutput':
@@ -211,7 +213,7 @@ export class DaemonRequestRouter {
     return {}
   }
 
-  private async getSnapshot({ sessionId: id, ...opts }: GetSnapshotRequest['payload']) {
+  private async getSnapshot({ sessionId: id, ...opts }: GetSnapshotRequest['payload'], owner: boolean) {
     const startedAt = performance.now()
     const scrollbackRows =
       typeof opts.scrollbackRows === 'number' && Number.isFinite(opts.scrollbackRows)
@@ -225,7 +227,7 @@ export class DaemonRequestRouter {
         snapshotMs: Math.round(snapshotMs)
       })
     }
-    return { snapshot }
+    return { snapshot, ...(owner && snapshot ? { agent: this.options.readAgent?.(this.options.host.getSession(id)) } : {}) }
   }
 
   /** The client wrote to a session this host no longer has: nobody asked it to stop. */

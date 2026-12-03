@@ -17,6 +17,7 @@ import { replaceDaemonPidFile, unlinkOwnedDaemonTokenFile } from './launch/daemo
 import { PROTOCOL_VERSION } from '@loom/pty-holder-protocol/protocol/daemon-protocol-version'
 import { DaemonServer } from './server/daemon-server'
 import { createPtySubprocess } from './pty-subprocess/pty-subprocess'
+import { createManagedState } from './managed/state'
 
 export type HolderServeOptions = {
   ownerInputFactory?: OwnerWriteFactory
@@ -49,9 +50,14 @@ export async function serve(runtimeDir: string, options: HolderServeOptions = {}
   let receipts: ReceiptLedger | undefined
   let defaultFactory: ReturnType<typeof createOwnerInputFactory> | undefined
   const getReceipts = () => receipts ??= new ReceiptLedger(join(runtimeDir, 'write-receipts.sqlite'))
+  const readAgent = createManagedState(runtimeDir, launchNonce)
   const factory: OwnerWriteFactory = options.ownerInputFactory ?? ((session, manualInputHeld) => {
     if (!defaultFactory) {
-      defaultFactory = createOwnerInputFactory({ receipts: getReceipts(), readAuthority: options.readAuthority })
+      defaultFactory = createOwnerInputFactory({ receipts: getReceipts(), readAuthority: options.readAuthority ?? (source => {
+        const session = server.host.getSession(source.sessionId)
+        const status = readAgent(session)?.snapshots.at(-1)
+        return session === source && status ? { status, focused: session.readOwnerWriteScreen().screen !== null } : null
+      }) })
     }
     return createWritePort(defaultFactory(session, manualInputHeld))
   })
@@ -63,6 +69,7 @@ export async function serve(runtimeDir: string, options: HolderServeOptions = {}
     onIdleShutdown: options.onIdleShutdown,
     mirrorTokens,
     ownerInputFactory: factory,
+    readAgent,
     ...(protocolVersion >= PROTOCOL_VERSION && !options.ownerInputFactory ? {
       ownerPrompt: {
         runtimeDir, protocolVersion, launchNonce,

@@ -232,7 +232,7 @@ export function createTuiSession(
     queue: (input, options) => kernel.control({ kind: 'queue', input, ...options },
       () => rejected('TUI runtime does not own a delivery queue', 'unsupported')),
     abort: () => kernel.control({ kind: 'abort' }, async () => {
-      if (!host.conditionalInterrupt) return rejected('host has no conditional native interruption', 'unsupported');
+      if (!host.conditionalInterrupt && !host.nativeInterrupt) return rejected('host has no native interruption', 'unsupported');
       const expected = evidence.current;
       if (evidence.gap || expected?.state !== 'working' || controlling || !evidence.round?.attempt || evidence.round.attempt.conflict ||
           !unresolved(evidence.round.attempt) || evidence.round.attempt.writePending || evidence.round.attempt.enter === 'not_sent') {
@@ -241,19 +241,21 @@ export function createTuiSession(
       const r = evidence.round;
       controlling = true;
       try {
-        const a = r.attempt!;
-        const path = await host.nativeSessionFile();
-        const batch = path === a.path ? await readTranscript(path, binding, profile, a.from) : null;
-        const roots = batch?.entries.filter(isRoot);
-        const root = roots?.[0];
-        if (!batch || batch.trailing || roots?.length !== 1 || root?.kind !== 'input' ||
-            !matchesInput(root.text, a) || (latestNativeTime(root) ?? -Infinity) < a.sentAfter ||
-            (root.sequence !== undefined && root.sequence <= a.previousNativeSequence)) {
-          return rejected('interrupt target has no verified native root input', 'no_active_turn');
-        }
-        const newest = await host.status();
-        if (evidence.stopped || evidence.gap || evidence.round !== r || !evidence.current || !sameFence(expected, newest) || !sameFence(expected, evidence.current)) {
-          return rejected('interrupt fence changed', 'no_active_turn');
+        if (host.conditionalInterrupt) {
+          const a = r.attempt!;
+          const path = await host.nativeSessionFile();
+          const batch = path === a.path ? await readTranscript(path, binding, profile, a.from) : null;
+          const roots = batch?.entries.filter(isRoot);
+          const root = roots?.[0];
+          if (!batch || batch.trailing || roots?.length !== 1 || root?.kind !== 'input' ||
+              !matchesInput(root.text, a) || (latestNativeTime(root) ?? -Infinity) < a.sentAfter ||
+              (root.sequence !== undefined && root.sequence <= a.previousNativeSequence)) {
+            return rejected('interrupt target has no verified native root input', 'no_active_turn');
+          }
+          const newest = await host.status();
+          if (evidence.stopped || evidence.gap || evidence.round !== r || !evidence.current || !sameFence(expected, newest) || !sameFence(expected, evidence.current)) {
+            return rejected('interrupt fence changed', 'no_active_turn');
+          }
         }
         const result = await host.interrupt(expected);
         if (result.kind === 'refused') return rejected(result.reason);

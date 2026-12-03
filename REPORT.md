@@ -35,3 +35,39 @@ Fetch 后 `origin/main` 为 `60f0d45851bd1ec1c630dc151082478f205988b6`，已超�
 ## 下次跟进
 
 运行 `scripts/upstream-follow.sh`。脚本查询 npm 最新版，fetch Orca，按各包 PROVENANCE 的基线列出复制件对应的上游差异，并用 lockfile 安装后运行各包的标准测试。可用 `ORCA_UPSTREAM` 指定 Orca checkout，用 `ORCA_BASE=833d887e` 重放本轮比较。同步按差异清单逐文件进行。
+
+## CUBE-INTEGRATE-1
+
+`packages/cube` 导出 `cubeRuntimes()`，将 OAR 默认 runtime、托管 Codex 和 Claude／agy TUI 接入同一个注册表。TUI 通过 owner token 向独立 holder 发送原有 v68 请求。holder 以本次启动的根会话、工作目录、原生 ID 和转录路径建立授权。Claude 经 `/Users/sun/.local/bin/claude` 指定 `--session-id`。agy 的 transcript 路径使用 Orca 的 brain 目录解析。已授权的新会话若尚无转录，holder 独占创建空文件，供首笔输入冻结水位。 [Claude Code hooks](https://code.claude.com/docs/en/hooks) · [Antigravity hooks](https://antigravity.google/docs/hooks)
+
+可信 idle 和已同步的 PTY 读屏进入现有写入准入。人工租约、两段写、回执及物理按键仍由 holder 负责。注册表模拟测试在独立 daemon 进程中实际执行启动、粘贴、Enter、原生收件与结案、Esc，以及通过同一原生 ID 和 PID 脱离并接回。Codex 的模拟 app-server 通过同一注册表运行 prompt、steer 和中断。
+
+agy 缺少 `continuationActive` 的普通 Stop 能结案。后台托盘与静默屏幕证明前台已完成时，状态显示「本轮已结束·等待后台」。模拟用例使用缺字段的 Stop 和原生形状托盘。 [整合来源](packages/cube/PROVENANCE.md) · [逐文件 Orca 复制来源](packages/pty-holder/PROVENANCE.md#cube-integrate-1-orca-复制件)
+
+根目录 `UPSTREAM.json` 与 `upstreamVersions()` 读取 OAR 锁定版本 0.143.0、Orca 完整提交和各包来源路径。跟进脚本安装后、跑测试前刷新摘要，用已应用的 PROVENANCE 基线记录 Orca。 [版本记录](UPSTREAM.json)
+
+### 验证
+
+| 包 | 通过 |
+| --- | ---: |
+| `cube` | 4/4 |
+| `pty-holder` | 13/13 |
+| `pty-holder-write` | 22/22 |
+| `tui-runtime` | 117/117 |
+| `tui-runtime-agy` | 118/118 |
+| `codex-hosted` | 12/12 |
+| 合计 | 286/286 |
+
+上述六包的严格 TypeScript 检查通过。TUI 两份共享 `pty-host.ts` 和 `profile.ts` 分别逐字节一致。跟进脚本通过 Bash 语法检查，并在固定的 Orca 基线上验证了复制件扫描与摘要生成。
+
+Claude、agy 和 Codex 本轮均使用模拟程序。Claude 与 agy 真机按任务要求留待后续；Codex 本轮使用模拟 app-server 验收，未使用可选的真机小冒烟。
+
+### 已知缺口
+
+| 范围 | 当前边界 |
+| --- | --- |
+| Claude／agy 原生 TUI | 已验证托管启动和存活 PTY 的重接。真机首启、认证或工作目录信任提示、真实 composer 版式和 hook 落盘时序仍待实测。当前托管状态依赖可信的 SessionStart 和 Stop，OSC 终态兜底、自动复醒生命周期及同 holder 长会话的历史压缩尚未接入。 |
+| agy 与 TUI 归属 | 混合时间精度歧义、缺父链、丢 Stop、转录重写或不合规额外记录会使当轮停在 verifying。无法由可靠证据复原的旧轮保持待核实。后台等待展示前台结果，后续发送仍走可信 idle 准入。 [TUI FIX-7／8](packages/tui-runtime/REPORT.md#fix-7) · [agy 包报告](packages/tui-runtime-agy/REPORT.md) |
+| Holder 与写路径 | 已验证同一存活 holder 重连。物理 holder 崩溃、FD 热交接与跨代回执串联，以及 Linux 真 PTY 未验收。窄屏折叠或屏幕无法还原完整草稿时会拒绝发 Enter。 [Holder](packages/pty-holder/REPORT.md#来源和缺口) · [写入](packages/pty-holder-write/REPORT.md#验证与缺口) |
+| 镜像 | 保留既有滚屏的终端可能在覆盖重绘时重复附加部分历史。只读窗口由外层终端换行，专有控制帧按现有镜像规则过滤，扩展属性取决于 owner 证据。 [镜像](packages/pty-holder-mirror/REPORT.md#集成边界) |
+| Codex hosted | 不确定被强杀宿主的后端归属时保守拒绝接管活进程。后端崩溃期间的活跃回合续接、多客户端审批和跨版本原生 WebSocket 仍待验证。输入来源记账有界，较早或缺失的来源不能从客户端标识推断。 [Codex](packages/codex-hosted/REPORT.md#luna-守卫与边界) |

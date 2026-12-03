@@ -1010,3 +1010,28 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/worktree/removal/archive-hook-removal-gate.ts` | 原样 | `src/shared/worktree/removal/archive-hook-removal-gate.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/worktree/removal/worktree-deletion-preferences.ts` | 原样 | `src/shared/worktree/removal/worktree-deletion-preferences.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/worktree/types.ts` | 原样 | `src/shared/worktree/types.ts` | 仅来源头／目录导入。 |
+
+## CUBE-INTEGRATE-1 Orca 复制件
+
+托管启动、生命周期和状态投影的接线见 [整合 PROVENANCE](../cube/PROVENANCE.md)。复制基线为本文件开头的提交。
+
+| 文件 | 标记 | Orca 路径和裁剪理由 |
+| --- | --- | --- |
+| `managed/orca/adopted-transcript-source.ts` | 裁剪 | `src/main/native-chat/agent-session-journal/history-import/adopted-transcript-source.ts` · 保留 Claude cwd bucket 匹配，删除其他 provider、历史导入与数据库。 |
+| `managed/orca/agent-hook-spool.ts` | 裁剪 | `src/shared/agent-hook-listener/transport/agent-hook-spool.ts` · 只保留有界生命周期内的完整行读取与记录类型。 |
+| `managed/orca/agent-lead-status-fold.ts` | 裁剪 | `src/shared/agent-status/lifecycle/agent-lead-status-fold.ts` · 保留监控与已完成裁决；桌面状态类型裁为投影所需字段。 |
+| `managed/orca/agent-state-rule-matchers.ts` | 原样 | `src/main/runtime/agent-state-rules/agent-state-rule-matchers.ts` · 保留上游屏幕行和文字匹配。 |
+| `managed/orca/agy-hook-events.ts` | 裁剪 | `src/main/antigravity/hook-events.ts` · 保留事件、定义和中性响应，省去外部安装入口。 |
+| `managed/orca/antigravity-brain-paths.ts` | 裁剪 | `src/main/antigravity/antigravity-brain-paths.ts` · 保留 CLI 启动参数、brain 目录和会话 JSONL 路径，删除子代理与轮询读文件。 |
+| `managed/orca/antigravity-event-rules.ts` | 裁剪 | `src/shared/agent-hook-listener/providers/antigravity/antigravity-event-rules.ts` · 保留 busy、失败与取消的 Stop 谓词。 |
+| `managed/orca/antigravity-events.ts` | 裁剪 | `src/shared/agent-hook-listener/providers/antigravity/antigravity-events.ts` · 保留后台命令 hook 配对，省去 Orca 桌面事件分发。 |
+| `managed/orca/antigravity-tool-fields.ts` | 裁剪 | `src/shared/agent-hook-listener/providers/antigravity/antigravity-tool-fields.ts` · 保留后台配对使用的工具名和参数读取。 |
+| `managed/orca/antigravity.json` | 原样 | `src/main/runtime/agent-state-rules/antigravity.json` · 保留完整规则数据；调用方选取普通和后台托盘就绪规则。 |
+| `managed/orca/claude-managed-hook-events.ts` | 裁剪 | `src/main/claude/hooks/claude-managed-hook-events.ts` · 保留原生事件配置表，省去版本条件及全局安装计划。 |
+| `managed/orca/claude-project-dir-encoding.ts` | 裁剪 | `src/main/ai-vault/scanners/claude/claude-project-dir-encoding.ts` · 使用原路径编码和 bucket 验证。 |
+| `managed/orca/hook-config-schema.ts` | 裁剪 | `src/main/agent-hooks/installation/configuration/hook-config-schema.ts` · 保留 command hook 定义与默认超时。 |
+| `managed/orca/hook-stdin-contract.ts` | 裁剪 | `src/main/agent-hooks/installation/scripts/hook-stdin-contract.ts` · 保留 POSIX 读取完整 JSON、排空 stdin 和本地 spool，无远程 POST。 |
+| `managed/orca/hooks-json-bundle.ts` | 裁剪 | `src/main/antigravity/hooks-json-bundle.ts` · 保留两种事件定义构造；每个会话使用新文件，无需合并全局配置。 |
+| `managed/orca/interactive-tool.ts` | 裁剪 | `src/shared/agent-hook-listener/interactive-tool.ts` · 保留结构化 hook 字段读取。 |
+| `managed/orca/posix-hook-command.ts` | 原样 | `src/main/agent-hooks/installation/commands/posix-hook-command.ts` · 搬迁导入，沿用 POSIX guard、参数引用和排空。 |
+| `managed/orca/tool-input-preview.ts` | 裁剪 | `src/shared/agent-hook-listener/tool-input-preview.ts` · 保留工具 JSON 解码依赖。 |

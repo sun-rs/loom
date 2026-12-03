@@ -30,6 +30,7 @@ export interface AgySnapshot extends PtySnapshot {
     readonly fullyIdle?: boolean;
     readonly continuationActive?: boolean;
     readonly backgroundBusy?: boolean;
+    readonly foregroundDone?: boolean;
     readonly terminal?: AgyTerminal;
     /** Structured failure observed for this bound root at this snapshot. */
     readonly failure?: AgyFailure;
@@ -152,8 +153,9 @@ export function resolveAgyEnd(evidence: NativeTurnEvidence): DerivedNativeEnd | 
   // invalidates success but can be transient, so it is left verifying without a terminal signal.
   const failure = agySnapshotFailure(boundary);
   if (failure) return { ...endBase, kind: 'end', outcome: failureOutcome(failure) };
-  if (issue || boundary.agy?.fullyIdle !== true || boundary.agy.continuationActive !== false ||
-      boundary.agy.backgroundBusy !== false || terminal?.kind !== 'completed' ||
+  const agy = boundary.agy;
+  if (issue || !agy || agy.continuationActive === true ||
+      (!agy.foregroundDone && (agy.fullyIdle !== true || agy.backgroundBusy !== false)) || terminal?.kind !== 'completed' ||
       terminal.terminationReason !== 'NO_TOOL_CALL' || terminal.finalStep !== last.sequence) return null;
 
   const text = agyStep(last)?.candidate;

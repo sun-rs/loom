@@ -1,0 +1,15 @@
+{
+  "oar": "0.143.0",
+  "orca": "60f0d45851bd1ec1c630dc151082478f205988b6",
+  "syncedAt": "2026-12-03T17:23:26.586Z",
+  "packages": {
+    "codex-hosted": "packages/codex-hosted/PROVENANCE.md",
+    "cube": "packages/cube/PROVENANCE.md",
+    "pty-holder-mirror": "packages/pty-holder-mirror/PROVENANCE.md",
+    "pty-holder-protocol": "packages/pty-holder-protocol/PROVENANCE.md",
+    "pty-holder-write": "packages/pty-holder-write/PROVENANCE.md",
+    "pty-holder": "packages/pty-holder/PROVENANCE.md",
+    "tui-runtime-agy": "packages/tui-runtime-agy/PROVENANCE.md",
+    "tui-runtime": "packages/tui-runtime/PROVENANCE.md"
+  }
+}

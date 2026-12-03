@@ -54,6 +54,7 @@ export interface PtyHost {
   readonly binding: PtyBinding;
   /** This capability requires a same-instance, same-run check at the native stop point. */
   readonly conditionalInterrupt: boolean;
+  readonly nativeInterrupt?: boolean;
   status(): Promise<PtySnapshot>;
   /** Subscribe with an initial snapshot, ordered changes, and explicit coverage gaps. */
   subscribe(observer: (observation: PtyObservation) => void): () => void;

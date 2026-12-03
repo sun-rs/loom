@@ -90,6 +90,18 @@ for lock in packages/*/package-lock.json; do
   npm ci --prefix "$(dirname "$lock")" --no-audit --no-fund
 done
 
+npm run build --prefix packages/pty-holder
+
+node --input-type=module <<'JS'
+import { readFileSync, writeFileSync, globSync } from 'node:fs';
+const lock = JSON.parse(readFileSync('packages/cube/package-lock.json', 'utf8'));
+const packages = Object.fromEntries(globSync('packages/*/PROVENANCE.md').sort().map(path => [path.split('/')[1], path]));
+// The fetched tip is for comparison. The applied baseline is recorded in PROVENANCE.
+const orca = readFileSync(packages['pty-holder'], 'utf8').match(/stablyai\/orca@([a-f0-9]{40})/)[1];
+const upstream = { oar: lock.packages['node_modules/@botiverse/oar'].version, orca, syncedAt: new Date().toISOString(), packages };
+writeFileSync('UPSTREAM.json', JSON.stringify(upstream, null, 2) + '\n');
+JS
+
 status=0
 for manifest in packages/*/package.json; do
   package=${manifest%/package.json}
