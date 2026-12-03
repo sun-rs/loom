@@ -1,7 +1,7 @@
 import type { RawEvent, TurnOutcome } from '@botiverse/oar';
 import { appRequestKind, initialSessionView, initialTaskState, reduceSessionView, reduceTaskState, turnEndAfter,
   type AgentStatus, type AppRequestKind, type PendingRequest } from '@botiverse/oar/observe';
-import type { HistEntry, HistGap, SessionKey } from './hist-contract.ts';
+import type { HistEntry, HistGap, SessionKey } from '@loom/cube-hist';
 
 type Status = 'idle' | 'running' | 'blocked' | 'waiting-background' | 'unknown' | 'disconnected' |
   'error' | 'exited' | 'released' | 'unavailable';

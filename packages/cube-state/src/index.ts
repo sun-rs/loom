@@ -1,7 +1,8 @@
-import type { HistGap, HistSource, SessionKey } from './hist-contract.ts';
+import type { HistGap, HistReader, SessionKey } from '@loom/cube-hist';
 import { foldEntry, initialFold, type Fold, type SessionState } from './project.ts';
 
-export type { HistEntry, HistGap, HistSource, SessionKey } from './hist-contract.ts';
+export type { HistEntry, HistGap, SessionKey } from '@loom/cube-hist';
+export type HistSource = Pick<HistReader, 'read' | 'sessions' | 'subscribe'>;
 export type { SessionState } from './project.ts';
 export type StateChange = { readonly previous?: SessionState; readonly current: SessionState };
 type Listener = (change: StateChange) => void;

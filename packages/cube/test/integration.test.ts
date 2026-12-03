@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import type { RequestBody, Runtime } from '@botiverse/oar';
 import { openHist } from '@loom/cube-hist';
+import { createCubeState, type SessionState } from '@loom/cube-state';
 import { openChatSwitch } from '@loom/cube-switch';
 import { AppServerHost } from 'agent-codex-host';
 import { isTuiSession } from 'agent-tui-runtime';
@@ -210,19 +211,61 @@ test('Claude without hooks completes, retries and interrupts across clients', { 
   assert.equal(stopped.abortKind, 'accepted', stopped.abortReason);
 });
 
-test('Claude without hooks withholds input at a workspace trust dialog', { timeout: 15000 }, async t => {
+test('Cube history and state track two Claude sessions across trust, turns, restart and a corrupt row', { timeout: 25000 }, async t => {
   const { cwd, codex } = await setup(t);
   const runtimeDir = await startHolder(t, cwd);
-  const runtime = cubeRuntimes({ codex, tui: () => ({
+  const path = join(cwd, 'history.sqlite');
+  const history = openHist(path);
+  const state = createCubeState(history);
+  t.after(async () => { await state.close(); history.close(); });
+  await state.ready;
+  const runtime = cubeRuntimes({ codex, history, tui: () => ({
     runtimeDir, agent: 'claude', executable: [process.execPath, fixture, 'claude', '--fake-trust-dialog'],
     claudeHome: join(cwd, 'claude'), hooks: false,
   }) }).require('tui');
   const session = await runtime.session(await available(runtime), { cwd });
   t.after(() => session.dispose());
   assert.ok(isTuiSession(session));
+  const other = await runtime.session(await available(runtime), { cwd });
+  t.after(() => other.dispose());
+  const key = { runtime: runtime.id, nativeId: session.id };
   await until(() => session.nativeStatus().state === 'blocked', 'trust prompt is blocked');
   assert.equal((await session.prompt('do not send this')).kind, 'rejected');
   await assert.rejects(access(join(cwd, 'claude')), /ENOENT/);
+  await until(() => state.snapshot().filter(row => row.status === 'blocked').length === 2, 'both trust dialogs reached Hist');
+  process.kill(session.nativeStatus().snapshot!.binding.pid, 'SIGUSR2');
+  await until(() => state.get(key)?.status === 'idle', 'the trust dialog cleared');
+  assert.equal(state.get({ ...key, nativeId: other.id })?.status, 'blocked');
+  assert.equal((await session.prompt('answer normally')).kind, 'accepted');
+  await until(() => state.get(key)?.lastTurnOutcome?.kind === 'completed', 'normal turn reached the tail');
+  assert.equal((await session.prompt('wait for escape')).kind, 'accepted');
+  await until(() => state.get(key)?.status === 'running' && session.nativeStatus().state === 'working', 'second turn started');
+  assert.equal((await session.abort()).kind, 'accepted');
+  await until(() => state.get(key)?.lastTurnOutcome?.kind === 'aborted', 'interruption reached the tail');
+  await until(() => history.sessions().every(row => state.get(row.key)?.cursor === row.lastCursor), 'tail caught up');
+
+  const snapshot = Object.fromEntries(state.snapshot().map(row => [row.nativeId, row]));
+  await state.close();
+  history.close();
+  const restart = async (): Promise<Record<string, SessionState>> => JSON.parse((await exec(process.execPath, ['--input-type=module', '-e', `
+    import { openHist } from ${JSON.stringify(import.meta.resolve('@loom/cube-hist'))};
+    import { createCubeState } from ${JSON.stringify(import.meta.resolve('@loom/cube-state'))};
+    const hist = openHist(process.argv[1], { readOnly: true });
+    const state = createCubeState(hist);
+    await state.ready;
+    console.log(JSON.stringify(Object.fromEntries(state.snapshot().map(row => [row.nativeId, row]))));
+    await state.close();
+    hist.close();
+  `, path], { timeout: 7000 })).stdout);
+  const saved = await restart();
+  assert.deepEqual(saved, JSON.parse(JSON.stringify(snapshot)));
+  const db = new DatabaseSync(path);
+  db.prepare("UPDATE entries SET body = x'ff' WHERE runtime = ? AND native_id = ? AND cursor = 1").run(key.runtime, key.nativeId);
+  db.close();
+  const repaired = await restart();
+  assert.equal(repaired[session.id].gap?.reason, 'corrupt');
+  assert.equal(repaired[session.id].lastTurnOutcome?.kind, 'aborted');
+  assert.deepEqual(repaired[other.id], saved[other.id]);
 });
 
 test('registry Codex uses the native app-server prompt, steer and interrupt', { timeout: 15000 }, async t => {

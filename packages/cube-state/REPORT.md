@@ -6,6 +6,7 @@
 - `reduceSessionView` 复用 OAR 的 `reduceStatus` 和 `reduceConversation`，`reduceTaskState` 归约后台任务，`turnEndAfter` 读取仍有运行中工作时同帧报告的轮结束。调用方可用当前轮的 `lastEventAt` 判断多久没有活动。`observeStalls` 的 Session 订阅和计时器留在调用层。
 - `oar-record` 提供归约输入。其派生 `oar-event` 和原生文件指针推进 Hist 游标。收到 gap 时重读该会话，丢失的区间之后从可读后缀重新归约，保留 gap 标记。读取已覆盖的尾随项按游标去重。
 - `tui/status` 中的 `本轮已结束·等待后台` 和 OAR 后台任务可触发 `waiting-background`。`tui/coverage` 的 holder 断连可触发 `disconnected`。PTY 关闭和 OAR `exited` 提供退出证据。
-- Hosted Codex 桥接退出的现有 stderr 诊断 `Hosted Codex WebSocket disconnected` 可触发 `unavailable`。`host.ensure()` 失败、Session 建成前的桥接连接失败，以及共享宿主在桥接尚未断开时的健康变化，需要 Hist 或 runtime 补记。TUI 若既无后台状态快照又无 OAR 任务记录，也需要 runtime 补记。
+- 与 `t4f1` 核对后确认，已打开会话的异常桥接断连经 OAR `exited` 的 stderr 原样入 Hist，`unavailable` 表示该会话失去桥接。 [桥接记录](../codex-hosted/src/bridge.ts)
+- 待 runtime／宿主边界补记的是打开尝试失败（`host.ensure()` 拒绝，或桥接初始化／恢复失败）和共享宿主健康变化。前者发生在 Cube attach 之前，后者目前走宿主控制接口，现有 Hist 流均无对应记录。TUI 在缺少后台状态快照与 OAR 任务记录时也需 runtime 补记。 [Hosted Runtime](../codex-hosted/src/index.ts) · [宿主控制](../codex-hosted/src/host.ts) · [Cube attach](../cube/src/index.ts)
 
-`npm test` 使用 OAR kernel 与内存 Hist 替身，覆盖正常轮、审批／提问阻塞恢复、中断、失败、后台等待、断连、退出、多会话、重开、回放与实时一致和缺口重建。另以并行分支的内存 SQLite Hist 和 OAR scripted 会话验证了相同的实时及回放视图。合并时可直接传入真实 Hist reader，并以 Hist 导出替换本地契约类型。
+生产代码依赖 Cube Hist 的公开读契约，内存替身留在单元测试。Cube 端到端测试从 `cubeRuntimes` 自动 attach 两个模拟 Claude 会话，验证阻塞恢复、正常轮、中断、隔离的多会话状态、独立进程从 SQLite 回放一致性及损坏记录触发的重建。 [端到端测试](../cube/test/integration.test.ts)

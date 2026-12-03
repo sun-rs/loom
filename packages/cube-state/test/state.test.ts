@@ -13,8 +13,10 @@ function memory() {
   const reads: SessionKey[] = [];
   const id = (key: SessionKey) => JSON.stringify([key.runtime, key.nativeId]);
   const hist: HistSource = {
-    sessions: () => new Map(rows.map(row => [id(row.key), { key: row.key, lastCursor: row.cursor }])).values(),
-    read: ({ key }) => { reads.push(key); return rows.filter(row => id(row.key) === id(key)); },
+    sessions: () => [...new Map(rows.map(row => [id(row.key), {
+      key: row.key, firstCursor: 1, lastCursor: row.cursor, lastAt: row.at, segments: 1,
+    }])).values()],
+    *read({ key }) { reads.push(key); yield* rows.filter(row => id(row.key) === id(key)); },
     async *subscribe({ signal }) {
       const live = on(bus, 'row', { signal });
       try {
