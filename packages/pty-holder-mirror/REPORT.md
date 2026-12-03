@@ -1,4 +1,4 @@
-HOST-3 已交付基于 Orca v68 的通用终端镜像，专项验证通过，等待三张 holder 卡统一审计。
+HOST-3 已修复镜像多代库存发现，v67/v68 同目录 CLI 回归与本卡专项均通过，等待 R3 复审。
 
 ## 使用方式
 
@@ -10,7 +10,7 @@ HOST-3 已交付基于 Orca v68 的通用终端镜像，专项验证通过，等
 
 ## 抽取与审批
 
-工作树为 `/Users/sun/Code/cube-wt/pty-host-3`，分支 `cube/pty-host-3`，起点 `03d68440`。功能提交为 `76006903`。首轮从 Orca `833d887e90db420292bc6613006c615cd7e9e9a1` 抽取 122 个源文件。分层收口后镜像包保留 83 个，29 个正文原样，54 个裁剪或重接导入。复用 DaemonClient、preserved endpoint 重探、incarnation 路由与 inputClosed、快照水位去重、待播上限、终端模式和 history 恢复。编排现为 202 物理行，查询及外层终端投影为 43 非空非导入行，均在 Super 批准范围内。见 [逐文件 PROVENANCE](PROVENANCE.md) 和 [Orca 复用评估](ORCA-REUSE-REVIEW.md)。
+工作树为 `/Users/sun/Code/cube-wt/pty-host-3`，分支 `cube/pty-host-3`，起点 `03d68440`。功能提交为 `76006903`。首轮从 Orca `833d887e90db420292bc6613006c615cd7e9e9a1` 抽取 122 个源文件。分层收口及 R3 修复后镜像包保留 87 个，29 个正文原样，58 个裁剪或重接导入。复用 DaemonClient、preserved endpoint 重探、incarnation 路由与 inputClosed、快照水位去重、待播上限、终端模式和 history 恢复。编排现为 206 物理行，含 R3 净增 4 行，查询及外层终端投影为 43 非空非导入行，均在 Super 批准范围内。见 [逐文件 PROVENANCE](PROVENANCE.md) 和 [Orca 复用评估](ORCA-REUSE-REVIEW.md)。
 
 ## 专项验收
 
@@ -34,6 +34,14 @@ HOST-3 已交付基于 Orca v68 的通用终端镜像，专项验证通过，等
 - 原集成测试进程内导入 HOST-1 服务与 HOST-2 工厂、回执账本，并调用宿主内部对象观察输出。收口后启动外部 holder，经 v68 socket 建会话、读屏、验证租约和查询、比对 PID 及 incarnation。协议帧的 `dataGap` 测试从镜像客户端事件入口注入，另用真实流 socket 关闭验证重连。`PTY_HOLDER_ENTRY` 可指定外部构建，缺省查同仓的 `packages/pty-holder/dist/service.js`。
 
 镜像保留普通终端查看和已有 v68 人工输入请求。PtyHost 适配、人工租约、统一 send 和动作回执账本的实现遵循 [架构分工](../../ARCHITECTURE.md)，本卡收口改动未扩展镜像功能。
+
+## R3 分代库存复审
+
+按 [统一审计 R3](/Users/sun/Code/exp-relay/gates/PTY-HOLDER-1-3-AUDIT.md#门禁发现) 先跑同目录 v67/v68 的 CLI 失败测试。旧版在 v67 的 cat 仍存活、v68 为空时报 `Session not found: old-cat`，旧代观察令牌暂不可用时也误报不存在。RED 运行用 HOST-1 `dist/service.js` SHA-256 `f5a4bab161b9263f238e7d0ec0fbccd96e8e4aef5d255289056226007e6f15a0`，命令为 `PTY_HOLDER_ENTRY=…/dist/service.js node --import tsx --test --test-force-exit test/generation.test.ts`，退出 1。
+
+修复后联查当前及 Orca v68 契约列出的历史协议代，为每代用该版本的观察或手工角色令牌认证，调用 `listSessions`。只有端点已证实不服务且 PID 记录无存活证据的代可在查询前排除。初次库存中认证、端点或查询仍未确认时，CLI 报 `Terminal session owner could not be verified`。两代全查无会话时才报 `Session not found`。已知 incarnation 的镜像掉线继续按原代重连。
+
+GREEN 复跑在包目录执行 `PTY_HOLDER_ENTRY=…/dist/service.js npm test`，退出 0，共 7 项通过。测试前后 HOST-1 构建 SHA-256 均为 `75f16debe129b063284e1f1f8a4a0394e03ae98c4e1f97c37e34dcd1eb2f8e46`。正式 CLI 显示了 v67 上的 Bash/cat，会话在镜像退出后保留 PID 和 incarnation；两代明确缺席返回 not found；临时移走旧代观察令牌，或保留 PID 记录临时移走旧代 socket，均返回未确认。严格 TypeScript 检查以 `--skipLibCheck false` 覆盖生产和测试入口，退出 0。本轮未调用 hc 验收脚本。
 
 ## 集成边界
 

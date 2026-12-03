@@ -3,8 +3,9 @@ import { lstatSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { parseArgs } from 'node:util'
-import { getDaemonSocketPath, getMirrorTokenPath } from '@loom/pty-holder-protocol/endpoint/daemon-endpoint-paths'
+import { getDaemonSocketPath } from '@loom/pty-holder-protocol/endpoint/daemon-endpoint-paths'
 import { daemonSocketDirIsTrusted } from '@loom/pty-holder-protocol/endpoint/publication/daemon-socket-endpoint-path'
+import { createLegacyDaemonAdapters } from '../vendor/src/main/daemon/providers/routing/daemon-legacy-adapters.ts'
 import { MirrorSession } from './mirror-session.ts'
 import { paintTerminalSnapshot, restoreOuterTerminal, TerminalDisplayFilter } from './terminal-display.ts'
 
@@ -18,16 +19,17 @@ Use LOOM_PTY_RUNTIME_DIR or repeat --runtime-dir to name the holder endpoints.
 In history, press any key to leave a saved alternate screen.
 `
 
-function findEndpoints(directories: string[], observe: boolean) {
-  return [...new Set(directories)].map((directory) => {
+async function findEndpoints(directories: string[], observe: boolean) {
+  const endpoints = await Promise.all([...new Set(directories)].map((directory) => {
     const entry = lstatSync(directory)
     const socketPath = getDaemonSocketPath(directory)
     if (!entry.isDirectory() || entry.uid !== process.getuid?.() ||
         (entry.mode & 0o077) !== 0 || !daemonSocketDirIsTrusted(socketPath)) {
       throw new Error('Untrusted PTY holder runtime directory')
     }
-    return { socketPath, tokenPath: getMirrorTokenPath(directory, observe ? 'observe' : 'manual') }
-  })
+    return createLegacyDaemonAdapters(directory, observe ? 'observe' : 'manual')
+  }))
+  return endpoints.flat()
 }
 
 async function attach(sessionId: string, directories: string[], observe: boolean): Promise<void> {
