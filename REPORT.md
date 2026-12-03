@@ -135,3 +135,19 @@ agy 缺少 `continuationActive` 的普通 Stop 能结案。后台托盘与静默
 - Cube Chat 3/3，Cube 注册表 7/7，Codex hosted 12/12，TUI runtime 117/117。覆盖流式渲染、工具摘要、多行输入、steer、模拟 holder 排队、提问、Esc 和释放。Cube 既有回归使用假 Claude／agy 与独立 holder、模拟 Codex app-server。Cube Chat 严格 TypeScript 检查通过。
 - hc 终端 `t4f0` 实际运行 OAR scripted。读屏确认输入两行 `hold` 和 `line`，助手从 `First chunk` 更新到 `First chunk + second chunk`，显示 `Tool · demo-tool · ok`。Esc 后显示 `Interrupted` 并回到 idle，Ctrl+C 退出码 0。
 - 94 份 pi-tui 发布文件与 tarball 逐字节一致。新增自写程序 348 行，含交互测试、Cube 接线与跟进脚本。未启动真实 agent 或读取凭据。
+
+## CUBE-HIST-1 信息流存盘与查询
+
+| 调研 | 采用结果 |
+| --- | --- |
+| OAR 0.143.0 | `rawEvents` 从 `afterSeq: -1` 回放保留前缀后继续观察，`events` 用同一个流同步交付未合并事件。直接复用这两个订阅。Voyage 每次打开覆盖单条航次 JSONL，提供原始记录写入和结束标记。Pi Durable 依赖宿主传入的 Harness 和 Storage，持久化的是 Pi 自身会话。 [OAR 内核](https://github.com/botiverse/oar/blob/v0.143.0/packages/oar/src/shared/session-kernel.ts) · [Voyage](https://github.com/botiverse/oar/blob/v0.143.0/packages/oar/src/voyage.ts) · [Pi Durable](https://github.com/botiverse/oar/blob/v0.143.0/packages/oar/src/runtimes/pi-durable/session.ts) |
+| Orca `60f0d458` | Orchestration DB 采用 WAL、增量回收和事务，复用初始化顺序及回滚防护。Terminal records 保存 PTY 运行态，daemon history 的长度帧携带输出、resize 和 clear，恢复按 PTY 分代与帧边界进行。 [Orchestration DB](https://github.com/stablyai/orca/blob/60f0d45851bd1ec1c630dc151082478f205988b6/src/main/runtime/orchestration/db/orchestration-db.ts) · [Terminal records](https://github.com/stablyai/orca/blob/60f0d45851bd1ec1c630dc151082478f205988b6/src/main/runtime/terminal/records/runtime-terminal-state-records.ts) · [History log](https://github.com/stablyai/orca/blob/60f0d45851bd1ec1c630dc151082478f205988b6/src/main/daemon/history/storage/terminal-history-log.ts) |
+| T3 Code `6b02cbff` | SQLite 事件库使用序号分页和高水位，Effect PubSub 在提交后分发，回放期间暂存实时事件。Cube 使用自己的会话游标，在读取端通过同一个 SQLite 游标查询衔接回放和尾随，跨进程也走这条路径。 [事件存储](https://github.com/pingdotgg/t3code/blob/6b02cbff3a0cd9a0f2c97007562a1ce74fd35aa0/apps/server/src/persistence/OrchestrationEventStore.ts) · [回放和尾随](https://github.com/pingdotgg/t3code/blob/6b02cbff3a0cd9a0f2c97007562a1ce74fd35aa0/apps/server/src/orchestration-v2/LiveStreamBudget.ts) |
+
+采用 `node:sqlite` WAL。每条 OAR 原始记录及其事件在同一事务提交，`body` 以 V8 格式存盘，保留可序列化的字段、字节和 `undefined`。同目录的 `.writer` SQLite 文件持有进程级写者锁，进程退出时由系统释放。TUI 从已授权的原生文件读取元数据，打开和观察到回合结束时记录 `{path, offset}`，偏移是当时的文件字节长度。 [Node V8 序列化](https://nodejs.org/api/v8.html#serialization-api) · [SQLite WAL](https://sqlite.org/wal.html)
+
+- `openHist(path)` 打开写者，用 `cubeRuntimes({ history })` 开启自动接线。直接接线可以调用 `await history.attach(session, key)` 获得取消订阅函数。另一个进程用 `openHist(path, { readOnly: true })` 查询同一文件。调用方负责 `close()`。
+- `runtime + nativeId` 标识历史，`entry.key.openId` 标识打开分段。历史游标从 1 开始跨分段递增，OAR 的 `seq` 原样保留。`read` 的 `from`、`to` 包含端点，最多返回 `limit` 条。`subscribe` 的 `fromCursor` 是已消费的游标，订阅从下一条开始。全量订阅中它作为已有会话的统一起点，新会话从 1 开始。需要不同续读位置时，各会话分别订阅。
+- `subscribe` 根据持久化游标和保留水位发出明确缺口。`read` 返回留存且可解码的记录。`ttlMs` 默认 30 天，按写入时间清理，设为 `Infinity` 可停用。整段过期后会话摘要保留，`firstCursor = lastCursor + 1`。
+- 挂接前的回放以 OAR 当时保留的记录为准，已被 OAR 缩减的字段会保留 OAR 的缩减标记。实时写入失败会发出 `CUBE_HIST_WRITE` 警告并停止该会话的采集，库中已提交的数据仍可查询。
+- Cube Hist 5 项和 Cube 8 项模拟测试通过，覆盖原样回放、取消、并发多会话、只读跨进程尾随、TTL、显式缺口、重开续写及 SQLite 半截 WAL 帧恢复。SQLite 事务替代了 NDJSON 半行恢复。未运行真机。 [实现来源与追加 88](packages/cube-hist/PROVENANCE.md)
