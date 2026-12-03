@@ -166,8 +166,8 @@ for (const agent of ['claude', 'agy']) test(`cross-process ${agent} retry reuses
 test('cross-process Claude takeover interrupts an already working native round', { timeout: 25000 }, async t => {
   const { cwd } = await setup(t);
   await startHolder(t, cwd);
-  const started = await takeover(cwd, 'claude', 'leave-working');
-  const resumed = await takeover(cwd, 'claude', 'abort', started.binding.nativeId);
+  const started = await takeover(cwd, 'claude', 'leave-working', undefined, 'screen-history');
+  const resumed = await takeover(cwd, 'claude', 'abort', started.binding.nativeId, 'screen-history');
   assertSamePty(started, resumed);
   assert.equal(resumed.abortKind, 'accepted', resumed.abortReason);
   const rows = (await readFile(started.path, 'utf8')).trim().split('\n').map(line => JSON.parse(line));

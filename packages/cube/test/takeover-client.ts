@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { openHist } from '@loom/cube-hist';
+import { createCubeState } from '@loom/cube-state';
 import { AppServerHost } from 'agent-codex-host';
 import { isTuiSession } from 'agent-tui-runtime';
 import { cubeRuntimes } from '../src/index.ts';
@@ -11,9 +13,11 @@ const [cwd, agent, phase, inputId, resume, mode] = process.argv.slice(2);
 assert.ok(agent === 'claude' || agent === 'agy');
 const fixture = fileURLToPath(new URL('./fake-tui.ts', import.meta.url));
 const codex = new AppServerHost({ project: 'takeover', cwd, codexHome: join(cwd, 'codex'), stateDir: cwd });
-const runtime = cubeRuntimes({ codex, tui: () => ({
+const hist = mode === 'screen-history' ? openHist(join(cwd, 'history.sqlite')) : undefined;
+const state = hist && phase === 'abort' ? createCubeState(hist) : undefined;
+const runtime = cubeRuntimes({ codex, history: hist, tui: () => ({
   runtimeDir: join(cwd, 'h'), agent, executable: [process.execPath, fixture, agent],
-  hooks: mode !== 'screen', claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
+  hooks: mode !== 'screen' && !hist, claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
 }) }).require('tui');
 const installation = await runtime.installation?.();
 assert.ok(installation?.kind === 'available');
@@ -51,6 +55,15 @@ try {
       const end = history.entries.at(-1);
       assert.ok(end?.kind === 'end' && end.parentId === history.entries.findLast(entry => entry.kind === 'input')?.id);
       assert.equal(end.outcome.kind, 'aborted');
+      if (state && hist) {
+        const key = { runtime: runtime.id, nativeId: session.id };
+        await until(() => hist.sessions().some(head => head.segments === 2 && state.get(key)?.cursor === head.lastCursor), 'second segment caught up');
+        const replay = createCubeState(hist);
+        await replay.ready;
+        const current = state.get(key)!;
+        assert.deepEqual(replay.get(key), current);
+        assert.deepEqual([current.status, current.currentTurn, current.lastTurnOutcome?.kind], ['idle', undefined, 'unknown']);
+      }
     }
     console.log(JSON.stringify({ ...report, abortKind: result.kind, abortReason: result.kind === 'rejected' ? result.reason : undefined }));
   } else {
@@ -67,4 +80,5 @@ try {
   }
 } finally {
   await session.dispose();
+  hist?.close();
 }

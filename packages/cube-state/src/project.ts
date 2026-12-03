@@ -1,5 +1,5 @@
 import type { RawEvent, TurnOutcome } from '@botiverse/oar';
-import { appRequestKind, initialSessionView, initialTaskState, reduceSessionView, reduceTaskState, turnEndAfter,
+import { appRequestKind, initialSessionView, initialStatus, initialTaskState, reduceSessionView, reduceTaskState, turnEndAfter,
   type AgentStatus, type AppRequestKind, type PendingRequest } from '@botiverse/oar/observe';
 import type { HistEntry, HistGap, SessionKey } from '@loom/cube-hist';
 
@@ -11,7 +11,7 @@ type LastError = Extract<TurnOutcome, { kind: 'failed' }> |
 export type SessionState = SessionKey & {
   readonly cursor: number; readonly status: Status; readonly lastActivityAt?: string;
   readonly currentTurn?: Extract<AgentStatus, { kind: 'running' }>;
-  readonly lastTurnOutcome?: TurnOutcome; readonly lastError?: LastError; readonly gap?: HistGap;
+  readonly lastTurnOutcome?: TurnOutcome | { readonly kind: 'unknown' }; readonly lastError?: LastError; readonly gap?: HistGap;
   readonly pendingRequests: readonly (Omit<PendingRequest, 'body'> & { readonly kind: AppRequestKind })[];
 };
 type Native = { state?: string; reason?: string };
@@ -20,7 +20,8 @@ export type Fold = ReturnType<typeof initialFold>;
 export function initialFold(key: SessionKey, cursor: number, gap?: HistGap, previous?: SessionState) {
   const state: SessionState = { ...key, cursor, gap, status: 'unknown', pendingRequests: [],
     lastActivityAt: previous?.lastActivityAt, lastTurnOutcome: previous?.lastTurnOutcome, lastError: previous?.lastError };
-  return { state, view: initialSessionView(key.nativeId), tasks: initialTaskState(key.nativeId), native: undefined as Native | undefined };
+  return { state, inherited: key.runtime === 'tui' && previous?.currentTurn !== undefined,
+    view: initialSessionView(key.nativeId), tasks: initialTaskState(key.nativeId), native: undefined as Native | undefined };
 }
 
 export function foldEntry(previous: Fold | undefined, entry: HistEntry): Fold {
@@ -29,7 +30,7 @@ export function foldEntry(previous: Fold | undefined, entry: HistEntry): Fold {
     : initialFold(key, cursor, previous?.state.gap, previous?.state);
   if (source !== 'oar-record') return { ...prior, state: { ...prior.state, cursor } };
   const record = entry.body as RawEvent;
-  const view = reduceSessionView(prior.view, record, key.openId);
+  let view = reduceSessionView(prior.view, record, key.openId);
   const tasks = reduceTaskState(prior.tasks, record);
   const root = record.sessionId === key.nativeId && record.agentPath.length === 0;
   let native = prior.native;
@@ -43,9 +44,13 @@ export function foldEntry(previous: Fold | undefined, entry: HistEntry): Fold {
     exit.reason?.split('\n').includes('Hosted Codex WebSocket disconnected');
   const pendingRequests = view.pendingRequests.map(({ body, ...request }) =>
     ({ ...request, kind: appRequestKind(request.type, body) })).filter(request => request.kind !== 'service');
-  const currentTurn = view.status.kind === 'running' && !view.exited && native?.state !== 'closed' ? view.status : undefined;
   const outcome = view.status.kind === 'idle' ? view.status.lastTurnOutcome
     : record.kind === 'frame' ? turnEndAfter([record], record.seq - 1, key.nativeId) ?? undefined : undefined;
+  const inheritedEnd = prior.inherited && (outcome !== undefined || native?.state === 'idle');
+  if (inheritedEnd && view.status.kind === 'running' && view.status.requestId === undefined)
+    view = { ...view, status: initialStatus, statusState: undefined, openTurn: -1 };
+  if (inheritedEnd && native?.state === 'working') native = undefined;
+  const currentTurn = view.status.kind === 'running' && !view.exited && native?.state !== 'closed' ? view.status : undefined;
   const background = [...tasks.tasks.values()]
     .some(task => task.background && !task.ambient && ['pending', 'running', 'paused'].includes(task.status));
   let status: Status = 'idle';
@@ -64,6 +69,6 @@ export function foldEntry(previous: Fold | undefined, entry: HistEntry): Fold {
   if (exit && (exit.code !== 0 || exit.reason)) lastError = exit;
   if (outcome?.kind === 'failed' && outcome !== prior.state.lastTurnOutcome) lastError = outcome;
   const lastActivityAt = (prior.state.lastActivityAt ?? '') > entry.at ? prior.state.lastActivityAt : entry.at;
-  return { view, tasks, native, state: { ...prior.state, status, cursor, currentTurn, pendingRequests, lastError,
-    lastActivityAt, lastTurnOutcome: outcome ?? prior.state.lastTurnOutcome } };
+  return { view, tasks, native, inherited: prior.inherited && !inheritedEnd, state: { ...prior.state, status, cursor, currentTurn,
+    pendingRequests, lastError, lastActivityAt, lastTurnOutcome: outcome ?? (inheritedEnd ? { kind: 'unknown' } : prior.state.lastTurnOutcome) } };
 }
