@@ -5,19 +5,22 @@ import { createCodexHostedRuntime, type AppServerHost } from 'agent-codex-host';
 import { claudeProfile, createTuiRuntime, type TuiResolver } from 'agent-tui-runtime';
 import { agyProfile } from 'agent-tui-runtime-agy';
 
+export { AppServerHost } from 'agent-codex-host';
+export { isTuiSession } from 'agent-tui-runtime';
+
 export type CubeOptions = {
-  codex: AppServerHost;
-  tui: (session: Parameters<TuiResolver>[0]) => Omit<ManagedTuiOptions, 'cwd' | 'resume'>;
+  codex?: AppServerHost;
+  tui?: (session: Parameters<TuiResolver>[0]) => Omit<ManagedTuiOptions, 'cwd' | 'resume'>;
 };
 
-export function cubeRuntimes(options: CubeOptions) {
+export function cubeRuntimes({ codex, tui }: CubeOptions = {}) {
   return createRuntimeRegistry([
     ...defaultRuntimes.list(),
-    createCodexHostedRuntime(options.codex),
-    createTuiRuntime(async (session) => {
-      const host = await openManagedTui({ ...options.tui(session), ...session });
+    createCodexHostedRuntime(codex),
+    createTuiRuntime(tui && (async (session) => {
+      const host = await openManagedTui({ ...tui(session), ...session });
       return { host, profile: host.binding.profile === 'agy' ? agyProfile : claudeProfile };
-    }),
+    })),
   ]);
 }
 

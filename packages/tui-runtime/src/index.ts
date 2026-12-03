@@ -27,6 +27,7 @@ const terminalOwners = new Set<string>();
 export function createTuiRuntime(resolve?: TuiResolver) {
   return defineRuntime({
     id: 'tui',
+    refusedSessionOptions: { userQuestions: 'Questions are handled at the native terminal' },
     installation: async () => ({ kind: 'available', via: 'bundled' } as const),
     sessionCapabilities: () => ({ steer: false, images: false }),
     async session(_installation, options) {

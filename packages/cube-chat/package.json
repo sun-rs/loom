@@ -1,0 +1,16 @@
+{
+  "name": "@loom/cube-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "bin": { "cube-chat": "./src/cli.ts" },
+  "scripts": { "test": "node --test test/*.test.ts" },
+  "dependencies": {
+    "@botiverse/oar": "0.143.0",
+    "@loom/cube": "file:../cube",
+    "get-east-asian-width": "1.6.0",
+    "marked": "18.0.11",
+    "marked-cjk-friendly": "0.1.2"
+  }
+}
