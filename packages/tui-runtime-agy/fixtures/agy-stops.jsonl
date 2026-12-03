@@ -1,0 +1,2 @@
+{"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "fullyIdle": true, "conversationId": "fixture-stop-1", "cwd": "/fixture/agy", "transcriptPath": "/fixture/agy/transcript_full.jsonl"}
+{"hookEventName": "Stop", "terminationReason": "ERROR", "fullyIdle": true, "conversationId": "fixture-stop-2", "cwd": "/fixture/agy", "transcriptPath": "/fixture/agy/transcript_full.jsonl"}

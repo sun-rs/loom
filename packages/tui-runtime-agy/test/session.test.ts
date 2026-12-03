@@ -1,0 +1,529 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { MockPtyHost } from '../../tui-runtime/src/mock-pty-host.ts';
+import { cubeRuntimes, isTuiSession } from '../../tui-runtime/src/index.ts';
+import { createTuiSession } from '../../tui-runtime/src/session.ts';
+import type { PtyBinding } from '../src/pty-host.ts';
+import {
+  agyProfile, classifyAgyFailure, classifyAgyScreen, decodeAgyEntry, decodeAgyStop, inspectAgyDraft,
+  withAgyPtyHost, type AgySnapshot, type AgyTerminal, type AgyFailure,
+} from '../src/agy/index.ts';
+
+const binding: PtyBinding = {
+  coreId: 'test', address: 't31', createdMs: 1, pid: 41, programEpoch: 'p1', cwd: '/fixture',
+  nativeId: 'c1', profile: 'agy',
+};
+const composer = ['────────────', '>', '────────────', '? for shortcuts'];
+const permission = ['Run this command?', '> 1. Yes, run command', '2. No, deny', '↑/↓ · enter confirm'];
+const plain = '用原文回执 🌌\n保留空白  ';
+const initialTime = 1_800_000_000_000;
+const fullyIdle = { fullyIdle: true, continuationActive: false, backgroundBusy: false } as const;
+
+async function setup(t: TestContext, offset = 0) {
+  const dir = await mkdtemp(fileURLToPath(new URL('../.test-agy-', import.meta.url)));
+  const transcript = join(dir, 'transcript_full.jsonl');
+  await writeFile(transcript, '');
+  let time = initialTime + offset;
+  let releases = 0;
+  const host = Object.assign(new MockPtyHost(binding, transcript, { observedAt: time }), {
+    releaseWrite() { releases++; },
+  });
+  const waits: number[] = [];
+  let visible = composer;
+  const decorated = withAgyPtyHost(host, async () => ({
+    snapshot: host.snapshot,
+    lines: visible,
+    focused: true,
+    typedText: host.draft,
+  }), 'darwin', async (ms) => { waits.push(ms); });
+  const session = createTuiSession(decorated, agyProfile, { pollMs: 30_000, now: () => time });
+  t.after(async () => {
+    try { await session.dispose(); } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  const inputId = randomUUID();
+  const prompt = () => session.promptVerified(plain, { inputId });
+  const advance = (state: AgySnapshot['state'], turn: number, agy?: AgySnapshot['agy']) =>
+    host.advance(state, { turn, observedAt: ++time, ...{ agy } });
+  async function rows(entries: readonly (readonly [number, Record<string, unknown>])[]) {
+    await appendFile(transcript, entries.map(([step, fields]) => JSON.stringify({
+      step_index: step, created_at: new Date(++time).toISOString(), ...fields,
+    }) + '\n').join(''));
+  }
+  const row = (step: number, fields: Record<string, unknown>) => rows([[step, fields]]);
+  const rootFields = (paste: string, fields: Record<string, unknown> = {}) => ({
+    type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', content: `<USER_REQUEST>\n${paste}\n</USER_REQUEST>`, ...fields,
+  });
+  const root = (step: number, paste: string, fields?: Record<string, unknown>) => row(step, rootFields(paste, fields));
+  const duplicate = (step: number, paste: string, fields?: Record<string, unknown>) =>
+    rows([[step, rootFields(paste, fields)], [step + 1, rootFields(paste, fields)]]);
+  const answer = (step: number, content = '原生回复 ✅', fields: Record<string, unknown> = {}) =>
+    row(step, { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content, ...fields });
+  const settleRound = (terminal?: AgyTerminal, rest: AgySnapshot['agy'] = fullyIdle, turn = 1) =>
+    advance('done', turn, { ...rest, terminal });
+  const matched = () => {
+    const written = host.writes.find((write) => write.kind === 'paste')?.text;
+    assert.ok(written);
+    return written;
+  };
+  const outcome = (seq: number) => session.turnEndAfter(seq, inputId);
+  const semanticEvents = () => session.records().flatMap((record) =>
+    record.kind === 'frame' ? record.body.events ?? [] : []);
+  t.assert.equal(host.writes.length, 0);
+  return { host, session, prompt, root, duplicate, answer, row, outcome, matched, settleRound, advance,
+    inputId, semanticEvents, transcript, waits, releases: () => releases, show: (screen: string[]) => { visible = screen; } };
+}
+
+const terminal = (inputStep = 0, finalStep = 1): AgyTerminal => ({
+  kind: 'completed', nativeId: binding.nativeId, inputStep, finalStep, terminationReason: 'NO_TOOL_CALL',
+});
+
+async function checkNoResult(f: Awaited<ReturnType<typeof setup>>, seq: number, received = false) {
+  await f.session.refresh();
+  assert.equal(f.outcome(seq).kind, 'verifying');
+  assert.equal(f.semanticEvents().filter((event) => event.kind === 'turn_ended').length, 0);
+  assert.equal(f.semanticEvents().filter((event) => event.kind === 'user_message').length, received ? 1 : 0);
+}
+
+async function completeControl(t: TestContext) {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await f.answer(1);
+  f.settleRound(terminal());
+  await f.session.refresh();
+  assert.equal(f.outcome(written.seq).kind, 'ended');
+  assert.equal(f.semanticEvents().filter((e) => e.kind === 'turn_ended').length, 1);
+}
+
+test('receipt plus independent scoped Stop and host done settles through the actual OAR session', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  assert.equal(written.kind, 'accepted');
+  assert.deepEqual(f.host.writes.map((write) => write.kind), ['paste', 'submit']);
+  assert.ok(f.waits[0] >= 500 + 45 * 3 && f.waits[0] < 650);
+  assert.deepEqual(f.session.inputStatus(f.inputId)?.stages, ['input_accepted']);
+  assert.match(f.matched(), /^\[tui-oar:v1 attempt=[\da-f-]{36} input=[\da-f-]{36} sha256=[\da-f]{64}\]\n/);
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await f.answer(1);
+  await checkNoResult(f, written.seq, true);
+  const native = decodeAgyStop({
+    hookEventName: 'Stop', conversationId: binding.nativeId, cwd: binding.cwd, transcriptPath: f.transcript,
+    terminationReason: 'NO_TOOL_CALL', fullyIdle: true, continuationActive: false,
+  }, { binding, transcriptPath: f.transcript, inputStep: 0, finalStep: 1 });
+  assert.ok(native?.terminal);
+  f.settleRound(native.terminal, { ...native, backgroundBusy: false });
+  await f.session.refresh();
+  await f.session.refresh();
+  const end = f.outcome(written.seq);
+  assert.ok(end.kind === 'ended');
+  assert.deepEqual(end.outcome, { kind: 'completed' });
+  assert.equal(end.text, '原生回复 ✅');
+  assert.deepEqual(f.session.inputStatus(f.inputId)?.stages, ['input_accepted', 'turn_started']);
+  const events = f.semanticEvents();
+  assert.equal(events.filter((event) => event.kind === 'turn_ended').length, 1);
+  assert.ok(events.some((event) => event.kind === 'user_message' && event.inputId === f.inputId && event.input === plain));
+  assert.equal(f.outcome(written.seq + 1).kind, 'verifying');
+});
+
+test('permission during a turn preserves a single owned root', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  f.advance('blocked', 1);
+  await checkNoResult(f, written.seq, true);
+  f.advance('working', 1);
+  await f.answer(1);
+  f.settleRound(terminal(), fullyIdle, 2);
+  await f.session.refresh();
+  assert.equal(f.outcome(written.seq).kind, 'ended');
+  assert.equal(f.semanticEvents().filter((event) => event.kind === 'turn_active').length, 1);
+});
+
+test('same-turn explicit cancel ends aborted', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await f.row(1, { type: 'SYSTEM_MESSAGE', source: 'SYSTEM', status: 'DONE' });
+  f.advance('idle', 1, { terminal: {
+    kind: 'aborted', nativeId: binding.nativeId, inputStep: 0, terminationReason: 'INTERRUPTED',
+  } });
+  await f.session.refresh();
+  const end = f.outcome(written.seq);
+  assert.ok(end.kind === 'ended');
+  assert.deepEqual(end.outcome, { kind: 'aborted' });
+});
+
+test('receipt and planner DONE never settle without an independent terminal result', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await f.answer(1);
+  f.settleRound();
+  await checkNoResult(f, written.seq, true);
+  assert.equal(f.session.nativeStatus().state, 'done');
+  await t.test('scoped Stop completes equivalent input', completeControl);
+});
+
+const badTerminal: Record<string, { stop: AgyTerminal; state?: AgySnapshot['agy'] }> = {
+  'background work still live': { stop: terminal(), state: { ...fullyIdle, backgroundBusy: true } },
+  'native continuation active': { stop: terminal(), state: { ...fullyIdle, continuationActive: true } },
+  'not fully idle': { stop: terminal(), state: { ...fullyIdle, fullyIdle: false } },
+  'missing native flags': { stop: terminal(), state: {} },
+  'Stop from another input step': { stop: terminal(7) },
+  'Stop from another conversation': { stop: { ...terminal(), nativeId: 'wrong' } },
+  'Stop references earlier planner step': { stop: terminal(0, 0) },
+};
+for (const [name, { stop, state }] of Object.entries(badTerminal)) {
+  test(name, async (t) => {
+    const f = await setup(t);
+    const written = await f.prompt();
+    f.advance('working', 0);
+    await f.root(0, f.matched());
+    await f.answer(1);
+    f.settleRound(stop, state);
+    await checkNoResult(f, written.seq, true);
+    await t.test('valid idle Stop completes equivalent input', completeControl);
+  });
+}
+
+test('a subsequent tool step vetoes an earlier planner candidate', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await f.answer(1);
+  await f.row(2, { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'RUNNING', tool_calls: [{ name: 'read_file' }] });
+  f.settleRound(terminal());
+  await checkNoResult(f, written.seq, true);
+  await t.test('a final planner step completes equivalent input', completeControl);
+});
+
+test('a later step disconnected by missing intermediate rows vetoes agy completion', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await f.answer(1);
+  await f.row(3, { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'RUNNING', tool_calls: [{ name: 'read_file' }] });
+  f.settleRound(terminal());
+  await checkNoResult(f, written.seq, true);
+  await t.test('contiguous steps and scoped Stop complete', completeControl);
+});
+
+for (const mode of ['assistant quote', 'same body by hand', 'duplicate marker', 'truncated input',
+  'subagent input', 'prior watermark', 'manual root before marked root'] as const) {
+  test(mode, async (t) => {
+    const f = await setup(t);
+    if (mode === 'prior watermark') await f.root(0, plain);
+    const written = await f.prompt();
+    f.advance('working', 0);
+    switch (mode) {
+      case 'assistant quote': await f.answer(0, f.matched()); break;
+      case 'same body by hand': await f.root(0, plain); break;
+      case 'duplicate marker': await f.duplicate(0, f.matched()); break;
+      case 'truncated input': await f.root(0, f.matched().slice(0, -5)); break;
+      case 'subagent input': await f.root(0, f.matched(), { parent_conversation_id: 'parent' }); break;
+      case 'prior watermark': break;
+      case 'manual root before marked root':
+        await f.root(0, plain);
+        await f.root(1, f.matched());
+        break;
+    }
+    const hasTwoRows = mode === 'duplicate marker' || mode === 'manual root before marked root';
+    const finalStep = hasTwoRows ? 2 : 1;
+    await f.answer(finalStep);
+    f.settleRound(terminal(mode === 'manual root before marked root' ? 1 : 0, finalStep));
+    await checkNoResult(f, written.seq);
+    await f.prompt();
+    assert.equal(f.host.writes.length, 2);
+    await t.test('complete exact root and Stop complete equivalent input', completeControl);
+  });
+}
+
+test('agy profile recognizes full and compact transcript names for its binding', async (t) => {
+  const f = await setup(t);
+  const matches = agyProfile.matchesTranscriptPath;
+  assert.ok(matches);
+  assert.equal(matches(f.transcript, binding), true);
+  assert.equal(matches(f.transcript.replace('transcript_full.jsonl', 'transcript.jsonl'), binding), true);
+  assert.equal(matches(f.transcript + '.other', binding), false);
+  assert.equal(matches(f.transcript, { ...binding, profile: 'claude' }), false);
+});
+
+test('agy can attribute a unique new step whose whole-second timestamp overlaps the freeze', async (t) => {
+  const coarse = new Date(initialTime).toISOString().replace('.000Z', 'Z');
+  for (const scenario of ['unique', 'two matching steps', 'recycled step', 'previous second', 'reply before freeze'] as const) {
+    await t.test(scenario, async (t) => {
+      const f = await setup(t, 500);
+      if (scenario === 'recycled step') await f.root(3, plain, { created_at: coarse });
+      const sent = await f.prompt();
+      f.advance('working', 0);
+      const created_at = scenario === 'previous second' ? new Date(initialTime - 1_000).toISOString() : coarse;
+      if (scenario === 'two matching steps') await f.duplicate(3, f.matched(), { created_at });
+      else await f.root(3, f.matched(), { created_at });
+      const finalStep = scenario === 'two matching steps' ? 5 : 4;
+      await f.answer(finalStep, '原生回复 ✅', {
+        created_at: scenario === 'reply before freeze' ? new Date(initialTime + 300).toISOString() : coarse,
+      });
+      f.settleRound(terminal(3, finalStep));
+      if (scenario !== 'unique') return checkNoResult(f, sent.seq, scenario === 'reply before freeze');
+      await f.session.refresh();
+      assert.equal(f.outcome(sent.seq).kind, 'ended');
+      assert.equal(f.semanticEvents().filter((e) => e.kind === 'user_message').length, 1);
+    });
+  }
+});
+
+test('a late agy root in the same timestamp bucket can still revoke an already published end', async (t) => {
+  const f = await setup(t, 500);
+  const created_at = new Date(initialTime).toISOString().replace('.000Z', 'Z');
+  const sent = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched(), { created_at });
+  await f.answer(1, '原生回复 ✅', { created_at });
+  f.settleRound(terminal());
+  await f.session.refresh();
+  assert.equal(f.outcome(sent.seq).kind, 'ended');
+  f.advance('working', 1);
+  await f.root(2, f.matched(), { created_at });
+  await f.session.refresh();
+  assert.deepEqual(f.outcome(sent.seq), { kind: 'verifying', reason: 'multiple_native_root_candidates' });
+  assert.equal(f.session.inputStatus(f.inputId)?.receipt, undefined);
+});
+
+test('quota notice plus apparent done leaves turn verifying, even with a success-like Stop', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await f.row(1, { type: 'SYSTEM_MESSAGE', source: 'SYSTEM', status: 'DONE',
+    content: '⚠ Individual quota reached. Resets in 2h30m0s.' });
+  await f.answer(2);
+  f.settleRound(terminal(0, 2));
+  await checkNoResult(f, written.seq, true);
+  await t.test('without the quota notice the scoped Stop completes', completeControl);
+  const history = await f.session.history();
+  assert.ok('entries' in history && history.entries.some((entry) =>
+    'agy' in entry && (entry as ReturnType<typeof decodeAgyEntry>)?.agy.issue?.kind === 'quota'));
+});
+
+const failures = [
+  ['Error 403, this account has been suspended for violating the terms of service', { kind: 'account_disabled', status: 403 }, 'auth'],
+  ['Error 403, permission denied on this resource', { kind: 'forbidden', status: 403 }, 'provider'],
+  ['Error 429, Too Many Requests', { kind: 'rate_limited', status: 429 }, 'rate_limited'],
+  ['Error 429, Individual quota reached', { kind: 'quota', status: 429 }, 'quota'],
+  ['ECONNRESET: socket hang up', { kind: 'connection' }, 'provider'],
+] as const;
+for (const [error, expected, oarFailure] of failures) {
+  test(`failure evidence ${expected.kind} survives a normal-looking boundary`, async (t) => {
+    const failure: AgyFailure = classifyAgyFailure(error);
+    assert.deepEqual(failure, expected);
+    const f = await setup(t);
+    const written = await f.prompt();
+    f.advance('working', 0);
+    await f.root(0, f.matched());
+    await f.answer(1);
+    f.settleRound(undefined, { ...fullyIdle, failure });
+    await f.session.refresh();
+    const end = f.outcome(written.seq);
+    assert.ok(end.kind === 'ended' && end.outcome.kind === 'failed');
+    assert.equal(end.outcome.failure, oarFailure);
+    assert.equal(end.outcome.reason, expected.kind);
+    assert.equal(end.text, undefined);
+  });
+}
+
+test('true process exit is recorded distinctly without assigning unverified input a result', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  f.host.advance('closed', { exitCode: 17 });
+  await checkNoResult(f, written.seq);
+  assert.equal(f.session.nativeStatus().closed, true);
+  assert.equal(f.session.nativeStatus().snapshot?.exitCode, 17);
+});
+
+test('popup after paste withholds Enter, repeated request cannot write again', async (t) => {
+  const f = await setup(t);
+  f.host.afterPaste = () => { f.show(permission); };
+  const written = await f.prompt();
+  assert.equal(written.kind, 'verifying');
+  assert.deepEqual(f.host.writes.map((write) => write.kind), ['paste']);
+  assert.equal(f.releases(), 1);
+  assert.deepEqual(f.session.inputStatus(f.inputId)?.stages, ['input_accepted']);
+  assert.equal(await f.session.promptVerified(plain, { inputId: f.inputId }).then((x) => x.kind), 'verifying');
+  assert.equal((await f.session.promptVerified('another input')).kind, 'rejected');
+  assert.equal(f.host.writes.length, 1);
+});
+
+test('Enter lost with unknown effect, no replay of paste or Enter', async (t) => {
+  const f = await setup(t);
+  f.host.afterSubmit = () => ({ kind: 'unknown', reason: 'enter_receipt_lost' });
+  const written = await f.prompt();
+  assert.equal(written.kind, 'verifying');
+  await checkNoResult(f, written.seq);
+  assert.equal((await f.prompt()).kind, 'verifying');
+  assert.deepEqual(f.host.writes.map((write) => write.kind), ['paste', 'submit']);
+});
+
+test('late exact receipt and Stop may close the original attempt after Enter receipt loss', async (t) => {
+  const f = await setup(t);
+  f.host.afterSubmit = () => ({ kind: 'unknown', reason: 'enter_receipt_lost' });
+  const written = await f.prompt();
+  assert.equal(written.kind, 'verifying');
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await f.answer(1);
+  f.settleRound(terminal());
+  await f.session.refresh();
+  assert.equal(f.outcome(written.seq).kind, 'ended');
+  assert.equal(f.session.inputStatus(f.inputId)?.written, false);
+  assert.equal(f.host.writes.length, 2);
+});
+
+test('disconnect plus done snapshot restores current state but cannot validate the old turn', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  f.host.disconnect();
+  assert.equal(f.session.nativeStatus().state, 'unknown');
+  await f.answer(1);
+  f.host.reconnect({
+    state: 'done', turn: 1, agy: { ...fullyIdle, terminal: terminal() },
+  } as Partial<AgySnapshot>);
+  await checkNoResult(f, written.seq);
+  assert.equal(f.session.nativeStatus().state, 'done');
+  assert.equal(f.session.nativeStatus().historicalGap, true);
+  await f.prompt();
+  assert.equal(f.host.writes.length, 2);
+});
+
+test('writer refuses an edited or folded draft after the paste', async (t) => {
+  const f = await setup(t);
+  f.host.afterPaste = () => { f.host.draft = '[Pasted content]'; };
+  assert.equal((await f.prompt()).kind, 'verifying');
+  assert.deepEqual(f.host.writes.map((write) => write.kind), ['paste']);
+});
+
+test('auth, permission, startup and background paint are independent write vetoes', () => {
+  assert.equal(classifyAgyScreen(permission).kind, 'permission');
+  assert.equal(classifyAgyScreen(['Antigravity CLI', 'Not signed in.', '⠇ Signing in...']).kind, 'signing_in');
+  assert.equal(classifyAgyScreen(['Antigravity CLI', 'Select login method', 'enter confirm']).kind, 'auth');
+  const background = [...composer.slice(0, 3), '● [14:12:56] sleep 900 running', '────────────', '? for shortcuts'];
+  assert.equal(classifyAgyScreen(background).kind, 'background');
+  assert.equal(inspectAgyDraft(background, true, ''), 'blocked');
+  assert.equal(inspectAgyDraft(composer, false, ''), 'unknown');
+  assert.equal(inspectAgyDraft(composer, true, 'a\rb', 'a\nb'), 'exact');
+});
+
+test('wrong conversation, tool text and invalid rows cannot become root receipts', () => {
+  const position = { generation: 'test', start: 0, end: 10 };
+  const sample = { type: 'REQUEST', source: 'USER', step_index: '01', content: '<USER_REQUEST>\nbody  \n</USER_REQUEST>' };
+  const root = decodeAgyEntry(sample, position, binding);
+  assert.ok(root?.kind === 'input' && root.text === 'body  ' && root.id === 'step:1');
+  assert.equal(decodeAgyEntry({ ...sample, conversation_id: 'wrong' }, position, binding), null);
+  assert.equal(decodeAgyEntry({ ...sample, step_index: '9007199254740993' }, position, binding), null);
+  assert.equal(decodeAgyEntry({ ...sample, source: 'MODEL' }, position, binding)?.kind, 'link');
+  assert.equal(decodeAgyEntry({ ...sample, content: '' }, position, binding)?.kind, 'boundary');
+});
+
+
+test('new idle turn counter during paste cannot submit the frozen draft', async (t) => {
+  const f = await setup(t);
+  f.host.afterPaste = () => { f.advance('idle', 1); };
+  assert.equal((await f.prompt()).kind, 'verifying');
+  assert.deepEqual(f.host.writes.map((write) => write.kind), ['paste']);
+});
+
+test('partial JSONL line cannot settle; completion of the same line allows reconciliation', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await checkNoResult(f, written.seq, true);
+  const reply = JSON.stringify({
+    step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE',
+    content: '好 ✅', created_at: new Date(initialTime + 2).toISOString(),
+  });
+  await appendFile(f.transcript, reply.slice(0, -1));
+  f.settleRound(terminal());
+  await checkNoResult(f, written.seq, true);
+  await appendFile(f.transcript, reply.slice(-1) + '\n');
+  await f.session.refresh();
+  assert.equal(f.outcome(written.seq).kind, 'ended');
+});
+
+test('late planner row beyond the boundary is verifying even if the declared final step matches', async (t) => {
+  const f = await setup(t);
+  const written = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  f.settleRound(terminal());
+  await f.answer(1);
+  await checkNoResult(f, written.seq, true);
+  await t.test('a planner row inside the boundary completes', completeControl);
+});
+
+test('tui registers the agy profile through its public OAR runtime resolver', async (t) => {
+  const f = await setup(t);
+  const host = new MockPtyHost(binding, f.transcript);
+  const runtime = cubeRuntimes(async ({ cwd, resume }) => {
+    assert.equal(cwd, binding.cwd);
+    assert.equal(resume, binding.nativeId);
+    return { host, profile: agyProfile };
+  }).require('tui');
+  const installation = await runtime.installation?.();
+  assert.ok(installation?.kind === 'available');
+  const session = await runtime.session(installation, { cwd: binding.cwd, resume: binding.nativeId });
+  try {
+    assert.ok(isTuiSession(session));
+    assert.equal(session.nativeStatus().state, 'idle');
+    assert.equal(session.id, binding.nativeId);
+    assert.deepEqual(host.writes, []);
+  } finally {
+    await session.dispose();
+  }
+});
+
+
+test('rewriting the frozen native prefix to contain the exact current marker cannot authenticate a receipt', async (t) => {
+  const f = await setup(t);
+  // The marker has a stable byte length, even though its attempt nonce and digest vary.
+  const template = `[tui-oar:v1 attempt=${'x'.repeat(36)} input=${'x'.repeat(36)} sha256=${'x'.repeat(64)}]\n${plain}`;
+  await f.root(0, template);
+  const written = await f.prompt();
+  assert.equal(Buffer.byteLength(f.matched()), Buffer.byteLength(template));
+  await writeFile(f.transcript, '');
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await f.answer(1);
+  f.settleRound(terminal());
+  await checkNoResult(f, written.seq);
+});
+
+test('native account and throttle notices veto writes before the paste', async (t) => {
+  for (const [notice, expected] of [
+    ['⚠ PERMISSION_DENIED (code 403): This Antigravity account has been disabled for violating the Terms of Service.',
+      { kind: 'account_disabled', status: 403 }],
+    ['⚠ RESOURCE_EXHAUSTED (code 429): Too Many Requests.', { kind: 'rate_limited', status: 429 }],
+  ] as const) {
+    await t.test(expected.kind, async (t) => {
+      const f = await setup(t);
+      const screen = [notice, ...composer];
+      assert.deepEqual(classifyAgyScreen(screen), { kind: 'failure', failure: expected });
+      f.show(screen);
+      assert.equal((await f.prompt()).kind, 'rejected');
+      assert.deepEqual(f.host.writes, []);
+    });
+  }
+});

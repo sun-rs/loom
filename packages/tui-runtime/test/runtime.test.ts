@@ -1,0 +1,600 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { defaultRuntimes, type RawEvent } from '@botiverse/oar';
+import { eventsOf, initialConversation, reduceConversation, statusOf } from '@botiverse/oar/observe';
+import {
+  claudeProfile, createTuiSession, cubeRuntimes, isTuiSession, MockPtyHost,
+  type TuiSession, type PtyBinding, type PtySnapshot, type PtyState, type TuiProfile,
+} from '../src/index.ts';
+import { readTranscript } from '../src/transcript.ts';
+import { writeTerminalAgentPrompt } from '../src/vendor/terminal-agent-prompt.ts';
+
+const binding: PtyBinding = {
+  coreId: 'test-core', address: 't7', createdMs: 1000, pid: 550, programEpoch: 'boot-1',
+  nativeId: 'native-session', profile: 'claude', cwd: '/test/workdir',
+};
+const startAt = Date.parse('2026-12-03T10:00:00Z');
+const body = '请核对 🌌\n只读';
+const jsonl = (rows: unknown[]) => rows.map((row) => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : '');
+const fixturePath = new URL('../fixtures/claude.jsonl', import.meta.url);
+const fixture = (await readFile(fixturePath, 'utf8')).trimEnd().split('\n').map((line) => JSON.parse(line));
+
+function nativeRow(type: string, uuid: string, parentUuid: string | null, at: number, attributes: Record<string, unknown>) {
+  return { type, uuid, parentUuid, sessionId: binding.nativeId, cwd: binding.cwd, isSidechain: false,
+    timestamp: new Date(at).toISOString(), ...attributes };
+}
+
+async function setup(t: TestContext, registered = false, profile: TuiProfile = claudeProfile) {
+  const directory = await mkdtemp(join(tmpdir(), 'oar-tui-test-'));
+  const path = join(directory, 'transcript.jsonl');
+  await writeFile(path, '');
+  const host = new MockPtyHost({ ...binding, coreId: randomUUID() }, path, { observedAt: startAt });
+  let session: TuiSession;
+  if (registered) {
+    const registry = cubeRuntimes(async () => ({ host }));
+    const runtime = registry.require('tui');
+    assert.ok(runtime.installation);
+    const installation = await runtime.installation();
+    assert.equal(installation.kind, 'available');
+    if (installation.kind !== 'available') throw new Error('installation unavailable');
+    const opened = await runtime.session(installation, { cwd: binding.cwd });
+    assert.ok(isTuiSession(opened));
+    session = opened;
+  } else {
+    session = createTuiSession(host, profile, { pollMs: 60_000, now: () => startAt });
+  }
+  t.after(async () => {
+    await session.dispose();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const events = () => session.records().flatMap((event) => event.kind === 'frame' ? event.body.events : []);
+  const write = (rows: unknown[]) => appendFile(path, jsonl(rows));
+  const advance = (state: PtyState, offset: number, turn?: number) => host.advance(state, {
+    observedAt: startAt + offset, ...(turn === undefined ? {} : { turn }),
+  });
+  const wire = () => host.writes.find((action) => action.kind === 'paste')?.text ?? assert.fail('no frozen prompt');
+  const input = (text = wire(), id: string = randomUUID(), offset = 100) =>
+    nativeRow('user', id, null, startAt + offset, { message: { role: 'user', content: text } });
+  const final = (root: string, options: { parent?: string; reason?: string; messageId?: string; type?: string; offset?: number } = {}) =>
+    nativeRow('assistant', randomUUID(), options.parent ?? root, startAt + (options.offset ?? 300), {
+      message: { id: options.messageId ?? randomUUID(), role: 'assistant', stop_reason: options.reason ?? 'end_turn',
+        content: [{ type: options.type ?? 'text', text: '已处理 🌌' }] },
+    });
+  return { session, host, path, directory, events, write, advance, wire, input, final };
+}
+
+function verifyNoReceipt(s: Awaited<ReturnType<typeof setup>>, id: string, seq: number) {
+  assert.equal(s.events().filter((e) => e.kind === 'user_message' && e.inputId === id).length, 0);
+  assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 0);
+  assert.equal(s.session.turnEndAfter(seq, id).kind, 'verifying');
+}
+
+test('registry exposes the native OAR Session, ordered cursor replay and borrow-only disposal', async (t) => {
+  for (const runtime of defaultRuntimes.list()) assert.equal(cubeRuntimes().get(runtime.id), runtime);
+  assert.equal(cubeRuntimes().require('tui').id, 'tui');
+  const s = await setup(t, true);
+  assert.equal(s.session.id, binding.nativeId);
+  assert.equal(s.session.nativeStatus().state, 'idle');
+  assert.equal((await s.session.queue(body)).kind, 'rejected');
+  const from = s.session.cursor();
+  assert.equal((await s.session.prompt('bad\rline')).kind, 'rejected');
+  const replay: number[] = [];
+  const stop = s.session.rawEvents((e) => replay.push(e.seq), from);
+  s.advance('working', 100);
+  stop();
+  assert.deepEqual(replay, s.session.records().filter((e) => e.seq > from.afterSeq).map((e) => e.seq));
+  assert.throws(() => s.session.rawEvents(() => {}, { ...from, openId: 'different-open' }));
+  await s.session.dispose();
+  assert.equal(s.host.snapshot.state, 'working');
+  assert.equal((await s.session.prompt(body)).kind, 'rejected');
+});
+
+test('existing fixture-lab Claude JSONL distinguishes root input, tools, end_turn, interrupt and compact', async () => {
+  const rows = await readTranscript(fixturePath.pathname, {
+    ...binding, nativeId: fixture[0].sessionId, cwd: fixture[0].cwd,
+  }, claudeProfile);
+  assert.ok(rows);
+  assert.equal(rows.trailing, false);
+  assert.deepEqual(rows.entries.filter((e) => e.kind === 'input').map((e) => e.id), [0, 7, 12, 16, 24].map((index) => fixture[index].uuid));
+  const ends = rows.entries.filter((e) => e.kind === 'end');
+  assert.deepEqual(ends.map((e) => e.outcome.kind), ['completed', 'completed', 'aborted', 'completed', 'completed']);
+  assert.ok(ends[1]?.text?.includes('长输出样本结束'));
+  assert.equal(rows.entries.find((e) => e.id === fixture[19].uuid)?.kind, 'boundary');
+  const point = rows.entries[6]!.position.end;
+  const tail = await readTranscript(fixturePath.pathname, {
+    ...binding, nativeId: fixture[0].sessionId, cwd: fixture[0].cwd,
+  }, claudeProfile, rows.watermarkAt(point));
+  assert.equal(tail?.entries[0]?.position.start, point);
+});
+
+test('TUI-OAR DESIGN recorded OAR Claude reference retains five attributed native ends', async () => {
+  const trace: RawEvent[] = (await readFile(new URL('../fixtures/recorded-oar-claude.ndjson', import.meta.url),
+    'utf8')).trimEnd().split('\n').map((line) => JSON.parse(line));
+  const ends = trace.flatMap((record) => eventsOf(record)).filter((event) => event.kind === 'turn_ended');
+  assert.deepEqual(ends.map((event) => event.outcome.kind), ['completed', 'completed', 'completed', 'aborted', 'completed']);
+  assert.ok(ends.every((event) => event.inputId || event.inputIds?.length));
+  assert.equal(statusOf(trace, trace[0]?.sessionId).value.kind, 'idle');
+});
+
+test('recorded Claude tool chain binds exactly once across blocked and resumed PTY states', async (t) => {
+  const s = await setup(t);
+  const inputId = randomUUID();
+  await s.write([s.input('old human message')]);
+  const send = await s.session.promptVerified(body, { inputId });
+  assert.equal(send.kind, 'accepted');
+  assert.deepEqual(s.session.inputStatus(inputId)?.stages, ['input_accepted']);
+  const native = fixture.slice(7, 11).map((row, i) => ({
+    ...row, cwd: binding.cwd, sessionId: binding.nativeId,
+    ...(row.session_id ? { session_id: binding.nativeId } : {}),
+    timestamp: new Date(startAt + 100 + i * 50).toISOString(),
+    ...(i === 0 ? { message: { ...row.message, content: `<pasted_content id="once">\n${s.wire()}\n</pasted_content id="once">` } } : {}),
+  }));
+  s.advance('working', 120);
+  s.advance('blocked', 150, 1);
+  await s.write(native.slice(0, 3));
+  await s.session.refresh();
+  assert.equal(s.events().filter((e) => e.kind === 'user_message' && e.inputId === inputId).length, 1);
+  assert.equal(s.session.turnEndAfter(send.seq, inputId).kind, 'verifying');
+  assert.equal(s.session.records().filter((r) => r.kind === 'frame' &&
+    r.body.type === 'tui/turn-start-candidate').length, 1);
+  s.advance('working', 220, 1);
+  // Native stop alone cannot complete while the host still reports working.
+  await s.write(native.slice(3));
+  await s.session.refresh();
+  assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 0);
+  const waiting = s.session.awaitTurnEnd(send.seq, inputId, 500);
+  s.advance('done', 490, 2);
+  await s.session.refresh();
+  const ended = await waiting;
+  assert.equal(ended.kind, 'ended');
+  assert.equal(ended.outcome.kind, 'completed');
+  assert.match(ended.text ?? '', /长输出样本结束/u);
+  assert.equal(s.events().filter((e) => e.kind === 'turn_active').length, 1);
+  assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 1);
+  assert.deepEqual(s.session.inputStatus(inputId)?.stages, ['input_accepted', 'turn_started']);
+  const conversation = [...s.session.records().reduce((state, record) =>
+    reduceConversation(state, record), initialConversation()).inputs.values()];
+  assert.equal(conversation.find((i) => i.inputId === inputId)?.observations.length, 1);
+  assert.equal(s.session.turnEndAfter(send.seq + 1, inputId).kind, 'verifying');
+  s.advance('idle', 590, 2);
+  s.advance('working', 720, 2);
+  await s.write([s.input(s.wire(), randomUUID(), 700)]);
+  s.advance('done', 900, 3);
+  await s.session.refresh();
+  assert.equal(s.session.records().filter((r) => r.kind === 'frame' && r.body.type === 'tui/input-conflict').length, 1);
+  assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 1);
+  assert.equal(s.session.turnEndAfter(send.seq, inputId).kind, 'ended');
+});
+
+test('a duplicate root appended after settlement still invalidates the same candidate window', async (t) => {
+  const s = await setup(t);
+  const inputId = randomUUID();
+  const sent = await s.session.prompt(body, { inputId });
+  const root = s.input();
+  s.advance('working', 150);
+  await s.write([root, s.final(root.uuid)]);
+  s.advance('done', 500, 1);
+  await s.session.refresh();
+  assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'ended');
+  await s.write([s.input(s.wire(), randomUUID(), 200)]);
+  await s.session.refresh();
+  assert.deepEqual(s.session.turnEndAfter(sent.seq, inputId), { kind: 'verifying', reason: 'multiple_native_root_candidates' });
+  assert.equal(s.session.inputStatus(inputId)?.state, 'verifying');
+  assert.equal((await s.session.prompt(body, { inputId })).requestId, sent.requestId);
+  assert.equal((await s.session.prompt('another input')).kind, 'rejected');
+  assert.equal(s.host.writes.length, 2);
+});
+
+test('a derived end needs the exact anchor ID, position, generation and root ancestry', async (t) => {
+  for (const mode of ['valid', 'wrong ID', 'wrong byte position', 'wrong generation', 'disconnected anchor'] as const) {
+    await t.test(mode, async (t) => {
+      const profile: TuiProfile = {
+        ...claudeProfile,
+        resolveEnd({ entries, boundary }) {
+          const anchor = entries.find((entry) => entry.kind === 'link');
+          assert.ok(anchor);
+          return {
+            kind: 'end', id: 'derived-turn-end', outcome: { kind: 'completed' }, observedAt: boundary.observedAt,
+            anchor: { id: mode === 'wrong ID' ? 'wrong' : anchor.id, position: { ...anchor.position,
+              end: anchor.position.end + (mode === 'wrong byte position' ? 1 : 0),
+              generation: mode === 'wrong generation' ? 'other-inode' : anchor.position.generation } },
+          };
+        },
+      };
+      const s = await setup(t, false, profile);
+      const inputId = randomUUID();
+      const sent = await s.session.prompt(body, { inputId });
+      const root = s.input();
+      s.advance('working', 150);
+      await s.write([root, s.final(root.uuid, { reason: 'tool_use',
+        parent: mode === 'disconnected anchor' ? 'unrelated' : root.uuid })]);
+      s.advance('done', 500, 1);
+      await s.session.refresh();
+      assert.equal(s.session.inputStatus(inputId)?.receipt?.nativeMessageId, root.uuid);
+      assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, mode === 'valid' ? 'ended' : 'verifying');
+      assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, mode === 'valid' ? 1 : 0);
+    });
+  }
+});
+
+test('two idle snapshots cannot authorize a write across program generations', async (t) => {
+  const s = await setup(t);
+  s.host.beforeStatus = () => {
+    s.host.beforeStatus = undefined;
+    s.host.advance('idle', { binding: { ...s.host.binding, programEpoch: 'replacement' } });
+  };
+  assert.equal((await s.session.prompt(body)).kind, 'rejected');
+  assert.equal(s.host.writes.length, 0);
+  assert.equal(s.session.nativeStatus().state, 'unknown');
+  s.host.reconnect({ binding: s.host.binding });
+  assert.equal(s.session.nativeStatus().state, 'unknown');
+  assert.equal((await s.session.prompt(body)).kind, 'rejected');
+});
+
+test('human draft and another idle turn preserve the draft and refuse all writes', async (t) => {
+  const s = await setup(t);
+  s.host.draft = 'human draft';
+  s.host.beforeStatus = () => {
+    s.host.beforeStatus = undefined;
+    s.advance('working', 200);
+    s.advance('idle', 400, 1);
+  };
+  assert.equal((await s.session.prompt(body)).kind, 'rejected');
+  assert.equal(s.host.draft, 'human draft');
+  assert.equal(s.host.writes.length, 0);
+});
+
+test('popup after paste holds Enter and repeated calls do not write again', async (t) => {
+  const s = await setup(t);
+  s.host.afterPaste = () => { s.host.popup = true; };
+  const inputId = randomUUID();
+  const result = await s.session.prompt(body, { inputId });
+  assert.equal(result.kind, 'verifying');
+  assert.equal(result.enter, 'not_sent');
+  assert.equal(result.retryable, false);
+  assert.equal(result.request.body.kind === 'prompt' && result.request.body.admission, undefined);
+  assert.equal(result.response.body.kind, 'rejected');
+  assert.deepEqual(result.response.body.native, { ...s.session.inputStatus(inputId), kind: 'verifying', retryable: false });
+  assert.equal(s.session.status().value.kind, 'idle');
+  assert.equal(s.session.nativeStatus().state, 'idle');
+  assert.deepEqual(s.host.writes.map((a) => a.kind), ['paste']);
+  assert.equal((await s.session.promptVerified(body, { inputId })).requestId, result.requestId);
+  assert.equal((await s.session.prompt(body)).kind, 'rejected');
+  assert.deepEqual(s.host.writes.map((a) => a.kind), ['paste']);
+  const root = s.input();
+  await s.write([root, s.final(root.uuid)]);
+  s.advance('working', 300);
+  s.advance('done', 500, 1);
+  await s.session.refresh();
+  verifyNoReceipt(s, inputId, result.seq);
+});
+
+test('lost Enter or receipt keeps the same attempt pending and only native proof can reconcile it', async (t) => {
+  for (const arrives of [false, true]) {
+    await t.test(arrives ? 'late stdout/native input arrives' : 'no Enter or receipt evidence', async (t) => {
+      const s = await setup(t);
+      const inputId = randomUUID();
+      s.host.afterSubmit = () => ({ kind: 'unknown', reason: 'receipt_lost' });
+      const [first, repeated] = await Promise.all([
+        s.session.promptVerified(body, { inputId }), s.session.promptVerified(body, { inputId }),
+      ]);
+      assert.equal(first.kind, 'verifying');
+      assert.equal(repeated.requestId, first.requestId);
+      assert.deepEqual(s.host.writes.map((write) => write.kind), ['paste', 'submit']);
+      if (arrives) {
+        const root = s.input();
+        s.advance('working', 200);
+        await s.write([root, s.final(root.uuid)]);
+        s.advance('idle', 400, 1);
+        await s.session.refresh();
+        assert.equal(s.session.turnEndAfter(first.seq, inputId).kind, 'ended');
+        assert.equal(s.session.inputStatus(inputId)?.written, false);
+      } else verifyNoReceipt(s, inputId, first.seq);
+      assert.deepEqual(s.host.writes.map((write) => write.kind), ['paste', 'submit']);
+    });
+  }
+});
+
+test('definitive Enter refusal cannot attribute a later manual submission with the copied marker', async (t) => {
+  const s = await setup(t);
+  s.host.submit = async () => ({ kind: 'refused', reason: 'zero_enter' });
+  const inputId = randomUUID();
+  const result = await s.session.promptVerified(body, { inputId });
+  const root = s.input();
+  await s.write([root, s.final(root.uuid)]);
+  s.advance('working', 200);
+  s.advance('done', 400, 1);
+  await s.session.refresh();
+  assert.equal(result.kind, 'verifying');
+  verifyNoReceipt(s, inputId, result.seq);
+  assert.deepEqual(s.host.writes.map((a) => a.kind), ['paste']);
+});
+
+test('same human text, assistant quote, copied or modified marker and competing roots do not bind', async (t) => {
+  const scenarios = ['same human text', 'assistant quote', 'duplicate marker', 'modified digest',
+    'parallel root before marker', 'parallel root after marker', 'marked input outside native time'] as const;
+  for (const scenario of scenarios) await t.test(scenario, async (t) => {
+    const s = await setup(t);
+    const inputId = randomUUID();
+    const sent = await s.session.prompt(body, { inputId });
+    const root = s.input();
+    const wrong = s.input(body);
+    const rows = scenario === 'same human text' ? [wrong, s.final(wrong.uuid)] :
+      scenario === 'assistant quote' ? [wrong, {
+        ...s.final(wrong.uuid), message: { id: 'quoted', role: 'assistant', stop_reason: 'end_turn',
+          content: [{ type: 'text', text: s.wire() }] },
+      }] :
+      scenario === 'duplicate marker' ? [root, s.input(), s.final(root.uuid)] :
+      scenario === 'modified digest' ? [s.input(s.wire() + ' extra'), s.final(root.uuid)] :
+      scenario === 'parallel root before marker' ? [wrong, root, s.final(root.uuid)] :
+      scenario === 'parallel root after marker' ? [root, s.final(root.uuid), wrong] :
+      [s.input(s.wire(), root.uuid, -100), s.final(root.uuid)];
+    s.advance('working', 150);
+    await s.write(rows);
+    s.advance('done', 450, 1);
+    await s.session.refresh();
+    verifyNoReceipt(s, inputId, sent.seq);
+  });
+});
+
+test('missing end marker, synthetic thinking and wrong native parent cannot finish a turn', async (t) => {
+  for (const scenario of ['no stop', 'thinking', 'wrong parent', 'stop sequence', 'sidechain', 'old native ID']) {
+    await t.test(scenario, async (t) => {
+      const s = await setup(t);
+      const inputId = randomUUID();
+      const result = await s.session.prompt(body, { inputId });
+      const root = s.input();
+      const final = scenario === 'no stop' ? s.final(root.uuid, { reason: 'tool_use' }) :
+        scenario === 'thinking' ? s.final(root.uuid, { type: 'thinking' }) :
+        scenario === 'wrong parent' ? s.final(root.uuid, { parent: randomUUID() }) :
+        scenario === 'stop sequence' ? s.final(root.uuid, { reason: 'stop_sequence' }) :
+        scenario === 'sidechain' ? { ...s.final(root.uuid), isSidechain: true } :
+        { ...s.final(root.uuid), sessionId: 'old-session' };
+      s.advance('working', 200);
+      await s.write([root, final]);
+      s.advance('done', 400, 1);
+      await s.session.refresh();
+      assert.equal(s.events().filter((e) => e.kind === 'user_message' && e.inputId === inputId).length, 1);
+      assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 0);
+      assert.equal(s.session.turnEndAfter(result.seq, inputId).kind, 'verifying');
+    });
+  }
+});
+
+test('same-root authentication, provider errors and native interruption end exactly that input once', async (t) => {
+  for (const kind of ['auth', 'provider', 'aborted'] as const) await t.test(kind, async (t) => {
+    const s = await setup(t);
+    const inputId = randomUUID();
+    const sent = await s.session.prompt(body, { inputId });
+    const root = s.input();
+    await s.write([root]);
+    s.advance('working', 200);
+    if (kind === 'aborted') {
+      assert.equal((await s.session.abort()).kind, 'accepted');
+      assert.equal(s.host.writes.filter((r) => r.kind === 'interrupt').length, 1);
+      assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 0);
+      await s.write([nativeRow('user', randomUUID(), root.uuid, startAt + 300, {
+        interruptedMessageId: 'native-marker', message: { role: 'user', content: '[Request interrupted by user]' },
+      })]);
+      s.advance('idle', 400, 1);
+    } else {
+      await s.write([{ ...s.final(root.uuid), isApiErrorMessage: true, apiErrorStatus: kind === 'auth' ? 401 : 503 }]);
+      s.advance('error', 400, 1);
+    }
+    await s.session.refresh();
+    const ended = s.session.turnEndAfter(sent.seq, inputId);
+    assert.equal(ended.kind, 'ended');
+    assert.equal(ended.outcome.kind, kind === 'aborted' ? 'aborted' : 'failed');
+    if (ended.outcome.kind === 'failed') assert.equal(ended.outcome.failure, kind);
+    assert.equal(ended.text, undefined);
+    assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 1);
+  });
+});
+
+test('abort cannot target an unowned manual working round', async (t) => {
+  const s = await setup(t);
+  s.advance('working', 200);
+  assert.equal((await s.session.abort()).kind, 'rejected');
+  assert.equal(s.host.writes.length, 0);
+});
+
+test('stream gap followed by idle snapshot restores present state and never accounts the old input', async (t) => {
+  const s = await setup(t);
+  const inputId = randomUUID();
+  const send = await s.session.prompt(body, { inputId });
+  const root = s.input();
+  s.advance('working', 150);
+  s.host.disconnect();
+  assert.equal(s.session.nativeStatus().state, 'unknown');
+  await s.write([root, s.final(root.uuid)]);
+  s.host.reconnect({ state: 'idle', turn: 1, observedAt: startAt + 500 });
+  await s.session.refresh();
+  assert.equal(s.session.nativeStatus().state, 'idle');
+  assert.equal(s.session.nativeStatus().historicalGap, true);
+  verifyNoReceipt(s, inputId, send.seq);
+  assert.equal((await s.session.prompt(body)).kind, 'rejected');
+  assert.equal(s.host.writes.length, 2);
+});
+
+test('partial JSONL can settle late, but inode replacement and rewrite cannot', async (t) => {
+  for (const situation of ['half line', 'replace inode', 'rewrite prefix']) await t.test(situation, async (t) => {
+    const s = await setup(t);
+    await s.write([s.input('prefix')]);
+    const inputId = randomUUID();
+    const send = await s.session.prompt(body, { inputId });
+    const root = s.input();
+    const terminal = s.final(root.uuid);
+    s.advance('working', 150);
+    if (situation === 'replace inode') {
+      await rename(s.path, s.path + '.old');
+      await writeFile(s.path, jsonl([root, terminal]));
+    } else if (situation === 'rewrite prefix') {
+      await writeFile(s.path, jsonl([s.input('modified prefix'), root, terminal]));
+    } else {
+      await appendFile(s.path, jsonl([root]) + JSON.stringify(terminal));
+    }
+    s.advance('done', 400, 1);
+    await s.session.refresh();
+    verifyNoReceipt(s, inputId, send.seq);
+    if (situation === 'half line') {
+      await appendFile(s.path, '\n');
+      await s.session.refresh();
+      assert.equal(s.session.turnEndAfter(send.seq, inputId).kind, 'ended');
+    }
+  });
+});
+
+test('a late native end cannot borrow the next host working boundary', async (t) => {
+  const s = await setup(t);
+  const inputId = randomUUID();
+  const sent = await s.session.prompt(body, { inputId });
+  s.advance('working', 150);
+  s.advance('idle', 250, 1);
+  s.advance('working', 300, 1);
+  const root = s.input();
+  await s.write([root, s.final(root.uuid)]);
+  s.advance('done', 500, 2);
+  await s.session.refresh();
+  assert.equal(s.session.inputStatus(inputId)?.receipt?.nativeMessageId, root.uuid);
+  assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'verifying');
+  assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 0);
+});
+
+test('retained historical input is paged', async (t) => {
+  const s = await setup(t);
+  await s.write([s.input('existing 1'), s.input('existing 2')]);
+  const page = await s.session.history(undefined, 1);
+  assert.ok('entries' in page);
+  assert.equal(page.more, true);
+  const tail = await s.session.history(page.cursor);
+  assert.ok('entries' in tail);
+  assert.equal(tail.entries.length, 1);
+  assert.equal(tail.more, false);
+});
+
+test('a second registered owner cannot use an unresolved prompt after detach', async (t) => {
+  const s = await setup(t, true);
+  s.host.afterPaste = () => { s.host.popup = true; };
+  const inputId = randomUUID();
+  const sent = await s.session.prompt(body, { inputId });
+  assert.equal(sent.kind, 'verifying');
+  const successor = new MockPtyHost(s.host.binding, s.path);
+  const runtime = cubeRuntimes(async () => ({ host: successor })).require('tui');
+  assert.ok(runtime.installation);
+  const installation = await runtime.installation();
+  if (installation.kind !== 'available') assert.fail('installation unavailable');
+  await assert.rejects(runtime.session(installation, { cwd: binding.cwd }), /already has an owner/u);
+  await s.session.dispose();
+  const reopened = await runtime.session(installation, { cwd: binding.cwd, resume: binding.nativeId });
+  assert.ok(isTuiSession(reopened));
+  t.after(() => reopened.dispose());
+  assert.equal((await reopened.prompt(body)).kind, 'rejected');
+  assert.equal(successor.writes.length, 0);
+  assert.equal(reopened.inputStatus(inputId)?.requestId, sent.requestId);
+  assert.deepEqual(await reopened.awaitTurnEnd(sent.seq, inputId, 5), { kind: 'verifying', reason: 'enter_withheld' });
+  assert.equal((await reopened.prompt(body, { inputId })).requestId, sent.requestId);
+  const resolution = { requestId: sent.requestId, operator: 'fixture-operator', evidence: 'screen: draft cleared' };
+  assert.throws(() => reopened.resolveInput(inputId, { ...resolution, evidence: ' ' }));
+  assert.equal(reopened.resolveInput(inputId, resolution).state, 'resolved');
+  assert.deepEqual(reopened.turnEndAfter(sent.seq, inputId), { kind: 'resolved', resolution });
+  assert.equal((await reopened.prompt(body, { inputId })).requestId, sent.requestId);
+  assert.equal(successor.writes.length, 0);
+  assert.equal((await reopened.prompt('new input')).kind, 'accepted');
+});
+
+test('a reopened session can settle late JSONL with the previous open’s covered round', async (t) => {
+  const s = await setup(t, true);
+  const inputId = randomUUID();
+  const sent = await s.session.prompt(body, { inputId });
+  const root = s.input(s.wire(), randomUUID(), Date.now() - startAt + 1);
+  s.host.advance('working', { observedAt: Date.now() + 20 });
+  await s.write([root]);
+  await s.session.refresh();
+  assert.equal(s.events().filter((e) => e.kind === 'user_message').length, 1);
+  s.host.advance('done', { turn: 1, observedAt: Date.now() + 200 });
+  await s.session.refresh();
+  await s.session.dispose();
+  const successor = new MockPtyHost(s.host.binding, s.path, s.host.snapshot);
+  const runtime = cubeRuntimes(async () => ({ host: successor })).require('tui');
+  const installation = await runtime.installation?.();
+  assert.ok(installation?.kind === 'available');
+  const reopened = await runtime.session(installation, { cwd: binding.cwd, resume: binding.nativeId });
+  assert.ok(isTuiSession(reopened));
+  t.after(() => reopened.dispose());
+  assert.equal(reopened.inputStatus(inputId)?.receipt?.nativeMessageId, root.uuid);
+  assert.equal(reopened.turnEndAfter(sent.seq, inputId).kind, 'verifying');
+  await s.write([s.final(root.uuid, { offset: Date.parse(root.timestamp) - startAt + 30 })]);
+  await reopened.refresh();
+  assert.equal(reopened.turnEndAfter(sent.seq, inputId).kind, 'ended');
+  assert.equal(reopened.records().flatMap((r) => eventsOf(r)).filter((e) => e.kind === 'user_message').length, 0);
+  assert.equal((await reopened.prompt(body, { inputId })).requestId, sent.requestId);
+  assert.equal(successor.writes.length, 0);
+});
+
+test('same ID may retry a confirmed zero-write busy outcome after the terminal goes idle', async (t) => {
+  const s = await setup(t);
+  const inputId = randomUUID();
+  s.advance('working', 100);
+  const busy = await s.session.prompt(body, { inputId });
+  assert.equal(busy.kind === 'rejected' && busy.code, 'busy');
+  assert.equal(s.host.writes.length, 0);
+  s.advance('idle', 200, 1);
+  const retry = await s.session.prompt(body, { inputId });
+  assert.equal(retry.kind, 'accepted');
+  assert.notEqual(retry.requestId, busy.requestId);
+  assert.deepEqual(s.host.writes.map((a) => a.kind), ['paste', 'submit']);
+});
+
+test('working may arrive within submit before the write receipt and still be verified', async (t) => {
+  const s = await setup(t);
+  const inputId = randomUUID();
+  s.host.afterSubmit = () => { s.advance('working', 150); return { kind: 'unknown', reason: 'receipt lost' }; };
+  const sent = await s.session.prompt(body, { inputId });
+  assert.equal(sent.kind, 'verifying');
+  assert.equal(sent.enter, 'unknown');
+  assert.equal(s.session.status().value.kind, 'running');
+  const root = s.input();
+  await s.write([root, s.final(root.uuid)]);
+  s.advance('done', 500, 1);
+  await s.session.refresh();
+  assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'ended');
+});
+
+test('failed dispose retries host cleanup before releasing the borrowed handle', async (t) => {
+  const s = await setup(t, true);
+  let calls = 0;
+  Object.assign(s.host, { dispose() { if (++calls === 1) throw new Error('fixture cleanup failed'); } });
+  const runtime = cubeRuntimes(async () => ({ host: new MockPtyHost(s.host.binding, s.path) })).require('tui');
+  const installation = await runtime.installation?.();
+  assert.ok(installation?.kind === 'available');
+  await assert.rejects(s.session.dispose(), /fixture cleanup failed/u);
+  const secondOwner = runtime.session(installation, { cwd: binding.cwd });
+  const attempt = async () => { const opened = await secondOwner; await opened.dispose(); };
+  await assert.rejects(attempt(), /already has an owner/u);
+  await s.session.dispose();
+  assert.equal(calls, 2);
+  assert.deepEqual(s.session.records().filter((r) => r.kind === 'response').map((r) => r.body.kind), ['rejected', 'released']);
+});
+
+test('submission callback reports an acknowledged PTY write only after submit returns', async (t) => {
+  const { host } = await setup(t);
+  const calls: string[] = [];
+  host.afterSubmit = () => { calls.push('PTY Enter'); };
+  const options = {
+    requestId: 'fixture-request', guard: () => true,
+    onInputAccepted: () => { calls.push('input receipt'); },
+    onSubmitWritten: () => { calls.push('Enter receipt'); },
+  };
+  assert.equal((await writeTerminalAgentPrompt(host, host.snapshot, 'Draft', options)).kind, 'written');
+  assert.deepEqual(calls, ['PTY Enter', 'Enter receipt', 'input receipt']);
+
+  calls.length = 0;
+  host.submit = async () => ({ kind: 'refused', reason: 'zero Enter' });
+  const withheld = await writeTerminalAgentPrompt(host, host.snapshot, 'Another draft', options);
+  assert.deepEqual(withheld, { kind: 'verifying', reason: 'zero Enter', enter: 'not_sent' });
+  assert.deepEqual(calls, ['input receipt']);
+});
