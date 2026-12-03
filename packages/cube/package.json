@@ -1,0 +1,16 @@
+{
+  "name": "@loom/cube",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=24" },
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "test": "node --test test/*.test.ts" },
+  "dependencies": {
+    "@botiverse/oar": "0.143.0",
+    "@loom/pty-holder": "file:../pty-holder",
+    "agent-codex-host": "file:../codex-hosted",
+    "agent-tui-runtime": "file:../tui-runtime",
+    "agent-tui-runtime-agy": "file:../tui-runtime-agy"
+  }
+}

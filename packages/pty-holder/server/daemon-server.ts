@@ -156,6 +156,7 @@ export class DaemonServer {
       historySeedTransfers: this.historySeedTransfers,
       streamDataBatcher: this.streamDataBatcher,
       ptySpawnHealthCheck: options.ptySpawnHealthCheck ?? checkPtySpawnHealth,
+      readAgent: options.readAgent,
       log: this.log
     })
   }

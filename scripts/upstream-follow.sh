@@ -90,8 +90,29 @@ for lock in packages/*/package-lock.json; do
   npm ci --prefix "$(dirname "$lock")" --no-audit --no-fund
 done
 
-status=0
+node --input-type=module <<'JS'
+import { readFileSync, writeFileSync, globSync } from 'node:fs';
+const lock = JSON.parse(readFileSync('packages/cube/package-lock.json', 'utf8'));
+const packages = Object.fromEntries(globSync('packages/*/PROVENANCE.md').sort().map(path => [path.split('/')[1], path]));
+// The fetched tip is for comparison. The applied baseline is recorded in PROVENANCE.
+const orca = readFileSync(packages['pty-holder'], 'utf8').match(/stablyai\/orca@([a-f0-9]{40})/)[1];
+const upstream = { oar: lock.packages['node_modules/@botiverse/oar'].version, orca, syncedAt: new Date().toISOString(), packages };
+writeFileSync('UPSTREAM.json', JSON.stringify(upstream, null, 2) + '\n');
+JS
+
+ordered=()
+for name in pty-holder-protocol pty-holder pty-holder-write pty-holder-mirror; do
+  ordered+=("packages/$name/package.json")
+done
 for manifest in packages/*/package.json; do
+  case "${manifest%/package.json}" in
+    packages/pty-holder-protocol|packages/pty-holder|packages/pty-holder-write|packages/pty-holder-mirror) continue ;;
+  esac
+  ordered+=("$manifest")
+done
+
+status=0
+for manifest in "${ordered[@]}"; do
   package=${manifest%/package.json}
   if node -e 'process.exit(require(process.argv[1]).scripts?.test ? 0 : 1)' "./$manifest"; then
     npm test --prefix "$package" || status=1

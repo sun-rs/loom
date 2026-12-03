@@ -14,6 +14,7 @@ import { writeTerminalAgentPrompt } from './upstream/src/main/runtime/terminal/i
 import { holderSendResult, isMissingWriteReceipt, type HolderSendResult } from './holder-send-result'
 import { createHolderAgentPromptPort } from './holder-agent-prompt-port'
 import { throwIfSignalAborted, waitForPromiseWithSignal } from './upstream/src/shared/concurrency/abort-signal-reason'
+import type { AgentHistory } from './managed/state'
 
 export type OrcaObservationTarget = {
   runtimeDir: string
@@ -22,6 +23,7 @@ export type OrcaObservationTarget = {
   tokenPath?: string
   incarnationId: string
   binding: PtyBinding
+  transcriptPath?: string
 }
 
 type Observer = (observation: PtyObservation) => void
@@ -43,6 +45,7 @@ export class OrcaPtyHost implements PtyHost {
   private lastGap?: string
   private retry?: ReturnType<typeof setTimeout>
   private disposed = false
+  private agentPoll?: ReturnType<typeof setInterval>
   private writeScope?: { actionId: string; inspected: boolean }
 
   constructor(
@@ -66,6 +69,9 @@ export class OrcaPtyHost implements PtyHost {
       if (this.current?.state !== 'closed') this.coverageGap('PTY owner disconnected')
     })
   }
+
+  get nativeInterrupt(): boolean { return !!this.target.transcriptPath }
+  readonly durableSendReceipts = true
 
   status(): Promise<PtySnapshot> {
     if (this.disposed) return Promise.reject(new Error('PTY observation is disposed'))
@@ -220,16 +226,23 @@ export class OrcaPtyHost implements PtyHost {
   }
 
   async interrupt(): Promise<PtyEffect> {
-    return { kind: 'refused', reason: 'Conditional interrupt is unavailable' }
+    if (!this.nativeInterrupt) return { kind: 'refused', reason: 'Native interruption is unavailable' }
+    await this.status()
+    if ((await this.readAgent()).snapshots.at(-1)?.state !== 'working') {
+      return { kind: 'refused', reason: 'Native PTY is no longer working' }
+    }
+    await this.client.request('write', { sessionId: this.binding.address, data: '\x1b' })
+    return { kind: 'accepted' }
   }
 
-  async nativeSessionFile(): Promise<null> {
-    return null
+  async nativeSessionFile(): Promise<string | null> {
+    return this.target.transcriptPath ?? null
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
     clearTimeout(this.retry)
+    clearInterval(this.agentPoll)
     this.client.disconnect()
     this.observers.length = 0
     this.cut = undefined
@@ -259,7 +272,7 @@ export class OrcaPtyHost implements PtyHost {
         typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) {
       throw new Error('PTY attachment identity or waterline changed')
     }
-    const status: PtySnapshot = Object.freeze({
+    const status: PtySnapshot = (this.target.transcriptPath ? (await this.readAgent()).snapshots.at(-1) : undefined) ?? Object.freeze({
       binding: this.binding,
       connection: ++this.connection,
       seq: 0,
@@ -275,6 +288,14 @@ export class OrcaPtyHost implements PtyHost {
     this.cut = { status, terminal: result.snapshot }
     this.current = status
     this.publish({ kind: 'snapshot', snapshot: status })
+    if (this.target.transcriptPath) this.agentPoll = setInterval(() => {
+      void this.readAgent().then(({ snapshots }) => {
+        for (const next of snapshots) if (this.current && this.current.state !== 'closed' && next.seq > this.current.seq) {
+          this.current = next
+          this.publish({ kind: 'event', snapshot: next })
+        }
+      }).catch(() => { if (this.current?.state !== 'closed') this.coverageGap('Agent state unavailable') })
+    }, 100).unref()
     for (const event of buffered) {
       if (!this.current) break
       this.apply(event)
@@ -288,6 +309,12 @@ export class OrcaPtyHost implements PtyHost {
     if (identity?.launchNonce !== this.target.launchNonce) {
       throw new Error('PTY owner incarnation changed')
     }
+  }
+
+  private async readAgent(): Promise<AgentHistory> {
+    const { agent } = await this.client.request<{ agent?: AgentHistory }>('getSnapshot', { sessionId: this.binding.address, scrollbackRows: 0 })
+    if (!agent || agent.path !== this.target.transcriptPath || !sameBinding(agent.binding, this.binding)) throw new Error('Agent binding changed')
+    return agent
   }
 
   private receive(event: DaemonEvent): void {
@@ -356,6 +383,7 @@ export class OrcaPtyHost implements PtyHost {
     this.cut = undefined
     this.current = undefined
     this.buffered = undefined
+    clearInterval(this.agentPoll)
     this.client.disconnect()
     if (this.lastGap !== reason) {
       this.lastGap = reason

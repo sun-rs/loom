@@ -28,8 +28,15 @@ function antigravityDraft(lines: readonly string[], cursor: TerminalCursorContex
   )) return { kind: 'blocked' }
   if (!hasAntigravityComposerBox(lines)) return { kind: 'unknown' }
 
-  // Orca detects the agy box and unexpected text. A cursor-bound row gives us exact text
-  // in the single-row case, where the full prefix/body/closing rule are all visible.
+  const promptRow = cursor.rows.findLastIndex((line, index) =>
+    /^> /.test(line) && COMPOSER_RULE_RE.test(cursor.rows[index - 1] ?? ''))
+  if (promptRow >= 0 && promptRow < cursor.rows.length - 1 &&
+      COMPOSER_RULE_RE.test(cursor.rowsBelow[0] ?? '') && cursor.rowsBelowWrapped?.[0] === false &&
+      !cursor.rawAfterCursor) {
+    const normalize = (rows: readonly string[]) => rows.map((row, index) => index === promptRow ? row.replace(/^>/, '❯') : row)
+    return claudeDraft({ ...cursor, rows: normalize(cursor.rows), typedRows: normalize(cursor.typedRows) })
+  }
+
   const row = cursor.rows.at(-1)?.trimEnd() ?? ''
   const wholeRow = /^> (.*)$/u.exec(cursor.beforeCursor)
   if (
