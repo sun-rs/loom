@@ -15,7 +15,7 @@ const transcript = profile === 'agy'
 const config = screenOnly ? null : JSON.parse(readFileSync(profile === 'agy'
   ? join(arg('--gemini-dir'), 'config', 'hooks.json') : arg('--settings'), 'utf8'))
 const hooks = profile === 'agy' ? config.cube : config?.hooks
-const trustDialog = screenOnly && process.argv.includes('--fake-trust-dialog')
+let trustDialog = screenOnly && process.argv.includes('--fake-trust-dialog')
 if (screenOnly) assert.deepEqual(process.argv.slice(3), [
   ...(trustDialog ? ['--fake-trust-dialog'] : []), '--session-id', nativeId
 ])
@@ -129,6 +129,7 @@ function receive(data: string): void {
 process.stdin.setRawMode(true)
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', receive)
+if (trustDialog) process.once('SIGUSR2', () => { trustDialog = false; paint() })
 paint()
 hook('SessionStart')
 
