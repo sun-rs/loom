@@ -19,3 +19,8 @@ L0  上游：Orca(833d887e, MIT) 复制件、OAR 0.130.1、node-pty、@xterm/hea
 依赖方向只能向下；同层不互相 import（profile 只依赖 tui-runtime 的 profile/pty-host 接口）。
 单一职责的唯一实现：PtyHost 适配、人工输入租约、send、回执账本各只有一处。
 ACP 路径归 OAR；本仓只做 TUI 路径与 Codex 接入。
+
+## L1 内部组合（2026-12-03 补）
+- 写端口接口（WritePort：inspectDraft/paste/submit/releaseWrite/lookupReceipt 等的类型）放在 pty-holder-protocol。
+- pty-holder 的核心模块只依赖 WritePort 接口；pty-holder-write 实现 WritePort，只依赖 pty-holder-protocol。
+- 唯一组合根：pty-holder 的服务入口（service.ts）同时 import pty-holder 与 pty-holder-write，把写实现注入。除组合根外，两包互不 import。
