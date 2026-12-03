@@ -4,6 +4,8 @@ Orca 基线为 `833d887e90db420292bc6613006c615cd7e9e9a1`。先从该提交整�
 
 `src/…` 既是 Orca 源路径，也是本包 `upstream/` 下的相对路径。表中行数以去掉新增 MIT 来源头后的 diff 为准。可用 `git -C /Users/sun/Code/exp-relay/orca-upstream show 833d887e90db420292bc6613006c615cd7e9e9a1:<源路径>` 取原件，再与本地文件的 `tail -n +5` 做统一 diff。JSON 和 LICENSE 可直接用 cmp。
 
+Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。按同批要求将水位块从 116 行减为 80 行，合并后 owner-input 五块共 284 行。 [裁决账本追加 62](/Users/sun/Code/loom-pilot2/.project/notes/super-decision-2026-11-30-state-from-hc.md:347)
+
 | Orca 源路径 | 分类 | 对比及裁剪依据 |
 | --- | --- | --- |
 | `LICENSE` | 原样 | 内容与上游相同。 |
@@ -72,13 +74,13 @@ Orca 基线为 `833d887e90db420292bc6613006c615cd7e9e9a1`。先从该提交整�
 | `src/shared/text/regex-escaping.ts` | 原样 | 内容与上游相同。 |
 | `src/shared/text/utf8-byte-limits.ts` | 原样 | 内容与上游相同。 |
 
-| 本地文件 | 分类 | 作用及待批理由 |
+| 本地文件 | 分类 | 作用及审批依据 |
 | --- | --- | --- |
 | `index.ts` | 胶水 | 导出宿主写入口、工厂、账本和 Orca 传输入口。 |
-| `owner-input.ts` | 胶水＋待批自写 | 接线 HOST-1 v68 画面、同一 PTY 的多种输入和 Orca 提交。动作票据只用 actionId，人工准入来自 HOST-1。397 行中的水位、失效、取消及物理写结算仍待批，逐块范围和上游差异见 REPORT.md。 |
+| `owner-input.ts` | 获批自写＋胶水 | Super 追加 62 批准水位、失效、取消、回执和两段编排。压缩后水位 80、失效 66、取消 15、回执 51、两段编排 72。动作票据使用 actionId，人工准入来自 HOST-1。逐块范围和上游差异见 REPORT.md。 |
 | `owner-input-factory.ts` | 胶水 | 绑定 HOST-1 Session 的同步 screen/cursor、尺寸、master FD 和既有人工输入处理。唯一人工租约来自 HOST-1，工厂只消费其占用判断。 |
 | `owner-queue.ts` | 获批自写（25 行） | 同步可重入入队，串联各写源。Orca 的应用提交序列可等待 Promise，provider 写队列面向异步 stdio，无法保证最后复核与系统写之间无让出。 |
-| `pty-write-side.ts` | 胶水（59 行） | 从重复适配裁出四个写侧函数。复用已抽取的摄入等待和回执读写。由 HOST-1 管理读、写动作 ID、取消和观察生命周期。 |
+| `pty-write-side.ts` | 获批自写（59 行） | Super 追加 62 批准。从重复适配裁出四个写侧函数。复用已抽取的摄入等待和回执读写。由 HOST-1 管理读、写动作 ID、取消和观察生命周期。 |
 | `paste-payload.ts` | 胶水 | 兼容纯文本和已有括号粘贴帧，复用 Orca 编码和输入上限。 |
 | `screen-draft.ts` | 获批自写（89 行） | 串联同步投影与现有 composer、权限规则。包括 agy 单行的光标绑定和逐字草稿回读；现有 Orca 规则只证明框或存在草稿。 |
 | `write-receipts.ts` | 获批自写（136 行） | Node 内置 node:sqlite 以 actionId 先落意图再结算，去重、查询并保存系统字节数。Orca 的 notify 回执只证明传输交接，Runtime 回执未落物理 owner 的 syscall 结果。 |

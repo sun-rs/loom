@@ -245,6 +245,15 @@ test('a write callback queued during the final read cannot interleave with Enter
   assert.deepEqual(f.trace, ['read', '\r', 'm'])
 })
 
+test('synchronous invalidation during the final read withholds Enter on an otherwise unchanged screen', async (t) => {
+  const f = await fakeOwner(t)
+  await stage(f)
+  f.controls.enqueueOnRead = () => f.owner.invalidate()
+  assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, 'refused')
+  assert.equal(f.owner.lookupReceipt(fixtureAction).submit.outcome, 'zero')
+  assert.equal(f.writes.length, 1)
+})
+
 test('a projection behind raw output cannot authorize Enter', async (t) => {
   const f = await fakeOwner(t)
   await stage(f)

@@ -19,7 +19,7 @@ import {
 import { isHeadlessScreenLagging } from './upstream/src/main/runtime/terminal/wait/blocked-tail-screen-clear.ts'
 import { OwnerQueue } from './owner-queue.ts'
 import { pasteText, preparePaste } from './paste-payload.ts'
-import { readScreenDraft, type ScreenDraft } from './screen-draft.ts'
+import { readScreenDraft } from './screen-draft.ts'
 import {
   type ActionReceipts,
   type ReceiptLedger,
@@ -53,22 +53,13 @@ export type OwnerInputOptions = {
 
 type CompleteView = OwnerView & { screen: TerminalVisibleProjectionSnapshot }
 
-type Pasted = {
-  text: string
-  readyAt: number
-  exactOutputSequence?: number
-}
-
-type Ticket = {
+type Ticket = Pick<TerminalVisibleProjectionSnapshot, 'cols' | 'rows'> & {
   actionId: string
   fence: PtySnapshot
   outputSequence: number
-  manualSequence: number
-  resizeSequence: number
-  cols: number
-  rows: number
+  generation: number
   alternateScreen: boolean
-  pasted?: Pasted
+  pasted?: { text: string; readyAt: number; exactOutputSequence?: number }
 }
 
 type Admission = () => boolean | void
@@ -80,6 +71,21 @@ function currentScreen(view: OwnerView): view is CompleteView {
 
 function snapshotFence(value: PtySnapshot): PtySnapshot {
   return { ...value, binding: { ...value.binding } }
+}
+
+function matchesFence(view: OwnerView, expected: PtySnapshot): boolean {
+  return view.focused && view.status.state === 'idle' && sameFence(view.status, expected)
+}
+
+function matchesScreen(view: CompleteView, ticket?: Ticket): boolean {
+  const { cols, rows, modes } = view.screen
+  if (!ticket) return modes.bracketedPaste
+  const output = view.observedOutputSequence
+  const matchesOutput = ticket.pasted
+    ? output >= (ticket.pasted.exactOutputSequence ?? ticket.outputSequence)
+    : output === ticket.outputSequence
+  return matchesOutput && modes.bracketedPaste && cols === ticket.cols &&
+    rows === ticket.rows && modes.alternateScreen === ticket.alternateScreen
 }
 
 function zero(requested: number, reason: string): WriteReceipt {
@@ -99,9 +105,8 @@ function countReceipt(requested: number, written: number): WriteReceipt {
 export class OwnerInput {
   private readonly queue = new OwnerQueue()
   private ticket: Ticket | undefined
+  // One watermark for revocations, including human input and resize.
   private generation = 0
-  private manualSequence = 0
-  private resizeSequence = 0
 
   constructor(private readonly options: OwnerInputOptions) {}
 
@@ -117,16 +122,17 @@ export class OwnerInput {
     if (!ticket) return
     try {
       const view = this.options.readView()
-      if (!this.matchesFence(view, ticket)) {
+      if (ticket.generation !== this.generation) return
+      if (!matchesFence(view, ticket.fence)) {
         this.invalidate()
         return
       }
       if (!currentScreen(view)) return
-      if (!this.matchesScreen(view, ticket)) {
+      if (!matchesScreen(view, ticket)) {
         this.invalidate()
         return
       }
-      const draft = this.draft(view, ticket.pasted?.text)
+      const draft = readScreenDraft(view.status.binding.profile, view.screen, view.cursor, ticket.pasted?.text)
       if (draft.kind === 'blocked') {
         this.invalidate()
         return
@@ -169,8 +175,7 @@ export class OwnerInput {
         const written = writeTerminalAgentPromptPaste(paste.bytes, {
           assertWritable: () => {
             const checked = this.checkTicket(ticket, actionId, fence)
-            if (!checked || checked.observedOutputSequence !== ticket.outputSequence ||
-                this.inspectContent(checked) !== 'empty' || this.ticket !== ticket) {
+            if (!checked || this.inspectContent(checked) !== 'empty' || this.ticket !== ticket) {
               throw new Error('empty_composer_fence_changed')
             }
           },
@@ -249,7 +254,6 @@ export class OwnerInput {
   manualWrite(data: WriteRequest['payload']['data'], admit?: Admission): Promise<number> {
     return this.queue.run(() => {
       if (admit?.() === false) throw new Error('input_not_admitted')
-      this.manualSequence += 1
       this.invalidate()
       const bytes = Buffer.from(data, 'utf8')
       return this.options.manualWriteSync
@@ -261,7 +265,6 @@ export class OwnerInput {
   resize(cols: ResizeRequest['payload']['cols'], rows: ResizeRequest['payload']['rows'], admit?: Admission): Promise<void> {
     return this.queue.run(() => {
       if (admit?.() === false) throw new Error('input_not_admitted')
-      this.resizeSequence += 1
       this.invalidate()
       this.options.resizeSync(cols, rows)
     })
@@ -275,57 +278,38 @@ export class OwnerInput {
   }
 
   private inspectDraftNow(actionId: string, expected: PtySnapshot, pastedText?: string): DraftState {
-    let ticket = this.ticket
     const beforeRead = this.generation
     const view = this.options.readView()
     if (beforeRead !== this.generation) return 'unknown'
-    if (ticket && !this.matchesFence(view, ticket)) {
-      this.invalidate()
-      ticket = undefined
-    }
+    if (this.ticket && !matchesFence(view, this.ticket.fence)) this.invalidate()
+    const ticket = this.ticket
     if (ticket && ticket.actionId !== actionId) return 'blocked'
-    if (!this.eligible(view, expected)) {
+    if (!matchesFence(view, expected)) {
       if (ticket) this.invalidate()
       return view.status.state === 'blocked' || view.status.state === 'working' ? 'blocked' : 'unknown'
     }
-    const generation = this.generation
-    if (!currentScreen(view) || !view.screen.modes.bracketedPaste) return 'unknown'
-    if (ticket && !this.matchesScreen(view, ticket)) {
-      this.invalidate()
+    if (!currentScreen(view)) return 'unknown'
+    if (!matchesScreen(view, ticket)) {
+      if (ticket) this.invalidate()
       return 'unknown'
     }
+
     const staged = ticket?.pasted
     if (pastedText !== undefined && staged?.text !== pasteText(pastedText)) return 'unknown'
     if (pastedText === undefined && staged) return 'blocked'
     const result = this.inspectContent(view, staged?.text)
-    if (generation !== this.generation) return 'unknown'
-    if (result === 'blocked') {
-      if (ticket) this.invalidate()
-      return 'blocked'
-    }
-    if (staged && ticket) {
-      if (result !== 'exact' || view.observedOutputSequence <= ticket.outputSequence ||
-          view.observedOutputSequence < (staged.exactOutputSequence ?? 0)) {
-        if (staged.exactOutputSequence !== undefined && result !== 'unknown') this.invalidate()
-        return 'unknown'
-      }
+    if (result === 'blocked' && ticket) this.invalidate()
+    if (result === 'blocked') return result
+    if (ticket && staged) {
+      if (result !== 'exact' || view.observedOutputSequence <= ticket.outputSequence) return 'unknown'
       staged.exactOutputSequence = view.observedOutputSequence
       return performance.now() >= staged.readyAt ? 'exact' : 'unknown'
     }
     if (result !== 'empty') return result
-    if (ticket && view.observedOutputSequence !== ticket.outputSequence) {
-      this.invalidate()
-      return 'unknown'
-    }
+    const { cols, rows, modes } = view.screen
     this.ticket ??= {
-      actionId,
-      fence: snapshotFence(expected),
-      outputSequence: view.observedOutputSequence,
-      manualSequence: this.manualSequence,
-      resizeSequence: this.resizeSequence,
-      cols: view.screen.cols,
-      rows: view.screen.rows,
-      alternateScreen: view.screen.modes.alternateScreen
+      actionId, fence: snapshotFence(expected), generation: this.generation,
+      outputSequence: view.observedOutputSequence, cols, rows, alternateScreen: modes.alternateScreen
     }
     return 'empty'
   }
@@ -363,35 +347,14 @@ export class OwnerInput {
   private checkTicket(ticket: Ticket, actionId: string, expected: PtySnapshot): CompleteView | null {
     if (ticket.actionId !== actionId || !sameFence(ticket.fence, expected)) return null
     const view = this.options.readView()
-    return this.matchesFence(view, ticket) &&
-      currentScreen(view) && this.matchesScreen(view, ticket) && this.ticket === ticket ? view : null
-  }
-
-  private eligible(view: OwnerView, expected: PtySnapshot): boolean {
-    return view.focused && view.status.state === 'idle' && sameFence(view.status, expected)
-  }
-
-  private matchesFence(view: OwnerView, ticket: Ticket): boolean {
-    return view.focused && sameFence(view.status, ticket.fence) &&
-      this.manualSequence === ticket.manualSequence && this.resizeSequence === ticket.resizeSequence
-  }
-
-  private matchesScreen(view: CompleteView, ticket: Ticket): boolean {
-    return view.screen.modes.bracketedPaste && view.screen.cols === ticket.cols &&
-      view.screen.rows === ticket.rows && view.screen.modes.alternateScreen === ticket.alternateScreen &&
-      view.observedOutputSequence >= (ticket.pasted?.exactOutputSequence ?? ticket.outputSequence)
-  }
-
-  private draft(view: CompleteView, expectedText?: string): ScreenDraft {
-    return readScreenDraft(view.status.binding.profile, view.screen, view.cursor, expectedText)
+    return ticket.generation === this.generation && matchesFence(view, ticket.fence) &&
+      currentScreen(view) && matchesScreen(view, ticket) ? view : null
   }
 
   private inspectContent(view: CompleteView, expectedText?: string): DraftState {
-    const draft = this.draft(view, expectedText)
+    const draft = readScreenDraft(view.status.binding.profile, view.screen, view.cursor, expectedText)
     if (draft.kind !== 'draft') return draft.kind
-    if (expectedText !== undefined) {
-      return isCompleteAgentPromptDraft(draft.text, expectedText) ? 'exact' : 'unknown'
-    }
-    return draft.text === '' ? 'empty' : 'blocked'
+    if (expectedText === undefined) return draft.text === '' ? 'empty' : 'blocked'
+    return isCompleteAgentPromptDraft(draft.text, expectedText) ? 'exact' : 'unknown'
   }
 }
