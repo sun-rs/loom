@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Lovecast Inc.
-// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/catalog/tui-agent.ts
+// Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/agent-launch/catalog/tui-agent.ts
 
 export type TuiAgent =
   | 'claude'
@@ -46,4 +46,5 @@ export type TuiAgent =
   | 'zcode' // ZCode (Z.ai `zcode` CLI)
   | 'prime-agent' // Prime Agent (Prime Intellect)
   | 'dsh' // DeepSeek Harness (`dsh`, launched through its `dsh-tui` terminal profile)
+  | 'reasonix' // Reasonix (DeepSeek-native, `reasonix` CLI)
   | 'jcode'

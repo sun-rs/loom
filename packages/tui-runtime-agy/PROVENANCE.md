@@ -1,6 +1,8 @@
 # Orca 源码出处
 
-上游为 `/Users/sun/Code/exp-relay/orca-upstream` 的 StablyAI Orca 提交 `833d887e90db420292bc6613006c615cd7e9e9a1`。按追加 56，先逐个整文件 `git show` 复制，再裁剪。每个直接提取的文件带上游相对路径、提交及完整 MIT 声明。比较方法和两步写入器的同源差异见共用宿主的记录。[共用 PROVENANCE](../tui-runtime/PROVENANCE.md)
+上游为 `/Users/sun/Code/exp-relay/orca-upstream` 的 StablyAI Orca 提交 `60f0d45851bd1ec1c630dc151082478f205988b6`。按追加 56，先逐个整文件 `git show` 复制，再裁剪。每个直接提取的文件带上游相对路径、提交及完整 MIT 声明。比较方法和两步写入器的同源差异见共用宿主的记录。[共用 PROVENANCE](../tui-runtime/PROVENANCE.md)
+
+上游 blob 没有变化的复制件沿用原文件头的出处提交。
 
 ## agy 原生读取与提交
 
@@ -61,7 +63,7 @@
 | 本地文件 | 标记 | 来源 |
 | --- | --- | --- |
 | `.gitignore` | 原样 | 迁移前的包规则。 |
-| `package.json` | 原样 | 迁移前清单，继续固定 OAR 0.130.1。 |
+| `package.json` | 依赖更新 | UPSTREAM-FOLLOW-1 将 OAR 升到 `^0.143.0`，lockfile 记录本次验收版本。 |
 | `package-lock.json` | 原样 | 迁移前的精确依赖锁。 |
 | `TASK.md` | 原样 | 历史任务卡，当前装配以 `REPORT.md` 为准。 |
 | `fixtures/agy.jsonl` | 原样 | `exp-relay/fixture-lab/samples/agy.jsonl`。 |

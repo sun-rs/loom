@@ -1,8 +1,10 @@
 # HOST-2 源码来源
 
-Orca 基线为 `833d887e90db420292bc6613006c615cd7e9e9a1`。先从该提交整文件取出，再在 `upstream/` 内裁剪。TypeScript 保留 MIT、源路径和提交头。JSON 规则保持逐字节一致。MIT 全文见 [LICENSE](LICENSE)。
+Orca 基线为 `60f0d45851bd1ec1c630dc151082478f205988b6`。先从该提交整文件取出，再在 `upstream/` 内裁剪。TypeScript 保留 MIT、源路径和提交头。JSON 规则保持逐字节一致。MIT 全文见 [LICENSE](LICENSE)。
 
-`src/…` 既是 Orca 源路径，也是本包 `upstream/` 下的相对路径。表中行数以去掉新增 MIT 来源头后的 diff 为准。可用 `git -C /Users/sun/Code/exp-relay/orca-upstream show 833d887e90db420292bc6613006c615cd7e9e9a1:<源路径>` 取原件，再与本地文件的 `tail -n +5` 做统一 diff。JSON 和 LICENSE 可直接用 cmp。
+上游 blob 没有变化的复制件沿用原文件头的出处提交。
+
+`src/…` 既是 Orca 源路径，也是本包 `upstream/` 下的相对路径。表中行数以去掉新增 MIT 来源头后的 diff 为准。可用 `git -C /Users/sun/Code/exp-relay/orca-upstream show 60f0d45851bd1ec1c630dc151082478f205988b6:<源路径>` 取原件，再与本地文件的 `tail -n +5` 做统一 diff。JSON 和 LICENSE 可直接用 cmp。
 
 Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。按同批要求将水位块从 116 行减为 80 行，合并后 owner-input 五块共 284 行。 [裁决账本追加 62](/Users/sun/Code/loom-pilot2/.project/notes/super-decision-2026-11-30-state-from-hc.md:347)
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Lovecast Inc.
-// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/catalog/tui-agent-selection.ts
+// Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/agent-launch/catalog/tui-agent-selection.ts
 
 import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { GlobalSettings } from '../../settings/global-settings-types'
@@ -39,6 +39,7 @@ export const TUI_AGENT_AUTO_PICK_ORDER = [
   'trae',
   'muse',
   'dsh',
+  'reasonix',
   'qoder',
   'qoder-cn',
   'zcode',

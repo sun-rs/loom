@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Lovecast Inc.
-// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/file-access/cross-platform-path.ts
+// Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/file-access/cross-platform-path.ts
 
 import { isWslUncPath } from './wsl-paths'
 
@@ -267,4 +267,24 @@ function splitRuntimePathRoot(
     return { root: '/', rest: value.slice(1) }
   }
   return { root: '', rest: value }
+}
+
+/** `path` moved from under `oldRoot` to under `newRoot`, in the new root's separator style; null when it was not inside. */
+export function rebasePathInsideRoot(
+  path: string,
+  oldRoot: string,
+  newRoot: string
+): string | null {
+  const relative = relativePathInsideRoot(oldRoot, path)
+  if (relative === null) {
+    return null
+  }
+  if (!relative) {
+    return newRoot
+  }
+  const useBackslash = isWindowsAbsolutePathLike(newRoot) && newRoot.includes('\\')
+  const separator = useBackslash ? '\\' : '/'
+  const base = newRoot.replace(/[\\/]+$/g, '')
+  const suffix = useBackslash ? relative.replace(/\//g, '\\') : relative
+  return `${base}${separator}${suffix}`
 }

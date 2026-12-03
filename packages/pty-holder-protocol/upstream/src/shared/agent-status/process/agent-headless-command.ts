@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Lovecast Inc.
-// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-status/process/agent-headless-command.ts
+// Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/agent-status/process/agent-headless-command.ts
 
 import { isCodebuddyNonInteractiveCommand } from './codebuddy-headless-command'
 import { isQoderHeadlessCommand } from './qoder-headless-command'
@@ -10,6 +10,7 @@ import { isMuseHeadlessOneShotCommand } from './muse-headless-command'
 import { isDsbHeadlessOneShotCommand } from './dsb-headless-command'
 import { isZCodeHeadlessOneShotCommand } from './zcode-headless-command'
 import { isPrimeAgentHeadlessOneShotCommand } from './prime-agent-headless-command'
+import { isReasonixHeadlessOneShotCommand } from './reasonix-headless-command'
 import { isPrintModeHeadlessOneShotCommand } from './print-mode-headless-command'
 import type { TerminalAgent } from '../identity/terminal-agent'
 
@@ -27,7 +28,8 @@ const HEADLESS_ONE_SHOT_MATCHERS: Partial<
   muse: isMuseHeadlessOneShotCommand,
   zcode: isZCodeHeadlessOneShotCommand,
   dsh: isDshNonInteractiveCommand,
-  dsb: isDsbHeadlessOneShotCommand
+  dsb: isDsbHeadlessOneShotCommand,
+  reasonix: isReasonixHeadlessOneShotCommand
 }
 
 export function isHeadlessOneShotAgentCommand(

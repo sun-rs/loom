@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Lovecast Inc.
-// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-status/presentation/agent-type-label.ts
+// Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/agent-status/presentation/agent-type-label.ts
 
 import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
 
@@ -38,6 +38,7 @@ const WELL_KNOWN_LABELS: Record<string, string> = {
   zcode: 'ZCode',
   dsh: 'DeepSeek Harness',
   dsb: 'DeepSeek Build',
+  reasonix: 'Reasonix',
   jcode: 'Jcode',
   kiro: 'Kiro'
 }

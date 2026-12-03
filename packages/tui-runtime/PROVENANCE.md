@@ -1,12 +1,14 @@
 # Orca 源码出处
 
-源码来自迁移前使用的 `/Users/sun/Code/exp-relay/orca-upstream` 的 StablyAI Orca 提交 `833d887e90db420292bc6613006c615cd7e9e9a1`。按追加 56，先用 `git show` 把每个上游文件完整复制到对应目标，再裁剪和接线。提取文件头保留提交、源路径和完整 MIT 声明。[ORCA-LICENSE](ORCA-LICENSE)
+本次跟进基线为 `/Users/sun/Code/exp-relay/orca-upstream` 的 StablyAI Orca 提交 `60f0d45851bd1ec1c630dc151082478f205988b6`。按追加 56，先用 `git show` 把每个上游文件完整复制到对应目标，再裁剪和接线。提取文件头保留提交、源路径和完整 MIT 声明。[ORCA-LICENSE](ORCA-LICENSE)
+
+上游 blob 没有变化的复制件沿用原文件头的出处提交。
 
 表中的原样指去除文件头的出处和许可证后，正文与 `git show` 字节一致。裁剪包含删除未接入的分支及表列的接口替换。
 
 ```sh
 orca_checkout=/Users/sun/Code/exp-relay/orca-upstream
-git -C "$orca_checkout" show 833d887e:src/main/claude/transcripts/claude-transcript-turn-end.ts > /tmp/orca-claude-transcript-turn-end.ts
+git -C "$orca_checkout" show 60f0d45851bd1ec1c630dc151082478f205988b6:src/main/claude/transcripts/claude-transcript-turn-end.ts > /tmp/orca-claude-transcript-turn-end.ts
 sed '1,/^ \*\/$/d' src/vendor/claude/claude-transcript-turn-end.ts | sed '1{/^$/d;}' | diff -u /tmp/orca-claude-transcript-turn-end.ts -
 ```
 
@@ -75,9 +77,9 @@ Super 的 FIX-7 授权限定共用单链证明，新增自写上限 40 行。生
 | 本地文件 | 标记 | 来源 |
 | --- | --- | --- |
 | `.gitignore` | 原样 | 迁移前的包规则。 |
-| `package.json` | 原样 | 迁移前的包清单，继续固定 OAR 0.130.1。 |
+| `package.json` | 依赖更新 | UPSTREAM-FOLLOW-1 将 OAR 升到 `^0.143.0`，lockfile 记录本次验收版本。 |
 | `package-lock.json` | 原样 | 迁移前的精确依赖锁。 |
-| `ORCA-LICENSE` | 原样 | Orca `833d887e:LICENSE`。 |
+| `ORCA-LICENSE` | 原样 | Orca `60f0d45851bd1ec1c630dc151082478f205988b6:LICENSE`。 |
 | `TASK.md` | 原样 | 历史任务卡，当前装配以 `REPORT.md` 为准。 |
 | `TASK-FIX-1.md` | 原样 | 历史修复卡。 |
 | `fixtures/claude.jsonl` | 原样 | `exp-relay/fixture-lab/samples/claude.jsonl`。 |

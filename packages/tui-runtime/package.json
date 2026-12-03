@@ -10,5 +10,5 @@
     "./profile": "./src/profile.ts"
   },
   "scripts": { "test": "node --test test/*.test.ts" },
-  "dependencies": { "@botiverse/oar": "0.130.1" }
+  "dependencies": { "@botiverse/oar": "^0.143.0" }
 }
