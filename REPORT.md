@@ -148,6 +148,6 @@ agy 缺少 `continuationActive` 的普通 Stop 能结案。后台托盘与静默
 
 - `openHist(path)` 打开写者，用 `cubeRuntimes({ history })` 开启自动接线。直接接线可以调用 `await history.attach(session, key)` 获得取消订阅函数。另一个进程用 `openHist(path, { readOnly: true })` 查询同一文件。调用方负责 `close()`。
 - `runtime + nativeId` 标识历史，`entry.key.openId` 标识打开分段。历史游标从 1 开始跨分段递增，OAR 的 `seq` 原样保留。`read` 的 `from`、`to` 包含端点，最多返回 `limit` 条。`subscribe` 的 `fromCursor` 是已消费的游标，订阅从下一条开始。全量订阅中它作为已有会话的统一起点，新会话从 1 开始。需要不同续读位置时，各会话分别订阅。
-- `subscribe` 根据持久化游标和保留水位发出明确缺口。`read` 返回留存且可解码的记录。`ttlMs` 默认 30 天，按写入时间清理，设为 `Infinity` 可停用。整段过期后会话摘要保留，`firstCursor = lastCursor + 1`。
+- `subscribe` 根据持久化游标和保留水位发出明确缺口。`read` 返回留存且可解码的记录。`ttlMs` 默认 30 天，设为 `Infinity` 可停用。仅最后写入超过 TTL 且已解除挂接的会话会整体清理，保留会话摘要，`firstCursor = lastCursor + 1`。
 - 挂接前的回放以 OAR 当时保留的记录为准，已被 OAR 缩减的字段会保留 OAR 的缩减标记。实时写入失败会发出 `CUBE_HIST_WRITE` 警告并停止该会话的采集，库中已提交的数据仍可查询。
 - Cube Hist 5 项和 Cube 8 项模拟测试通过，覆盖原样回放、取消、并发多会话、只读跨进程尾随、TTL、显式缺口、重开续写及 SQLite 半截 WAL 帧恢复。SQLite 事务替代了 NDJSON 半行恢复。未运行真机。 [实现来源与追加 88](packages/cube-hist/PROVENANCE.md)

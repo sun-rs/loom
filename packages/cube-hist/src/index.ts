@@ -139,7 +139,7 @@ export function openHist(path: string, options: WriterOptions | { readOnly: true
   };
   if (ttl === undefined) return reader;
   if (ttl !== Infinity) {
-    const prune = () => store.prune(Date.now() - ttl);
+    const prune = () => store.prune(Date.now() - ttl, attached.keys());
     try { prune(); } catch (error) { reader.close(); throw error; }
     retention = setInterval(() => { try { prune(); } catch (error) { report(error); } },
       Math.max(20, Math.min(60_000, ttl))).unref();

@@ -49,7 +49,7 @@ export function openStore(path: string, readOnly: boolean) {
         source TEXT NOT NULL, body BLOB NOT NULL, stored_at INTEGER NOT NULL,
         PRIMARY KEY (runtime, native_id, cursor)
       ) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS entries_expiry ON entries (stored_at);
+      DROP INDEX IF EXISTS entries_expiry;
     `);
     const heads = db.prepare(`
       SELECT runtime, native_id AS nativeId, last_cursor AS lastCursor, last_at AS lastAt, segments,
@@ -75,14 +75,11 @@ export function openStore(path: string, readOnly: boolean) {
     `);
     const insert = readOnly ? undefined : db.prepare('INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     const expire = readOnly ? undefined : db.prepare(`
-      WITH expired AS MATERIALIZED (
-        SELECT runtime, native_id, max(cursor) AS cursor FROM entries WHERE stored_at <= ?
-        GROUP BY runtime, native_id
-      )
-      UPDATE sessions AS s SET pruned = expired.cursor FROM expired
-      WHERE s.runtime = expired.runtime AND s.native_id = expired.native_id
+      UPDATE sessions SET pruned = last_cursor WHERE stored_at < ? AND pruned < last_cursor
+        AND (runtime, native_id) NOT IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))
+      RETURNING runtime, native_id
     `);
-    const remove = readOnly ? undefined : db.prepare('DELETE FROM entries WHERE stored_at <= ?');
+    const remove = readOnly ? undefined : db.prepare('DELETE FROM entries WHERE runtime = ? AND native_id = ?');
     return {
       sessions: () => heads.all() as unknown as Head[],
       last: (key: SessionKey) => Number(last.get(key.runtime, key.nativeId)?.last_cursor ?? 0),
@@ -100,11 +97,10 @@ export function openStore(path: string, readOnly: boolean) {
           }
         });
       },
-      prune(cutoff: number) {
+      prune(cutoff: number, activeKeys: Iterable<string>) {
         if (!expire || !remove) throw new Error('history is read-only');
         transaction(db, () => {
-          expire.run(cutoff);
-          remove.run(cutoff);
+          expire.all(cutoff, JSON.stringify([...activeKeys])).forEach(row => remove.run(row.runtime, row.native_id));
         });
         db.exec('PRAGMA incremental_vacuum(128)');
       },

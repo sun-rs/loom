@@ -215,7 +215,7 @@ test('Cube history and state track two Claude sessions across trust, turns, rest
   const { cwd, codex } = await setup(t);
   const runtimeDir = await startHolder(t, cwd);
   const path = join(cwd, 'history.sqlite');
-  const history = openHist(path);
+  const history = openHist(path, { ttlMs: 500 });
   const state = createCubeState(history);
   t.after(async () => { await state.close(); history.close(); });
   await state.ready;
@@ -233,6 +233,12 @@ test('Cube history and state track two Claude sessions across trust, turns, rest
   assert.equal((await session.prompt('do not send this')).kind, 'rejected');
   await assert.rejects(access(join(cwd, 'claude')), /ENOENT/);
   await until(() => state.snapshot().filter(row => row.status === 'blocked').length === 2, 'both trust dialogs reached Hist');
+  await delay(1100);
+  const reader = openHist(path, { readOnly: true });
+  const replay = createCubeState(reader);
+  t.after(async () => { await replay.close(); reader.close(); });
+  await replay.ready;
+  assert.equal(replay.get(key)?.status, 'blocked', 'the active trust dialog survives TTL and read-only replay');
   process.kill(session.nativeStatus().snapshot!.binding.pid, 'SIGUSR2');
   await until(() => state.get(key)?.status === 'idle', 'the trust dialog cleared');
   assert.equal(state.get({ ...key, nativeId: other.id })?.status, 'blocked');

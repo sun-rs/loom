@@ -126,7 +126,7 @@ test('all sessions finish replay before live writes and retain independent curso
   assert.equal((await closed).done, true);
 });
 
-test('retention, corrupt body and missing rows produce explicit gaps', { timeout: 5000 }, async t => {
+test('recent activity retains the session prefix and corrupt or missing rows produce explicit gaps', { timeout: 5000 }, async t => {
   const { cwd, path } = fixture(t);
   const writer = openHist(path, { ttlMs: Infinity });
   const session = await start(cwd);
@@ -147,16 +147,15 @@ test('retention, corrupt body and missing rows produce explicit gaps', { timeout
   const retained = openHist(path, { ttlMs: 60_000 });
   t.after(() => retained.close());
   const subscription = retained.subscribe({ key, signal: AbortSignal.timeout(4000) });
-  const [pruned, kept, missing, corrupt] = await take(subscription, 4);
-  assert.deepEqual(pruned, { type: 'gap', key, from: 1, to: 2, reason: 'retention' });
+  const [, , kept, missing, corrupt] = await take(subscription, 5);
   assert.equal(kept.type, 'entry');
   assert.equal(kept.cursor, 3);
   assert.deepEqual(missing, { type: 'gap', key, from: 4, to: 4, reason: 'unknown' });
   assert.deepEqual(corrupt, { type: 'gap', key: kept.key, from: 5, to: 5, reason: 'corrupt' });
   assert.equal((await subscription.next()).value.cursor, 6);
   await subscription.return?.();
-  assert.deepEqual(retained.sessions(), [{ ...before, firstCursor: 3 }]);
-  assert.deepEqual([...retained.read({ key, to: 6 })].map(entry => entry.cursor), [3, 6]);
+  assert.deepEqual(retained.sessions(), [before]);
+  assert.deepEqual([...retained.read({ key, to: 6 })].map(entry => entry.cursor), [1, 2, 3, 6]);
 });
 
 test('idle TTL can expire a whole session while preserving its cursor', { timeout: 5000 }, async t => {
