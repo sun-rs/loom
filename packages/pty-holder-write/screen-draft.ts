@@ -1,3 +1,5 @@
+import claudeRules from './upstream/src/main/runtime/agent-state-rules/claude.json' with { type: 'json' }
+import { compileTextTest } from './upstream/src/main/runtime/agent-state-rules/agent-state-rule-matchers.ts'
 import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import {
   readCompleteClaudeComposerText,
@@ -17,22 +19,31 @@ import {
 import { showsAntigravityPermissionPrompt } from './upstream/src/main/runtime/terminal/wait/antigravity-permission-prompt.ts'
 import { hasAntigravityUnexpectedComposerText } from './upstream/src/main/runtime/terminal/wait/launch-unexpected-composer-text.ts'
 import { TUI_AGENT_CONFIG } from './upstream/src/shared/agent-launch/catalog/tui-agent-config.ts'
+import { isFoldedAgentPromptDraft } from './upstream/src/shared/agent-launch/startup/agent-prompt-injection.ts'
+
+const claudeIdle = claudeRules.anchors.flatMap(({ when }) => when.match ? [compileTextTest(when.match)] : [])
+
+export function readClaudeScreenState({ lastTitle = '', visibleProjection: { lines } }: TerminalVisibleProjectionSnapshot) {
+  if (readSubmitHoldOnScreen({ lines }, []) || showsClaudeDialog(lines)) return 'blocked'
+  if (claudeIdle.some(matches => matches(lastTitle))) return 'idle'
+}
 
 export type ScreenDraft =
   | { kind: 'draft'; text: string }
   | { kind: 'blocked' | 'unknown' }
 
-function antigravityDraft(lines: readonly string[], cursor: TerminalCursorContext): ScreenDraft {
+function antigravityDraft(lines: readonly string[], cursor: TerminalCursorContext, stagedText?: string): ScreenDraft {
   if (lines.slice(-8).some((line) =>
     NON_IDLE_FOOTER_RE.test(line) || BRAILLE_SPINNER_RE.test(line.trimStart())
   )) return { kind: 'blocked' }
-  if (!hasAntigravityComposerBox(lines)) return { kind: 'unknown' }
+  const folded = stagedText !== undefined && isFoldedAgentPromptDraft(cursor.beforeCursor.trimStart(), stagedText)
+  if (!folded && !hasAntigravityComposerBox(lines)) return { kind: 'unknown' }
 
   const promptRow = cursor.rows.findLastIndex((line, index) =>
     /^> /.test(line) && COMPOSER_RULE_RE.test(cursor.rows[index - 1] ?? ''))
   if (promptRow >= 0 && promptRow < cursor.rows.length - 1 &&
       COMPOSER_RULE_RE.test(cursor.rowsBelow[0] ?? '') && cursor.rowsBelowWrapped?.[0] === false &&
-      !cursor.rawAfterCursor) {
+      !cursor.rawAfterCursor && (!cursor.cursorHidden || cursor.cursorInverse === true)) {
     const normalize = (rows: readonly string[]) => rows.map((row, index) => index === promptRow ? row.replace(/^>/, '❯') : row)
     return claudeDraft({ ...cursor, rows: normalize(cursor.rows), typedRows: normalize(cursor.typedRows) })
   }
@@ -47,6 +58,7 @@ function antigravityDraft(lines: readonly string[], cursor: TerminalCursorContex
     (cursor.cursorHidden && cursor.cursorInverse !== true)
   ) return { kind: 'unknown' }
 
+  if (folded && !cursor.rawAfterCursor) return { kind: 'draft', text: stagedText }
   if ((row === '>' || IDLE_CARET_RE.test(row)) && !cursor.afterCursor.trim()) {
     // A native mode hint can contain visible text. Require it to be after the caret.
     if (/^> ?$/u.test(cursor.beforeCursor)) return { kind: 'draft', text: '' }
@@ -82,14 +94,13 @@ export function readScreenDraft(
       if (isAntigravityScreenInputVeto({ lines }) || showsAntigravityPermissionPrompt(lines)) {
         return { kind: 'blocked' }
       }
-      return cursor ? antigravityDraft(lines, cursor) : { kind: 'unknown' }
+      return cursor ? antigravityDraft(lines, cursor, stagedText) : { kind: 'unknown' }
     default:
       return { kind: 'unknown' }
   }
 }
 
 function claudeDraft(cursor: TerminalCursorContext): ScreenDraft {
-  if (cursor.cursorHidden && cursor.cursorInverse !== true) return { kind: 'unknown' }
   const text = readCompleteClaudeComposerText(cursor)
   if (text === null) return { kind: 'unknown' }
   return { kind: 'draft', text }

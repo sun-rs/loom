@@ -20,6 +20,7 @@ export type ManagedTuiOptions = {
   resume?: string
   executable?: readonly [string, ...string[]]
   claudeHome?: string
+  hooks?: boolean
   agyDataDir?: string
 }
 
@@ -45,23 +46,25 @@ export async function openManagedTui(options: ManagedTuiOptions): Promise<OrcaPt
       const sessionId = randomUUID()
       const directory = join(runtimeDir, sessionId)
       mkdirSync(directory, { mode: 0o700 })
-      const launchToken = randomUUID()
-      const claudeHome = resolve(options.claudeHome ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'))
-      const agyDataDir = resolve(options.agyDataDir ?? join(homedir(), '.gemini', 'antigravity-cli'))
       const [shellOverride, ...args] = options.executable ?? [agent === 'claude' ? '/Users/sun/.local/bin/claude' : 'agy']
+      const ccp = shellOverride === '/Users/sun/.local/bin/claude'
+      if (ccp && (agent !== 'claude' || args.length)) throw new Error('CCP only accepts the holder session ID')
+      const launchToken = ccp || (agent === 'claude' && options.hooks === false) ? '' : randomUUID()
+      const claudeHome = resolve((ccp ? undefined : options.claudeHome ?? (launchToken ? process.env.CLAUDE_CONFIG_DIR : undefined)) ?? join(homedir(), '.claude'))
+      const agyDataDir = resolve(options.agyDataDir ?? join(homedir(), '.gemini', 'antigravity-cli'))
       if (isAbsolute(shellOverride)) accessSync(shellOverride, constants.X_OK)
-      const agentArgs = [...installHooks(directory, agent),
+      const agentArgs = [...(launchToken ? installHooks(directory, agent) : []),
         ...(agent === 'claude' ? ['--session-id', sessionId] : ['--app-data-dir', agyDataDir])]
       const brainDir = resolveAntigravityBrainDir({ args: agentArgs, env: {} })
       const manifest: AgentManifest = { cwd, agent, launchToken, claudeHome, brainDir }
       writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
       const endpoint = join(directory, 'endpoint.env')
-      writeFileSync(endpoint, '', { mode: 0o600 })
+      if (launchToken) writeFileSync(endpoint, '', { mode: 0o600 })
       const env = { ORCA_PANE_KEY: sessionId, ORCA_AGENT_HOOK_ENDPOINT: endpoint, ORCA_AGENT_LAUNCH_TOKEN: launchToken,
         ...(agent === 'claude' ? { CLAUDE_CONFIG_DIR: claudeHome } : {}) }
       applyScrubSafeAgentEnvAliases(env)
       await client.request('createOrAttach', { sessionId, cwd, cols: 240, rows: 30, shellOverride,
-        terminalShellArgs: [...args, ...agentArgs], env })
+        terminalShellArgs: [...args, ...agentArgs], env: launchToken ? env : undefined })
       for (let check = 0; !bound && check < 100; check++) {
         bound = await read(sessionId)
         if (!bound) await delay(50)

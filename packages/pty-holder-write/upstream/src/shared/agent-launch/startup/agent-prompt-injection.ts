@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Lovecast Inc. See LICENSE.
-// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/startup/agent-prompt-injection.ts
+// Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/agent-launch/startup/agent-prompt-injection.ts
 
+import { iterateTerminalInputChunks, TERMINAL_INPUT_CHUNK_MAX_BYTES } from '../../terminal/input/terminal-input.ts'
+import { TEXT_PASTE_CHIP } from '../../../renderer/src/components/native-chat/session/terminal/send/native-chat-paste-landed.ts'
 import { countAgentTuiInputLines } from './agent-tui-input-clear.ts'
 import type { TerminalAgent } from '../../agent-status/identity/terminal-agent.ts'
 import { isTuiAgent, TUI_AGENT_CONFIG } from '../catalog/tui-agent-config.ts'
@@ -106,4 +108,19 @@ export function buildAgentPromptPasteBytes(prompt: string, leadLine?: string): s
   // oxlint-disable-next-line no-control-regex -- the lead must type no C0 control or DEL.
   const lead = leadLine ? `${leadLine.replace(/[\x00-\x1f\x7f]+/g, ' ')} ` : ''
   return `${lead}${AGENT_PROMPT_BRACKETED_PASTE_START}${sanitizeAgentPromptText(prompt)}${AGENT_PROMPT_BRACKETED_PASTE_END}`
+}
+
+export function* iterateAgentPromptPasteChunks(
+  prompt: string,
+  maxChunkBytes = TERMINAL_INPUT_CHUNK_MAX_BYTES
+): Generator<string> {
+  yield* iterateTerminalInputChunks(buildAgentPromptPasteBytes(prompt), maxChunkBytes)
+}
+
+export function isFoldedAgentPromptDraft(draft: string, prompt: string): boolean {
+  const chip = TEXT_PASTE_CHIP.exec(draft)
+  if (!chip) return false
+  if (chip[2] !== undefined) return Number(chip[2]) === [...prompt].length
+  const lines = countAgentTuiInputLines(prompt)
+  return chip[1] === undefined || [lines - 1, lines].includes(Number(chip[1]))
 }

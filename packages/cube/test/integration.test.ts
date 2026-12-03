@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { access, readFile, mkdtemp, realpath, rm } from 'node:fs/promises';
@@ -115,8 +116,8 @@ type ClientReport = {
   nextOutcome?: string;
 };
 
-async function takeover(cwd: string, agent: string, phase: string, resume?: string): Promise<ClientReport> {
-  const { stdout } = await exec(process.execPath, [takeoverClient, cwd, agent, phase, handoffInputId, resume ?? ''], { timeout: 15000 });
+async function takeover(cwd: string, agent: string, phase: string, resume?: string, mode = 'hooks', inputId = handoffInputId): Promise<ClientReport> {
+  const { stdout } = await exec(process.execPath, [takeoverClient, cwd, agent, phase, inputId, resume ?? '', mode], { timeout: 15000 });
   return JSON.parse(stdout);
 }
 
@@ -158,6 +159,56 @@ test('cross-process Claude takeover interrupts an already working native round',
   assert.ok(rows[0]?.uuid);
   assert.equal(rows[1]?.interruptedMessageId, rows[0].uuid);
   assert.equal(rows[1]?.message.content, '[Request interrupted by user]');
+});
+
+test('Claude without hooks completes, retries and interrupts across clients', { timeout: 25000 }, async t => {
+  const { cwd, codex } = await setup(t);
+  const runtimeDir = await startHolder(t, cwd);
+  const runtime = cubeRuntimes({ codex, tui: () => ({
+    runtimeDir, agent: 'claude', executable: [process.execPath, fixture, 'claude'],
+    claudeHome: join(cwd, 'claude'), hooks: false,
+  }) }).require('tui');
+  const session = await runtime.session(await available(runtime), { cwd });
+  assert.ok(isTuiSession(session));
+  t.after(() => session.dispose());
+  await until(() => session.nativeStatus().state === 'idle', 'Claude screen proves idle');
+  const sent = await session.prompt('confirm delivery once', { inputId: handoffInputId });
+  assert.equal(sent.kind, 'accepted', JSON.stringify(sent.response.body));
+  const ended = await session.awaitTurnEnd(sent.seq, handoffInputId, 5000);
+  assert.ok(ended.kind === 'ended', JSON.stringify(ended));
+  assert.equal(ended.text, 'native response');
+  assert.ok(session.inputStatus(handoffInputId)?.receipt);
+  const transcript = await session.nativeSessionFile?.();
+  assert.ok(transcript);
+  const before = await readFile(transcript, 'utf8');
+  await session.dispose();
+
+  const repeated = await takeover(cwd, 'claude', 'retry', session.id, 'screen');
+  assert.equal(repeated.outcome, 'accepted');
+  assert.equal(repeated.nextOutcome, 'accepted');
+  assert.equal((await readFile(transcript, 'utf8')).split('input=' + handoffInputId + ' ').length, 2);
+  assert.ok((await readFile(transcript, 'utf8')).startsWith(before));
+
+  const interruptId = randomUUID();
+  const active = await takeover(cwd, 'claude', 'leave-working', session.id, 'screen', interruptId);
+  const stopped = await takeover(cwd, 'claude', 'abort', session.id, 'screen', interruptId);
+  assertSamePty(active, stopped);
+  assert.equal(stopped.abortKind, 'accepted', stopped.abortReason);
+});
+
+test('Claude without hooks withholds input at a workspace trust dialog', { timeout: 15000 }, async t => {
+  const { cwd, codex } = await setup(t);
+  const runtimeDir = await startHolder(t, cwd);
+  const runtime = cubeRuntimes({ codex, tui: () => ({
+    runtimeDir, agent: 'claude', executable: [process.execPath, fixture, 'claude', '--fake-trust-dialog'],
+    claudeHome: join(cwd, 'claude'), hooks: false,
+  }) }).require('tui');
+  const session = await runtime.session(await available(runtime), { cwd });
+  t.after(() => session.dispose());
+  assert.ok(isTuiSession(session));
+  await until(() => session.nativeStatus().state === 'blocked', 'trust prompt is blocked');
+  assert.equal((await session.prompt('do not send this')).kind, 'rejected');
+  await assert.rejects(access(join(cwd, 'claude')), /ENOENT/);
 });
 
 test('registry Codex uses the native app-server prompt, steer and interrupt', { timeout: 15000 }, async t => {

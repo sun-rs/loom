@@ -7,13 +7,13 @@ import { AppServerHost } from 'agent-codex-host';
 import { isTuiSession } from 'agent-tui-runtime';
 import { cubeRuntimes } from '../src/index.ts';
 
-const [cwd, agent, phase, inputId, resume] = process.argv.slice(2);
+const [cwd, agent, phase, inputId, resume, mode] = process.argv.slice(2);
 assert.ok(agent === 'claude' || agent === 'agy');
 const fixture = fileURLToPath(new URL('./fake-tui.ts', import.meta.url));
 const codex = new AppServerHost({ project: 'takeover', cwd, codexHome: join(cwd, 'codex'), stateDir: cwd });
 const runtime = cubeRuntimes({ codex, tui: () => ({
   runtimeDir: join(cwd, 'h'), agent, executable: [process.execPath, fixture, agent],
-  claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
+  hooks: mode !== 'screen', claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
 }) }).require('tui');
 const installation = await runtime.installation?.();
 assert.ok(installation?.kind === 'available');
@@ -49,7 +49,7 @@ try {
       const history = await session.history();
       assert.ok('entries' in history && history.complete);
       const end = history.entries.at(-1);
-      assert.ok(end?.kind === 'end' && end.parentId === history.entries[0]?.id);
+      assert.ok(end?.kind === 'end' && end.parentId === history.entries.findLast(entry => entry.kind === 'input')?.id);
       assert.equal(end.outcome.kind, 'aborted');
     }
     console.log(JSON.stringify({ ...report, abortKind: result.kind, abortReason: result.kind === 'rejected' ? result.reason : undefined }));

@@ -1,0 +1,36 @@
+{"type":"mode","sessionId":"native-session"}
+{"type":"permission-mode","sessionId":"native-session"}
+{"type":"session-owner","sessionId":"native-session"}
+{"type":"atis-latch","sessionId":"native-session"}
+{"type":"file-history-snapshot"}
+{"type":"user","timestamp":"2026-12-03T18:43:41.738Z","isSidechain":false,"uuid":"row-6","parentUuid":null,"sessionId":"native-session","cwd":"/test/workdir","message":{"role":"user","content":"redacted smoke text"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.738Z","isSidechain":false,"uuid":"row-7","parentUuid":"row-6","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"environment"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.738Z","isSidechain":false,"uuid":"row-8","parentUuid":"row-7","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"model"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.738Z","isSidechain":false,"uuid":"row-9","parentUuid":"row-8","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"deferred_tools_delta"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.738Z","isSidechain":false,"uuid":"row-10","parentUuid":"row-9","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"agent_listing_delta"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.738Z","isSidechain":false,"uuid":"row-11","parentUuid":"row-10","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"skill_listing"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.738Z","isSidechain":false,"uuid":"row-12","parentUuid":"row-11","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"auto_mode"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.750Z","isSidechain":false,"uuid":"row-13","parentUuid":"row-12","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"session_context"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.750Z","isSidechain":false,"uuid":"row-14","parentUuid":"row-13","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"date"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.751Z","isSidechain":false,"uuid":"row-15","parentUuid":"row-14","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"credential_org"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.752Z","isSidechain":false,"uuid":"row-16","parentUuid":"row-15","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"remote_session_change"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:41.752Z","isSidechain":false,"uuid":"row-17","parentUuid":"row-16","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"prompt_snapshot"}}
+{"type":"api-request-shape","timestamp":"2026-12-03T18:43:41.778Z","sessionId":"native-session"}
+{"type":"api-request-blob","sessionId":"native-session"}
+{"type":"api-request-blob","sessionId":"native-session"}
+{"type":"api-request","timestamp":"2026-12-03T18:43:41.778Z","sessionId":"native-session"}
+{"type":"last-prompt","sessionId":"native-session"}
+{"type":"mode","sessionId":"native-session"}
+{"type":"permission-mode","sessionId":"native-session"}
+{"type":"session-owner","sessionId":"native-session"}
+{"type":"atis-latch","sessionId":"native-session"}
+{"type":"ai-title","sessionId":"native-session"}
+{"type":"assistant","timestamp":"2026-12-03T18:43:44.517Z","isSidechain":false,"uuid":"row-28","parentUuid":"row-17","sessionId":"native-session","cwd":"/test/workdir","message":{"role":"assistant","id":"message-row-28","model":"redacted model","stop_reason":"end_turn","content":[{"type":"text","text":"42"}]}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:44.519Z","isSidechain":false,"uuid":"row-29","parentUuid":"row-28","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"prompt_snapshot"}}
+{"type":"system","subtype":"turn_duration","timestamp":"2026-12-03T18:43:44.521Z","isSidechain":false,"isMeta":false,"uuid":"row-30","parentUuid":"row-29","sessionId":"native-session","cwd":"/test/workdir"}
+{"type":"last-prompt","sessionId":"native-session"}
+{"type":"ai-title","sessionId":"native-session"}
+{"type":"mode","sessionId":"native-session"}
+{"type":"permission-mode","sessionId":"native-session"}
+{"type":"session-owner","sessionId":"native-session"}
+{"type":"atis-latch","sessionId":"native-session"}

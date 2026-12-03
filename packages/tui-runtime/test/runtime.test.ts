@@ -112,6 +112,41 @@ test('existing fixture-lab Claude JSONL distinguishes root input, tools, end_tur
   assert.equal(tail?.entries[0]?.position.start, point);
 });
 
+for (const [fixtureName, outcome] of [['complete', 'completed'], ['interrupted', 'aborted']] as const) {
+  test(`real Claude 2.1.331 transcript settles as ${outcome} through metadata parents`, async (t) => {
+    const path = new URL(`../fixtures/claude-2.1.331-${fixtureName}.jsonl`, import.meta.url);
+    const rows = (await readFile(path, 'utf8')).trimEnd().split('\n').map((line) => JSON.parse(line));
+    const s = await setup(t);
+    const inputId = randomUUID();
+    const sent = await s.session.prompt(body, { inputId });
+    const input = rows.find((row) => row.type === 'user');
+    const live = rows.map((row) => ({
+      ...row,
+      ...(row.timestamp ? { timestamp: new Date(startAt + 100 + Date.parse(row.timestamp) - Date.parse(input.timestamp)).toISOString() } : {}),
+      ...(row === input ? { message: { ...row.message, content: s.wire() } } : {}),
+    }));
+    s.advance('working', 120);
+    s.advance('idle', 10_000, 1);
+    if (outcome === 'aborted') {
+      const marker = live.pop()!;
+      await s.write(live);
+      await s.session.refresh();
+      assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'verifying');
+      const position = { generation: 'interruption', start: 0, end: 1 };
+      const textOnly = { ...marker, interruptedMessageId: undefined };
+      assert.equal(claudeProfile.decode(textOnly, position, binding)?.kind, 'end');
+      await s.write([marker]);
+    } else {
+      await s.write(live);
+    }
+    await s.session.refresh();
+    const end = s.session.turnEndAfter(sent.seq, inputId);
+    assert.equal(end.kind, 'ended', end.kind === 'verifying' ? end.reason : undefined);
+    assert.equal(end.outcome.kind, outcome);
+    assert.equal(end.text, outcome === 'completed' ? '42' : undefined);
+  });
+}
+
 test('TUI-OAR DESIGN recorded OAR Claude reference retains five attributed native ends', async () => {
   const trace: RawEvent[] = (await readFile(new URL('../fixtures/recorded-oar-claude.ndjson', import.meta.url),
     'utf8')).trimEnd().split('\n').map((line) => JSON.parse(line));

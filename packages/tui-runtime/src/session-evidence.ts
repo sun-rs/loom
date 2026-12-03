@@ -87,10 +87,19 @@ export function matchesInput(text: string, attempt: Attempt): boolean {
 
 function proveChain(entries: readonly NativeEntry[], root: NativeInput, time: number, done: number): NativeEntry[] | null {
   const ids = new Set(entries.map((entry) => entry.id));
-  if (ids.size !== entries.length || (root.parentId !== null && ids.has(root.parentId))) return null;
+  const neutral = new Map(entries.filter((entry) => entry.kind === 'neutral').map((entry) => [entry.id, entry.parentId]));
+  const chainRecords = entries.filter((entry) => entry.kind !== 'neutral');
+  const parentOf = ({ parentId }: NativeEntry): string | null => {
+    for (let remaining = neutral.size; parentId !== null && neutral.has(parentId) && remaining > 0; remaining--) {
+      parentId = neutral.get(parentId)!;
+    }
+    return parentId;
+  };
+  const parent = parentOf(root);
+  if (ids.size !== entries.length || (parent !== null && ids.has(parent))) return null;
   const chain: NativeEntry[] = [root];
   const visited = new Set<string>();
-  const children = Map.groupBy(entries, (entry) => entry.parentId);
+  const children = Map.groupBy(chainRecords, parentOf);
   // Follow native parent order even when transcript rows flush out of order.
   for (const entry of chain) {
     time = Math.max(time, entry.observedAt ?? Infinity);
@@ -102,7 +111,7 @@ function proveChain(entries: readonly NativeEntry[], root: NativeInput, time: nu
         (entry.sequence !== undefined && next.sequence !== entry.sequence + 1)) return null;
     chain.push(next);
   }
-  return entries.every((entry) => visited.has(entry.id) || (entry.observedAt ?? -Infinity) > done) ? chain : null;
+  return chainRecords.every((entry) => visited.has(entry.id) || (entry.observedAt ?? -Infinity) > done) ? chain : null;
 }
 
 export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: TuiProfile, openId: string,
@@ -357,7 +366,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!a.receipt) publishReceipt(a, r, root, root.observedAt, rootWatermark);
     if (stopped || readRevision !== revision || a.conflict || a.resolution || !r.boundary) return;
 
-    const entries = !batch.unexplained && Number.isFinite(boundaryTime) && proveChain(chainRecords, root, a.sentAfter, boundaryTime);
+    const entries = !batch.unexplained && Number.isFinite(boundaryTime) && proveChain(batch.entries, root, a.sentAfter, boundaryTime);
     if (!entries) return setEndIssue('conflicting_native_turn_end');
     const anchor = entries[entries.length - 1];
     const end = anchor.kind === 'end' ? anchor : profile.resolveEnd?.({ input: root, entries, started: r.started, boundary: r.boundary });

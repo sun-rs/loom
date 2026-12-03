@@ -33,6 +33,9 @@ sed '1,/^ \*\/$/d' src/vendor/claude/claude-transcript-turn-end.ts | sed '1{/^$/
 | `claude-pasted-content.ts` | 裁剪 | `src/shared/agent-hook-listener/providers/claude/transcripts/claude-pasted-content.ts` | 原文保留 `unwrapClaudePastedContent`，裁掉 UI block 包装。 |
 | `claude-tool-content.ts` | 裁剪 | `src/shared/agent-hook-listener/providers/claude/transcripts/claude-tool-content.ts` | 原文保留工具结果的类型检查和依赖，裁掉结果文本及工具调用 UI 展示。 |
 | `transcript-turn-markers.ts` | 裁剪 | `src/main/native-chat/transcript-decoding/transcript-turn-markers.ts` | 原文保留 `claudeInterruptedMessageId`，接到本地原样复制的 `trimmed-string.ts`。裁掉 Codex 事件。 |
+| `claude-conversation-fork-boundary.ts` | 裁剪 | `src/main/claude/transcripts/claude-conversation-fork-boundary.ts` | 整文件复制后保留原样 `isClaudeConversationEntry`，用于核验附件行的主链身份。省去 fork traversal 和 journal 依赖。 |
+| `agent-session-stopped-history.ts` | 裁剪 | `src/shared/agent-session/lifecycle/stopping/agent-session-stopped-history.ts` | 整文件复制后保留原样 `STOPPED_MESSAGE_INTERRUPTED_MARKER`，省去重投及 journal 逻辑。profile 沿用已有 `claudeInterruptedMessageId`，并识别仅含该原生文字的一条 user 消息。 |
+| `claude-rewind-hook-metadata.json` | 裁剪（数据） | `src/main/claude/__fixtures__/claude-rewind-hook.jsonl` | Orca 的行过滤以对话类型及 UUID 为准，未单列无 UUID 内部类型。保留这份 Orca 实录中无 `uuid` 行的 `type`，按首次出现顺序去重，省去所有其他字段。Claude 2.1.331 实录额外证实 `session-owner`，profile 对此类型仍校验会话绑定。 |
 | `session-record-fields.ts` | 裁剪 | `src/main/ai-vault/parsing/session-record-fields.ts` | 原文保留 `asRecord`，裁掉模型、分支和其他字段工具。 |
 | `trimmed-string.ts` | 原样 | `src/shared/text/trimmed-string.ts` | 保留全部 `extractString`。 |
 
@@ -83,4 +86,6 @@ Super 的 FIX-7 授权限定共用单链证明，新增自写上限 40 行。生
 | `TASK.md` | 原样 | 历史任务卡，当前装配以 `REPORT.md` 为准。 |
 | `TASK-FIX-1.md` | 原样 | 历史修复卡。 |
 | `fixtures/claude.jsonl` | 原样 | `exp-relay/fixture-lab/samples/claude.jsonl`。 |
+| `fixtures/claude-2.1.331-complete.jsonl` | 裁剪（实录） | 本次 CCP 真机短问答，保留记录类型、时间、父链、终态和正文 `42`，替换身份字段并省去请求载荷。 |
+| `fixtures/claude-2.1.331-interrupted.jsonl` | 裁剪（实录） | 同一会话的长回复后缀，保留父链、原生中断字段和文本标记，替换身份和其他正文。 |
 | `fixtures/recorded-oar-claude.ndjson` | 原样 | `exp-relay/agent-activity/test/fixtures/recorded-oar-claude.ndjson`。 |

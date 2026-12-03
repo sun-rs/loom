@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { execSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
@@ -6,17 +7,24 @@ import { join } from 'node:path'
 const profile = process.argv[2]
 const arg = (name: string) => process.argv[process.argv.indexOf(name) + 1]
 const cwd = process.cwd()
+const screenOnly = profile === 'claude' && !process.argv.includes('--settings')
 const nativeId = profile === 'agy' ? randomUUID() : arg('--session-id')
 const transcript = profile === 'agy'
   ? join(arg('--app-data-dir'), 'brain', nativeId, '.system_generated', 'logs', 'transcript.jsonl')
-  : join(process.env.CLAUDE_CONFIG_DIR!, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), nativeId + '.jsonl')
-const config = JSON.parse(readFileSync(profile === 'agy' ? join(arg('--gemini-dir'), 'config', 'hooks.json') : arg('--settings'), 'utf8'))
-const hooks = profile === 'agy' ? config.cube : config.hooks
+  : join(screenOnly ? join(cwd, 'claude') : process.env.CLAUDE_CONFIG_DIR!, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), nativeId + '.jsonl')
+const config = screenOnly ? null : JSON.parse(readFileSync(profile === 'agy'
+  ? join(arg('--gemini-dir'), 'config', 'hooks.json') : arg('--settings'), 'utf8'))
+const hooks = profile === 'agy' ? config.cube : config?.hooks
+const trustDialog = screenOnly && process.argv.includes('--fake-trust-dialog')
+if (screenOnly) assert.deepEqual(process.argv.slice(3), [
+  ...(trustDialog ? ['--fake-trust-dialog'] : []), '--session-id', nativeId
+])
 let step = 0
 let rootId: string
 let waitingBackend = false
 let working = false
 function hook(name: string, facts: Record<string, unknown> = {}) {
+  if (!hooks) return
   const row = hooks[name][0]
   execSync(row.command ?? row.hooks[0].command, { input: JSON.stringify({
     hook_event_name: name, hookEventName: name, session_id: nativeId, conversationId: nativeId,
@@ -55,7 +63,9 @@ function submit(text: string) {
     waitingBackend = true
     paint()
   }
-  finish(false)
+  if (screenOnly) {
+    setTimeout(() => { if (working) finish(false); paint() }, 200)
+  } else finish(false)
 }
 
 const startPaste = '\x1b[200~'
@@ -67,6 +77,10 @@ let draft = ''
 let enters = 0
 
 function paint(): void {
+  if (trustDialog) {
+    process.stdout.write('\x1b]0;✳ Claude Code\x07\x1b[H\x1b[2JDo you trust this workspace?\r\n❯ 1. Yes\r\n   2. No')
+    return
+  }
   const rows = draft.split('\n')
   const draftRows = rows.map((row, index) => (index === 0 ? prompt : '  ') + row)
   const body = [
@@ -79,7 +93,8 @@ function paint(): void {
   ]
   const cursorRow = 2 + rows.length
   const cursorColumn = 3 + [...(rows.at(-1) ?? '')].length
-  process.stdout.write('\x1b[?2004h\x1b[H\x1b[2J' + body.join('\r\n') +
+  const title = screenOnly ? `\x1b]0;${working ? '⠋' : '✳'} Claude Code\x07` : ''
+  process.stdout.write(title + '\x1b[?2004h\x1b[H\x1b[2J' + body.join('\r\n') +
     '\x1b[' + cursorRow + ';' + cursorColumn + 'H')
 }
 
