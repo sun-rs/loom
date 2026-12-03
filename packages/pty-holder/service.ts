@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createOwnerInputFactory } from '@loom/pty-holder-write/owner-input-factory'
@@ -94,7 +94,8 @@ async function main(): Promise<void> {
   process.once('SIGINT', stop)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) &&
+    import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   void main().catch((error: unknown) => {
     if (error instanceof DaemonEndpointUnavailableError && error.reason === 'occupied') {
       if (process.connected) process.send?.({ type: 'endpoint-unavailable', reason: error.reason }, undefined, undefined, () => {})

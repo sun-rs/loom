@@ -102,7 +102,7 @@ Super 在 2026-12-03 追加 58 后批准 PtyHost 适配、唯一 owner 人工租
 | `protocol/terminal-modes.ts` | 原样 | `src/main/daemon/protocol/terminal-modes.ts` | 仅来源头／目录导入。 |
 | `protocol/terminal-snapshot.ts` | 原样 | `src/main/daemon/protocol/terminal-snapshot.ts` | 仅来源头／目录导入。 |
 | `providers/adapter/daemon-pty-provider-sequence.ts` | 原样 | `src/main/daemon/providers/adapter/daemon-pty-provider-sequence.ts` | 仅来源头／目录导入。 |
-| `providers/routing/daemon-legacy-adapters.ts` | 裁剪 | `src/main/daemon/providers/routing/daemon-legacy-adapters.ts` | 保留 Orca 的旧协议枚举和按协议目录发现；用复制的 DaemonClient 提供旧协议客户端，省去桌面 history adapter 和 PID/文件清扫。 |
+| `providers/routing/daemon-legacy-adapters.ts` | 裁剪 | `src/main/daemon/providers/routing/daemon-legacy-adapters.ts` | 保留 Orca 的旧协议枚举、attachOnly 版本下限和按协议目录发现；用复制的 DaemonClient 提供旧协议客户端，省去桌面 history adapter 和 PID/文件清扫。 |
 | `pty-subprocess/daemon-pty-physical-owner.ts` | 裁剪 | `src/main/daemon/pty-subprocess/daemon-pty-physical-owner.ts` | 去掉 Windows ConPTY job、早期输出诊断与特殊回收；保留 POSIX PTY 所有权、退出监听、组进程终止和清理。 |
 | `pty-subprocess/foreground-fallback-process.ts` | 原样 | `src/main/daemon/pty-subprocess/foreground-fallback-process.ts` | 仅来源头／目录导入。 |
 | `pty-subprocess/foreground-process-tracker.ts` | 原样 | `src/main/daemon/pty-subprocess/foreground-process-tracker.ts` | 仅来源头／目录导入。 |

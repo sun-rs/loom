@@ -6,7 +6,10 @@ import { probeSocketConnect as probeSocket } from '../../endpoint/publication/da
 import { ensureDaemonSocketDir } from '../../endpoint/publication/daemon-socket-endpoint-path'
 import { DaemonClient } from '../../transport/client/daemon-client'
 import { getDaemonSocketPath, getDaemonTokenPath } from '../../launch/daemon-spawner'
-import { PREVIOUS_DAEMON_PROTOCOL_VERSIONS } from '../../protocol/daemon-protocol-version'
+import {
+  PREVIOUS_DAEMON_PROTOCOL_VERSIONS,
+  STABLE_PANE_ATTACH_ONLY_DAEMON_PROTOCOL_VERSION
+} from '../../protocol/daemon-protocol-version'
 
 /** Keep each legacy owner on its original protocol and endpoint. */
 export async function createLegacyDaemonAdapters(
@@ -14,6 +17,8 @@ export async function createLegacyDaemonAdapters(
 ): Promise<{ protocolVersion: number; client: DaemonClient }[]> {
   const adapters: { protocolVersion: number; client: DaemonClient }[] = []
   for (const protocolVersion of PREVIOUS_DAEMON_PROTOCOL_VERSIONS) {
+    // Do not route attachOnly through a protocol that could treat it as permission to spawn.
+    if (protocolVersion < STABLE_PANE_ATTACH_ONLY_DAEMON_PROTOCOL_VERSION) continue
     const socketPath = getDaemonSocketPath(runtimeDir, protocolVersion)
     const tokenPath = getDaemonTokenPath(runtimeDir, protocolVersion)
     ensureDaemonSocketDir(socketPath)
