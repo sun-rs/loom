@@ -35,3 +35,7 @@ L3.6 packages/cube-state  从 cube-hist 的流（回放+实时尾随）在内存
 - `SessionKey = { runtime: string; nativeId: string; openId?: string }`；每条存盘记录 `HistEntry = { key, cursor: number /*每会话单调*/, at: string, source: 'oar-record'|'oar-event'|'native-pointer', body: unknown /*OAR 原样*/ }`
 - `hist.append(entry)` 仅内部写者调用；`hist.read({key, from?, to?, limit?})`；`hist.subscribe({key|all, fromCursor?}) → AsyncIterable<HistEntry>`（先回放后尾随，断点续读无缺口，有缺口发显式 gap）；`hist.sessions()` 列会话及最新游标。
 - 状态归约优先复用 OAR observe（reduceStatus / observeConversation / observeSessionView），cube-state 只做多会话索引与订阅分发。
+契约补充（Super，2026-12-03）：
+- `HistEntry` 增加判别字段 `type: 'entry'`；缺口 `HistGap = { type: 'gap'; key: SessionKey; from: number; to: number; reason: 'retention'|'corrupt'|'unknown' }`；`subscribe` 产出 `HistEntry | HistGap`。
+- `sessions(): Array<{ key: SessionKey; firstCursor: number; lastCursor: number; lastAt: string; segments: number }>`。
+- `read` 与 `subscribe` 的参数都接受 `signal?: AbortSignal`；中止后迭代结束、释放资源。

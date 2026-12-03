@@ -9,6 +9,7 @@
   "devDependencies": { "@loom/cube-switch": "file:../cube-switch" },
   "dependencies": {
     "@botiverse/oar": "0.143.0",
+    "@loom/cube-hist": "file:../cube-hist",
     "@loom/pty-holder": "file:../pty-holder",
     "agent-codex-host": "file:../codex-hosted",
     "agent-tui-runtime": "file:../tui-runtime",
