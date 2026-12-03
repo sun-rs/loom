@@ -53,7 +53,7 @@ export type TuiAttemptLedger = {
 };
 
 export function unresolved(attempt: Attempt): boolean {
-  return !attempt.refused && !attempt.resolution && (!attempt.result || !!attempt.conflict);
+  return !attempt.refused && !attempt.resolution && (!attempt.result || !!(attempt.conflict ?? attempt.issue));
 }
 
 function samePosition(a: NativePosition, b: NativePosition): boolean {
@@ -305,11 +305,16 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     const batch = await read(a.baseline.binding, a.from);
     if (stopped || revision !== readRevision || !canReconcile(a)) return;
     if (!batch || batch.trailing) return;
-    const roots = batch.entries.filter(isRoot);
-    const independent = roots.filter((entry) => isIndependentRoot(entry, r));
-    const candidates = roots.filter((entry) => !isIndependentRoot(entry, r) &&
-      (entry.observedAt === undefined || r.boundary?.observedAt === undefined || entry.observedAt <= r.boundary.observedAt ||
-        (entry.kind === 'input' && matchesInput(entry.text, a))));
+    const independent = batch.entries.filter((entry) => isRoot(entry) && isIndependentRoot(entry, r));
+    const boundaryTime = r.boundary?.observedAt ?? Infinity;
+    const nextRoot = independent[0];
+    const later = new Set(independent.map((entry) => entry.id));
+    const window = nextRoot ? batch.entries.filter((entry) => {
+      if (later.has(entry.id) || (entry.parentId && later.has(entry.parentId))) { later.add(entry.id); return false; }
+      return entry.sequence !== undefined && nextRoot.sequence !== undefined ? entry.sequence < nextRoot.sequence :
+        entry.position.start < nextRoot.position.start || (entry.observedAt !== undefined && entry.observedAt <= boundaryTime);
+    }) : batch.entries;
+    const candidates = window.filter(isRoot);
     const reportReuse = () => {
       for (const entry of independent) {
         if (entry.kind === 'input' && matchesInput(entry.text, a)) {
@@ -324,6 +329,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       }
     };
     if (candidates.length > 1) {
+      if ((candidates[1].observedAt ?? -Infinity) > boundaryTime) return setEndIssue('conflicting_native_turn_end');
       markConflict(a, 'multiple_native_root_candidates', candidates[1].position);
       return;
     }
@@ -355,23 +361,8 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!a.receipt) publishReceipt(a, r, root, root.observedAt, rootWatermark);
     if (stopped || readRevision !== revision || a.conflict || a.resolution || !r.boundary) return;
 
-    const boundaryTime = r.boundary.observedAt ?? Infinity;
-    const nextRoot = roots.find((entry) => !candidates.includes(entry));
-    const later = new Set(independent.map((entry) => entry.id));
-    const window = nextRoot ? batch.entries.filter((entry) => {
-      if (later.has(entry.id) || (entry.parentId && later.has(entry.parentId))) { later.add(entry.id); return false; }
-      return entry.sequence !== undefined && nextRoot.sequence !== undefined ? entry.sequence < nextRoot.sequence :
-        entry.position.start < nextRoot.position.start || (entry.observedAt !== undefined && entry.observedAt <= boundaryTime);
-    }) : batch.entries;
     const trace = traceEnds(window, root);
-    if (!trace || trace.ends.length > 1) {
-      if (a.result) markConflict(a, 'conflicting_native_turn_end');
-      else if (a.issue !== 'conflicting_native_turn_end') {
-        a.issue = 'conflicting_native_turn_end';
-        frame('input', inputState(a), [], undefined, a.request.id);
-      }
-      return;
-    }
+    if (!trace || trace.ends.length > 1) return setEndIssue('conflicting_native_turn_end');
     const entries = window.filter((entry) => trace.connected.has(entry.id));
     const decoded = trace.ends[0];
     const derived = decoded ? null : profile.resolveEnd?.({ input: root, entries: window, started: r.started, boundary: r.boundary });
@@ -383,12 +374,18 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
         anchor.position.start < root.position.end || (latestNativeTime(end) ?? -Infinity) < earliestRoot ||
         (end.observedAt ?? Infinity) > boundaryTime || (latestNativeTime(anchor) ?? -Infinity) < earliestRoot ||
         (anchor.observedAt ?? Infinity) > boundaryTime) {
-      if (a.result) markConflict(a, 'conflicting_native_turn_end');
+      if (a.result) setEndIssue('conflicting_native_turn_end');
       return;
     }
     a.audited = batch.watermarkAt(batch.entries.find((entry, i) => entry !== window[i])?.position.start ?? batch.watermark.end);
     if (!a.result) finalFrame(a, r, root, anchor, end);
+    else setEndIssue();
     reportReuse();
+    function setEndIssue(issue?: string): void {
+      if (a.issue === issue) return;
+      a.issue = issue;
+      frame(issue && a.result ? 'input-conflict' : 'input', { ...inputState(a), priorEnd: a.result }, [], undefined, a.request.id);
+    }
   }
 
   function refresh(): Promise<void> {

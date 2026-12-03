@@ -181,20 +181,18 @@ export function createTuiSession(
     function settle(attempt: Attempt, received?: HolderSendResult): ResponseBody {
       const write = received?.actionId === request.id ? received : undefined;
       const submit = write?.submit;
-      attempt.writePending = !write || (submit?.outcome === 'unknown' && submit.reason === 'receipt_missing');
-      if (write?.outcome === 'zero' && write.paste.outcome === 'zero') {
-        attempt.refused = write.paste.reason;
-        evidence.active = undefined;
-        return { kind: 'rejected', code: 'runtime_refused', reason: attempt.refused, native: { write } };
-      }
-      attempt.enter = write?.outcome === 'submitted' ? 'written' :
-        submit?.outcome === 'zero' ? 'not_sent' : 'unknown';
+      attempt.refused = write?.paste.outcome === 'zero' && submit?.outcome === 'zero' ? write.paste.reason : undefined;
+      attempt.writePending = attempt.refused === undefined &&
+        (write?.paste.outcome !== 'full' || (submit?.outcome !== 'zero' && submit?.outcome !== 'full'));
+      attempt.enter = attempt.writePending ? 'unknown' : submit?.outcome === 'full' ? 'written' : 'not_sent';
       attempt.submitInvoked = attempt.enter !== 'not_sent';
       if (write?.paste.outcome === 'full') attempt.phases = ['input_accepted'];
-      const reason = submit && 'reason' in submit ? submit.reason : 'holder_write_effect_unknown';
-      if (attempt.enter !== 'written') attempt.issue = reason;
-      frame('input', inputState(attempt));
+      const reason = attempt.refused ?? (submit && 'reason' in submit ? submit.reason : 'holder_write_effect_unknown');
+      attempt.issue = attempt.enter === 'written' ? 'native_receipt_pending' : reason;
+      if (attempt.refused !== undefined && evidence.active === attempt) evidence.active = undefined;
+      frame('input', { ...inputState(attempt), write }, [], undefined, request.id);
       void refresh();
+      if (attempt.refused !== undefined) return { kind: 'rejected', code: 'runtime_refused', reason, native: { write } };
       if (attempt.enter !== 'written') return { kind: 'rejected', code: 'runtime_refused', reason,
         native: { ...inputState(attempt), write, kind: 'verifying', retryable: false } };
       return { kind: 'accepted', native: { ...inputState(attempt), write } };
@@ -312,7 +310,7 @@ export function createTuiSession(
     const a = attempts.get(inputId);
     if (!a || a.request.seq !== afterSeq) return { kind: 'verifying', reason: 'unknown_input_attempt' };
     if (a.resolution) return { kind: 'resolved', resolution: a.resolution };
-    if (a.result && !a.conflict) {
+    if (a.result && !unresolved(a)) {
       const record = a.result.openId === openId ? kernel.records()[a.result.seq] : undefined;
       const reply = record?.kind === 'frame' && record.body.events.find((event) => event.kind === 'text_delta');
       return reply ? { ...a.result, text: reply.text } : a.result;

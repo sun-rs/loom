@@ -413,7 +413,7 @@ test('Enter lost with unknown effect, no replay of paste or Enter', async (t) =>
   assert.deepEqual(f.host.writes.map((write) => write.kind), ['paste', 'submit']);
 });
 
-test('late exact receipt and Stop may close the original attempt after Enter receipt loss', async (t) => {
+test('matching native input and Stop cannot close an attempt with an unknown Enter receipt', async (t) => {
   const f = await setup(t);
   f.host.afterSubmit = () => ({ kind: 'unknown', reason: 'enter_receipt_lost' });
   const written = await f.prompt();
@@ -422,10 +422,55 @@ test('late exact receipt and Stop may close the original attempt after Enter rec
   await f.root(0, f.matched());
   await f.answer(1);
   f.settleRound(terminal());
-  await f.session.refresh();
-  assert.equal(f.outcome(written.seq).kind, 'ended');
+  await checkNoResult(f, written.seq);
   assert.equal(f.session.inputStatus(f.inputId)?.written, false);
   assert.equal(f.host.writes.length, 2);
+});
+
+test('agy only cuts the prior window at a root independently confirmed by the holder', async (t) => {
+  for (const mode of ['three-precise', 'three-coarse', 'three-precise-control', 'three-coarse-control',
+    'unproven', 'proven', 'unproven-tool-first', 'proven-tool-first'] as const) {
+    await t.test(mode, async (t) => {
+      const f = await setup(t);
+      const sent = await f.prompt();
+      const stamp = (ms: number) => new Date(initialTime + ms).toISOString();
+      const coarse = stamp(0).replace('.000Z', 'Z');
+      const tool = { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'RUNNING', tool_calls: [{ name: 'read_file' }],
+        created_at: mode.endsWith('-control') ? stamp(7) : coarse };
+      f.advance('working', 0);
+      await f.root(0, f.matched());
+      await f.answer(1);
+      f.settleRound(terminal());
+      await f.session.refresh();
+      assert.equal(f.outcome(sent.seq).kind, 'ended');
+      const proven = !mode.startsWith('unproven');
+      if (proven) f.advance('working', 1);
+      if (mode.endsWith('tool-first')) {
+        await f.row(3, tool);
+        await f.session.refresh();
+        assert.equal(f.outcome(sent.seq).kind, 'verifying');
+      }
+      await f.root(2, 'independent second root', { created_at: stamp(6) });
+      if (!proven) {
+        await f.session.refresh();
+        assert.equal(f.outcome(sent.seq).kind, 'verifying');
+      }
+      if (!mode.endsWith('tool-first')) await f.row(3, tool);
+      await f.session.refresh();
+      assert.equal(f.outcome(sent.seq).kind, proven ? 'ended' : 'verifying');
+      if (mode.startsWith('three')) {
+        await f.answer(4, 'second reply');
+        f.settleRound(terminal(2, 4), fullyIdle, 2);
+        f.advance('working', 2);
+        await f.root(5, 'third root', { created_at: mode.startsWith('three-coarse') ? coarse : stamp(12) });
+        await f.answer(6, 'third reply');
+        f.settleRound(terminal(5, 6), fullyIdle, 3);
+      } else if (!proven) f.advance('working', 1);
+      await f.session.refresh();
+      assert.equal(f.outcome(sent.seq).kind, 'ended');
+      assert.equal(f.semanticEvents().filter((event) => event.kind === 'turn_ended').length, 1);
+    });
+  }
 });
 
 test('disconnect plus done snapshot restores current state but cannot validate the old turn', async (t) => {

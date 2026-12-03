@@ -46,3 +46,7 @@ Super 的 FIX-2 审批及 agy 适配保留的上游原件已写入出处记录�
 ## FIX-4
 
 独立新根与工具步同批或分批写入时，工具步的整秒时间均未撤销旧轮完成。无时间戳的旧步在第三轮开始后补落，仍由原 profile 否决旧完成。agy 83/83，严格 TypeScript 检查与接口字节比对通过。 [骨架 FIX-4](../tui-runtime/REPORT.md#fix-4)
+
+## FIX-5
+
+新根取得 holder working 证实时，按根与父链切窗，保留三轮混合精度下的旧结案。无新边界或根仍未落盘时，旧轮保持待核实。未知 Enter 即使有匹配原生根和 Stop 也保持 pending。agy 92/92，严格 TypeScript 检查与接口字节比对通过。 [骨架 FIX-5](../tui-runtime/REPORT.md#fix-5)

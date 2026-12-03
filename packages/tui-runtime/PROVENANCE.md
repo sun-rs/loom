@@ -52,15 +52,17 @@ Super 的 FIX-3 授权覆盖审计阻断 1–3，生产自写上限 40 行。本
 
 Super 的 FIX-4 授权限审计三项，新增或改写上限 30 行。本轮生产新增侧 30 行、删除侧 33 行。holder 负责最终结算，运行时只接 OAR 控制、取消信号与原生根归属。Orca／OAR 没有这个三方接口的直接组合实现。 [FIX-3 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-3-AUDIT.md>)
 
+Super 的 FIX-5 授权限于回执终态、统一输入投影及已证实根切窗，生产新增侧 30 行、删除侧 35 行。保持 Orca 原生规则、OAR kernel 与 holder 端口。变动只涉及项目的跨源证据组合。 [FIX-4 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-4-AUDIT.md>)
+
 | 本地文件 | 标记 | 行数 | 为什么 Orca／OAR 没有可直接复制的对应实现 |
 | --- | --- | ---: | --- |
 | `src/index.ts` | 获批自写 | 87 | 已用 OAR `defineRuntime` 和 registry。OAR 把拥有者仲裁交给应用，Orca 的终端拥有权绑定其运行时与终端实例。这里的两种应用租约和同进程跨 open 未决账本槽是项目规则。 |
-| `src/session.ts` | 获批自写 | 395 | 保留 OAR kernel 和 `sealSession`，委托 holder 写入。新增的取消接线使发送响应丢失后的同 ID 终态回查独立于刷新。OAR 与 Orca 都没有将 holder 终态与冻结转录及人工核销关联成 OAR 会话的实现。 |
-| `src/session-evidence.ts` | 获批自写 | 459 | 沿用原生终态裁决处理迟到反证。FIX-4 删除刷新中的回执轮询，按独立根的步号和父链收窄原生窗口，并保持水位与窗口一致。跨 open 账本只引用原生坐标和控制身份。 |
+| `src/session.ts` | 获批自写 | 393 | 保留 OAR kernel 和 `sealSession`，委托 holder 写入。直接结果与独立回查共用逐段结算及 OAR 输入帧。OAR 与 Orca 都没有将 holder 终态与冻结转录及人工核销关联成 OAR 会话的实现。 |
+| `src/session-evidence.ts` | 获批自写 | 456 | 沿用原生终态裁决处理迟到反证。先以已获 holder 证实的根和父链切窗，再裁决同窗根与终态冲突。跨 open 账本只引用原生坐标和控制身份。 |
 | `src/transcript.ts` | 获批自写 | 85 | 对照 Orca `claude-transcript-cursor.ts` 和 `transcript-poll.ts` 的轮询及偏移接口，其目标为读回 provider 历史。这里还需要授权文件的普通文件校验、文件代、LF 水位及冻结前缀 SHA-256 验证，OAR 没有通用 JSONL 对账端口。 |
 | `src/claude-profile.ts` | 获批自写 | 68 | 已复用 Orca 的消息、错误和终态谓词。这里增加 `PtyBinding` 绑定过滤及字节坐标与原生因果链的 OAR 终态映射。Orca 现有读口输出 journal/UI 行，OAR 的 Claude adapter 消费结构化通道。 |
 | `src/mock-pty-host.ts` | 获批自写 | 134 | 仅供测试注入状态、草稿和物理写故障，OAR scripted 在已归一化事件处注入。统一发送结果投影函数从 HOST-1 `holder-send-result.ts` 复制，供 Mock 使用。 |
-| `test/runtime.test.ts` | 获批自写 | 830 | 沿用已录制 JSONL 与 OAR NDJSON，其他断言是本卡特有的 holder／OAR 组合与迟到对账回归。Mock 按 HOLDER-1 R1 的终态等待端口验证回执顺序、挂起、超时和取消。 |
+| `test/runtime.test.ts` | 获批自写 | 912 | 沿用已录制 JSONL 与 OAR NDJSON，其他断言是本卡特有的 holder／OAR 组合与迟到对账回归。Mock 覆盖未知和失败回查、直接和后台终态投影、挂起、超时及取消。 |
 
 ## 迁移文件与样本
 

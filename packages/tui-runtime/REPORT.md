@@ -65,3 +65,11 @@ Orca 的 `agent-prompt-submission-verification.ts` 以 lifecycle、hook 和屏�
 在 `e9e50cf8` 上先复现三项失败。修后骨架 62/62、agy 83/83，两包严格 TypeScript 检查及共用接口逐字节比对均通过。生产 diff 新增或改写 30 行、删除侧 33 行。`session.ts` 395 行。 [FIX-3 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-3-AUDIT.md>)
 
 运行时使用 Mock 验证 HOLDER-1 R1 的共享终态、取消与超时。核对 holder 提交 `86591038`，服务端在途回查已等待同一结果，`OrcaPtyHost.getSendReceipt` 客户端仍为双参数。运行时端口传入可选 `AbortSignal`，真实客户端向 v68 请求转发取消信号仍需 HOLDER-1 接通。
+
+## FIX-5
+
+- 逐段使用 holder 回执结算。只有确认的零写或全写组合进入终态，任何未知、部分写、缺行或读账错误都保持 pending。原生根与 Stop 齐备也不能认领 pending 请求。此政策取代 FIX-4 对未知写效果的处理。
+- 直接返回与同 actionId 回查使用同一个结算函数。两种路径的全零回执都发出 `refused/not_sent` 输入帧，成功提交都发出 `written/native_receipt_pending` 输入帧。帧包含 holder 回执。
+- 只有 holder 新 working 和独立原生根都已证实时才切窗。先切窗再判同窗根冲突，保留三轮混合精度下的旧结案。工具先落盘且归属未定时报告待核实，确认新根后复用旧结案，历史 `turn_ended` 只发一次。
+
+在 `115d3dac` 上先复现失败。修后骨架 77/77、agy 92/92，包含审计 `lookup.log` 与 `multi.log` 的各变体。两包严格 TypeScript 检查和共用接口逐字节比对通过。生产新增或改写 30 行、删除 35 行，`session.ts` 393 行。另核对 holder 提交 `b8b1f034` 已向 v68 请求转发 `AbortSignal`。本轮回放使用 Mock 与临时转录。 [FIX-4 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-4-AUDIT.md>)
