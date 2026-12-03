@@ -77,7 +77,7 @@ Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。�
 | `pty-write-side.ts` | 获批自写（原 59 行）＋胶水 | Super 追加 62 批准原四个写侧函数。按 L1 裁定增加 createWritePort 接线，由 service.ts 组合根向 holder 注入。复用已抽取的摄入等待和回执读写。由 HOST-1 管理读、写动作 ID、取消和观察生命周期。 |
 | `paste-payload.ts` | 胶水 | 兼容纯文本和已有括号粘贴帧，复用 Orca 编码和输入上限。 |
 | `screen-draft.ts` | 获批自写（89 行） | 串联同步投影与现有 composer、权限规则。包括 agy 单行的光标绑定和逐字草稿回读；现有 Orca 规则只证明框或存在草稿。 |
-| `write-receipts.ts` | 获批自写（原 136 行，追加 63 净增 8 行，本轮复用共享契约类型） | 经 HOST-1 转达，Super 批准追加 63 的跳过阶段结算胶水。跳过阶段一次插入完整的零字节回执，主键冲突时读原行。Node 内置 node:sqlite 以 actionId 先落意图再结算，去重、查询并保存系统字节数。Orca 的 notify 回执只证明传输交接，Runtime 回执未落物理 owner 的 syscall 结果。 |
+| `write-receipts.ts` | 获批自写（原 136 行，追加 63 净增 8 行，共用契约类型，R2 共用读账降级） | 经 HOST-1 转达，Super 批准追加 63 的跳过阶段结算胶水。跳过阶段一次插入完整的零字节回执，主键冲突时读原行。R2 经批准抽出 readActionReceipts 供组合根和 OwnerInput 共用原有两段降级。Node 内置 node:sqlite 以 actionId 先落意图再结算，去重、查询并保存系统字节数。Orca 的 notify 回执只证明传输交接，Runtime 回执未落物理 owner 的 syscall 结果。 |
 | `fixtures/fake-composer.ts` | 获批自写（测试夹具） | 模拟 composer、忙碌与弹窗的最小假 CLI。 |
 | `test/owner-input.test.ts` | 胶水（测试） | 专项用例，接好真实 Unix PTY、xterm、SQLite 与本包假 CLI。 |
 | `test/prepare-node-pty.ts` | 原样（原型） | 从 `/Users/sun/Code/exp-relay/orca-pty-host/src/prepare-node-pty.ts` 继承。原型据同提交的 `src/main/providers/local-pty/local-pty-executable-spawn.ts` 裁掉应用平台布局。 |

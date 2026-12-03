@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test'
 import xterm from '@xterm/headless'
 import { spawn } from 'node-pty'
 import type { PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
-import { createOwnerInputFactory, createWritePort, OwnerInput, ReceiptLedger, inspectDraft, paste as writePaste, releaseWrite, submit } from '../index.ts'
+import { createOwnerInputFactory, createWritePort, OwnerInput, ReceiptLedger, inspectDraft, paste as writePaste, releaseWrite, submit, readActionReceipts } from '../index.ts'
 import type { OwnerView } from '../owner-input.ts'
 import { projectTerminalVisibleLines } from '../upstream/src/main/daemon/emulation/terminal-screen-projection.ts'
 import { readHeadlessTerminalRows } from '../upstream/src/main/daemon/emulation/headless-terminal-rows.ts'
@@ -150,6 +150,29 @@ async function stage(fixture: Fixture, text = fixtureText): Promise<void> {
   await paste(fixture, text)
   assert.equal(await inspectDraft(fixture.owner, fixtureAction, fixture.status, text), 'exact')
 }
+
+test('receipt reads degrade identically on ledger open and lookup failures', (t) => {
+  const directory = tempDirectory(t)
+  const unavailable = {
+    outcome: 'unknown', requested: null, written: null, reason: 'receipt_store_unavailable'
+  }
+  const expected = { paste: unavailable, submit: unavailable }
+
+  assert.deepEqual(readActionReceipts(() =>
+    new ReceiptLedger(join(directory, 'missing', 'receipts.sqlite')).lookup('S', fixtureAction)
+  ), expected)
+
+  const receipts = new ReceiptLedger(join(directory, 'receipts.sqlite'))
+  const owner = new OwnerInput({
+    receipts, sessionId: 'S',
+    readView: () => assert.fail('receipt lookup must not read the terminal'),
+    writeSync: () => assert.fail('receipt lookup must not write the PTY'),
+    resizeSync: () => assert.fail('receipt lookup must not resize the PTY')
+  })
+  assert.deepEqual(owner.lookupReceipt(fixtureAction), receipts.lookup('S', fixtureAction))
+  receipts.close()
+  assert.deepEqual(owner.lookupReceipt(fixtureAction), expected)
+})
 
 test('invariant [persistence] a skipped stage records zero bytes without entering the PTY write path', async (t) => {
   const f = await fakeOwner(t)

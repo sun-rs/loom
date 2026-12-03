@@ -18,6 +18,17 @@ export function unknownReceipt(reason: string, requested: number | null = null):
   return { outcome: 'unknown', requested, written: null, reason }
 }
 
+export function readActionReceipts(read: () => ActionReceipts): ActionReceipts {
+  try {
+    return read()
+  } catch {
+    return {
+      paste: unknownReceipt('receipt_store_unavailable'),
+      submit: unknownReceipt('receipt_store_unavailable')
+    }
+  }
+}
+
 function readReceipt(row: Omit<ReceiptRow, 'fingerprint'> | undefined): WriteReceipt {
   if (!row) return unknownReceipt('receipt_missing')
   if (row.outcome === null) return unknownReceipt('write_completion_unrecorded', row.requested)

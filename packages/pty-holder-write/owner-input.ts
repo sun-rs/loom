@@ -24,6 +24,7 @@ import {
   type ReceiptLedger,
   type WriteReceipt,
   type WriteStage,
+  readActionReceipts,
   unknownReceipt
 } from './write-receipts.ts'
 
@@ -247,14 +248,7 @@ export class OwnerInput {
   }
 
   lookupReceipt(actionId: string): ActionReceipts {
-    try {
-      return this.options.receipts.lookup(this.options.sessionId, actionId)
-    } catch {
-      return {
-        paste: unknownReceipt('receipt_store_unavailable'),
-        submit: unknownReceipt('receipt_store_unavailable')
-      }
-    }
+    return readActionReceipts(() => this.options.receipts.lookup(this.options.sessionId, actionId))
   }
 
   manualWrite(data: string, admit?: Admission): Promise<number> {
