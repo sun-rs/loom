@@ -11,9 +11,6 @@ Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。�
 | `LICENSE` | 原样 | 内容与上游相同。 |
 | `src/main/daemon/emulation/headless-terminal-rows.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `2+/2-`。 |
 | `src/main/daemon/emulation/terminal-screen-projection.ts` | 裁剪 | 保留可见行投影和草稿复原。删滚屏尾部投影，改用结构化 emulator 接口。 `8+/36-`。 |
-| `src/main/daemon/server/daemon-request-router.ts` | 裁剪 | 保留 Orca write/resize、record/clear input 与 session-lost。用 HOST-1 请求形状，转交 owner 队列。 `33+/284-`。 |
-| `src/main/daemon/transport/client/daemon-client-notify-settlement.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `3+/3-`。 |
-| `src/main/daemon/transport/client/daemon-responsive-deadline.ts` | 原样 | 内容与上游相同。 |
 | `src/main/runtime/agent-state-rules/active-agent-state-rules.ts` | 裁剪 | 保留随包规则与惰性编译缓存，删规则热替换。 `3+/21-`。 |
 | `src/main/runtime/agent-state-rules/agent-state-rule-matchers.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `1+/1-`。 |
 | `src/main/runtime/agent-state-rules/agent-state-rule-pattern-safety.ts` | 原样 | 内容与上游相同。 |
@@ -57,8 +54,6 @@ Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。�
 | `src/shared/agent-launch/startup/agent-tui-input-clear.ts` | 原样 | 原样保留清理与行计数。释放票据时保留草稿，粘贴时序使用行计数。 |
 | `src/shared/agent-status/identity/terminal-agent.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `1+/1-`。 |
 | `src/shared/cli/orca-cli-command-name.ts` | 裁剪 | 保留平台 CLI 名函数供配置表，删桌面 AppEnvironment 判定。 `0+/12-`。 |
-| `src/shared/json-stream/bounded-utf8-prefix.ts` | 原样 | 内容与上游相同。 |
-| `src/shared/json-stream/main-process-ndjson-framer.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `2+/2-`。 |
 | `src/shared/schema/lazy-zod-schema.ts` | 原样 | 内容与上游相同。 |
 | `src/shared/terminal/input/dsh-composer-draft.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `1+/1-`。 |
 | `src/shared/terminal/input/terminal-composer-draft.ts` | 裁剪＋获批自写 | 保留既有画面和游标判定。Super 已批准新增精确草稿读取 +48 行。上游普通显示投影会 trim，需保留空格、闭合边框和完整可见草稿才能决定同一草稿是否可提交。 `48+/2-`。 |
@@ -66,13 +61,12 @@ Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。�
 | `src/shared/terminal/input/terminal-cursor-line-context.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `3+/3-`。 |
 | `src/shared/terminal/input/terminal-grid-cursor-line-context.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `3+/3-`。 |
 | `src/shared/terminal/input/terminal-input.ts` | 裁剪 | 保留既有 16 MiB 限制及 UTF-8 测量，删剪贴板预算、分块和 UI 错误消息。 `1+/71-`。 |
-| `src/shared/terminal/pty/lifecycle/pty-write-settlement.ts` | 原样 | 内容与上游相同。 |
 | `src/shared/terminal/runtime/runtime-terminal-contracts.ts` | 裁剪 | 只保留画面行、投影、读端和阻塞原因，移除其它终端 IPC 类型。 `2+/316-`。 |
 | `src/shared/terminal/viewport/terminal-line-applied-columns.ts` | 原样 | 内容与上游相同。 |
-| `src/shared/text/own-retained-string.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `1+/1-`。 |
-| `src/shared/text/owned-utf16-suffix.ts` | 原样 | 内容与上游相同。 |
 | `src/shared/text/regex-escaping.ts` | 原样 | 内容与上游相同。 |
 | `src/shared/text/utf8-byte-limits.ts` | 原样 | 内容与上游相同。 |
+
+按 ARCHITECTURE.md 的 L1 职责收口，本包已移除测试用 daemon-request-router 和 daemon-client-notify-settlement 复制件及仅供其使用的六份依赖。服务路由、socket notify、v68 对外收发由 HOST-1 及其共享协议端处理。本包保留 owner 内部的读屏、排队、物理写和回执测试。
 
 | 本地文件 | 分类 | 作用及审批依据 |
 | --- | --- | --- |

@@ -2,5 +2,3 @@ export { createOwnerInputFactory, type OwnerInputFactoryOptions, type OwnerSessi
 export { OwnerInput, type OwnerInputOptions, type OwnerView } from './owner-input.ts'
 export { inspectDraft, paste, submit, releaseWrite } from './pty-write-side.ts'
 export { ReceiptLedger, type ActionReceipts, type WriteReceipt, type WriteStage } from './write-receipts.ts'
-export { DaemonWriteRouter } from './upstream/src/main/daemon/server/daemon-request-router.ts'
-export { writeNotifyWithSettlement } from './upstream/src/main/daemon/transport/client/daemon-client-notify-settlement.ts'

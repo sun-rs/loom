@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeSync } from 'node:fs'
-import { createServer, createConnection } from 'node:net'
-import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +9,7 @@ import { test, type TestContext } from 'node:test'
 import xterm from '@xterm/headless'
 import { spawn } from 'node-pty'
 import type { PtySnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/pty-host-contract.ts'
-import { createOwnerInputFactory, DaemonWriteRouter, OwnerInput, ReceiptLedger, inspectDraft, paste as writePaste, releaseWrite, submit, writeNotifyWithSettlement } from '../index.ts'
+import { createOwnerInputFactory, OwnerInput, ReceiptLedger, inspectDraft, paste as writePaste, releaseWrite, submit } from '../index.ts'
 import type { OwnerView } from '../owner-input.ts'
 import { projectTerminalVisibleLines } from '../upstream/src/main/daemon/emulation/terminal-screen-projection.ts'
 import { readHeadlessTerminalRows } from '../upstream/src/main/daemon/emulation/headless-terminal-rows.ts'
@@ -392,7 +390,7 @@ test('an agy permission frame revokes a ticket even after the frame is dismissed
   assert.equal(f.writes.length, 1)
 })
 
-test('v68 writes reach the same owner through the authorized manual route', async (t) => {
+test('the factory passes authorized keys and resize to the same owner', async (t) => {
   const f = await fakeOwner(t)
   const ledger = new ReceiptLedger(f.path)
   t.after(() => ledger.close())
@@ -415,40 +413,8 @@ test('v68 writes reach the same owner through the authorized manual route', asyn
   assert.equal(await inspectDraft(owner, fixtureAction, f.status), 'unknown')
   manualHeld = false
   assert.equal(await inspectDraft(owner, fixtureAction, f.status), 'empty')
-  const router = new DaemonWriteRouter<string>({
-    host: {
-      write: (_id, text) => owner.manualWrite(text, () => { events.push('authorized') }),
-      resize: (_id, cols, rows) => owner.resize(cols, rows)
-    },
-    attachments: {
-      recordInput: (id) => { events.push('record:' + id) },
-      clearInput: (id) => { events.push('clear:' + id) }
-    },
-    isSessionNotFound: () => false,
-    sendSessionLostEvent: () => assert.fail('Unexpected session loss')
-  })
-  await router.write('client', 'S', 'm')
-  await router.resize('client', 'S', 90, 30)
+  assert.equal(await owner.manualWrite('m', () => { events.push('authorized') }), 1)
+  await owner.resize(90, 30)
   await f.waitForPaint('❯ m')
-  assert.deepEqual(events, ['record:S', 'authorized', 'manual:m', 'resize:90x30'])
-})
-
-test('Orca socket settlement still means transport delivery only', async (t) => {
-  const path = join(tempDirectory(t), 'daemon.sock')
-  const server = createServer()
-  t.after(() => server.close())
-  server.listen(path)
-  await once(server, 'listening')
-  const connecting = once(server, 'connection')
-  const socket = createConnection(path)
-  t.after(() => socket.destroy())
-  const [peer] = await connecting
-  t.after(() => peer.destroy())
-  const message = { id: 'rpc-1', type: 'write', payload: { sessionId: 'S', data: 'raw key' } }
-  const received = once(peer, 'data')
-  const settlement = await writeNotifyWithSettlement({
-    socket, message, timeoutMs: 500, onUndeliverable: () => assert.fail('Unexpected socket loss')
-  })
-  assert.deepEqual(settlement, { outcome: 'accepted' })
-  assert.deepEqual(JSON.parse(String((await received)[0])), message)
+  assert.deepEqual(events, ['authorized', 'manual:m', 'resize:90x30'])
 })
