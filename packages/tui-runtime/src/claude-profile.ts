@@ -63,6 +63,7 @@ export const claudeProfile: TuiProfile = {
         return { ...base, kind: 'end', text, messageId: message.messageId, outcome: { kind: 'completed' } };
       }
     }
-    return message || (row.type === 'system' && row.subtype === 'turn_duration') ? { ...base, kind: 'link' } : null;
+    if (row.type === 'system' && row.subtype === 'turn_duration') return { ...base, kind: 'neutral' };
+    return message ? { ...base, kind: 'link' } : null;
   },
 };

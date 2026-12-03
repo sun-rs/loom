@@ -23,6 +23,7 @@ export type NativeEntry =
   | (NativeEntryBase & { readonly kind: 'input'; readonly text: string })
   | (NativeEntryBase & { readonly kind: 'boundary' })
   | (NativeEntryBase & { readonly kind: 'link' })
+  | (NativeEntryBase & { readonly kind: 'neutral' })
   | (NativeEntryBase & {
       readonly kind: 'end';
       readonly outcome: TurnOutcome;

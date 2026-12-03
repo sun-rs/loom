@@ -303,6 +303,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     const batch = await read(a.baseline.binding, a.from);
     if (stopped || revision !== readRevision || !canReconcile(a)) return;
     if (!batch || batch.trailing) return;
+    const chainRecords = batch.entries.filter((entry) => entry.kind !== 'neutral');
     const roots = batch.entries.filter(isRoot);
     const independent = roots.filter((entry) => isIndependentRoot(entry, r));
     const boundaryTime = r.boundary?.observedAt ?? Infinity;
@@ -331,7 +332,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       markConflict(a, 'unrelated_native_root_input', root.position);
       return;
     }
-    const linkedRoot = roots.find((entry) => entry !== root && batch.entries.some((parent) =>
+    const linkedRoot = roots.find((entry) => entry !== root && chainRecords.some((parent) =>
       parent.id === entry.parentId && (parent.observedAt ?? -Infinity) <= boundaryTime));
     if (linkedRoot) return markConflict(a, 'multiple_native_root_candidates', linkedRoot.position);
     const rootWatermark = batch.watermarkAt(root.position.end);
@@ -356,7 +357,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!a.receipt) publishReceipt(a, r, root, root.observedAt, rootWatermark);
     if (stopped || readRevision !== revision || a.conflict || a.resolution || !r.boundary) return;
 
-    const entries = !batch.unexplained && Number.isFinite(boundaryTime) && proveChain(batch.entries, root, a.sentAfter, boundaryTime);
+    const entries = !batch.unexplained && Number.isFinite(boundaryTime) && proveChain(chainRecords, root, a.sentAfter, boundaryTime);
     if (!entries) return setEndIssue('conflicting_native_turn_end');
     const anchor = entries[entries.length - 1];
     const end = anchor.kind === 'end' ? anchor : profile.resolveEnd?.({ input: root, entries, started: r.started, boundary: r.boundary });

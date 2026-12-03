@@ -89,3 +89,11 @@ Claude 与 agy 共用单链完成证明。发送前水位之后、holder 终态�
 转录读取保留解码失败这一事实。缺时间、缺父、缺步号、坏步号及未知原生类型均无法作为完成依据。Claude 解码原生终稿，agy 将已绑定的 Stop 信号和链尾记录转成统一终态。两包的链和终稿资格由同一处判定。混合精度歧义仍作待核实。
 
 在 `eee48eb1` 上先运行 30 组审计用例。修后骨架 117/117、agy 118/118，涵盖正常单轮、合法乱序、审计反例及迟到解码失败。严格 TypeScript 检查和共用接口逐字节比对通过。生产新增或改写 40 行、删除 64 行，净删 24 行。`session.ts` 393 行。验证使用 Mock 和临时转录。 [FIX-6 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-6-AUDIT.md>)
+
+## FIX-8
+
+Claude 将 `system/turn_duration` 解码为中性元数据，保留原生历史和转录水位。链验证从输入归属到终稿均略过这类记录。沿用 Orca `833d887e:src/main/claude/transcripts/claude-transcript-import-plan.ts` 的原有类型判定，范围限于本次录制中的耗时记录。
+
+仓内样本与 fixture-lab 样本字节一致。第 8–12 行保留 UUID、父链、原生顺序和相对时间，适配 Mock 会话绑定及冻结输入。该正例修前为 verifying。修后全五行、终稿后迟到耗时行、省略耗时行及权限恢复四个回放均为一次收件、一次完成。终稿后追加真实工具仍使结果待核实。
+
+骨架 117/117、agy 118/118，严格 TypeScript 检查及共用接口比对通过。生产新增或改写 7 行，测试改写 8 行。按追加 71，本轮交付范围限于这一项常见场景。 [FIX-7 复审及已知缺口](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-7-AUDIT.md>)

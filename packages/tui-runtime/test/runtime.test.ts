@@ -128,10 +128,10 @@ test('recorded Claude tool chain binds exactly once across blocked and resumed P
   const send = await s.session.promptVerified(body, { inputId });
   assert.equal(send.kind, 'accepted');
   assert.deepEqual(s.session.inputStatus(inputId)?.stages, ['input_accepted']);
-  const native = fixture.slice(7, 11).map((row, i) => ({
+  const native = fixture.slice(7, 12).map((row, i) => ({
     ...row, cwd: binding.cwd, sessionId: binding.nativeId,
     ...(row.session_id ? { session_id: binding.nativeId } : {}),
-    timestamp: new Date(startAt + 100 + i * 50).toISOString(),
+    timestamp: new Date(startAt + 100 + Date.parse(row.timestamp) - Date.parse(fixture[7].timestamp)).toISOString(),
     ...(i === 0 ? { message: { ...row.message, content: `<pasted_content id="once">\n${s.wire()}\n</pasted_content id="once">` } } : {}),
   }));
   s.advance('working', 120);
@@ -148,7 +148,7 @@ test('recorded Claude tool chain binds exactly once across blocked and resumed P
   await s.session.refresh();
   assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 0);
   const waiting = s.session.awaitTurnEnd(send.seq, inputId, 500);
-  s.advance('done', 490, 2);
+  s.advance('done', 7000, 2);
   await s.session.refresh();
   const ended = await waiting;
   assert.equal(ended.kind, 'ended');
@@ -161,17 +161,17 @@ test('recorded Claude tool chain binds exactly once across blocked and resumed P
     reduceConversation(state, record), initialConversation()).inputs.values()];
   assert.equal(conversation.find((i) => i.inputId === inputId)?.observations.length, 1);
   assert.equal(s.session.turnEndAfter(send.seq + 1, inputId).kind, 'verifying');
-  s.advance('idle', 590, 2);
-  s.advance('working', 720, 2);
-  const reused = s.input(s.wire(), randomUUID(), 700);
+  s.advance('idle', 7100, 2);
+  s.advance('working', 7200, 2);
+  const reused = s.input(s.wire(), randomUUID(), 7150);
   await s.write([reused]);
   const conflicts = () => s.session.records().filter((r) => r.kind === 'frame' && r.body.type === 'tui/input-conflict');
   await s.session.refresh();
   const notices = conflicts();
   assert.equal(notices.length, 1);
-  await s.write([s.final(reused.uuid, { offset: 900 })]);
+  await s.write([s.final(reused.uuid, { offset: 7400 })]);
   await s.session.refresh();
-  await s.write([s.input('later human input', randomUUID(), 1100)]);
+  await s.write([s.input('later human input', randomUUID(), 7500)]);
   await s.session.refresh();
   assert.deepEqual(conflicts(), notices);
   assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 1);
