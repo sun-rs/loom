@@ -1,4 +1,4 @@
-FIX-1 已迁入 cube/codex-hosted，审计 10 项的专项复现通过。离线原生 TUI 验证了显示与恢复，唯一一次真机试跑只确认到 OAR 首轮完成。
+FIX-1 已迁入 cube/codex-hosted，审计 10 项的专项复现通过。补跑真机完成双向共连、steer、中断和重连恢复，原生请求和推理记录均为 Sol。
 
 ## 初版交付与接入
 
@@ -105,7 +105,7 @@ hc run --bg --no-notify --name "$terminal" --cwd "$test_cwd" -- \
 
 ### 原生 TUI 与真机结果
 
-- 唯一一次真机命令为 `node test/hosted-live.ts --default-pro`。Codex 0.173.0 返回默认 ChatGPT Pro 和 Sol。预命名空线程可通过宿主和 OAR 续接，OAR 的一个小问题返回 `prompted` 并收到已完成的原生回合。脚本在 TUI 显示 96 的检查退出 1。随后仅用无凭据夹具复现了原生 TUI 对远程权限覆盖的拒绝，并核对其启动 RPC、字段和验收脚本。证据停在 OAR 首轮，无法确认这次真机的 TUI 收发、steer、双向中断或 Luna 零调用。验收不读取提供方调用清单，也不再使用常量零计数。
+- 初轮真机命令为 `node test/hosted-live.ts --default-pro`。Codex 0.173.0 返回默认 ChatGPT Pro 和 Sol。预命名空线程可通过宿主和 OAR 续接，OAR 的一个小问题返回 `prompted` 并收到已完成的原生回合。脚本在 TUI 显示 96 的检查退出 1。随后仅用无凭据夹具复现了原生 TUI 对远程权限覆盖的拒绝，并核对其启动 RPC、字段和验收脚本。证据停在 OAR 首轮，无法确认这次真机的 TUI 收发、steer、双向中断或 Luna 零调用。验收不读取提供方调用清单，也不再使用常量零计数。
 - 离线命令 `node test/hosted-live.ts --mock-native` 在合成 HOME 下使用真实 0.173.0 TUI 与模拟 app-server，退出 0。确认首轮前的预命名续接、OAR 回复 96 出现在原生 TUI、OAR 接回保持后端 PID、后端换代后原生 TUI 从同一线程恢复 96 历史。原生 TUI 的反向键入另外做了 raw socket 与守卫 socket 对照，两侧均显示草稿但未观察到对应的 turn/start。反向输入、归属、steer 和双向中断由专项模拟测试覆盖。
 - 验收实验的进程、终端和临时目录均已回收。真机小问答保留在默认 Codex 的会话历史中。
 
@@ -114,3 +114,20 @@ hc run --bg --no-notify --name "$terminal" --cwd "$test_cwd" -- \
 按 [Agent Cube 分层与模块边界](../../../_base/ARCHITECTURE.md) 复核，修正两处旧边界。L2 包不再组装全局注册表，由 L3 的 cubeRuntimes() 消费 createCodexHostedRuntime(host)。Orca 复制件原来向上导入宿主协议及 Unix WS，现由 L2 注入 transport 和解码入口，L0 快照只使用 Orca 字段读取器。
 
 生产入口直接依赖 Node、OAR 和批准的 ws，无跨 L2 包的 import。PTY holder 持有 PtyHost 适配、人工输入租约、统一 send 和持久回执。Codex 的内存来源记录只关联原生事件的 thread、turn、item、client 及队列 ID，投递结果使用 OAR Session。
+
+### 补完真机验收
+
+Super 重新开放额度后，在默认 CODEX_HOME 用 Codex 0.173.0 和 hc 0.1.22 补跑。原生 app-server 的 `account/read` 和模型目录确认 ChatGPT Pro 与 `gpt-6.2-sol`。TUI 由 `hc run` 启动，本地配置位于临时 HOME，账号从远端 app-server 取得。仅在验收环境关闭 Daybreak，关闭 hooks、plugins 和 web search，在只读沙盒使用小问答和纯文本数字任务。
+
+最终 `node test/hosted-live.ts --default-pro` 退出 0。原生 TUI 的输入用其 `resume` 启动提示词提交。为避开续接时 TUI 重发已保存的协作指令，按场景新建预命名线程。每项双端交互及恢复都核对该场景的同一原生线程或回合。
+
+| 场景 | 实收证据 |
+| --- | --- |
+| OAR → TUI | OAR 返回 `prompted`，收到原生回合完成，TUI 显示独立助手输出 96。 |
+| TUI → OAR | TUI 提交 `reply only 43`。归属为 `human`，OAR 的 user_message 与原生 thread、turn、item、client ID 一致。 |
+| TUI working 时 OAR steer | OAR 返回 `steered`。输入回波的 client ID 关联至 TUI 已开始的同一回合。 |
+| 双向中断 | TUI 的 Esc 中断 OAR 开启的回合。OAR 的 `abort()` 中断 TUI 开启的回合。两次均以同一原生 turn ID 收到 `interrupted`。 |
+| OAR 退出与重连 | 退出 OAR 后原 TUI 仍显示同一线程。随后由原生 TUI 续接并完成 71，OAR 接回同一线程且后端 PID 仍为 54090。 |
+| 后端重启恢复 | 宿主 PID 53991 与公开 socket 保持，后端从 54090 变为 72111。原生 TUI 恢复 71 历史，接回复用同一线程。OAR 的新回合收到原生助手 item 83，TUI 同时显示 83。 |
+
+两代守卫拒绝日志仅含 `account/rateLimits/read`、`app/installed` 和 `thread/readState/update`，未记录 Luna 或改路。Codex 原生 trace-safe 日志有 11 条 `codex.websocket_request`，模型全为 Sol。两代和各场景共 5 个原生 rollout trace，7 条 `inference_started` 全为 Sol，0 行解析失败。OAR 先手中断的 TUI 回合收到 `interrupted`，该回合未记录推理启动。模型证据只取 native 日志和 trace 元数据，未读取请求 payload、凭据或提供方调用清单。验收探针只在守卫前转发原始 TUI 报文，记录请求字段名，产品路径未改。 [Codex 原生 trace 格式](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/rollout-trace/src/raw_event.rs) · [Codex 原生请求日志](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/otel/src/events/session_telemetry.rs)

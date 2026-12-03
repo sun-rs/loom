@@ -86,6 +86,6 @@ Super 于 2026-12-03 经 t46x 按追加 58 批准三块业务代码。① Unix W
 | test/mock-app-server.ts | 胶水 | 独立模拟 Codex。夹具管理调用只在测试走私有 mock socket。 |
 | test/hosted.test.ts | 胶水 | 公开接口与审计复现。 |
 | test/websocket.test.ts | 胶水 | 独立对端验证 close、UTF-8 和 Unix 逐跳背压。 |
-| test/hosted-live.ts | 胶水 | 默认账号真机验收与不带凭据的离线原生 TUI 验收。hc 只在验收中查看和输入，生产代码无 hc 依赖。 |
+| test/hosted-live.ts | 胶水 | 默认账号真机验收与不带凭据的离线原生 TUI 验收。真机验收的临时 launcher 收集原生日志，临时 WS 探针记录字段名并原样转发。生产代码无 hc 依赖。 |
 | package.json、package-lock.json、.gitignore | 胶水 | 依赖版本、专项测试入口和工作树忽略规则。 |
 | TASK.md、TASK-FIX-1.md、REPORT.md、PROVENANCE.md | 胶水 | 任务、验收及来源记录。 |
