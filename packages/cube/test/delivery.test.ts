@@ -9,7 +9,6 @@ import { promisify } from 'node:util';
 import { defaultRuntimes } from '@botiverse/oar';
 import { awaitIdle } from '@botiverse/oar/observe';
 import { scriptedRuntime } from '@botiverse/oar/testing';
-import { openHist } from '@loom/cube-hist';
 import { AppServerHost, cubeRuntimes } from '../src/index.ts';
 
 const host = (cwd: string) => new AppServerHost({ cwd, project: 'lost-ack', codexHome: join(cwd, 'codex'), stateDir: cwd,
@@ -20,8 +19,7 @@ if (phase) {
   const codex = agent === 'codex-hosted' ? host(cwd) : undefined;
   if (!codex) defaultRuntimes.list = () => [scriptedRuntime({ id: agent,
     turn: ({ input }) => { appendFileSync(join(cwd, 'native.log'), input + '\n'); } })];
-  const history = openHist(join(cwd, 'history.sqlite'));
-  const runtime = cubeRuntimes({ codex, history }).require(agent);
+  const runtime = cubeRuntimes({ codex }).require(agent);
   const installed = await runtime.installation?.();
   assert.equal(installed?.kind, 'available');
   const session = await runtime.session(installed, { cwd, resume });
@@ -38,15 +36,16 @@ if (phase) {
   assert.deepEqual(next.result, repeated);
   await awaitIdle(session);
   await session.dispose();
-  history.close();
 } else for (const runtime of ['opencode', 'kimi', 'codex-hosted']) test(`${runtime} recovery executes each input only once`, { timeout: 20000 }, async t => {
   const cwd = realpathSync(mkdtempSync('/tmp/cube-delivery-'));
   const codex = runtime === 'codex-hosted' ? host(cwd) : undefined;
   t.after(async () => { await codex?.recycle(); rmSync(cwd, { recursive: true, force: true }); });
   const resume = codex ? (await codex.createThread({ name: 'Lost business confirmation' })).threadId : randomUUID();
   const [inputId, nextId] = [randomUUID(), randomUUID()];
+  const env = { ...process.env, HOME: cwd, XDG_STATE_HOME: runtime === 'kimi' ? undefined : join(cwd, 'state'),
+    CUBE_HIST_PATH: codex ? join(cwd, 'override', 'history.sqlite') : undefined };
   for (const phase of ['first', 'retry']) {
-    await promisify(execFile)(process.execPath, [import.meta.filename, phase, runtime, cwd, resume, inputId, nextId], { timeout: 9000 });
+    await promisify(execFile)(process.execPath, [import.meta.filename, phase, runtime, cwd, resume, inputId, nextId], { timeout: 9000, env });
   }
   if (codex) {
     const threads = JSON.parse(readFileSync(join(cwd, 'codex/mock-rollouts.json'), 'utf8'));
@@ -55,4 +54,6 @@ if (phase) {
   } else {
     assert.equal(readFileSync(join(cwd, 'native.log'), 'utf8'), 'original\nnext\n');
   }
+  const state = runtime === 'kimi' ? join(cwd, '.local', 'state') : join(cwd, 'state');
+  assert.equal(readFileSync(env.CUBE_HIST_PATH ?? join(state, 'cube', 'hist.sqlite')).subarray(0, 15).toString(), 'SQLite format 3');
 });

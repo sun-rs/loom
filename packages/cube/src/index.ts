@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { createRuntimeRegistry, defaultRuntimes, type ControlOutcome, type DeliverResult, type RawEvent, type RequestRecord, type Runtime } from '@botiverse/oar';
-import type { HistWriter, SessionKey } from '@loom/cube-hist';
+import { openHist, type HistWriter, type SessionKey } from '@loom/cube-hist';
 import { openManagedTui, type ManagedTuiOptions } from '@loom/pty-holder';
 import { createCodexHostedRuntime, type AppServerHost } from 'agent-codex-host';
 import { claudeProfile, createTuiRuntime, type TuiResolver } from 'agent-tui-runtime';
@@ -12,8 +14,14 @@ export { isTuiSession } from 'agent-tui-runtime';
 export type CubeOptions = {
   codex?: AppServerHost;
   tui?: (session: Parameters<TuiResolver>[0]) => Omit<ManagedTuiOptions, 'cwd' | 'resume'>;
-  history?: HistWriter;
+  history?: HistWriter | false;
 };
+const defaultHistories = new Map<string, HistWriter>();
+function defaultHistory() {
+  const path = resolve(process.env.CUBE_HIST_PATH || join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'cube', 'hist.sqlite'));
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  return defaultHistories.get(path) ?? defaultHistories.set(path, openHist(path)).get(path)!;
+}
 
 type DeliveryReceipt = DeliverResult & { result: ControlOutcome };
 const landedBy = { prompt: 'prompted', steer: 'steered', queue: 'queued' } as const;
@@ -39,10 +47,11 @@ function priorDelivery(history: HistWriter, key: SessionKey, inputId: string): D
   return previous;
 }
 
-const recordRuntime = (runtime: Runtime, history: HistWriter): Runtime => ({
+const recordRuntime = (runtime: Runtime, configuredHistory?: HistWriter): Runtime => ({
   ...runtime,
-  withPlacement: placement => recordRuntime(runtime.withPlacement(placement), history),
+  withPlacement: placement => recordRuntime(runtime.withPlacement(placement), configuredHistory),
   async session(...args) {
+    const history = configuredHistory ?? defaultHistory();
     const session = await runtime.session(...args);
     try {
       const key = { runtime: runtime.id, nativeId: session.id };
@@ -77,7 +86,7 @@ export function cubeRuntimes({ codex, tui, history }: CubeOptions = {}) {
       return { host, profile: host.binding.profile === 'agy' ? agyProfile : claudeProfile };
     })),
   ];
-  return createRuntimeRegistry(history ? runtimes.map(runtime => recordRuntime(runtime, history)) : runtimes);
+  return createRuntimeRegistry(history === false ? runtimes : runtimes.map(runtime => recordRuntime(runtime, history)));
 }
 
 export function upstreamVersions(): { oar: string; orca: string; syncedAt: string; packages: Record<string, string> } {

@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync } from 'node:fs';
 import { access, readFile, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { test, type TestContext } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import type { RequestBody, Runtime } from '@botiverse/oar';
@@ -22,6 +23,9 @@ const takeoverClient = fileURLToPath(new URL('./takeover-client.ts', import.meta
 const service = new URL('../../pty-holder/dist/service.js', import.meta.url);
 const fixture = fileURLToPath(new URL('./fake-tui.ts', import.meta.url));
 const codexFixture = fileURLToPath(new URL('../../codex-hosted/test/mock-app-server.ts', import.meta.url));
+const historyDir = mkdtempSync('/tmp/cube-test-history-');
+process.env.CUBE_HIST_PATH = join(historyDir, 'hist.sqlite');
+after(() => rm(historyDir, { recursive: true, force: true }));
 
 async function until(check: () => boolean, message: string) {
   const expires = Date.now() + 5000;
@@ -132,7 +136,8 @@ type ClientReport = {
 };
 
 async function takeover(cwd: string, agent: string, phase: string, resume?: string, mode = 'hooks', inputId = handoffInputId): Promise<ClientReport> {
-  const { stdout } = await exec(process.execPath, [takeoverClient, cwd, agent, phase, inputId, resume ?? '', mode], { timeout: 15000 });
+  const env = { ...process.env, CUBE_HIST_PATH: join(cwd, 'takeover.sqlite') };
+  const { stdout } = await exec(process.execPath, [takeoverClient, cwd, agent, phase, inputId, resume ?? '', mode], { timeout: 15000, env });
   return JSON.parse(stdout);
 }
 
@@ -300,9 +305,10 @@ test('new Codex client interrupts the active native turn it did not start', { ti
   const thread = await codex.createThread({ name: 'Active Codex takeover' });
   const config = { project: 'cube', cwd, codexHome: codex.codexHome, stateDir: cwd, command: codexFixture };
   const child = fileURLToPath(new URL('./codex-takeover-client.ts', import.meta.url));
+  const env = { ...process.env, CUBE_HIST_PATH: join(cwd, 'takeover.sqlite') };
   const run = async (phase: string) => JSON.parse((await exec(process.execPath, [
     child, phase, JSON.stringify(config), thread.threadId,
-  ], { timeout: 9000 })).stdout) as { pid: number; status: string; turn?: string };
+  ], { timeout: 9000, env })).stdout) as { pid: number; status: string; turn?: string };
   const nativeTurns = async () => (JSON.parse(await readFile(join(codex.codexHome, 'mock-rollouts.json'), 'utf8')) as {
     id: string; turn?: { id: string; status: string }; history?: { id: string; status: string }[];
   }[]).find(value => value.id === thread.threadId)!;

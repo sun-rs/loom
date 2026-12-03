@@ -146,7 +146,7 @@ agy 缺少 `continuationActive` 的普通 Stop 能结案。后台托盘与静默
 
 采用 `node:sqlite` WAL。每条 OAR 原始记录及其事件在同一事务提交，`body` 以 V8 格式存盘，保留可序列化的字段、字节和 `undefined`。同目录的 `.writer` SQLite 文件持有进程级写者锁，进程退出时由系统释放。TUI 从已授权的原生文件读取元数据，打开和观察到回合结束时记录 `{path, offset}`，偏移是当时的文件字节长度。 [Node V8 序列化](https://nodejs.org/api/v8.html#serialization-api) · [SQLite WAL](https://sqlite.org/wal.html)
 
-- `openHist(path)` 打开写者，用 `cubeRuntimes({ history })` 开启自动接线。直接接线可以调用 `await history.attach(session, key)` 获得取消订阅函数。另一个进程用 `openHist(path, { readOnly: true })` 查询同一文件。调用方负责 `close()`。
+- `cubeRuntimes()` 和 Cube Chat 默认启用 Hist，使用 `CUBE_HIST_PATH` 或 `${XDG_STATE_HOME:-~/.local/state}/cube/hist.sqlite`。默认库在进程内复用写者，同一库仍只允许一个写进程。`cubeRuntimes({ history: false })` 关闭 Hist，失去跨进程投递去重。传入自建 `history` 时由调用方负责 `close()`，其他进程可用 `openHist(path, { readOnly: true })` 查询。
 - `runtime + nativeId` 标识历史，`entry.key.openId` 标识打开分段。历史游标从 1 开始跨分段递增，OAR 的 `seq` 原样保留。`read` 的 `from`、`to` 包含端点，最多返回 `limit` 条。`subscribe` 的 `fromCursor` 是已消费的游标，订阅从下一条开始。全量订阅中它作为已有会话的统一起点，新会话从 1 开始。需要不同续读位置时，各会话分别订阅。
 - `subscribe` 根据持久化游标和保留水位发出明确缺口。`read` 返回留存且可解码的记录。`ttlMs` 默认 30 天，设为 `Infinity` 可停用。仅最后写入超过 TTL 且已解除挂接的会话会整体清理，保留会话摘要，`firstCursor = lastCursor + 1`。
 - 挂接前的回放以 OAR 当时保留的记录为准，已被 OAR 缩减的字段会保留 OAR 的缩减标记。实时写入失败会发出 `CUBE_HIST_WRITE` 警告并停止该会话的采集，库中已提交的数据仍可查询。
