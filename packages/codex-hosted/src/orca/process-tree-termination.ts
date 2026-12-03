@@ -1,0 +1,181 @@
+import { coalescedReading } from './codex-shared-host-process-reading.ts'
+import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process'
+import { admitProcessTreeKill } from './process-tree-kill-gate.ts'
+const PROBE_INTERVAL_MS = 25
+const SUBPROCESS_TIMEOUT_MS = 2_000
+const MAX_PS_OUTPUT_BYTES = 8 * 1024 * 1024
+
+/** POSIX children must be detached: signaling -pid targets the process group. */
+export function signalProcessTree(child: ChildProcess, signal?: NodeJS.Signals): Promise<boolean> {
+  if (!child.pid) {
+    killRoot(child, signal)
+    return Promise.resolve(true)
+  }
+  if (
+    !admitProcessTreeKill({
+      pid: child.pid,
+      site: 'run-process-tree',
+      scope: 'posix-process-group'
+    })
+  ) {
+    // Refuse the group kill but still terminate the root through its handle.
+    killRoot(child, signal)
+    return Promise.resolve(false)
+  }
+  try {
+    process.kill(-child.pid, signal)
+    return Promise.resolve(true)
+  } catch {
+    return Promise.resolve(!processGroupExists(child.pid))
+  }
+}
+
+export async function forceTerminateProcessTree(child: ChildProcess): Promise<boolean> {
+  const signaled = await signalProcessTree(child, 'SIGKILL')
+  if (!signaled) {
+    return false
+  }
+  if (process.platform !== 'win32' && child.pid) {
+    return waitForPosixProcessGroupQuiescence(child.pid)
+  }
+  return true
+}
+
+/** A stubbed child leaves both undefined; only a real code or signal proves exit. */
+export function childProcessHasExited(
+  child: Pick<ChildProcess, 'exitCode' | 'signalCode'>
+): boolean {
+  return (child.exitCode ?? null) !== null || (child.signalCode ?? null) !== null
+}
+
+/** One process-table read: true only when the group is gone or every member is a zombie; a failed read proves nothing. */
+export async function posixProcessGroupQuiet(processGroupId: number): Promise<boolean> {
+  if (!processGroupExists(processGroupId)) {
+    return true
+  }
+  const states = await readPosixProcessGroupStates(processGroupId)
+  return states !== null && states.every((state) => state.startsWith('Z'))
+}
+
+export async function waitForPosixProcessGroupQuiescence(
+  processGroupId: number, timeoutMs = SUBPROCESS_TIMEOUT_MS
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    if (!processGroupExists(processGroupId)) {
+      return true
+    }
+    const states = await readPosixProcessGroupStates(processGroupId)
+    if (
+      states ? states.every((state) => state.startsWith('Z')) : !processGroupExists(processGroupId)
+    ) {
+      return true
+    }
+    if (Date.now() >= deadline) {
+      return false
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, PROBE_INTERVAL_MS))
+  }
+}
+
+type GroupStates = Map<number, { states: string[]; liveLeader: boolean }>
+
+// One parse per shared read; each waiter looks up only its own group.
+function indexGroupStates(output: string | null): GroupStates | null {
+  if (output === null) {
+    return null
+  }
+  const groups: GroupStates = new Map()
+  for (const line of output.split('\n')) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)/)
+    if (match) {
+      const id = Number(match[2])
+      const group = groups.get(id) ?? { states: [], liveLeader: false }
+      group.states.push(match[3])
+      group.liveLeader ||= match[1] === match[2] && !match[3].startsWith('Z')
+      groups.set(id, group)
+    }
+  }
+  return groups
+}
+
+const readTableAfterNow = coalescedReading(async () => indexGroupStates(await readPosixProcessTable()))
+
+function readPosixProcessGroupStates(processGroupId: number): Promise<string[] | null> {
+  return readTableAfterNow().then((groups) => (groups ? (groups.get(processGroupId)?.states ?? []) : null))
+}
+
+export async function posixProcessGroupHasLiveLeader(processGroupId: number): Promise<boolean> {
+  return (await readTableAfterNow())?.get(processGroupId)?.liveLeader === true
+}
+
+function readPosixProcessTable(): Promise<string | null> {
+  return new Promise((resolve) => {
+    let probe: ChildProcess
+    try {
+      probe = nodeSpawn('/bin/ps', ['-axo', 'pid=,pgid=,state='], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+        shell: false
+      })
+    } catch {
+      resolve(null)
+      return
+    }
+    let output = ''
+    let truncated = false
+    let settled = false
+    const finish = (table: string | null): void => {
+      if (settled) {
+        return
+      }
+      settled = true
+      clearTimeout(timer)
+      resolve(table)
+    }
+    probe.stdout?.on('data', (chunk: Buffer | string) => {
+      const text = chunk.toString()
+      if (output.length + text.length > MAX_PS_OUTPUT_BYTES) {
+        truncated = true
+        return
+      }
+      output += text
+    })
+    probe.stdout?.on('error', () => {})
+    probe.once('error', () => finish(null))
+    probe.once('close', (code) => {
+      if (code !== 0 || truncated) {
+        finish(null)
+        return
+      }
+      finish(output)
+    })
+    const timer = setTimeout(() => {
+      probe.kill()
+      finish(null)
+    }, SUBPROCESS_TIMEOUT_MS)
+    timer.unref?.()
+  })
+}
+
+export function processGroupExists(processGroupId: number): boolean {
+  try {
+    process.kill(-processGroupId, 0)
+    return true
+  } catch (error) {
+    return !(
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      error.code === 'ESRCH'
+    )
+  }
+}
+
+function killRoot(child: ChildProcess, signal?: NodeJS.Signals): void {
+  try {
+    child.kill(signal)
+  } catch {
+    /* already gone */
+  }
+}
