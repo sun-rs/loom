@@ -1,0 +1,24 @@
+{
+  "name": "loom-pty-mirror",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "loom-pty-mirror": "./src/loom-pty-mirror.mjs"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-force-exit test/*.test.ts",
+    "test:hc": "node --import tsx --test --test-force-exit test/verify-hc.ts"
+  },
+  "dependencies": {
+    "@loom/pty-holder-protocol": "file:../pty-holder-protocol",
+    "@xterm/addon-serialize": "0.15.0-beta.334",
+    "@xterm/addon-unicode11": "0.10.0-beta.334",
+    "@xterm/headless": "6.1.0-beta.338",
+    "tsx": "4.21.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
