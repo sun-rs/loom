@@ -1,0 +1,14 @@
+{
+  "name": "@loom/pty-holder-protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.ts",
+    "./*": "./*.ts"
+  },
+  "dependencies": {
+    "@xterm/xterm": "6.1.0-beta.340"
+  }
+}
