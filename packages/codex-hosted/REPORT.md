@@ -217,3 +217,15 @@ FIX-1 真机记录独立提交为 `b5acbcc8`。本轮在相同 Orca、OAR 和 ws
 | --- | --- |
 | 宿主（115） | backend-entry 1–9、process-registration 7–32、ownership 126–135、supervisor 47–56、99–103、109–152、186–193、197–209、234–236，host 114–117、129–137、170–191、228–231，Orca endpoint-ownership 232–240、process-tree-kill 15–21。 |
 | 模型守卫（85） | rpc-policy 9–56、supervisor 57–60、79–97、host 193–194、guard 13–14、32–41、54–69、73–78、81–89。 |
+
+## CUBE-V1-FIX-1
+
+从终审基线 `fb28ec15` 经 `cubeRuntimes()` 复现阻断 2。第一次 Node 进程启动模拟 Codex 原生回合并释放 Session。第二次 Node 进程接回同一线程，旧版返回 `rejected / no active turn`，此时原生 turn 仍为 `inProgress`。 [终审阻断 2](/Users/sun/Code/exp-relay/gates/CUBE-V1-FINAL-AUDIT.md) · [跨进程用例](../cube/test/integration.test.ts)
+
+OAR 0.143.0 的 Codex Session 从通知更新活动 turn，并据此发送及记录 `turn/interrupt`。托管桥在返回标记为 active 的 `thread/resume` 时，经同一个托管端点调用 `thread/read(includeTurns: true)`。同线程的查询结果有且只有一个 `inProgress` turn 时，桥用其 ID 向 OAR 投影一条标记为 `resumedFromRead` 的启动通知。接回调用返回时 OAR 已知正在运行的 turn，可沿原有路径中断并记录结果。原生 `turn/completed` 的 `interrupted` 仍是 OAR `aborted` 的依据。读取失败或无法唯一确定 turn 时，保留原生通知驱动的行为。
+
+复验使用不同 Node PID。接回后立即为 `running`，`abort()` 和事件流中的响应均为 `accepted`。模拟 app-server 的原 turn 恰好一次进入 `interrupted`，OAR 记录 `aborted` 后回到 `idle`。空闲时再中断返回拒绝。
+
+`codex-hosted` 12 项、`cube` 11 项测试全部通过。`codex-hosted` 严格 TypeScript 检查通过。`cube` 的常规严格检查仍复现终审已登记的 TS7016，指向 holder 的 `dist/index.js` 缺少声明。
+
+本批生产 diff 新增 29 行、删除 3 行。按 SIMPLIFY-1 有效行口径新增 22 行，计入宿主接入。原 200 行加 Cube Chat 的既有 1 行能力声明，更新为 **223 行**。

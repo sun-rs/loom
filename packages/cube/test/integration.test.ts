@@ -295,6 +295,28 @@ test('registry Codex uses the native app-server prompt, steer and interrupt', { 
   assert.ok(entries.some(row => row.source === 'oar-event'));
 });
 
+test('new Codex client interrupts the active native turn it did not start', { timeout: 15000 }, async t => {
+  const { cwd, codex } = await setup(t);
+  const thread = await codex.createThread({ name: 'Active Codex takeover' });
+  const config = { project: 'cube', cwd, codexHome: codex.codexHome, stateDir: cwd, command: codexFixture };
+  const child = fileURLToPath(new URL('./codex-takeover-client.ts', import.meta.url));
+  const run = async (phase: string) => JSON.parse((await exec(process.execPath, [
+    child, phase, JSON.stringify(config), thread.threadId,
+  ], { timeout: 9000 })).stdout) as { pid: number; status: string; turn?: string };
+  const nativeTurns = async () => (JSON.parse(await readFile(join(codex.codexHome, 'mock-rollouts.json'), 'utf8')) as {
+    id: string; turn?: { id: string; status: string }; history?: { id: string; status: string }[];
+  }[]).find(value => value.id === thread.threadId)!;
+  const first = await run('start');
+  const active = (await nativeTurns()).turn;
+  assert.equal(active?.status, 'inProgress');
+  const second = await run('abort');
+  assert.notEqual(second.pid, first.pid);
+  assert.equal(second.status, 'running');
+  assert.equal(second.turn, active.id);
+  assert.deepEqual((await nativeTurns()).history?.map(({ id, status }) => ({ id, status })),
+    [{ id: active.id, status: 'interrupted' }]);
+});
+
 test('same-chat switch crosses the fake Claude, Codex and agy Cube runtimes', { timeout: 25000 }, async t => {
   const { cwd, codex } = await setup(t);
   const runtimeDir = await startHolder(t, cwd);

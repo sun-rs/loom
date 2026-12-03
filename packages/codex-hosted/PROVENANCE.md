@@ -81,7 +81,7 @@ codex-shared-lease-host.ts、codex-shared-lease-process-scan.ts 和 codex-shared
 | src/index.ts | OAR 胶水 | 直接返回 `codexRuntime.session`。向 L3 暴露 runtime factory，投递、等待、steer、queue 和事件均采用 OAR 实现。UPSTREAM-FOLLOW-1 已通过 OAR 0.143.0 包测试。 |
 | src/app-server-client.ts | 胶水 | L2 接入提供 Unix WS 和 JSON 解码给 Orca RPC 连接，L0 连接及快照层无向上导入。 |
 | src/unix-websocket.ts | 胶水 | 接 Orca WebSocket 生命周期和 ws@8.23.1，配置 Unix socket、upgrade 和 flush。删除原自写帧解析及构造。 |
-| src/bridge.ts | 胶水 | 原生 WS 与 OAR stdio 的接点。JSONL 分帧由 Orca 处理。 |
+| src/bridge.ts | 胶水 | 原生 WS 与 OAR stdio 的接点。JSONL 分帧由 Orca 处理。CUBE-V1-FIX-1 批准加入接回活动轮的读回胶水，使用既有 Orca RPC 连接及 OAR 的 `turn/started`、中断和终态投影。Orca 的结构化恢复接入自身 journal，不提供向 OAR stdio 重放已证实活动轮的组合。有效新增 22 行。 |
 | src/protocol.ts | 胶水 | RPC 类型、识别、命名和公开重导出。原自写握手和请求分发由 Orca 替代。 |
 | test/mock-app-server.ts | 胶水 | 独立模拟 Codex。夹具管理调用只在测试走私有 mock socket。 |
 | test/hosted.test.ts | 胶水 | 公开接口与审计复现。 |
