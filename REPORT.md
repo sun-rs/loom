@@ -60,7 +60,7 @@ agy 缺少 `continuationActive` 的普通 Stop 能结案。后台托盘与静默
 
 上述六包的严格 TypeScript 检查通过。TUI 两份共享 `pty-host.ts` 和 `profile.ts` 分别逐字节一致。跟进脚本通过 Bash 语法检查，并在固定的 Orca 基线上验证了复制件扫描与摘要生成。
 
-Claude、agy 和 Codex 本轮均使用模拟程序。Claude 与 agy 真机按任务要求留待后续；Codex 本轮使用模拟 app-server 验收，未使用可选的真机小冒烟。
+初始整合的六包回归使用模拟程序。Claude 与 agy 真机按任务要求留待后续。Codex 真机补验见下节。
 
 ### 已知缺口
 
@@ -71,3 +71,20 @@ Claude、agy 和 Codex 本轮均使用模拟程序。Claude 与 agy 真机按任
 | Holder 与写路径 | 已验证同一存活 holder 重连。物理 holder 崩溃、FD 热交接与跨代回执串联，以及 Linux 真 PTY 未验收。窄屏折叠或屏幕无法还原完整草稿时会拒绝发 Enter。 [Holder](packages/pty-holder/REPORT.md#来源和缺口) · [写入](packages/pty-holder-write/REPORT.md#验证与缺口) |
 | 镜像 | 保留既有滚屏的终端可能在覆盖重绘时重复附加部分历史。只读窗口由外层终端换行，专有控制帧按现有镜像规则过滤，扩展属性取决于 owner 证据。 [镜像](packages/pty-holder-mirror/REPORT.md#集成边界) |
 | Codex hosted | 不确定被强杀宿主的后端归属时保守拒绝接管活进程。后端崩溃期间的活跃回合续接、多客户端审批和跨版本原生 WebSocket 仍待验证。输入来源记账有界，较早或缺失的来源不能从客户端标识推断。 [Codex](packages/codex-hosted/REPORT.md#luna-守卫与边界) |
+
+### Codex 真机冒烟
+
+2026-12-04 CST，在整合提交 `5b4b5495` 上执行一次。Codex 0.173.0、OAR 0.143.0、hc 0.1.23，原生 app-server 确认默认 ChatGPT Pro 账号和 `gpt-6.2-sol`。使用只读沙盒和低推理强度，关闭 hooks、plugins 和 web search。冒烟问题是 `12 × 8`，附纯文本数列以留出中断窗口。
+
+- 从 `packages/cube` 的 `cubeRuntimes().require('codex-hosted')` 打开预命名线程 `01a23cf6-57b7-79e1-88b4-22d5cb1021b2`。原生 TUI 用 `codex resume --remote unix://… -m gpt-6.2-sol` 接入同一线程。
+- OAR `prompt()` 和 `steer()` 均返回 `accepted`。steer 的原生输入回波与 prompt 属于同一 turn `01a23cf6-62ef-7fc0-8024-dccbfad32369`。远端 TUI 实际显示助手答案 `96`。
+- OAR `abort()` 后，同一 turn 收到原生 `interrupted`。释放 OAR 会话后，从新注册表重开并确认同一原生线程、同一 socket、同一后端 PID。原 TUI 持续连接并显示 `Conversation interrupted`。
+- 验收脚本退出 0。原生日志中 4 条 WebSocket 模型请求、2 条 `inference_started` 均为 `gpt-6.2-sol`。原生 trace 对上本轮 ID，守卫未观测到改路。临时 TUI 与宿主进程已回收，默认账号保留该线程的普通历史。
+
+执行证据位于本机 `/tmp/cube-codex-probe.ntQjuA/live-evidence.log`，仅包含账号类型、模型、会话标识和结果。命令为 `node /tmp/cube-codex-probe.ntQjuA/smoke.ts --default-pro`。
+
+### 跟进脚本在干净副本的验证
+
+按 `pty-holder-protocol → pty-holder → pty-holder-write → pty-holder-mirror → 其余包` 执行。protocol 当前没有独立测试入口。holder 的标准测试先构建 `dist`，随后 mirror 才运行。
+
+以 `git archive 5b4b5495` 解包，确认测试前不存在 `packages/pty-holder/dist`。在副本运行新版脚本的离线安装、版本摘要生成和测试阶段，退出 0。七包 293/293，其中 holder 13/13、写包 22/22、mirror 7/7。脚本另通过 `bash -n`。

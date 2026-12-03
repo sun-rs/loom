@@ -90,8 +90,6 @@ for lock in packages/*/package-lock.json; do
   npm ci --prefix "$(dirname "$lock")" --no-audit --no-fund
 done
 
-npm run build --prefix packages/pty-holder
-
 node --input-type=module <<'JS'
 import { readFileSync, writeFileSync, globSync } from 'node:fs';
 const lock = JSON.parse(readFileSync('packages/cube/package-lock.json', 'utf8'));
@@ -102,8 +100,19 @@ const upstream = { oar: lock.packages['node_modules/@botiverse/oar'].version, or
 writeFileSync('UPSTREAM.json', JSON.stringify(upstream, null, 2) + '\n');
 JS
 
-status=0
+ordered=()
+for name in pty-holder-protocol pty-holder pty-holder-write pty-holder-mirror; do
+  ordered+=("packages/$name/package.json")
+done
 for manifest in packages/*/package.json; do
+  case "${manifest%/package.json}" in
+    packages/pty-holder-protocol|packages/pty-holder|packages/pty-holder-write|packages/pty-holder-mirror) continue ;;
+  esac
+  ordered+=("$manifest")
+done
+
+status=0
+for manifest in "${ordered[@]}"; do
   package=${manifest%/package.json}
   if node -e 'process.exit(require(process.argv[1]).scripts?.test ? 0 : 1)' "./$manifest"; then
     npm test --prefix "$package" || status=1
