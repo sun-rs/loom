@@ -1,0 +1,22 @@
+{
+  "name": "agent-codex-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@botiverse/oar": "0.130.1",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2"
+  }
+}

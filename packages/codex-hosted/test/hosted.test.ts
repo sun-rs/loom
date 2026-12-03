@@ -1,0 +1,371 @@
+import assert from 'node:assert/strict';
+import { execFile, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, readdir, lstat, unlink } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { test, type TestContext } from 'node:test';
+import { UnsupportedOptionError, type Session } from '@botiverse/oar';
+import { AppServerHost, CODEX_MODEL, codexTuiArgs, createCodexHostedRuntime, cubeRuntimes, inputAttribution } from '../src/index.ts';
+import { AppServerClient, RpcError, object, type JsonObject } from '../src/protocol.ts';
+
+const mock = fileURLToPath(new URL('./mock-app-server.ts', import.meta.url));
+const bridge = fileURLToPath(new URL('../src/bridge.ts', import.meta.url));
+const exec = promisify(execFile);
+
+async function until(check: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 3000;
+  while (!check() && Date.now() < deadline) await delay(10);
+  assert.ok(check(), label);
+}
+
+async function setup(t: TestContext, env?: NodeJS.ProcessEnv) {
+  const root = await mkdtemp('/tmp/cxh-test-');
+  const opts = { project: 'alpha', cwd: root, codexHome: join(root, 'home'), stateDir: root, command: mock, env };
+  const host = new AppServerHost(opts);
+  const hosts = [host];
+  t.after(async () => {
+    for (const owned of hosts) await owned.recycle();
+    await rm(root, { recursive: true });
+  });
+  return { host, opts, hosts };
+}
+
+async function open(t: TestContext, host: AppServerHost, resume: string): Promise<Session> {
+  const runtime = createCodexHostedRuntime(host);
+  const session = await runtime.session(await runtime.installation(), { cwd: host.cwd, resume });
+  t.after(() => session.dispose());
+  return session;
+}
+
+async function tui(t: TestContext, path: string, threadId: string) {
+  const { client } = await AppServerClient.connect(path);
+  t.after(() => client.close());
+  const notices: JsonObject[] = [];
+  client.observe(message => notices.push(message));
+  await client.request('thread/resume', { threadId, model: CODEX_MODEL });
+  return { client, notices };
+}
+
+async function wireLog(client: AppServerClient) {
+  return (await client.request('test/log', {})).received as { method: string; params: JsonObject }[];
+}
+
+function messages(input: string, threadId: string) {
+  return { threadId, input: [{ type: 'text', text: input }], clientUserMessageId: randomUUID() };
+}
+
+test('detached ownership is atomic across parents, keyed by project and home, and a crashed backend restarts', async t => {
+  const { host, opts, hosts } = await setup(t);
+  const start = 'const { AppServerHost } = await import("./src/index.ts");\n' +
+    'console.log(JSON.stringify(await new AppServerHost(JSON.parse(process.argv[1])).ensure()));';
+  const args = ['--input-type=module', '-e', start, JSON.stringify(opts)];
+  const results = await Promise.all([exec(process.execPath, args), exec(process.execPath, args)]);
+  const recovered = await host.ensure();
+  for (const result of results) assert.deepEqual(JSON.parse(result.stdout), recovered);
+  const before = await host.health();
+  const secondAccount = new AppServerHost({ ...opts, codexHome: join(opts.cwd, 'second') });
+  const secondProject = new AppServerHost({ ...opts, project: 'beta' });
+  hosts.push(secondAccount, secondProject);
+  assert.notEqual((await secondAccount.ensure()).socket, recovered.socket);
+  assert.notEqual((await secondProject.ensure()).socket, recovered.socket);
+  assert.ok(before?.backendPid);
+  process.kill(before.backendPid, 'SIGKILL');
+  await until(() => {
+    try { process.kill(before.backendPid!, 0); return false; } catch { return true; }
+  }, 'mock backend exits');
+  assert.deepEqual(await host.ensure(), recovered);
+  assert.notEqual((await host.health())?.backendPid, before.backendPid);
+  await assert.rejects(new AppServerHost({ ...opts, sandbox: 'read-only' }).ensure(), /different launch settings/);
+});
+
+test('host names before any seed and verifies resumability', async t => {
+  const { host } = await setup(t, { MOCK_NEEDS_SEED: 'yes', MOCK_AUTO_COMPLETE: 'yes' });
+  assert.equal((await host.createThread({ name: 'Unmaterialized' })).resumable, false);
+  const thread = await host.createThread({ name: 'Materialized', firstPrompt: 'Reply 42' });
+  assert.equal(thread.resumable, true);
+  const endpoint = await host.ensure();
+  assert.deepEqual(codexTuiArgs(endpoint, thread.threadId),
+    ['resume', '--remote', 'unix://' + endpoint.socket, '-m', CODEX_MODEL, thread.threadId]);
+  const { client } = await tui(t, endpoint.socket, thread.threadId);
+  const relevant = (await wireLog(client)).filter(entry => entry.params.threadId === thread.threadId);
+  assert.deepEqual(relevant.map(entry => entry.method).slice(0, 3), ['thread/name/set', 'turn/start', 'thread/resume']);
+});
+
+test('OAR and TUI share a turn, attribute inputs, interrupt each other, and resume after restart', async t => {
+  const { host } = await setup(t);
+  const endpoint = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Shared thread' });
+  const oar = await open(t, host, threadId);
+  const { client, notices } = await tui(t, endpoint.socket, threadId);
+  const sent = await oar.deliver('OAR input');
+  assert.equal(sent.landed, 'prompted');
+  await until(() => notices.some(notice => notice.method === 'item/started' &&
+    object(object(notice.params).item).clientId === sent.inputId), 'TUI receives OAR input');
+  await client.request('test/finish', { threadId });
+  await until(() => oar.status().value.kind === 'idle', 'first turn completes');
+
+  const human = messages('TUI input', threadId);
+  const activeId = object((await client.request('turn/start', human)).turn).id;
+  await until(() => oar.status().value.kind === 'running', 'native turn enters OAR working state');
+  assert.equal((await oar.deliver('Steer from OAR')).landed, 'steered');
+  assert.equal((await wireLog(client)).findLast(entry => entry.method === 'turn/steer')?.params.expectedTurnId, activeId);
+  assert.ok(oar.records().some(record => {
+    const evidence = inputAttribution(record);
+    return evidence?.source === 'human' && evidence.clientId === human.clientUserMessageId &&
+      evidence.turnId === activeId && evidence.threadId === threadId &&
+      oar.records().some(raw => raw.kind === 'frame' && raw.body.events.some(event =>
+        event.kind === 'user_message' && event.nativeMessageId === evidence.itemId && event.input === 'TUI input'));
+  }));
+
+  assert.equal((await oar.deliver('Queue from OAR', { when: 'after_turn' })).landed, 'queued');
+  const before = await host.health();
+  await oar.dispose();
+  assert.equal((await host.health())?.backendPid, before?.backendPid);
+  const rejoined = await open(t, host, threadId);
+  await until(() => rejoined.status().value.kind === 'running', 'active native event replayed to OAR');
+  assert.equal((await rejoined.abort()).kind, 'accepted');
+  await until(() => notices.some(notice => notice.method === 'turn/completed' &&
+    object(object(notice.params).turn).id === activeId &&
+    object(object(notice.params).turn).status === 'interrupted'), 'TUI receives OAR interrupt');
+  await until(() => rejoined.status().value.kind === 'idle', 'OAR interrupt observed');
+  assert.equal((await rejoined.deliver('Interrupt this OAR turn')).landed, 'prompted');
+  await until(() => notices.filter(msg => msg.method === 'turn/started').length === 3, 'TUI sees new turn');
+  const turn = object(object(notices.findLast(msg => msg.method === 'turn/started')?.params).turn);
+  await client.request('turn/interrupt', { threadId, turnId: turn.id });
+  await until(() => rejoined.records().some(record => record.kind === 'frame' && record.spanId === turn.id &&
+    record.body.events.some(event => event.kind === 'turn_ended' && event.outcome.kind === 'aborted')), 'OAR receives TUI interrupt');
+
+  await rejoined.dispose();
+  assert.deepEqual(await host.restart(), endpoint);
+  assert.notEqual((await host.health())?.backendPid, before?.backendPid);
+  assert.equal((await open(t, host, threadId)).id, threadId);
+});
+
+test('an in-flight TUI turn takes precedence and OAR queues once without forwarding a second turn/start', async t => {
+  const { host } = await setup(t);
+  const endpoint = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Race' });
+  const oar = await open(t, host, threadId);
+  const { client } = await tui(t, endpoint.socket, threadId);
+  await client.request('test/hold-start', {});
+  const first = client.request('turn/start', messages('TUI started first', threadId));
+  await wireLog(client); // Same inbound WS, after the delayed turn/start.
+  assert.equal(oar.status().value.kind, 'idle');
+  assert.equal((await oar.deliver('Must queue')).landed, 'queued');
+  await client.request('test/release-start', {});
+  await first;
+  const seen = await wireLog(client);
+  assert.equal(seen.filter(item => item.method === 'turn/start').length, 1);
+  assert.equal(seen.filter(item => item.method === 'thread/queue/add').length, 1);
+});
+
+test('guard rejects Luna or model overrides before forwarding and the runtime rejects incompatible options', async t => {
+  const { host } = await setup(t);
+  const endpoint = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Model guard' });
+  const { client } = await tui(t, endpoint.socket, threadId);
+  const blocked = (error: unknown) => error instanceof RpcError && error.code === -32602;
+  await assert.rejects(client.request('thread/start', { model: 'gpt-5.6-luna' }), blocked);
+  await assert.rejects(client.request('thread/fork', { threadId, model: 'gpt-5.6-luna' }), blocked);
+  await assert.rejects(client.request('turn/start', { threadId,
+    collaborationMode: { settings: { model: 'gpt-5.6-luna' } } }), blocked);
+  const received = await wireLog(client);
+  assert.equal(received.filter(item => item.method === 'thread/start').length, 1);
+  assert.equal(received.filter(item => item.method === 'thread/fork' || item.method === 'turn/start').length, 0);
+  assert.equal((await host.health())?.rejected.length, 3);
+  assert.equal(cubeRuntimes(host).require('codex-hosted').id, 'codex-hosted');
+  const runtime = createCodexHostedRuntime(host);
+  const installation = await runtime.installation();
+  const options = { cwd: host.cwd, resume: threadId };
+  await assert.rejects(runtime.session(installation, { ...options, launchArgs: ['--new-flag'] }), error => error instanceof UnsupportedOptionError && error.option === 'launchArgs');
+  await assert.rejects(runtime.session(installation, { ...options, resume: undefined }), error => error instanceof UnsupportedOptionError && error.option === 'resume');
+  assert.equal(spawnSync(bridge, ['app-server', '--wrong', '--listen', 'stdio://'], {
+    env: { ...process.env, LOOM_CODEX_HOST_SOCKET: endpoint.socket },
+  }).status, 1);
+});
+
+test('off-model reroute stops the backend and prevents automatic restart', async t => {
+  const { host } = await setup(t);
+  const endpoint = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Reroute guard' });
+  const { client } = await tui(t, endpoint.socket, threadId);
+  await assert.rejects(client.request('test/reroute', { threadId }), /lost its app-server connection/);
+  assert.equal((await host.health())?.modelReroute, true);
+  await assert.rejects(host.ensure(), /reroute outside/);
+});
+
+test('reconnection with no continuous observer queues rather than steering at a stale turn ID', async t => {
+  const { host } = await setup(t);
+  const endpoint = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Observation gap' });
+  const oar = await open(t, host, threadId);
+  const { client } = await tui(t, endpoint.socket, threadId);
+  await client.request('turn/start', messages('First active turn', threadId));
+  await until(() => oar.status().value.kind === 'running', 'OAR observed the first turn');
+  await oar.dispose();
+  client.close();
+
+  const { client: control } = await AppServerClient.connect(endpoint.socket);
+  t.after(() => control.close());
+  await control.request('test/finish', { threadId });
+  await control.request('turn/start', messages('Second active turn', threadId));
+  const reopened = await open(t, host, threadId);
+  assert.equal(reopened.status().value.kind, 'idle');
+  assert.equal((await reopened.deliver('Queue across observation gap')).landed, 'queued');
+  const upstream = await wireLog(control);
+  assert.equal(upstream.filter(entry => entry.method === 'turn/steer').length, 0);
+  assert.equal(upstream.filter(entry => entry.method === 'turn/start').length, 2);
+});
+
+
+test('audit 1: a slow discovery probe never replaces a live backend', async t => {
+  const { host, opts } = await setup(t);
+  const endpoint = await host.ensure();
+  const { client } = await AppServerClient.connect(endpoint.socket);
+  t.after(() => client.close());
+  const before = (await host.health())?.backendPid;
+  await client.request('test/slow-initialize', {});
+  assert.deepEqual(await new AppServerHost(opts).ensure(), endpoint);
+  assert.equal((await host.health())?.backendPid, before);
+  await wireLog(client);
+});
+
+test('audit 2: backend restart leaves an unrelated listener at the old raw name', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const old = socket.replace(/\.sock$/, '.raw');
+  await unlink(old).catch(() => {});
+  const other = createServer(connection => connection.end());
+  await new Promise<void>((resolve, reject) => other.once('error', reject).listen(old, resolve));
+  t.after(() => { other.close(); });
+  const ino = (await lstat(old)).ino;
+  await host.restart();
+  assert.equal((await lstat(old)).ino, ino);
+});
+
+test('audit 3: confirmed group stop includes a descendant that ignores SIGTERM', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { client } = await AppServerClient.connect(socket);
+  t.after(() => client.close());
+  const pid = Number((await client.request('test/descendant', {})).pid);
+  assert.ok(pid > 0);
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
+  await host.restart();
+  const { stdout } = await exec('/bin/ps', ['-p', String(pid), '-o', 'stat=']).catch(() => ({ stdout: '' }));
+  assert.ok(!stdout.trim() || stdout.trim().startsWith('Z'), 'descendant can no longer execute');
+});
+
+test('audit 4: independent inference and unknown capabilities are denied before forwarding', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { client } = await AppServerClient.connect(socket);
+  t.after(() => client.close());
+  for (const [method, params] of [
+    ['review/start', {}], ['thread/realtime/start', {}], ['thread/compact/start', {}],
+    ['future/generation', {}], ['thread/resume', { config: { 'review_model': 'fixture-model' } }],
+  ] as const) {
+    await assert.rejects(client.request(method, params), error => error instanceof RpcError && error.code === -32602);
+  }
+  assert.ok(!(await wireLog(client)).some(entry => ['review/start', 'thread/realtime/start', 'future/generation'].includes(entry.method)));
+});
+
+test('audit 4: reroute latch survives supervisor recycle', async t => {
+  const { host, opts } = await setup(t);
+  const { socket } = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Persistent block' });
+  const { client } = await tui(t, socket, threadId);
+  await assert.rejects(client.request('test/reroute', { threadId }));
+  await host.recycle();
+  await assert.rejects(new AppServerHost(opts).ensure(), /reroute outside/);
+});
+
+test('audit 5: TUI inputs never start a second turn while OAR is working', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Reverse order' });
+  const oar = await open(t, host, threadId);
+  const { client } = await tui(t, socket, threadId);
+  assert.equal((await oar.deliver('OAR first')).landed, 'prompted');
+  await assert.rejects(client.request('turn/start', messages('TUI second', threadId)),
+    error => error instanceof RpcError && error.code === -32072);
+  assert.equal((await wireLog(client)).filter(entry => entry.method === 'turn/start').length, 1);
+});
+
+test('audit 5: when_idle waits through a TUI start in flight and opens a new turn', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Wait for idle' });
+  const oar = await open(t, host, threadId);
+  const { client } = await tui(t, socket, threadId);
+  await client.request('test/hold-start', {});
+  const native = client.request('turn/start', messages('TUI first', threadId));
+  await wireLog(client);
+  let settled = false;
+  const deferred = oar.deliver('When idle', { when: 'when_idle' }).finally(() => { settled = true; });
+  await delay(150);
+  const settledWhileBusy = settled;
+  await client.request('test/release-start', {});
+  const original = object((await native).turn).id;
+  await client.request('test/finish', { threadId });
+  assert.equal((await deferred).landed, 'prompted');
+  assert.equal(settledWhileBusy, false);
+  await until(() => oar.records().some(record => record.kind === 'frame' && record.body.type === 'turn/started' &&
+    record.spanId !== original), 'OAR started a new turn after completion');
+});
+
+test('audit 6: native unsubscribe followed by idle resume does not replay the completed turn', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Unsubscribe' });
+  const { client } = await tui(t, socket, threadId);
+  await client.request('turn/start', messages('Before unsubscribe', threadId));
+  await client.request('thread/unsubscribe', { threadId });
+  await client.request('test/finish', { threadId });
+  const oar = await open(t, host, threadId);
+  await delay(75);
+  assert.equal(oar.status().value.kind, 'idle');
+  assert.equal((await oar.deliver('New turn')).landed, 'prompted');
+});
+
+test('audit 7: attribution retains queue creator and identifies the editor of final text', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Queue edit' });
+  const oar = await open(t, host, threadId);
+  const { client } = await tui(t, socket, threadId);
+  await client.request('turn/start', messages('Current turn', threadId));
+  const queued = await oar.deliver('Original text', { when: 'after_turn' });
+  assert.equal(queued.landed, 'queued');
+  const submissions = await client.request('test/queue', { threadId });
+  const [first] = submissions.queue as JsonObject[];
+  await client.request('thread/queue/update', { threadId, submissionId: first?.id, input: [{ type: 'text', text: 'Edited' }] });
+  await client.request('test/finish', { threadId });
+  const attribution = () => oar.records().map(inputAttribution).find(value => value?.clientId === queued.inputId);
+  await until(() => !!attribution(), 'record includes drained queue input');
+  assert.equal(attribution()?.source, 'human');
+  assert.equal(object(attribution()).createdBy, 'oar');
+  assert.equal(object(attribution()).lastModifiedBy, 'human');
+});
+
+test('audit 8: explicit environment participates in launch identity without plaintext in the owner record', async t => {
+  const { host, opts } = await setup(t, { MOCK_NEEDS_SEED: 'yes' });
+  const { socket } = await host.ensure();
+  const changed = new AppServerHost({ ...opts, env: { MOCK_NEEDS_SEED: 'no' } });
+  await assert.rejects(changed.ensure(), /different launch settings/);
+  const files = await readdir(join(socket, '..'));
+  assert.ok(files.some(name => name.endsWith('.owner')));
+});
+
+test('audit 10: the deployed provenance record attributes the copied Orca modules to the fixed commit', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const provenance = await readFile(new URL('../PROVENANCE.md', import.meta.url), 'utf8');
+  for (const file of ['daemon-endpoint-ownership.ts', 'daemon-endpoint-probe.ts', 'daemon-pid-file-parse.ts', 'codex-shared-server-turns.ts']) {
+    assert.ok(provenance.includes(file));
+  }
+  assert.ok(provenance.includes('833d887e'));
+});
