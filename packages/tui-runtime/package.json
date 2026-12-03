@@ -1,0 +1,14 @@
+{
+  "name": "agent-tui-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.0.0" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./pty-host": "./src/pty-host.ts",
+    "./profile": "./src/profile.ts"
+  },
+  "scripts": { "test": "node --test test/*.test.ts" },
+  "dependencies": { "@botiverse/oar": "0.130.1" }
+}
