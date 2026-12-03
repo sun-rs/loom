@@ -1,0 +1,17 @@
+{"type":"file-history-snapshot"}
+{"type":"user","timestamp":"2026-12-03T18:43:44.758Z","isSidechain":false,"uuid":"row-38","parentUuid":"row-30","sessionId":"native-session","cwd":"/test/workdir","message":{"role":"user","content":"redacted smoke text"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:44.758Z","isSidechain":false,"uuid":"row-39","parentUuid":"row-38","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"deferred_tools_delta"}}
+{"type":"attachment","timestamp":"2026-12-03T18:43:44.758Z","isSidechain":false,"uuid":"row-40","parentUuid":"row-39","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"mcp_instructions_delta"}}
+{"type":"api-request-shape","timestamp":"2026-12-03T18:43:44.775Z","sessionId":"native-session"}
+{"type":"api-request-blob","sessionId":"native-session"}
+{"type":"api-request","timestamp":"2026-12-03T18:43:44.775Z","sessionId":"native-session"}
+{"type":"last-prompt","sessionId":"native-session"}
+{"type":"ai-title","sessionId":"native-session"}
+{"type":"mode","sessionId":"native-session"}
+{"type":"permission-mode","sessionId":"native-session"}
+{"type":"session-owner","sessionId":"native-session"}
+{"type":"atis-latch","sessionId":"native-session"}
+{"type":"attachment","timestamp":"2026-12-03T18:43:46.934Z","isSidechain":false,"uuid":"row-50","parentUuid":"row-40","sessionId":"native-session","cwd":"/test/workdir","attachment":{"type":"deferred_tools_record"}}
+{"type":"assistant","timestamp":"2026-12-03T18:43:46.934Z","isSidechain":false,"uuid":"row-51","parentUuid":"row-50","sessionId":"native-session","cwd":"/test/workdir","message":{"role":"assistant","id":"message-row-51","model":"redacted model","stop_reason":null,"content":[{"type":"thinking"}]}}
+{"type":"assistant","timestamp":"2026-12-03T18:43:47.689Z","isSidechain":false,"uuid":"row-52","parentUuid":"row-51","sessionId":"native-session","cwd":"/test/workdir","message":{"role":"assistant","id":"message-row-52","model":"redacted model","stop_reason":null,"content":[{"type":"text","text":"redacted smoke text"}]}}
+{"type":"user","timestamp":"2026-12-03T18:43:47.691Z","isSidechain":false,"uuid":"row-53","parentUuid":"row-52","sessionId":"native-session","cwd":"/test/workdir","interruptedMessageId":"native-interrupted","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}

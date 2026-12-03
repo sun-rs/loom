@@ -109,3 +109,16 @@ Claude Code v2.1.331 实际画面是边框内的 `❯ ` 空行，页脚有 `aut
 | 按原 inputId 重投 | 独立 Node 进程接回短问答所在 Claude PID 3567。返回同一 actionId 的 `accepted`，SQLite 两阶段回执记录逐项一致，转录中对应 inputId 只有一条原生输入。 |
 
 实际提交 3 轮（两次短问答、一次长提示）。重投未写入。回放、holder、cube 与两套 runtime 测试共 290 项通过，holder、writer 与两套 runtime 的严格 TypeScript 检查通过。 [首次短问答](</tmp/cube-claude-smoke.mXW5ow/fixed-smoke-evidence.log>) · [短问答重投](</tmp/cube-claude-smoke.mXW5ow/fixed-smoke-reattach.log>) · [长粘贴与跨进程 Esc](</tmp/cube-claude-smoke.mXW5ow/fixed-smoke-long-only.log>)
+
+### Claude 2.1.331 真机结案与中断
+
+两份脱敏真机转录回放在 `58ab5b66` 均失败。短问答为 `conflicting_native_turn_end`。去掉结构化中断字段后，旧版把 Orca 原生中断文本当成新输入。修复后，两份回放通过。用 Orca `60f0d458` 的主链附件谓词与实录中的无 UUID 元数据类型做分类，且补入本机实录证实的 `session-owner`。附件标为 `neutral` 后，父链仍经过其原生边。中断文本复用 Orca 的精确标记，缺少中断证据时保持 `verifying`。生产新增与改写 30 行，另复制两段 Orca 原文与投影数据。 [来源](../tui-runtime/PROVENANCE.md) · [短问答实录](../tui-runtime/fixtures/claude-2.1.331-complete.jsonl) · [中断实录](../tui-runtime/fixtures/claude-2.1.331-interrupted.jsonl)
+
+同一已信任空目录走 `cubeRuntimes → 外部 holder → CCP Claude 2.1.331`，共实际提交两轮。 `ps` 显示 holder PID `3811` 启动 Claude PID `3927`，批准的入口唯一参数为 `--session-id <uuid>`。holder 继承父环境，弹窗按键为零，进程均已回收。
+
+| 场景 | 真机结果 |
+| --- | --- |
+| 短问答 | 原生输入回执已取得。OAR 结案为 `completed`，正文 `42`。 |
+| 长回复中断 | Claude 开始输出数字后，独立 Node 进程 PID `8327` 接回同一 Claude PID `3927`，经 holder 发出 Esc（`1b`）。holder 返回 `accepted`。原生 user 行同时包含 `interruptedMessageId` 和 `[Request interrupted by user]`，原调用方 OAR 结案为 `aborted`。 |
+
+Claude runtime 119 项、agy runtime 118 项、cube 9 项测试通过。两套 runtime 的严格 TypeScript 检查通过。 [脱敏真机日志](</tmp/cube-claude-smoke.mXW5ow/settlement-smoke.log>)

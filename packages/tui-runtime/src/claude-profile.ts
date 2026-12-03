@@ -6,6 +6,11 @@ import {
   isClaudeTranscriptErrorRow, isClaudeTranscriptFinalReply,
   readClaudeMessageEnvelope,
 } from './vendor/claude-transcript.ts';
+import { isClaudeConversationEntry } from './vendor/claude/claude-conversation-fork-boundary.ts';
+import { STOPPED_MESSAGE_INTERRUPTED_MARKER } from './vendor/claude/agent-session-stopped-history.ts';
+import orcaMetadata from './vendor/claude/claude-rewind-hook-metadata.json' with { type: 'json' };
+
+const metadata = new Set([...orcaMetadata, 'session-owner']);
 
 function claudeFailure(row: Readonly<Record<string, unknown>>): TurnOutcome {
   const error = claudeRecord(row.error) ?? claudeRecord(row.api_error);
@@ -26,16 +31,22 @@ function claudeFailure(row: Readonly<Record<string, unknown>>): TurnOutcome {
 export const claudeProfile: TuiProfile = {
   id: 'claude',
   decode(row, position, binding) {
-    if (row.sessionId !== binding.nativeId || (row.session_id !== undefined && row.session_id !== binding.nativeId) ||
+    const bookkeeping = typeof row.type === 'string' && metadata.has(row.type) && row.uuid === undefined && row.parentUuid === undefined;
+    if ((row.sessionId !== binding.nativeId && !(bookkeeping && row.type === 'file-history-snapshot' && row.sessionId === undefined)) ||
+        (row.session_id !== undefined && row.session_id !== binding.nativeId) ||
         (row.cwd !== undefined && row.cwd !== binding.cwd) || row.isSidechain === true || row.parent_tool_use_id != null) {
       return null;
     }
-    const id = claudeText(row.uuid);
+    const id = claudeText(row.uuid) ?? (bookkeeping ? `metadata@${position.start}` : null);
     if (id === null) return null;
     const timestamp = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : NaN;
     const base = { id, parentId: claudeText(row.parentUuid), position,
       ...(Number.isFinite(timestamp) ? { observedAt: timestamp } : {}) };
-    if (claudeInterruptedMessageId(row) !== undefined && !isClaudeInjectedUserMessage(row)) {
+    const message = readClaudeMessageEnvelope({ ...row, session_id: row.sessionId });
+    const text = claudeRecord(message?.content[0]);
+    if ((claudeInterruptedMessageId(row) !== undefined && !isClaudeInjectedUserMessage(row)) ||
+        (message?.role === 'user' && message.content.length === 1 &&
+          text?.type === 'text' && text.text === STOPPED_MESSAGE_INTERRUPTED_MARKER)) {
       return { ...base, kind: 'end', outcome: { kind: 'aborted' } };
     }
     const rootText = claudeTranscriptRootText(row);
@@ -50,7 +61,6 @@ export const claudeProfile: TuiProfile = {
             return type === 'text' || type === 'image' || type === 'document';
           }))) return { ...base, kind: 'boundary' };
 
-    const message = readClaudeMessageEnvelope({ ...row, session_id: row.sessionId });
     if (row.type === 'assistant' && message?.role === 'assistant' && isClaudeTranscriptErrorRow(row)) {
       return { ...base, kind: 'end', outcome: claudeFailure(row) };
     }
@@ -63,7 +73,9 @@ export const claudeProfile: TuiProfile = {
         return { ...base, kind: 'end', text, messageId: message.messageId, outcome: { kind: 'completed' } };
       }
     }
-    if (row.type === 'system' && row.subtype === 'turn_duration') return { ...base, kind: 'neutral' };
+    if (bookkeeping || (row.type === 'system' && row.subtype === 'turn_duration') ||
+        (row.type === 'attachment' && isClaudeConversationEntry(row) && typeof claudeRecord(row.attachment)?.type === 'string'))
+      return { ...base, kind: 'neutral' };
     return message ? { ...base, kind: 'link' } : null;
   },
 };
