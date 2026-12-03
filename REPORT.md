@@ -97,3 +97,19 @@ agy 缺少 `continuationActive` 的普通 Stop 能结案。后台托盘与静默
 - 新客户端接回正在 working 的 PTY 后可以发 Esc。holder 发键前重新读取原生 working，返回的 accepted 只表示该次按键已送入。测试在同一原生会话、PTY PID、代次和转录路径上确认 Stop 回到 idle，并从同一根的原生转录解码出 aborted。已有归属的回合仍沿用原结束裁决。
 - 新增及改写生产差异共 29 行，均为本轮批准的接线。两份 TUI `pty-host.ts` 和 `profile.ts` 分别逐字节一致。受影响四包测试合计 255/255，其中 cube 7、holder 13、tui-runtime 117、tui-runtime-agy 118。holder 和两套 TUI 严格 TypeScript 检查通过。cube 指向 holder 源码时通过严格检查，直接通过包导出仍命中审计记录的 TS7016 声明缺口。
 - 确定性 action ID 适用于本修复发送的动作。使用旧随机 action ID 写入的回执无法通过新键直接查回。本轮使用假 CLI 和独立 v68 holder 验收。
+
+## CUBE-SWITCH-1 同聊天切换 Agent
+
+`@loom/cube-switch` 提供 `openChatSwitch(file, active, openTarget)`。上层把已有 OAR Session 交给它，并提供同一工作目录中获授权的新 Session 工厂。工厂按 `runtimeId` 和可选 `profile` 选择 Cube 注册表。托管 Claude 和 agy 都登记为 `tui`，通过 profile 区分。托管 Codex 由工厂先调用 `AppServerHost.createThread`，再用新建线程 ID 打开 `codex-hosted` Session。 [入口](packages/cube-switch/src/index.ts) · [来源](packages/cube-switch/PROVENANCE.md)
+
+- `switchAgent({ switchId, runtimeId, profile, input })` 保留同一个 `chatId`，每次成功打开目标都绑定独立原生段，切回也开新段。一个本地 JSON 文件用原子替换提交段记录和来源历史快照，文件权限为 `0600`。同一控制器并发切换返回 `busy`，发现磁盘快照变化时旧控制器返回 `stale`。
+- 来源空闲后才打开目标，打开后复核来源。忙时返回原始请求，可等终态或调用旧 Session 的 `abort()`，再提交同一个 `switchId`。目标打开失败保留旧段。明确拒绝时可在同一空段重试，或用 `rollback(switchId)` 回到仍打开的旧段。
+- OAR 从已保留记录投影根用户输入和助手消息，失败和中止的已有回复标注为部分回复。T3 按 UTF-8 和 JSON 字节预算选完整条目，并注明省略数量。交接历史与原始输入打包为一次发送。空间连省略标记也放不下时，原输入单独发送，结果仍带省略数量。
+- 通用 Session 走 `deliver(text, { when: 'when_idle', inputId })`。托管 TUI 有公开的 `promptVerified`，通过现有 holder 按原生会话 ID 和已落盘的 `inputId` 派生确定性的 `actionId`。只有确定拒绝才生成新的投递 ID。回执不明时，重试只检查已有 OAR 记录和公开 TUI 状态。重开后记录不足时保留待确认状态。
+- 模拟 macOS PTY 对 1,173 字节的粘贴只写了 1,022 字节，holder 阻止了 Enter。这版将托管 TUI 的交接正文和原输入合计限制在 800 字节，为运行时标记和粘贴帧留出空间。原始输入自身超限时返回完整草稿。普通 OAR 路径的历史预算最高 16 KiB。
+
+### 验证与已知缺口
+
+- 本包 16 项测试覆盖 Claude → Codex → agy → Claude、部分回复、开段失败与回退、开段期间出现新回合、确定拒绝后重试、回执不明后重新打开、超预算省略及完整输入。Cube 8 项测试包含联跑，使用现有模拟 Claude/agy TUI 和模拟 Codex app-server 验证公开投递路径。先安装 `packages/cube-switch` 和 Cube 及其依赖，再分别执行两包的 `npm test`。本轮使用模拟进程。
+- 跨厂商传递文本和可归属的历史来源。附件、原生工具调用状态、运行时权限、推理状态和待答审批留在原段。回切以新会话接续文本。首版入口是库 API，聊天选择器由上层接入。
+- 首版由一个宿主控制会话及同一段记录文件。跨进程写锁、托管 TUI 手工草稿及写租约的统一读接口、迟到历史回填和旧原生历史回补仍缺。串流重开后可用记录取决于 OAR 保留范围。TUI 持久回执目前没有独立的只读 Session 查询，重开后缺乏确认的输入继续待确认。

@@ -6,6 +6,7 @@
   "engines": { "node": ">=24" },
   "exports": { ".": "./src/index.ts" },
   "scripts": { "test": "node --test test/*.test.ts" },
+  "devDependencies": { "@loom/cube-switch": "file:../cube-switch" },
   "dependencies": {
     "@botiverse/oar": "0.143.0",
     "@loom/pty-holder": "file:../pty-holder",

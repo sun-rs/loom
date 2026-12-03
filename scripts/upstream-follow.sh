@@ -36,7 +36,10 @@ def blobs(revision):
 for provenance in sorted(Path('packages').glob('*/PROVENANCE.md')):
     package = provenance.parent
     document = provenance.read_text()
-    base = base_override or re.search(r'\b[a-f0-9]{40}\b', document)[0]
+    orca_pin = re.search(r'(?im)^.*\borca\b[^\n]*?\b([a-f0-9]{40})\b', document)
+    if orca_pin is None:
+        continue
+    base = base_override or orca_pin[1]
     before, after = blobs(base), blobs(tip)
     upstream_paths = before.keys() | after.keys()
     tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', str(package)], text=True)

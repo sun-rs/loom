@@ -3,6 +3,7 @@
 ```
 L4  loom 业务（A 状态 / B 投递 / C 提醒）——只消费 OAR Session API
 L3  OAR 注册表 cubeRuntimes()：OAR 内置 runtime + codex-hosted + tui
+    packages/cube-switch     同聊天分段及文本交接，消费公开的 Session API
 L2  runtime 适配
     packages/codex-hosted      Codex：loom 托管 app-server + OAR codexRuntime 复用（只加接入）
     packages/tui-runtime       TUI 通用会话：标记↔原生根输入归属、回合边界、OAR 投影（不含写入实现）

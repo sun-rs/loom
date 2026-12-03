@@ -9,6 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import type { RequestBody, Runtime } from '@botiverse/oar';
+import { openChatSwitch } from '@loom/cube-switch';
 import { AppServerHost } from 'agent-codex-host';
 import { isTuiSession } from 'agent-tui-runtime';
 import { cubeRuntimes, upstreamVersions } from '../src/index.ts';
@@ -172,6 +173,53 @@ test('registry Codex uses the native app-server prompt, steer and interrupt', { 
   assert.equal((await session.steer('add a note')).kind, 'accepted');
   assert.equal((await session.abort()).kind, 'accepted');
   await until(() => session.status().value.kind === 'idle', 'native abort completed');
+});
+
+test('same-chat switch crosses the fake Claude, Codex and agy Cube runtimes', { timeout: 25000 }, async t => {
+  const { cwd, codex } = await setup(t);
+  const runtimeDir = await startHolder(t, cwd);
+  const registry = (agent: 'claude' | 'agy') => cubeRuntimes({ codex, tui: () => ({
+    runtimeDir, agent, executable: [process.execPath, fixture, agent],
+    claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
+  }) });
+  const claudeRuntime = registry('claude').require('tui');
+  const claude = await claudeRuntime.session(await available(claudeRuntime), { cwd });
+  t.after(() => claude.dispose());
+  assert.ok(isTuiSession(claude));
+  await until(() => claude.nativeStatus().state === 'idle', 'fake Claude starts idle');
+  const original = await claude.prompt('original Claude question');
+  assert.equal(original.kind, 'accepted');
+  assert.equal((await claude.awaitTurnEnd(original.seq, promptInputId(original.request.body), 5000)).kind, 'ended');
+  await until(() => claude.nativeStatus().state === 'idle', 'fake Claude completed its turn');
+
+  const chat = openChatSwitch(join(cwd, 'switch.json'), { runtimeId: 'tui', profile: 'claude', session: claude }, async target => {
+    const runtime = registry(target.profile === 'agy' ? 'agy' : 'claude').require(target.runtimeId);
+    const installation = await available(runtime);
+    const resume = target.runtimeId === 'codex-hosted' ? (await codex.createThread({ name: 'Switch integration' })).threadId : undefined;
+    const session = await runtime.session(installation, { cwd, resume });
+    t.after(() => session.dispose());
+    if (isTuiSession(session)) await until(() => session.nativeStatus().state === 'idle', 'fake agy starts idle');
+    return session;
+  });
+  const codexRequest = { switchId: 'codex', runtimeId: 'codex-hosted', input: 'continue using Codex' };
+  assert.equal((await chat.switchAgent(codexRequest)).kind, 'accepted');
+  assert.ok(chat.session.records().some(row => row.kind === 'request' && row.body.kind === 'prompt' &&
+    row.body.input.includes('original Claude question')));
+  assert.equal((await chat.session.abort()).kind, 'accepted');
+  await until(() => chat.session.status().value.kind === 'idle', 'fake Codex stopped');
+
+  const agyRequest = { switchId: 'agy', runtimeId: 'tui', profile: 'agy', input: 'continue using agy' };
+  const result = await chat.switchAgent(agyRequest);
+  assert.ok(result.kind === 'accepted', JSON.stringify({
+    result, writes: chat.session.records().filter(row => row.kind === 'frame' && row.body.type === 'tui/input'),
+  }));
+  const agy = chat.session;
+  assert.ok(isTuiSession(agy));
+  const sent = agy.records().find(row => row.kind === 'request' && row.body.kind === 'prompt');
+  assert.ok(sent?.kind === 'request' && sent.body.kind === 'prompt');
+  assert.match(sent.body.input, /continue using Codex/);
+  assert.ok(sent.body.input.endsWith(agyRequest.input));
+  assert.equal((await agy.awaitTurnEnd(sent.seq, result.segment.inputId!, 5000)).kind, 'ended');
 });
 
 test('upstream metadata reports the resolved OAR version and package provenance', async () => {
