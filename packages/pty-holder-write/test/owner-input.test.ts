@@ -1,0 +1,428 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeSync } from 'node:fs'
+import { createServer, createConnection } from 'node:net'
+import { once } from 'node:events'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import { test, type TestContext } from 'node:test'
+import xterm from '@xterm/headless'
+import { spawn } from 'node-pty'
+import type { PtySnapshot } from '/Users/sun/Code/cube-wt/pty-host-1/packages/pty-holder/pty-host-contract.ts'
+import { createOwnerInputFactory, DaemonWriteRouter, OrcaPtyHost, OwnerInput, ReceiptLedger, writeNotifyWithSettlement } from '../index.ts'
+import type { OwnerView } from '../owner-input.ts'
+import { projectTerminalVisibleLines } from '../upstream/src/main/daemon/emulation/terminal-screen-projection.ts'
+import { readHeadlessTerminalRows } from '../upstream/src/main/daemon/emulation/headless-terminal-rows.ts'
+import { readTerminalCursorLineContext } from '../upstream/src/shared/terminal/input/terminal-cursor-line-context.ts'
+
+const { Terminal } = xterm
+const fakeCli = fileURLToPath(new URL('../fixtures/fake-composer.ts', import.meta.url))
+const fixtureAction = 'action-1'
+const fixtureText = 'expected draft'
+
+async function waitFor(condition: () => boolean, description: string): Promise<void> {
+  for (let attempts = 0; attempts < 200; attempts += 1) {
+    if (condition()) return
+    await delay(10)
+  }
+  assert.fail('Timed out waiting for ' + description)
+}
+
+function tempDirectory(t: TestContext): string {
+  const directory = mkdtempSync(join(tmpdir(), 'loom-host2-'))
+  t.after(() => rmSync(directory, { force: true, recursive: true }))
+  return directory
+}
+
+async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude') {
+  const directory = tempDirectory(t)
+  const path = join(directory, 'receipts.sqlite')
+  const receipts = new ReceiptLedger(path)
+  t.after(() => receipts.close())
+  const cli = spawn(process.execPath, [fakeCli, profile, scenario], {
+    name: 'xterm-256color', cwd: directory, cols: 80, rows: 24,
+    env: { PATH: '/usr/bin:/bin', TERM: 'xterm-256color' }
+  })
+  const fd = (cli as typeof cli & { fd: number }).fd
+  assert.ok(Number.isInteger(fd) && fd >= 0)
+  t.after(() => cli.kill())
+
+  const terminal = new Terminal({ cols: 80, rows: 24, allowProposedApi: true })
+  t.after(() => terminal.dispose())
+  const core = (terminal as unknown as { _core: { writeSync(data: string): void } })._core
+  let sequence = 0
+  let status: PtySnapshot = {
+    connection: 1, seq: 1, turn: 0, state: 'idle',
+    binding: {
+      coreId: 'test-owner', address: 'S', createdMs: 1, pid: cli.pid,
+      programEpoch: 'program-1', cwd: directory, nativeId: 'fake-native', profile
+    }
+  }
+
+  const writes: Buffer[] = []
+  const submitted: string[] = []
+  const trace: string[] = []
+  const controls = {
+    readFault: false,
+    focused: true,
+    manualHeld: false,
+    outputUnapplied: false,
+    maxWrite: Infinity,
+    zeroSystemWrite: false,
+    writeFault: false,
+    enqueueOnRead: undefined as (() => void) | undefined
+  }
+  const model = {
+    getVisibleRows: () => readHeadlessTerminalRows(terminal),
+    getCursorLineContext: () => readTerminalCursorLineContext(terminal, terminal.rows)
+  }
+  function view(): OwnerView {
+    trace.push('read')
+    if (controls.readFault) throw new Error('injected screen read error')
+    const enqueue = controls.enqueueOnRead
+    controls.enqueueOnRead = undefined
+    enqueue?.()
+    return {
+      status, focused: controls.focused,
+      observedOutputSequence: sequence + Number(controls.outputUnapplied),
+      screen: {
+        outputSequence: sequence, cols: terminal.cols, rows: terminal.rows, cwd: directory,
+        modes: {
+          bracketedPaste: terminal.modes.bracketedPasteMode,
+          mouseTracking: false, applicationCursor: false, alternateScreen: false
+        },
+        visibleProjection: projectTerminalVisibleLines(model)
+      },
+      cursor: model.getCursorLineContext()
+    }
+  }
+  const owner = new OwnerInput({
+    receipts, sessionId: 'S', readView: view, manualInputHeld: () => controls.manualHeld,
+    writeSync(bytes) {
+      trace.push(bytes.toString())
+      writes.push(Buffer.from(bytes))
+      if (controls.writeFault) throw new Error('injected system write fault')
+      if (controls.zeroSystemWrite) return 0
+      const length = Math.min(bytes.length, controls.maxWrite)
+      return writeSync(fd, bytes, 0, length)
+    },
+    resizeSync(cols, rows) {
+      trace.push('resize')
+      terminal.resize(cols, rows)
+      cli.resize(cols, rows)
+    },
+    onSubmitWritten(actionId) { submitted.push(actionId) }
+  })
+
+  function screenContains(text: string): boolean {
+    return model.getVisibleRows().some((row) => row.text.includes(text))
+  }
+  cli.onData((data) => {
+    core.writeSync(data)
+    sequence += Buffer.byteLength(data)
+    if (screenContains('BUSY')) status = { ...status, state: 'working', seq: status.seq + 1 }
+    owner.observeOutput()
+  })
+  await waitFor(() => screenContains('fake composer'), 'fake composer')
+
+  async function waitForPaint(text: string) {
+    await waitFor(() => screenContains(text), text)
+  }
+  const read = {
+    get binding() { return status.binding },
+    status: async () => status,
+    subscribe: () => () => {},
+    nativeSessionFile: async () => null
+  }
+  const host = new OrcaPtyHost(owner, read)
+  host.beginWrite(fixtureAction)
+  t.after(() => host.dispose())
+  return {
+    owner, host, path, fd, controls, writes, submitted, trace, read, view, waitForPaint, screenContains,
+    get status() { return status },
+    reconnect() { status = { ...status, connection: status.connection + 1 } },
+    replaceProgram() {
+      status = { ...status, binding: { ...status.binding, programEpoch: 'program-2' } }
+    }
+  }
+}
+
+type Fixture = Awaited<ReturnType<typeof fakeOwner>>
+
+async function paste(fixture: Fixture, text = fixtureText): Promise<void> {
+  const { host, status } = fixture
+  assert.equal(await host.inspectDraft(status), 'empty')
+  assert.deepEqual(await host.paste(status, text), { kind: 'accepted' })
+}
+async function stage(fixture: Fixture, text = fixtureText): Promise<void> {
+  await paste(fixture, text)
+  assert.equal(await fixture.host.inspectDraft(fixture.status, text), 'exact')
+}
+
+test('invariant [idempotency] one bracketed paste and one Enter for an action, with durable receipts', async (t) => {
+  const f = await fakeOwner(t)
+  await stage(f)
+  assert.deepEqual(await f.host.submit(f.status), { kind: 'accepted' })
+  assert.deepEqual(await f.host.submit(f.status), { kind: 'accepted' })
+  assert.deepEqual(await f.host.paste(f.status, fixtureText), { kind: 'accepted' })
+  await f.waitForPaint('Enter count 1')
+  assert.deepEqual(f.writes.map(String), ['\x1b[200~' + fixtureText + '\x1b[201~', '\r'])
+  assert.deepEqual(f.submitted, [fixtureAction])
+  const result = f.host.lookupReceipt(fixtureAction)
+  assert.deepEqual(result.paste, { outcome: 'full', requested: 26, written: 26 })
+  assert.deepEqual(result.submit, { outcome: 'full', requested: 1, written: 1 })
+  assert.equal(f.host.conditionalInterrupt, false)
+  assert.equal((await f.host.interrupt(f.status)).kind, 'refused')
+})
+
+for (const scenario of ['popup', 'transient-popup', 'busy']) {
+  test(scenario + ' after paste withholds Enter', async (t) => {
+    const f = await fakeOwner(t, scenario)
+    const expected = f.status
+    await paste(f)
+    await f.waitForPaint(scenario === 'busy' ? 'BUSY' : 'Enter to select')
+    if (scenario === 'transient-popup') {
+      await waitFor(() => !f.screenContains('Enter to select'), 'modal dismissal')
+    }
+    assert.equal((await f.host.submit(expected)).kind, 'refused')
+    assert.equal(f.writes.length, 1)
+    assert.equal(f.host.lookupReceipt(fixtureAction).submit.outcome, 'zero')
+    assert.deepEqual(f.submitted, [])
+  })
+}
+
+test('human input, resize, query replies and focus loss revoke auto custody', async (t) => {
+  const mutations = [
+    (f: Fixture) => f.owner.manualWrite('x', () => true),
+    (f: Fixture) => f.owner.resize(100, 30, () => true),
+    (f: Fixture) => f.owner.automaticReply('y'),
+    (f: Fixture) => { f.controls.focused = false; f.owner.observeOutput() },
+    (f: Fixture) => { f.replaceProgram(); f.owner.observeOutput() }
+  ]
+  for (const mutate of mutations) {
+    const f = await fakeOwner(t)
+    await stage(f)
+    const expected = f.status
+    await mutate(f)
+    assert.equal((await f.host.submit(expected)).kind, 'refused')
+    assert.equal(f.writes.some((bytes) => bytes.equals(Buffer.from('\r'))), false)
+  }
+})
+
+test('manual lease blocks future automation and validates admission inside the owner', async (t) => {
+  const f = await fakeOwner(t)
+  assert.equal(await f.host.inspectDraft(f.status), 'empty')
+  f.controls.manualHeld = true
+  f.owner.invalidate()
+  assert.equal(await f.host.inspectDraft(f.status), 'unknown')
+  await assert.rejects(f.owner.manualWrite('x', () => false), /manual_lease_not_current/)
+  await assert.rejects(f.owner.resize(80, 24, () => false), /manual_lease_not_current/)
+  assert.equal((await f.host.paste(f.status, fixtureText)).kind, 'refused')
+  assert.deepEqual(f.writes, [])
+})
+
+test('Enter stays withheld when the composer adds a trailing space to the staged draft', async (t) => {
+  const f = await fakeOwner(t, 'alter-whitespace')
+  await paste(f)
+  await f.waitForPaint(fixtureText)
+  await delay(100)
+  assert.equal((await f.host.submit(f.status)).kind, 'refused')
+  assert.equal(f.writes.length, 1)
+})
+
+test('the final synchronous screen exception is durably zero Enter', async (t) => {
+  const f = await fakeOwner(t)
+  await stage(f)
+  f.controls.readFault = true
+  assert.deepEqual(await f.host.submit(f.status), { kind: 'refused', reason: 'submit_preflight_failed' })
+  assert.deepEqual(f.host.lookupReceipt(fixtureAction).submit, {
+    outcome: 'zero', requested: 1, written: 0, reason: 'submit_preflight_failed'
+  })
+  assert.equal(f.writes.length, 1)
+  assert.deepEqual(f.submitted, [])
+})
+
+test('a write callback queued during the final read cannot interleave with Enter', async (t) => {
+  const f = await fakeOwner(t)
+  await stage(f)
+  let key: Promise<number> | undefined
+  f.trace.length = 0
+  f.controls.enqueueOnRead = () => { key = f.owner.manualWrite('m') }
+  assert.deepEqual(await f.host.submit(f.status), { kind: 'accepted' })
+  assert.equal(await key, 1)
+  assert.deepEqual(f.trace, ['read', '\r', 'm'])
+})
+
+test('a projection behind raw output cannot authorize Enter', async (t) => {
+  const f = await fakeOwner(t)
+  await stage(f)
+  f.controls.outputUnapplied = true
+  assert.equal((await f.host.submit(f.status)).kind, 'refused')
+  assert.equal(f.writes.length, 1)
+})
+
+test('a short system write is recorded by byte count and does not authorize submit', async (t) => {
+  const f = await fakeOwner(t)
+  assert.equal(await f.host.inspectDraft(f.status), 'empty')
+  f.controls.maxWrite = 8
+  assert.deepEqual(await f.host.paste(f.status, '汉字'), { kind: 'unknown', reason: 'partial_write' })
+  assert.deepEqual(f.host.lookupReceipt(fixtureAction).paste, {
+    outcome: 'partial', requested: 18, written: 8, reason: 'partial_write'
+  })
+  f.controls.maxWrite = Infinity
+  assert.equal((await f.host.paste(f.status, '汉字')).kind, 'unknown')
+  assert.equal((await f.host.submit(f.status)).kind, 'refused')
+  assert.equal(f.writes.length, 1)
+  assert.deepEqual(f.submitted, [])
+})
+
+test('a zero return and a thrown syscall settle differently', async (t) => {
+  const f = await fakeOwner(t)
+  await stage(f)
+  f.controls.zeroSystemWrite = true
+  assert.deepEqual(await f.host.submit(f.status), { kind: 'refused', reason: 'system_write_zero' })
+  assert.deepEqual(f.submitted, [])
+  const second = await fakeOwner(t)
+  await stage(second)
+  second.controls.writeFault = true
+  assert.deepEqual(await second.host.submit(second.status), { kind: 'unknown', reason: 'system_write_threw' })
+  assert.deepEqual(second.submitted, [])
+})
+
+test('invariant [persistence] reconnect reads both receipts, and release preserves the draft', async (t) => {
+  const f = await fakeOwner(t)
+  await stage(f)
+  await f.host.releaseWrite()
+  f.reconnect()
+  const reconnected = new OrcaPtyHost(f.owner, f.read)
+  const reopened = new ReceiptLedger(f.path)
+  t.after(() => reopened.close())
+  const receipts = reconnected.lookupReceipt(fixtureAction)
+  assert.equal(receipts.paste.outcome, 'full')
+  assert.equal(receipts.submit.outcome, 'unknown')
+  assert.deepEqual(reopened.lookup('S', fixtureAction), receipts)
+  assert.ok(f.screenContains(fixtureText))
+  assert.equal((await reconnected.submit(f.status)).kind, 'refused')
+  assert.equal(f.writes.length, 1)
+})
+
+test('a new connection can replace a stale empty ticket without input or repaint', async (t) => {
+  const f = await fakeOwner(t)
+  assert.equal(await f.host.inspectDraft(f.status), 'empty')
+  f.reconnect()
+  const replacement = new OrcaPtyHost(f.owner, f.read)
+  t.after(() => replacement.dispose())
+  assert.equal(await replacement.inspectDraft(f.status), 'empty')
+  assert.deepEqual(await replacement.paste(f.status, fixtureText), { kind: 'accepted' })
+  assert.equal(f.writes.length, 1)
+})
+
+test('invariant [retry] a crash after the actual Enter and before settlement stays unknown', async (t) => {
+  const f = await fakeOwner(t)
+  await stage(f)
+  const source = new URL('../write-receipts.ts', import.meta.url).href
+  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', [
+    'import { ReceiptLedger } from ' + JSON.stringify(source),
+    'import { writeSync } from "node:fs"',
+    'const ledger = new ReceiptLedger(process.argv[1])',
+    'ledger.claim("S", "action-1", "submit", "program-1", 1)',
+    'if (writeSync(3, Buffer.from([13])) !== 1) process.exit(2)',
+    'process.kill(process.pid, "SIGKILL")'
+  ].join('\n'), f.path], {
+    env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'pipe', f.fd]
+  })
+  assert.equal(child.signal, 'SIGKILL', child.stderr?.toString())
+  const ledger = new ReceiptLedger(f.path)
+  t.after(() => ledger.close())
+  const unknown = { outcome: 'unknown', requested: 1, written: null, reason: 'write_completion_unrecorded' }
+  assert.deepEqual(ledger.lookup('S', fixtureAction).submit, unknown)
+  assert.deepEqual(await f.host.submit(f.status), { kind: 'unknown', reason: unknown.reason })
+  await f.waitForPaint('Enter count 1')
+  assert.equal(f.writes.length, 1)
+  assert.deepEqual(f.submitted, [])
+})
+
+test('a full visible multiline draft preserves leading and trailing spaces', async (t) => {
+  const f = await fakeOwner(t)
+  await stage(f, '  first row  \nlast row  ')
+  assert.equal((await f.host.submit(f.status)).kind, 'accepted')
+  await f.waitForPaint('Enter count 1')
+})
+
+test('the agy fixture accepts a visible cursor-bound draft and rejects an altered one', async (t) => {
+  const f = await fakeOwner(t, 'normal', 'agy')
+  await stage(f)
+  assert.equal((await f.host.submit(f.status)).kind, 'accepted')
+  await f.waitForPaint('Enter count 1')
+  const another = await fakeOwner(t, 'normal', 'agy')
+  await stage(another)
+  await another.owner.manualWrite('!')
+  assert.equal((await another.host.submit(another.status)).kind, 'refused')
+})
+
+test('an agy permission frame revokes a ticket even after the frame is dismissed', async (t) => {
+  const f = await fakeOwner(t, 'transient-popup', 'agy')
+  await paste(f)
+  await f.waitForPaint('Run this command?')
+  await waitFor(() => !f.screenContains('Run this command?'), 'agy modal dismissal')
+  assert.equal((await f.host.submit(f.status)).kind, 'refused')
+  assert.equal(f.writes.length, 1)
+})
+
+test('v68 writes reach the same owner through the authorized manual route', async (t) => {
+  const f = await fakeOwner(t)
+  const ledger = new ReceiptLedger(f.path)
+  t.after(() => ledger.close())
+  const factory = createOwnerInputFactory({ receipts: ledger })
+  const events: string[] = []
+  const session = {
+    sessionId: 'S', pid: f.status.binding.pid, incarnationId: 'test-incarnation',
+    isTerminating: false, getMasterFd: () => f.fd, readOwnerWriteScreen: f.view,
+    write(data: string, sink: (data: string) => number) {
+      events.push('manual:' + data)
+      return sink(data)
+    },
+    resize(cols: number, rows: number) { events.push('resize:' + cols + 'x' + rows) }
+  }
+  const owner = factory(session, () => false)
+  assert.equal(factory.get(session), owner)
+  assert.equal(await owner.inspectDraft('lease', f.status), 'unknown')
+  const router = new DaemonWriteRouter<string>({
+    host: {
+      write: (_id, text) => owner.manualWrite(text, () => { events.push('authorized') }),
+      resize: (_id, cols, rows) => owner.resize(cols, rows)
+    },
+    attachments: {
+      recordInput: (id) => { events.push('record:' + id) },
+      clearInput: (id) => { events.push('clear:' + id) }
+    },
+    isSessionNotFound: () => false,
+    sendSessionLostEvent: () => assert.fail('Unexpected session loss')
+  })
+  await router.write('client', 'S', 'm')
+  await router.resize('client', 'S', 90, 30)
+  await f.waitForPaint('❯ m')
+  assert.deepEqual(events, ['record:S', 'authorized', 'manual:m', 'resize:90x30'])
+})
+
+test('Orca socket settlement still means transport delivery only', async (t) => {
+  const path = join(tempDirectory(t), 'daemon.sock')
+  const server = createServer()
+  t.after(() => server.close())
+  server.listen(path)
+  await once(server, 'listening')
+  const connecting = once(server, 'connection')
+  const socket = createConnection(path)
+  t.after(() => socket.destroy())
+  const [peer] = await connecting
+  t.after(() => peer.destroy())
+  const message = { id: 'rpc-1', type: 'write', payload: { sessionId: 'S', data: 'raw key' } }
+  const received = once(peer, 'data')
+  const settlement = await writeNotifyWithSettlement({
+    socket, message, timeoutMs: 500, onUndeliverable: () => assert.fail('Unexpected socket loss')
+  })
+  assert.deepEqual(settlement, { outcome: 'accepted' })
+  assert.deepEqual(JSON.parse(String((await received)[0])), message)
+})

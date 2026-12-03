@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "target": "ES2024",
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node"],
+    "paths": {
+      "tweetnacl": ["./node_modules/tweetnacl/nacl.d.ts"],
+      "ws": ["./node_modules/@types/ws/index.d.ts"]
+    }
+  },
+  "include": ["*.ts", "test/*.ts", "fixtures/*.ts"]
+}
