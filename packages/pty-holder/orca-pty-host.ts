@@ -13,6 +13,7 @@ import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-
 import { writeTerminalAgentPrompt } from './upstream/src/main/runtime/terminal/input/terminal-agent-prompt'
 import { holderSendResult, isMissingWriteReceipt, type HolderSendResult } from './holder-send-result'
 import { createHolderAgentPromptPort } from './holder-agent-prompt-port'
+import { throwIfSignalAborted, waitForPromiseWithSignal } from './upstream/src/shared/concurrency/abort-signal-reason'
 
 export type OrcaObservationTarget = {
   runtimeDir: string
@@ -197,13 +198,14 @@ export class OrcaPtyHost implements PtyHost {
     }
   }
 
-  async getSendReceipt(sessionId: string, actionId: string): Promise<HolderSendResult> {
+  async getSendReceipt(sessionId: string, actionId: string, signal?: AbortSignal): Promise<HolderSendResult> {
     if (this.disposed || sessionId !== this.binding.address) throw new Error('Terminal receipt binding is invalid')
+    throwIfSignalAborted(signal)
     if (this.owner) return holderSendResult(actionId, this.owner.lookupReceipt(actionId))
-    await this.client.ensureConnected()
+    await waitForPromiseWithSignal(this.client.ensureConnected(), signal)
     if (!this.client.supportsTerminalSend()) throw new Error('Terminal send capability is unavailable')
     const result = await this.client.request<{ send: HolderSendResult }>(
-      'terminal.sendReceipt', { terminal: sessionId, actionId }
+      'terminal.sendReceipt', { terminal: sessionId, actionId }, undefined, signal
     )
     return result.send
   }
