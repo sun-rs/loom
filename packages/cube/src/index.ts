@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { createRuntimeRegistry, defaultRuntimes, type Runtime } from '@botiverse/oar';
-import type { HistWriter } from '@loom/cube-hist';
+import { createRuntimeRegistry, defaultRuntimes, type ControlOutcome, type DeliverResult, type RawEvent, type RequestRecord, type Runtime } from '@botiverse/oar';
+import type { HistWriter, SessionKey } from '@loom/cube-hist';
 import { openManagedTui, type ManagedTuiOptions } from '@loom/pty-holder';
 import { createCodexHostedRuntime, type AppServerHost } from 'agent-codex-host';
 import { claudeProfile, createTuiRuntime, type TuiResolver } from 'agent-tui-runtime';
@@ -15,14 +15,52 @@ export type CubeOptions = {
   history?: HistWriter;
 };
 
+type DeliveryReceipt = DeliverResult & { result: ControlOutcome };
+const landedBy = { prompt: 'prompted', steer: 'steered', queue: 'queued' } as const;
+
+function priorDelivery(history: HistWriter, key: SessionKey, inputId: string): DeliveryReceipt | undefined {
+  const requests = new Map<string, RequestRecord>();
+  let previous: DeliveryReceipt | 'observed' | undefined;
+  for (const { source, body } of history.read({ key })) {
+    const row = source === 'oar-record' ? body as RawEvent : undefined;
+    if (row?.sessionId !== key.nativeId || row.agentPath.length) continue;
+    if (row.kind === 'frame' && row.body.events.some(event => 'inputId' in event && event.inputId === inputId)) previous = 'observed';
+    if (row.kind === 'request' && row.body.kind in landedBy && 'inputId' in row.body && row.body.inputId === inputId) requests.set(row.id, row);
+    if (row.kind !== 'response') continue;
+    const request = requests.get(row.requestId);
+    if (!request || (row.body.kind !== 'accepted' && row.body.kind !== 'rejected')) continue;
+    requests.delete(row.requestId);
+    const result = { request, response: row, requestId: request.id, seq: request.seq };
+    if (row.body.kind === 'accepted') return { inputId, landed: landedBy[request.body.kind as keyof typeof landedBy], result: { ...result, kind: 'accepted' } };
+    const refusal = { code: row.body.code, reason: row.body.reason, ...(row.body.failure && { failure: row.body.failure }) };
+    if (previous !== 'observed') previous = { landed: 'rejected', inputId, ...refusal, result: { ...result, kind: 'rejected', ...refusal } };
+  }
+  if (previous === 'observed' || requests.size) throw new Error('An earlier delivery was recorded without a confirmed result');
+  return previous;
+}
+
 const recordRuntime = (runtime: Runtime, history: HistWriter): Runtime => ({
   ...runtime,
   withPlacement: placement => recordRuntime(runtime.withPlacement(placement), history),
   async session(...args) {
     const session = await runtime.session(...args);
     try {
-      const detach = await history.attach(session, { runtime: runtime.id, nativeId: session.id });
-      return { ...session, async dispose() { await session.dispose(); detach(); } };
+      const key = { runtime: runtime.id, nativeId: session.id };
+      const detach = await history.attach(session, key);
+      const recorded = { ...session, async dispose() { await session.dispose(); detach(); } };
+      if (runtime.id === 'tui') return recorded;
+      const pending = new Map<string, Promise<unknown>>();
+      async function once<T>(id: string | undefined, send: () => Promise<T>, replay: (prior: DeliveryReceipt) => T) {
+        if (id === undefined) return send();
+        const task = Promise.resolve(pending.get(id)).catch(() => {})
+          .then(() => priorDelivery(history, key, id)).then(prior => prior ? replay(prior) : send());
+        pending.set(id, task);
+        try { return await task; } finally { if (pending.get(id) === task) pending.delete(id); }
+      }
+      return { ...recorded,
+        prompt: (text, options) => once(options?.inputId, () => session.prompt(text, options), prior => prior.result),
+        deliver: (text, options) => once(options?.inputId, () => session.deliver(text, options), prior => prior),
+      };
     } catch (error) {
       await session.dispose().catch(() => {});
       throw error;
