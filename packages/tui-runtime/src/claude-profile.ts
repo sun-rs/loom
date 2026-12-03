@@ -39,7 +39,7 @@ export const claudeProfile: TuiProfile = {
       return { ...base, kind: 'end', outcome: { kind: 'aborted' } };
     }
     const rootText = claudeTranscriptRootText(row);
-    if (rootText !== null) return { ...base, kind: 'input', text: rootText };
+    if (rootText !== null) return row.parentUuid === null || base.parentId ? { ...base, kind: 'input', text: rootText } : null;
 
     if (isClaudeTaskNotificationTurnStart(row) || (row.type === 'system' && row.subtype === 'compact_boundary') ||
         (row.type === 'attachment' && claudeRecord(row.attachment)?.type === 'queued_command') ||
@@ -63,6 +63,6 @@ export const claudeProfile: TuiProfile = {
         return { ...base, kind: 'end', text, messageId: message.messageId, outcome: { kind: 'completed' } };
       }
     }
-    return { ...base, kind: 'link' };
+    return message || (row.type === 'system' && row.subtype === 'turn_duration') ? { ...base, kind: 'link' } : null;
   },
 };

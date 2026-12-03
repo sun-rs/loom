@@ -276,13 +276,75 @@ test('future Claude roots can be deferred while late old evidence still invalida
   });
 });
 
+test('Claude completion requires a single complete native chain', async (t) => {
+  for (const mode of [
+    'orphan-with-late-parent', 'late-backfilled-cycle', 'ordinary', 'tool-before-final', 'tool-after-final',
+    'late-tool-after-final', 'orphan-tool-no-time', 'linked-tool-no-time', 'orphan-final-no-time',
+    'root-end-cycle', 'backfilled-cycle', 'backfilled-valid', 'backfilled-presend', 'backfilled-after-final',
+    'orphan-final-only', 'future-connected-tool', 'duplicate-marked-input', 'manual-body-only', 'unknown-type',
+    'undecodable-row', 'late-malformed-row',
+  ] as const) await t.test(mode, async (t) => {
+    const s = await setup(t);
+    const inputId = randomUUID();
+    const sent = await s.session.promptVerified(body, { inputId });
+    const root = s.input(mode === 'manual-body-only' ? body : undefined);
+    const end = s.final(root.uuid);
+    const tool = nativeRow('assistant', randomUUID(), root.uuid, startAt + 200, {
+      message: { id: randomUUID(), role: 'assistant', stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: randomUUID(), name: 'Read', input: { file_path: 'sample.txt' } }] },
+    });
+    const parent = s.final(root.uuid, { reason: 'tool_use', offset: 170 });
+    const at = (offset: number) => new Date(startAt + offset).toISOString();
+    let rows: unknown[] = [root, end];
+    if (mode === 'tool-before-final' || mode.startsWith('backfilled-') || mode === 'unknown-type') {
+      end.parentUuid = tool.uuid;
+      rows = mode === 'tool-before-final' ? [root, tool, end] : [root, end, tool];
+      if (mode === 'backfilled-presend') tool.timestamp = at(-1000);
+      if (mode === 'backfilled-after-final') tool.timestamp = at(400);
+      if (mode === 'unknown-type') tool.type = 'mystery';
+    }
+    if (mode === 'root-end-cycle' || mode.endsWith('backfilled-cycle')) root.parentUuid = end.uuid;
+    if (mode === 'late-backfilled-cycle') end.parentUuid = tool.uuid;
+    if (mode === 'tool-after-final' || mode === 'late-tool-after-final' || mode === 'future-connected-tool') {
+      tool.parentUuid = end.uuid;
+      tool.timestamp = at(mode === 'future-connected-tool' ? 700 : 400);
+      if (mode !== 'late-tool-after-final') rows.push(tool);
+    }
+    if (mode === 'orphan-with-late-parent' || mode.endsWith('tool-no-time')) {
+      tool.parentUuid = mode === 'orphan-with-late-parent' ? parent.uuid :
+        mode === 'orphan-tool-no-time' ? randomUUID() : root.uuid;
+      rows.push({ ...tool, timestamp: undefined });
+    }
+    if (mode === 'orphan-final-no-time') rows.push({ ...s.final(randomUUID()), timestamp: undefined });
+    if (mode === 'orphan-final-only') end.parentUuid = randomUUID();
+    if (mode === 'duplicate-marked-input') rows.push(s.input());
+    if (mode === 'undecodable-row') rows.push({ ...tool, uuid: undefined });
+    s.advance('working', 150);
+    s.advance('done', 500, 1);
+    await s.session.refresh();
+    await s.write(rows);
+    await s.session.refresh();
+    const valid = ['ordinary', 'tool-before-final', 'backfilled-valid'].includes(mode);
+    const initiallyEnded = valid || mode === 'late-tool-after-final' || mode === 'late-malformed-row';
+    assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, initiallyEnded ? 'ended' : 'verifying');
+    assert.equal(s.events().filter((event) => event.kind === 'turn_ended').length, initiallyEnded ? 1 : 0);
+    if (mode === 'orphan-with-late-parent') await s.write([parent]);
+    if (mode === 'late-backfilled-cycle' || mode === 'late-tool-after-final') await s.write([tool]);
+    if (mode === 'late-malformed-row') await appendFile(s.path, 'broken JSON\n');
+    await s.session.refresh();
+    assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, valid ? 'ended' : 'verifying');
+    assert.equal(s.events().filter((event) => event.kind === 'turn_ended').length, initiallyEnded ? 1 : 0);
+    if (valid) assert.equal(s.events().filter((event) => event.kind === 'user_message').length, 1);
+  });
+});
+
 test('a derived end needs the exact anchor ID, position, generation and root ancestry', async (t) => {
-  for (const mode of ['valid', 'wrong ID', 'wrong byte position', 'wrong generation', 'disconnected anchor'] as const) {
+  for (const mode of ['valid', 'wrong ID', 'wrong byte position', 'wrong generation', 'disconnected anchor', 'root only'] as const) {
     await t.test(mode, async (t) => {
       const profile: TuiProfile = {
         ...claudeProfile,
         resolveEnd({ entries, boundary }) {
-          const anchor = entries.find((entry) => entry.kind === 'link');
+          const anchor = mode === 'root only' ? entries[0] : entries.find((entry) => entry.kind === 'link');
           assert.ok(anchor);
           return {
             kind: 'end', id: 'derived-turn-end', outcome: { kind: 'completed' }, observedAt: boundary.observedAt,
@@ -297,7 +359,7 @@ test('a derived end needs the exact anchor ID, position, generation and root anc
       const sent = await s.session.prompt(body, { inputId });
       const root = s.input();
       s.advance('working', 150);
-      await s.write([root, s.final(root.uuid, { reason: 'tool_use',
+      await s.write(mode === 'root only' ? [root] : [root, s.final(root.uuid, { reason: 'tool_use',
         parent: mode === 'disconnected anchor' ? 'unrelated' : root.uuid })]);
       s.advance('done', 500, 1);
       await s.session.refresh();

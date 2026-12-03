@@ -81,3 +81,11 @@ Orca 的 `agent-prompt-submission-verification.ts` 以 lifecycle、hook 和屏�
 - 三轮混合精度下，新轮工具的整秒区间可能与旧 done 重叠。证据不足以区分时保留待核实。毫秒时间和独立根证据齐备的对照继续完成。P1 的未知回执隔离与 P2 的单一结算保持通过。
 
 在 `886e8c59` 上先复现审计 `attribution`、`extra` 和 `order` 探针。修后骨架 94/94、agy 102/102，严格 TypeScript 检查和共用接口逐字节比对均通过。生产新增或改写 20 行、删除 20 行。`session.ts` 393 行，已验证路径使用 Mock 和临时转录。 [FIX-5 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-5-AUDIT.md>)
+
+## FIX-7
+
+Claude 与 agy 共用单链完成证明。发送前水位之后、holder 终态之前的每条原生记录都必须能从匹配根沿父链走到唯一终稿。链中标识唯一、每步后继唯一、原生时间按窗口内的可行区间单调，agy 所需的步号必须连续。JSONL 落盘顺序可以不同于链顺序。终稿必须为链尾，其后的同链记录使当前结果回到待核实。
+
+转录读取保留解码失败这一事实。缺时间、缺父、缺步号、坏步号及未知原生类型均无法作为完成依据。Claude 解码原生终稿，agy 将已绑定的 Stop 信号和链尾记录转成统一终态。两包的链和终稿资格由同一处判定。混合精度歧义仍作待核实。
+
+在 `eee48eb1` 上先运行 30 组审计用例。修后骨架 117/117、agy 118/118，涵盖正常单轮、合法乱序、审计反例及迟到解码失败。严格 TypeScript 检查和共用接口逐字节比对通过。生产新增或改写 40 行、删除 64 行，净删 24 行。`session.ts` 393 行。验证使用 Mock 和临时转录。 [FIX-6 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-6-AUDIT.md>)

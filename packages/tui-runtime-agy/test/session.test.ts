@@ -75,7 +75,8 @@ async function setup(t: TestContext, offset = 0, filename = 'transcript_full.jso
     record.kind === 'frame' ? record.body.events ?? [] : []);
   t.assert.equal(host.writes.length, 0);
   return { host, session, prompt, root, duplicate, answer, row, rows, rootFields, outcome, matched, settleRound, advance,
-    inputId, semanticEvents, transcript, releases: () => releases, show: (screen: string[]) => { visible = screen; } };
+    inputId, semanticEvents, transcript, releases: () => releases,
+    setTime: (value: number) => { time = value; }, show: (screen: string[]) => { visible = screen; } };
 }
 
 const terminal = (inputStep = 0, finalStep = 1): AgyTerminal => ({
@@ -277,6 +278,42 @@ test('agy keeps old contradictions across recycled roots and different refresh t
     await f.session.refresh();
     assert.equal(f.outcome(sent.seq).kind, 'verifying');
     assert.equal(f.semanticEvents().filter((event) => event.kind === 'turn_ended').length, 1);
+  });
+});
+
+test('agy completion explains every native row between freeze and done', async (t) => {
+  for (const mode of [
+    'ordinary', 'manual-before', 'manual-after', 'copy-before', 'copy-after', 'numbered-copy-before',
+    'tool-before', 'tool-after', 'untimed-before', 'untimed-after', 'bad-index-after', 'numbered-tool-after',
+    'bad-index-before', 'unknown-type', 'backfilled-valid',
+  ] as const) await t.test(mode, async (t) => {
+    const f = await setup(t);
+    const sent = await f.prompt();
+    f.advance('working', 0);
+    const stamp = (ms: number) => new Date(initialTime + ms).toISOString();
+    const root = f.rootFields(f.matched(), { step_index: 5, created_at: stamp(2) });
+    const end = { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content: 'answer',
+      step_index: 6, created_at: stamp(3) };
+    const tool = { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'RUNNING', tool_calls: [{ name: 'read_file' }] };
+    const isTool = /tool|untimed|bad-index|backfilled|unknown/.test(mode);
+    const extra = { ...(isTool ? tool : f.rootFields(mode.includes('copy') ? f.matched() : plain)),
+      created_at: mode.includes('untimed') ? undefined : stamp(3),
+      step_index: mode === 'numbered-copy-before' ? 4 : mode === 'numbered-tool-after' ? 7 :
+        mode.includes('bad-index') ? '?' : undefined };
+    let rows: unknown[] = mode === 'ordinary' ? [root, end] : mode.endsWith('before') ? [extra, root, end] : [root, end, extra];
+    const backfilled = mode === 'unknown-type' || mode === 'backfilled-valid';
+    if (backfilled) {
+      rows = [root, { ...end, step_index: 7, created_at: stamp(5) },
+        { ...tool, type: mode === 'unknown-type' ? 'MYSTERY' : tool.type, step_index: 6, created_at: stamp(4) }];
+    }
+    f.setTime(initialTime + 6);
+    f.settleRound(terminal(5, backfilled ? 7 : 6));
+    await appendFile(f.transcript, rows.map((row) => JSON.stringify(row) + '\n').join(''));
+    await f.session.refresh();
+    const valid = mode === 'ordinary' || mode === 'backfilled-valid';
+    assert.equal(f.outcome(sent.seq).kind, valid ? 'ended' : 'verifying');
+    assert.equal(f.semanticEvents().filter((event) => event.kind === 'turn_ended').length, valid ? 1 : 0);
+    if (valid) assert.equal(f.semanticEvents().filter((event) => event.kind === 'user_message').length, 1);
   });
 });
 

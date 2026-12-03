@@ -48,13 +48,13 @@
 
 | 本地文件 | 标记 | 行数 | 为什么 Orca／OAR 没有可直接复制的对应实现 |
 | --- | --- | ---: | --- |
-| `src/agy/profile.ts` | 获批自写 | 191 | Orca 解码器提供原生文本和步号，已整文件复制后接入。缺步号的已绑定记录保留为反证。原生时间区间、冻结水位、步连续性及独立 holder 根轮共同认证是项目约束。 |
+| `src/agy/profile.ts` | 获批自写 | 173 | Orca 解码器提供原生文本和步号，已整文件复制后接入。profile 输出统一原生记录并把已绑定的 Stop 转为终态。缺步或未知类型由共用读取标为未解释。原生链资格改由骨架统一证明。 |
 | `src/agy/failure.ts` | 获批自写 | 47 | 已用 Orca 的原生告警和额度谓词。Orca 将它们用于 ACP 终态和界面提示。OAR 的通用 failure class 无法表达项目要求的停用 403／普通 403、配额／限流及连接失败的全部分支。 |
 | `src/agy/osc.ts` | 获批自写 | 43 | 已用 Orca OSC 扫描器及协议。Orca `ProgramStatusRecordSet` 在上限进行 LRU 淘汰，且 `endProgram` 可保留记录。这里给 `backgroundBusy` 的语义要求记录溢出后一直保留不确定性直到明确重置。 |
 | `src/agy/screen.ts` | 获批自写 | 65 | 已组合 Orca 的权限、登录、信任、公告和精确草稿识别。额外的原生屏幕尾部告警优先级和焦点／后台否决需映射到 `PtyHost.DraftState`，Orca 的界面入口面向其带游标与样式的渲染数据。 |
 | `src/agy/stop.ts` | 获批自写 | 58 | 已复用 Orca 仍忙、取消及错误谓词。Orca hook listener 的来源判定没有匹配 holder 授权录制路径、精确输入及最后步号的复合范围，OAR ACP 不读此 Stop。 |
 | `test/recordings.test.ts` | 获批自写 | 110 | 现有 Orca/OAR 录制回放分别测试各自协议。此用例组合 agy 原生步骤、屏幕和 Stop 的本项目语义。 |
-| `test/session.test.ts` | 获批自写 | 666 | Orca/OAR 没有本项目的两路证据的时间区间和跨 open 输入账本。FIX-6 覆盖回收步号、同批和分批刷新、缺时间或步号的工具记录，以及三轮混合精度的保守裁决。 |
+| `test/session.test.ts` | 获批自写 | 703 | Orca/OAR 没有本项目的两路证据的时间区间和跨 open 输入账本。FIX-7 覆盖根前后缺步号、坏步号、未知类型和合法乱序。 |
 
 ## 迁移文件与样本
 

@@ -1,7 +1,6 @@
 import type { FailedTurn } from '@botiverse/oar';
 import { basename } from 'node:path';
-import { latestNativeTime, type DerivedNativeEnd, type NativeEntry, type NativePosition,
-  type NativeTurnEvidence, type TuiProfile } from '../profile.ts';
+import type { DerivedNativeEnd, NativeEntry, NativePosition, NativeTurnEvidence, TuiProfile } from '../profile.ts';
 import { sameBinding, type PtyBinding, type PtySnapshot } from '../pty-host.ts';
 import { classifyAgyFailure, classifyAgyNotice, type AgyFailure } from './failure.ts';
 import { decodeAntigravityTranscriptRecord } from './orca/brain.ts';
@@ -48,8 +47,8 @@ export function decodeAgyEntry(
 
   const rawStep = row.step_index;
   const step = typeof rawStep === 'string' && /^\d+$/.test(rawStep) ? Number(rawStep) : rawStep;
-  if (step == null) return { kind: 'link', id: `unsequenced:${position.start}`, parentId: null, position, agy: { step: -1 } };
   if (typeof step !== 'number' || !Number.isSafeInteger(step) || step < 0) return null;
+  if (!['USER_INPUT', 'REQUEST', 'PLANNER_RESPONSE', 'SYSTEM_MESSAGE', 'GENERIC'].some((type) => type === row.type)) return null;
 
   const decoded = decodeAntigravityTranscriptRecord(row);
   const observedAt = timestampMs(row.created_at);
@@ -120,29 +119,15 @@ export function resolveAgyEnd(evidence: NativeTurnEvidence): DerivedNativeEnd | 
   const { input, started, entries } = evidence;
   const boundary: AgySnapshot = evidence.boundary;
   const inputStep = agyStep(input)?.step;
-  if (inputStep === undefined || started.state !== 'working' ||
+  const last = entries.at(-1);
+  if (!last || inputStep === undefined || started.state !== 'working' ||
       !sameBinding(started.binding, boundary.binding) || started.connection !== boundary.connection ||
       boundary.seq <= started.seq || boundary.turn < started.turn ||
       boundary.state === 'working' || boundary.state === 'blocked' || boundary.state === 'unknown') {
     return null;
   }
 
-  // Position and step order jointly exclude rows from another root, file generation, or a rewrite.
-  let last: NativeEntry = input;
-  let lastStep = inputStep;
-  let issue: AgyFailure | undefined;
-  for (const entry of entries) {
-    if (entry.position.start < input.position.end) continue;
-    const step = agyStep(entry);
-    if (!step || entry.kind === 'input' || entry.position.generation !== input.position.generation ||
-        entry.position.start < last.position.end || entry.parentId !== last.id || step.step !== lastStep + 1) {
-      return null;
-    }
-    last = entry;
-    lastStep = step.step;
-    issue ??= step.issue;
-  }
-
+  const issue = entries.map(agyStep).find((step) => step?.issue)?.issue;
   const signal = boundary.agy?.terminal;
   const terminal = signal?.nativeId === boundary.binding.nativeId && signal.inputStep === inputStep
     ? signal : undefined;
@@ -169,13 +154,10 @@ export function resolveAgyEnd(evidence: NativeTurnEvidence): DerivedNativeEnd | 
   if (failure) return { ...endBase, kind: 'end', outcome: failureOutcome(failure) };
   if (issue || boundary.agy?.fullyIdle !== true || boundary.agy.continuationActive !== false ||
       boundary.agy.backgroundBusy !== false || terminal?.kind !== 'completed' ||
-      terminal.terminationReason !== 'NO_TOOL_CALL' || terminal.finalStep !== lastStep) return null;
+      terminal.terminationReason !== 'NO_TOOL_CALL' || terminal.finalStep !== last.sequence) return null;
 
   const text = agyStep(last)?.candidate;
-  const lastPossibleTime = latestNativeTime(last);
-  if (!text || last.observedAt === undefined || input.observedAt === undefined || lastPossibleTime === undefined ||
-      boundary.observedAt === undefined || lastPossibleTime < input.observedAt ||
-      last.observedAt > boundary.observedAt) return null;
+  if (!text) return null;
   return { ...endBase, kind: 'end', outcome: { kind: 'completed' }, messageId: last.id, text };
 }
 

@@ -85,29 +85,24 @@ export function matchesInput(text: string, attempt: Attempt): boolean {
     sha256(text.slice(breakAt + 1)) === attempt.digest;
 }
 
-function traceEnds(entries: readonly NativeEntry[], root: NativeInput): {
-  readonly ends: readonly NativeEnd[]; readonly connected: ReadonlySet<string>;
-} | null {
-  const connected = new Set([root.id]);
+function proveChain(entries: readonly NativeEntry[], root: NativeInput, time: number, done: number): NativeEntry[] | null {
+  const ids = new Set(entries.map((entry) => entry.id));
+  if (ids.size !== entries.length || (root.parentId !== null && ids.has(root.parentId))) return null;
+  const chain: NativeEntry[] = [root];
+  const visited = new Set<string>();
   const children = Map.groupBy(entries, (entry) => entry.parentId);
-  for (const id of connected) {
-    for (const child of children.get(id) ?? []) connected.add(child.id);
+  // Follow native parent order even when transcript rows flush out of order.
+  for (const entry of chain) {
+    time = Math.max(time, entry.observedAt ?? Infinity);
+    if (visited.has(entry.id) || time > Math.min(done, latestNativeTime(entry) ?? -Infinity)) return null;
+    visited.add(entry.id);
+    const [next, fork] = children.get(entry.id) ?? [];
+    if (!next) continue;
+    if (fork || entry.kind === 'end' || (next.kind !== 'link' && next.kind !== 'end') ||
+        (entry.sequence !== undefined && next.sequence !== entry.sequence + 1)) return null;
+    chain.push(next);
   }
-  const seen = new Map<string, string>();
-  const ends = new Map<string, NativeEnd>();
-  for (const entry of entries) {
-    const fingerprint = JSON.stringify([entry.kind, entry.parentId, entry.observedAt,
-      entry.kind === 'end' ? entry.outcome : null, entry.kind === 'end' ? entry.text : null]);
-    const earlier = seen.get(entry.id);
-    if (earlier !== undefined && earlier !== fingerprint) return null;
-    seen.set(entry.id, fingerprint);
-    if (entry.kind !== 'end' || (!connected.has(entry.id) && entry.observedAt !== undefined)) continue;
-    const key = entry.messageId ?? entry.id;
-    const existing = ends.get(key);
-    if (existing && (existing.text !== entry.text || JSON.stringify(existing.outcome) !== JSON.stringify(entry.outcome))) return null;
-    ends.set(key, entry);
-  }
-  return { ends: [...ends.values()], connected };
+  return entries.every((entry) => visited.has(entry.id) || (entry.observedAt ?? -Infinity) > done) ? chain : null;
 }
 
 export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: TuiProfile, openId: string,
@@ -302,7 +297,8 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     }
     if (a.audited) {
       const tail = await read(a.baseline.binding, a.audited);
-      if (!tail || tail.trailing || tail.watermark.end === a.audited.end || revision !== readRevision || stopped) return;
+      if (!tail) return setEndIssue('conflicting_native_turn_end');
+      if (tail.trailing || tail.watermark.end === a.audited.end || revision !== readRevision || stopped) return;
     }
     const batch = await read(a.baseline.binding, a.from);
     if (stopped || revision !== readRevision || !canReconcile(a)) return;
@@ -335,8 +331,8 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       markConflict(a, 'unrelated_native_root_input', root.position);
       return;
     }
-    const trace = traceEnds(batch.entries, root);
-    const linkedRoot = roots.find((entry) => entry !== root && entry.parentId !== null && trace?.connected.has(entry.parentId));
+    const linkedRoot = roots.find((entry) => entry !== root && batch.entries.some((parent) =>
+      parent.id === entry.parentId && (parent.observedAt ?? -Infinity) <= boundaryTime));
     if (linkedRoot) return markConflict(a, 'multiple_native_root_candidates', linkedRoot.position);
     const rootWatermark = batch.watermarkAt(root.position.end);
     if (a.receipt && (!samePosition(root.position, a.receipt.nativePosition) ||
@@ -360,19 +356,13 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!a.receipt) publishReceipt(a, r, root, root.observedAt, rootWatermark);
     if (stopped || readRevision !== revision || a.conflict || a.resolution || !r.boundary) return;
 
-    if (!trace || trace.ends.length > 1) return setEndIssue('conflicting_native_turn_end');
-    const entries = batch.entries.filter((entry) => trace.connected.has(entry.id));
-    const window = batch.entries.filter((entry) => trace.connected.has(entry.id) || (entry.observedAt ?? -Infinity) <= boundaryTime);
-    const decoded = trace.ends[0];
-    const derived = decoded ? null : profile.resolveEnd?.({ input: root, entries: window, started: r.started, boundary: r.boundary });
-    const end = decoded ?? derived;
-    const ref = decoded ?? derived?.anchor;
-    const anchor = ref && entries.find((entry) => entry.id === ref.id && samePosition(entry.position, ref.position));
-    const earliestRoot = Math.max(a.sentAfter, root.observedAt);
-    if (!end || !anchor || !isCompatible(end, r.boundary) || anchor.position.generation !== root.position.generation ||
-        anchor.position.start < root.position.end || (latestNativeTime(end) ?? -Infinity) < earliestRoot ||
-        (end.observedAt ?? Infinity) > boundaryTime || (latestNativeTime(anchor) ?? -Infinity) < earliestRoot ||
-        entries.some((entry) => entry.observedAt === undefined || entry.observedAt > boundaryTime)) {
+    const entries = !batch.unexplained && Number.isFinite(boundaryTime) && proveChain(batch.entries, root, a.sentAfter, boundaryTime);
+    if (!entries) return setEndIssue('conflicting_native_turn_end');
+    const anchor = entries[entries.length - 1];
+    const end = anchor.kind === 'end' ? anchor : profile.resolveEnd?.({ input: root, entries, started: r.started, boundary: r.boundary });
+    if (!end || (end.outcome.kind === 'completed' && anchor === root) || !isCompatible(end, r.boundary) ||
+        (latestNativeTime(end) ?? -Infinity) < a.sentAfter || (end.observedAt ?? Infinity) > boundaryTime ||
+        ('anchor' in end && (end.anchor.id !== anchor.id || !samePosition(end.anchor.position, anchor.position)))) {
       if (a.result) setEndIssue('conflicting_native_turn_end');
       return;
     }

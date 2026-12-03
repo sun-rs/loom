@@ -56,15 +56,17 @@ Super 的 FIX-5 授权限于回执终态、统一输入投影及已证实根切�
 
 Super 的 FIX-6 授权撤回 P3 按物理位置和新根步号切窗，新增自写上限 20 行。本轮新增侧与删除侧各 20 行。保留既有原生解码与回执结算。完整父链、根候选和缺失记录的保守复核仍属于项目的跨源归属规则。 [FIX-5 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-5-AUDIT.md>)
 
+Super 的 FIX-7 授权限定共用单链证明，新增自写上限 40 行。生产新增侧 40 行、删除侧 64 行。Orca 提供原生解析和终态识别，OAR 提供事件投影。以发送水位与 holder 终态统一证明两种原生转录的规则属于本项目。 [FIX-6 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-6-AUDIT.md>)
+
 | 本地文件 | 标记 | 行数 | 为什么 Orca／OAR 没有可直接复制的对应实现 |
 | --- | --- | ---: | --- |
 | `src/index.ts` | 获批自写 | 87 | 已用 OAR `defineRuntime` 和 registry。OAR 把拥有者仲裁交给应用，Orca 的终端拥有权绑定其运行时与终端实例。这里的两种应用租约和同进程跨 open 未决账本槽是项目规则。 |
 | `src/session.ts` | 获批自写 | 393 | 保留 OAR kernel 和 `sealSession`，委托 holder 写入。直接结果与独立回查共用逐段结算及 OAR 输入帧。OAR 与 Orca 都没有将 holder 终态与冻结转录及人工核销关联成 OAR 会话的实现。 |
-| `src/session-evidence.ts` | 获批自写 | 455 | 沿完整批次核对父链，按 holder 边界、原生时间与竞争根裁决归属。P3 的位置与步号切窗已撤回。跨 open 账本只引用原生坐标和控制身份。 |
-| `src/transcript.ts` | 获批自写 | 85 | 对照 Orca `claude-transcript-cursor.ts` 和 `transcript-poll.ts` 的轮询及偏移接口，其目标为读回 provider 历史。这里还需要授权文件的普通文件校验、文件代、LF 水位及冻结前缀 SHA-256 验证，OAR 没有通用 JSONL 对账端口。 |
-| `src/claude-profile.ts` | 获批自写 | 68 | 已复用 Orca 的消息、错误和终态谓词。这里增加 `PtyBinding` 绑定过滤及字节坐标与原生因果链的 OAR 终态映射。Orca 现有读口输出 journal/UI 行，OAR 的 Claude adapter 消费结构化通道。 |
+| `src/session-evidence.ts` | 获批自写 | 445 | Claude 与 agy 共用窗内单链证明、终稿资格和迟到撤销。跨 open 账本只引用原生坐标和控制身份。 |
+| `src/transcript.ts` | 获批自写 | 89 | 对照 Orca `claude-transcript-cursor.ts` 和 `transcript-poll.ts` 的轮询及偏移接口，其目标为读回 provider 历史。这里还需要授权文件的普通文件校验、文件代、LF 水位、冻结前缀 SHA-256 验证及解码失败标记。OAR 没有通用 JSONL 对账端口。 |
+| `src/claude-profile.ts` | 获批自写 | 68 | 复用 Orca 的消息、错误和终态谓词。这里用 `PtyBinding` 核认已知原生记录并输出共用表示。Orca 现有读口输出 journal/UI 行，OAR 的 Claude adapter 消费结构化通道。 |
 | `src/mock-pty-host.ts` | 获批自写 | 134 | 仅供测试注入状态、草稿和物理写故障，OAR scripted 在已归一化事件处注入。统一发送结果投影函数从 HOST-1 `holder-send-result.ts` 复制，供 Mock 使用。 |
-| `test/runtime.test.ts` | 获批自写 | 991 | 沿用已录制 JSONL 与 OAR NDJSON。Mock 覆盖回执终态和取消，也覆盖未来根先落盘、迟到竞争根与同根多条最终回复。 |
+| `test/runtime.test.ts` | 获批自写 | 1053 | 沿用录制 JSONL 与 OAR NDJSON。Mock 覆盖回执、迟到竞争根与同根多条最终回复。FIX-7 加入成环、时间逆序、解码失败、终稿后工具和合法乱序对照。 |
 
 ## 迁移文件与样本
 

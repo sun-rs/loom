@@ -17,6 +17,7 @@ export interface TranscriptBatch {
   readonly watermark: TranscriptWatermark;
   readonly entries: readonly NativeEntry[];
   readonly trailing: boolean;
+  readonly unexplained: boolean;
   watermarkAt(end: number): TranscriptWatermark;
 }
 
@@ -56,6 +57,7 @@ export async function readTranscript(
           break usingFile;
         }
         const entries: NativeEntry[] = [];
+        let unexplained = false;
         for (let cursor = start; cursor < end;) {
           const next = bytes.indexOf(10, cursor) + 1;
           const line = utf8.decode(bytes.subarray(cursor, next - 1));
@@ -64,6 +66,7 @@ export async function readTranscript(
             if (!row || typeof row !== 'object' || Array.isArray(row)) break usingFile;
             const entry = profile.decode(row as Record<string, unknown>, { generation, start: cursor, end: next }, binding);
             if (entry) entries.push(entry);
+            else unexplained = true;
           }
           cursor = next;
         }
@@ -71,6 +74,7 @@ export async function readTranscript(
         return {
           watermark: watermarkAt(end),
           entries,
+          unexplained,
           trailing: end !== length || before.size !== after.size,
           watermarkAt,
         };
