@@ -233,9 +233,63 @@ test('agy assigns late steps to their root regardless of flush order or timestam
       }
     }
     await f.session.refresh();
-    assert.equal(f.outcome(written.seq).kind, mode.startsWith('independent') ? 'ended' : 'verifying');
+    assert.equal(f.outcome(written.seq).kind, mode === 'independent next round' ? 'ended' : 'verifying');
     assert.equal(f.semanticEvents().filter((event) => event.kind === 'user_message').length, 1);
   });
+});
+
+test('agy keeps old contradictions across recycled roots and different refresh timings', async (t) => {
+  for (const mode of ['normal', 'recycled', 'recycled-late-tool', 'recycled-preobserved', 'lower-no-collision',
+    'order-batched', 'order-split', 'unnumbered tool'] as const) await t.test(mode, async (t) => {
+    const f = await setup(t);
+    const sent = await f.prompt();
+    const base = mode === 'lower-no-collision' ? 5 : 0;
+    const stamp = (ms: number) => new Date(initialTime + ms).toISOString();
+    const tool = { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'RUNNING',
+      tool_calls: [{ name: 'read_file' }], created_at: stamp(3) };
+    const work = () => f.row(base + 2, tool);
+    f.advance('working', 0);
+    await f.root(base, f.matched());
+    await f.answer(base + 1);
+    f.settleRound(terminal(base, base + 1));
+    await f.session.refresh();
+    assert.equal(f.outcome(sent.seq).kind, 'ended');
+    if (mode === 'recycled-preobserved') {
+      await work();
+      await f.session.refresh();
+      assert.equal(f.outcome(sent.seq).kind, 'verifying');
+    }
+    f.advance('working', 1);
+    const nextStep = mode === 'normal' || mode === 'unnumbered tool' ? base + 3 : 0;
+    const next = f.rootFields('other human', { created_at: stamp(6) });
+    if (mode === 'order-batched') await f.rows([[base + 2, tool], [nextStep, next]]);
+    else {
+      if (mode === 'order-split') {
+        await work();
+        await f.session.refresh();
+        assert.equal(f.outcome(sent.seq).kind, 'verifying');
+      }
+      await f.row(nextStep, next);
+      if (mode === 'normal' || mode === 'recycled-late-tool' || mode === 'lower-no-collision') await work();
+      if (mode === 'unnumbered tool') await f.row(base + 2, { ...tool, step_index: undefined });
+    }
+    await f.session.refresh();
+    await f.session.refresh();
+    assert.equal(f.outcome(sent.seq).kind, 'verifying');
+    assert.equal(f.semanticEvents().filter((event) => event.kind === 'turn_ended').length, 1);
+  });
+});
+
+test('an agy tool without original time cannot supply a positive chain', async (t) => {
+  const f = await setup(t);
+  const sent = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched());
+  await f.row(1, { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', tool_calls: [{ name: 'read_file' }],
+    created_at: undefined });
+  await f.answer(2);
+  f.settleRound(terminal(0, 2));
+  await checkNoResult(f, sent.seq, true);
 });
 
 test('a later step disconnected by missing intermediate rows vetoes agy completion', async (t) => {
@@ -427,7 +481,7 @@ test('matching native input and Stop cannot close an attempt with an unknown Ent
   assert.equal(f.host.writes.length, 2);
 });
 
-test('agy only cuts the prior window at a root independently confirmed by the holder', async (t) => {
+test('mixed-precision agy rounds stay conservative when the old close is uncertain', async (t) => {
   for (const mode of ['three-precise', 'three-coarse', 'three-precise-control', 'three-coarse-control',
     'unproven', 'proven', 'unproven-tool-first', 'proven-tool-first'] as const) {
     await t.test(mode, async (t) => {
@@ -453,11 +507,11 @@ test('agy only cuts the prior window at a root independently confirmed by the ho
       await f.root(2, 'independent second root', { created_at: stamp(6) });
       if (!proven) {
         await f.session.refresh();
-        assert.equal(f.outcome(sent.seq).kind, 'verifying');
+        if (mode.endsWith('tool-first')) assert.equal(f.outcome(sent.seq).kind, 'verifying');
       }
       if (!mode.endsWith('tool-first')) await f.row(3, tool);
       await f.session.refresh();
-      assert.equal(f.outcome(sent.seq).kind, proven ? 'ended' : 'verifying');
+      assert.equal(f.outcome(sent.seq).kind, mode.endsWith('-control') ? 'ended' : 'verifying');
       if (mode.startsWith('three')) {
         await f.answer(4, 'second reply');
         f.settleRound(terminal(2, 4), fullyIdle, 2);
@@ -467,7 +521,7 @@ test('agy only cuts the prior window at a root independently confirmed by the ho
         f.settleRound(terminal(5, 6), fullyIdle, 3);
       } else if (!proven) f.advance('working', 1);
       await f.session.refresh();
-      assert.equal(f.outcome(sent.seq).kind, 'ended');
+      assert.equal(f.outcome(sent.seq).kind, mode === 'three-precise-control' ? 'ended' : 'verifying');
       assert.equal(f.semanticEvents().filter((event) => event.kind === 'turn_ended').length, 1);
     });
   }

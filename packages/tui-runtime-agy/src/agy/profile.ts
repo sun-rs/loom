@@ -48,6 +48,7 @@ export function decodeAgyEntry(
 
   const rawStep = row.step_index;
   const step = typeof rawStep === 'string' && /^\d+$/.test(rawStep) ? Number(rawStep) : rawStep;
+  if (step == null) return { kind: 'link', id: `unsequenced:${position.start}`, parentId: null, position, agy: { step: -1 } };
   if (typeof step !== 'number' || !Number.isSafeInteger(step) || step < 0) return null;
 
   const decoded = decodeAntigravityTranscriptRecord(row);

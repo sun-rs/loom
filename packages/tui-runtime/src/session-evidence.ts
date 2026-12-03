@@ -89,6 +89,10 @@ function traceEnds(entries: readonly NativeEntry[], root: NativeInput): {
   readonly ends: readonly NativeEnd[]; readonly connected: ReadonlySet<string>;
 } | null {
   const connected = new Set([root.id]);
+  const children = Map.groupBy(entries, (entry) => entry.parentId);
+  for (const id of connected) {
+    for (const child of children.get(id) ?? []) connected.add(child.id);
+  }
   const seen = new Map<string, string>();
   const ends = new Map<string, NativeEnd>();
   for (const entry of entries) {
@@ -97,9 +101,7 @@ function traceEnds(entries: readonly NativeEntry[], root: NativeInput): {
     const earlier = seen.get(entry.id);
     if (earlier !== undefined && earlier !== fingerprint) return null;
     seen.set(entry.id, fingerprint);
-    if (entry === root || entry.parentId === null || !connected.has(entry.parentId)) continue;
-    connected.add(entry.id);
-    if (entry.kind !== 'end') continue;
+    if (entry.kind !== 'end' || (!connected.has(entry.id) && entry.observedAt !== undefined)) continue;
     const key = entry.messageId ?? entry.id;
     const existing = ends.get(key);
     if (existing && (existing.text !== entry.text || JSON.stringify(existing.outcome) !== JSON.stringify(entry.outcome))) return null;
@@ -305,16 +307,11 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     const batch = await read(a.baseline.binding, a.from);
     if (stopped || revision !== readRevision || !canReconcile(a)) return;
     if (!batch || batch.trailing) return;
-    const independent = batch.entries.filter((entry) => isRoot(entry) && isIndependentRoot(entry, r));
+    const roots = batch.entries.filter(isRoot);
+    const independent = roots.filter((entry) => isIndependentRoot(entry, r));
     const boundaryTime = r.boundary?.observedAt ?? Infinity;
-    const nextRoot = independent[0];
-    const later = new Set(independent.map((entry) => entry.id));
-    const window = nextRoot ? batch.entries.filter((entry) => {
-      if (later.has(entry.id) || (entry.parentId && later.has(entry.parentId))) { later.add(entry.id); return false; }
-      return entry.sequence !== undefined && nextRoot.sequence !== undefined ? entry.sequence < nextRoot.sequence :
-        entry.position.start < nextRoot.position.start || (entry.observedAt !== undefined && entry.observedAt <= boundaryTime);
-    }) : batch.entries;
-    const candidates = window.filter(isRoot);
+    const candidates = roots.filter((entry) => !isIndependentRoot(entry, r) &&
+      ((entry.observedAt ?? -Infinity) <= boundaryTime || (entry.kind === 'input' && matchesInput(entry.text, a))));
     const reportReuse = () => {
       for (const entry of independent) {
         if (entry.kind === 'input' && matchesInput(entry.text, a)) {
@@ -329,7 +326,6 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       }
     };
     if (candidates.length > 1) {
-      if ((candidates[1].observedAt ?? -Infinity) > boundaryTime) return setEndIssue('conflicting_native_turn_end');
       markConflict(a, 'multiple_native_root_candidates', candidates[1].position);
       return;
     }
@@ -339,6 +335,9 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       markConflict(a, 'unrelated_native_root_input', root.position);
       return;
     }
+    const trace = traceEnds(batch.entries, root);
+    const linkedRoot = roots.find((entry) => entry !== root && entry.parentId !== null && trace?.connected.has(entry.parentId));
+    if (linkedRoot) return markConflict(a, 'multiple_native_root_candidates', linkedRoot.position);
     const rootWatermark = batch.watermarkAt(root.position.end);
     if (a.receipt && (!samePosition(root.position, a.receipt.nativePosition) ||
         root.id !== a.receipt.nativeMessageId || rootWatermark.digest !== a.receiptWatermark?.digest)) {
@@ -361,9 +360,9 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!a.receipt) publishReceipt(a, r, root, root.observedAt, rootWatermark);
     if (stopped || readRevision !== revision || a.conflict || a.resolution || !r.boundary) return;
 
-    const trace = traceEnds(window, root);
     if (!trace || trace.ends.length > 1) return setEndIssue('conflicting_native_turn_end');
-    const entries = window.filter((entry) => trace.connected.has(entry.id));
+    const entries = batch.entries.filter((entry) => trace.connected.has(entry.id));
+    const window = batch.entries.filter((entry) => trace.connected.has(entry.id) || (entry.observedAt ?? -Infinity) <= boundaryTime);
     const decoded = trace.ends[0];
     const derived = decoded ? null : profile.resolveEnd?.({ input: root, entries: window, started: r.started, boundary: r.boundary });
     const end = decoded ?? derived;
@@ -373,18 +372,18 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!end || !anchor || !isCompatible(end, r.boundary) || anchor.position.generation !== root.position.generation ||
         anchor.position.start < root.position.end || (latestNativeTime(end) ?? -Infinity) < earliestRoot ||
         (end.observedAt ?? Infinity) > boundaryTime || (latestNativeTime(anchor) ?? -Infinity) < earliestRoot ||
-        (anchor.observedAt ?? Infinity) > boundaryTime) {
+        entries.some((entry) => entry.observedAt === undefined || entry.observedAt > boundaryTime)) {
       if (a.result) setEndIssue('conflicting_native_turn_end');
       return;
     }
-    a.audited = batch.watermarkAt(batch.entries.find((entry, i) => entry !== window[i])?.position.start ?? batch.watermark.end);
+    a.audited = batch.watermark;
     if (!a.result) finalFrame(a, r, root, anchor, end);
-    else setEndIssue();
     reportReuse();
-    function setEndIssue(issue?: string): void {
+    function setEndIssue(issue: string): void {
+      if (a.result) return markConflict(a, issue);
       if (a.issue === issue) return;
       a.issue = issue;
-      frame(issue && a.result ? 'input-conflict' : 'input', { ...inputState(a), priorEnd: a.result }, [], undefined, a.request.id);
+      frame('input', inputState(a), [], undefined, a.request.id);
     }
   }
 

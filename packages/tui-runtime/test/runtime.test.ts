@@ -197,6 +197,85 @@ test('a duplicate root appended after settlement still invalidates the same cand
   assert.equal(s.host.writes.length, 2);
 });
 
+test('Claude considers old-root contradictions regardless of when they flush', async (t) => {
+  for (const mode of ['marker-before-first-end', 'root-before-first-end', 'end-before-first-end',
+    'root-new-parent-control', 'root-old-parent-first', 'timed-old-parent-control', 'end-unique-control',
+    'late-timed-old-parent', 'end-before-parent'] as const) await t.test(mode, async (t) => {
+    const s = await setup(t);
+    const inputId = randomUUID();
+    const sent = await s.session.promptVerified(body, { inputId });
+    const root = s.input();
+    const answer = s.final(root.uuid);
+    const later = s.input('next round', randomUUID(), 650);
+    const link = s.final(root.uuid, { reason: 'tool_use', offset: 200 });
+    const input = { ...s.input(mode.startsWith('marker') ? s.wire() : 'old branch', randomUUID(),
+      mode === 'late-timed-old-parent' ? 700 : 250), parentUuid: mode === 'root-new-parent-control' ? later.uuid : root.uuid };
+    const extra = mode.startsWith('end-')
+      ? { ...s.final(root.uuid, { parent: mode === 'end-before-parent' ? link.uuid : root.uuid,
+        offset: mode === 'end-before-parent' ? 700 : 250 }),
+        message: { id: randomUUID(), role: 'assistant', stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'different native reply' }] } }
+      : input;
+    const contradiction = mode === 'timed-old-parent-control' || mode === 'late-timed-old-parent' || mode === 'end-before-parent'
+      ? extra : { ...extra, timestamp: undefined };
+    s.advance('working', 150);
+    s.advance('done', 500, 1);
+    s.advance('working', 600, 1);
+    if (mode === 'root-old-parent-first') await s.write([root, answer, contradiction, later]);
+    else if (mode === 'end-unique-control') await s.write([root, answer, later]);
+    else await s.write([root, answer, later, contradiction, ...(mode === 'end-before-parent' ? [link] : [])]);
+    await s.session.refresh();
+    if (mode === 'end-unique-control') {
+      assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'ended');
+      assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 1);
+    } else if (!mode.startsWith('end-')) verifyNoReceipt(s, inputId, sent.seq);
+    else {
+      assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'verifying');
+      assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 0);
+    }
+  });
+});
+
+test('future Claude roots can be deferred while late old evidence still invalidates completion', async (t) => {
+  for (const mode of ['root-before-holder', 'holder-before-root', 'late-old-root-untimed', 'late-old-root-timed',
+    'late-old-end-untimed', 'late-old-end-timed'] as const) await t.test(mode, async (t) => {
+    const s = await setup(t);
+    const inputId = randomUUID();
+    const sent = await s.session.promptVerified(body, { inputId });
+    const root = s.input();
+    const reply = s.final(root.uuid);
+    const future = s.input('different human round', randomUUID(), 650);
+    s.advance('working', 150);
+    if (mode.endsWith('holder') || mode === 'holder-before-root') {
+      s.advance('done', 500, 1);
+      if (mode === 'holder-before-root') s.advance('working', 600, 1);
+      await s.write([future]);
+      await s.session.refresh();
+      verifyNoReceipt(s, inputId, sent.seq);
+      if (mode === 'root-before-holder') s.advance('working', 600, 1);
+      await s.write([root, reply]);
+      await s.session.refresh();
+      assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'ended');
+    } else {
+      await s.write([root, reply]);
+      s.advance('done', 500, 1);
+      await s.session.refresh();
+      assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'ended');
+      s.advance('working', 600, 1);
+      await s.write([future]);
+      await s.session.refresh();
+      assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'ended');
+      const stale = mode.includes('old-root')
+        ? { ...s.input('old branch', randomUUID(), 250), parentUuid: root.uuid } : s.final(root.uuid, { offset: 250 });
+      await s.write([mode.endsWith('untimed') ? { ...stale, timestamp: undefined } : stale]);
+      await s.session.refresh();
+      await s.session.refresh();
+      assert.equal(s.session.turnEndAfter(sent.seq, inputId).kind, 'verifying');
+    }
+    assert.equal(s.events().filter((e) => e.kind === 'turn_ended').length, 1);
+  });
+});
+
 test('a derived end needs the exact anchor ID, position, generation and root ancestry', async (t) => {
   for (const mode of ['valid', 'wrong ID', 'wrong byte position', 'wrong generation', 'disconnected anchor'] as const) {
     await t.test(mode, async (t) => {

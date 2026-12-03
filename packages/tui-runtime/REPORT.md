@@ -73,3 +73,11 @@ Orca 的 `agent-prompt-submission-verification.ts` 以 lifecycle、hook 和屏�
 - 只有 holder 新 working 和独立原生根都已证实时才切窗。先切窗再判同窗根冲突，保留三轮混合精度下的旧结案。工具先落盘且归属未定时报告待核实，确认新根后复用旧结案，历史 `turn_ended` 只发一次。
 
 在 `115d3dac` 上先复现失败。修后骨架 77/77、agy 92/92，包含审计 `lookup.log` 与 `multi.log` 的各变体。两包严格 TypeScript 检查和共用接口逐字节比对通过。生产新增或改写 30 行、删除 35 行，`session.ts` 393 行。另核对 holder 提交 `b8b1f034` 已向 v68 请求转发 `AbortSignal`。本轮回放使用 Mock 与临时转录。 [FIX-4 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-4-AUDIT.md>)
+
+## FIX-6
+
+- 恢复 `115d3dac` 的根候选判据。只看到明确晚于旧 done 的人工根时，旧请求保持待核实，等旧根和最终回复补齐。同批出现两个可能属于旧轮的输入根，会在发布收件前报冲突。
+- 在完整转录批次中沿父链核对旧轮。父记录晚于子记录落盘也可追溯。两条不同的最终回复、缺原生时间的额外记录，以及 agy 缺步号的记录都保留作反证。已发布的历史结束帧保持一条，发现反证后当前查询返回待核实。
+- 三轮混合精度下，新轮工具的整秒区间可能与旧 done 重叠。证据不足以区分时保留待核实。毫秒时间和独立根证据齐备的对照继续完成。P1 的未知回执隔离与 P2 的单一结算保持通过。
+
+在 `886e8c59` 上先复现审计 `attribution`、`extra` 和 `order` 探针。修后骨架 94/94、agy 102/102，严格 TypeScript 检查和共用接口逐字节比对均通过。生产新增或改写 20 行、删除 20 行。`session.ts` 393 行，已验证路径使用 Mock 和临时转录。 [FIX-5 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-5-AUDIT.md>)
