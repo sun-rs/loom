@@ -1,6 +1,9 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { PtyBinding, PtySnapshot, PtyState } from '@loom/pty-holder-protocol/pty-host-contract'
+import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
+import { containsAgentSpinnerGlyph } from '../upstream/src/shared/agent-status/title/agent-title-glyphs'
+import { encodeClaudeProjectPath } from './orca/claude-project-dir-encoding'
 import type { Session } from '../sessions/session'
 import { isWorkspaceCwdBucket } from './orca/adopted-transcript-source'
 import { antigravityTranscriptPath, isSafeAntigravityConversationId } from './orca/antigravity-brain-paths'
@@ -13,7 +16,8 @@ export type AgentManifest = { cwd: string; agent: 'claude' | 'agy'; launchToken:
 export type AgentHistory = { binding: PtyBinding; path: string; snapshots: PtySnapshot[] }
 const UUID = /^[a-f0-9-]{36}$/i
 
-export function createManagedState(runtimeDir: string, coreId: string) {
+export function createManagedState(runtimeDir: string, coreId: string,
+  readClaudeScreen: (screen: TerminalVisibleProjectionSnapshot) => 'idle' | 'blocked' | undefined) {
   const states = new WeakMap<Session, { rows: number; history?: AgentHistory; screen?: { seq: number; since: number } }>()
   const agyWork = { antigravityChildWorkByPaneKey: new Map<string, { commands?: Set<string> }>() }
   return (session: Session): AgentHistory | undefined => {
@@ -25,9 +29,15 @@ export function createManagedState(runtimeDir: string, coreId: string) {
     if (config.cwd !== session.getCwd()) return
     let state = states.get(session)
     if (!state) states.set(session, state = { rows: 0 })
-    const { records } = readSpoolFile(join(directory, 'spool', 'pane-' + address + '.jsonl'))
-    for (; state.rows < records.length; state.rows++) {
-      const record = records[state.rows]
+    const screen = config.launchToken ? null : session.readOwnerWriteScreen().screen
+    const title = screen?.lastTitle ?? ''
+    const status = screen && (readClaudeScreen(screen) ?? (containsAgentSpinnerGlyph(title) || title.startsWith('. ') ? 'working' : undefined))
+    const records = config.launchToken ? readSpoolFile(join(directory, 'spool', 'pane-' + address + '.jsonl')).records : []
+    for (; status || state.rows < records.length; state.rows++) {
+      const record = status ? {
+        paneKey: address, launchToken: config.launchToken, source: config.agent, hookEventName: undefined, receivedAt: Date.now(),
+        payload: { cwd: config.cwd, session_id: address, transcript_path: join(config.claudeHome, 'projects', encodeClaudeProjectPath(config.cwd), address + '.jsonl') }
+      } : records[state.rows]
       if (record.paneKey !== address || record.launchToken !== config.launchToken || record.source !== config.agent ||
           !record.payload || typeof record.payload !== 'object') continue
       const payload = record.payload as Record<string, unknown>
@@ -42,7 +52,7 @@ export function createManagedState(runtimeDir: string, coreId: string) {
         const authorized = config.agent === 'agy' ? path === antigravityTranscriptPath(config.brainDir, nativeId)
           : nativeId === address && dirname(dirname(path)) === projects && basename(path) === nativeId + '.jsonl' &&
             isWorkspaceCwdBucket(path, config.cwd)
-        if (!authorized || event !== 'SessionStart') continue
+        if (!authorized || (!status && event !== 'SessionStart')) continue
         state.history = { path, snapshots: [], binding: { coreId, address, nativeId, profile: config.agent, cwd: config.cwd,
           pid: session.pid, programEpoch: session.incarnationId, createdMs: session.createdAt } }
       }
@@ -54,7 +64,7 @@ export function createManagedState(runtimeDir: string, coreId: string) {
           ...(detail ? { agy: detail, ...(detail.foregroundDone ? { reason: '本轮已结束·等待后台' } : {}) } : {}) })
       }
       if (config.agent === 'agy') trackAntigravityBackgroundCommand(agyWork, address, event, nativeId, payload)
-      if (event === 'SessionStart' && !prior) {
+      if ((event === 'SessionStart' && !prior) || (status === 'idle' && prior?.state !== 'idle')) {
         try {
           if (!existsSync(path)) {
             mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
@@ -62,7 +72,9 @@ export function createManagedState(runtimeDir: string, coreId: string) {
           }
           if (!lstatSync(path).isFile()) break
         } catch { break }
-        emit('idle')
+        emit('idle', status && prior ? prior.turn + 1 : undefined)
+      } else if (status && status !== prior?.state) {
+        emit(status, status === 'working' && prior?.state === 'blocked' ? prior.turn + 1 : undefined)
       } else if ((event === 'UserPromptSubmit' || event === 'PreInvocation') && prior?.state !== 'working') emit('working')
       else if ((event === 'Stop' || event === 'StopFailure') && prior?.state === 'working') {
         const screen = config.agent === 'agy' ? session.readOwnerWriteScreen() : undefined
@@ -79,6 +91,7 @@ export function createManagedState(runtimeDir: string, coreId: string) {
           if (!detail?.backgroundBusy) emit('idle', prior.turn + 1)
         }
       }
+      if (status) break
     }
     return state.history?.snapshots.length ? state.history : undefined
   }

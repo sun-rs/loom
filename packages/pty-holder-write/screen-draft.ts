@@ -1,3 +1,5 @@
+import claudeRules from './upstream/src/main/runtime/agent-state-rules/claude.json' with { type: 'json' }
+import { compileTextTest } from './upstream/src/main/runtime/agent-state-rules/agent-state-rule-matchers.ts'
 import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import {
   readCompleteClaudeComposerText,
@@ -17,6 +19,13 @@ import {
 import { showsAntigravityPermissionPrompt } from './upstream/src/main/runtime/terminal/wait/antigravity-permission-prompt.ts'
 import { hasAntigravityUnexpectedComposerText } from './upstream/src/main/runtime/terminal/wait/launch-unexpected-composer-text.ts'
 import { TUI_AGENT_CONFIG } from './upstream/src/shared/agent-launch/catalog/tui-agent-config.ts'
+
+const claudeIdle = claudeRules.anchors.flatMap(({ when }) => when.match ? [compileTextTest(when.match)] : [])
+
+export function readClaudeScreenState({ lastTitle = '', visibleProjection: { lines } }: TerminalVisibleProjectionSnapshot) {
+  if (readSubmitHoldOnScreen({ lines }, []) || showsClaudeDialog(lines)) return 'blocked'
+  if (claudeIdle.some(matches => matches(lastTitle))) return 'idle'
+}
 
 export type ScreenDraft =
   | { kind: 'draft'; text: string }
