@@ -1,16 +1,20 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  absolutePath, canonicalPath, configHash, control, currentGeneration, executable, generation,
-  hasLiveBackend, pidAlive, privateDirectory, readOwner, type Generation, type HostConfig,
+  absolutePath, backendIsGone, canonicalPath, control, currentGeneration, executable, generation,
+  REROUTE_MESSAGE, launchEnvKey, privateDirectory, processInstance, readOwner, verifiedEndpoint,
+  type Generation, type HostConfig, type Owner,
 } from './ownership.ts';
 import { AppServerClient, CODEX_MODEL, RpcError, object, type JsonObject } from './protocol.ts';
+import { codexSharedServerKey } from './orca/codex-shared-server-key.ts';
 import type { HostHealth } from './supervisor.ts';
+
+type Owned = Generation & { identity: Owner };
 
 const SUPERVISOR = fileURLToPath(new URL('./supervisor.ts', import.meta.url));
 
@@ -96,6 +100,7 @@ export class AppServerHost {
       directory, cwd: this.cwd, codexHome: this.codexHome,
       command: executable(options.command ?? 'codex', this.env.PATH),
       sandbox, effort, disabledFeatures, disableWebSearch: options.disableWebSearch ?? false, startupMs,
+      launchEnvKey: launchEnvKey(directory, options.env ?? {}),
     };
   }
 
@@ -105,29 +110,29 @@ export class AppServerHost {
   }
 
   async health(): Promise<HostHealth | null> {
-    const owned = this.owned();
+    const owned = await this.owned();
     if (!owned) return null;
-    return control<HostHealth>(owned.port, '/probe');
+    return this.control(owned, '/probe');
   }
 
   async restart(): Promise<HostedEndpoint> {
     // Join this instance's in-flight start before restarting its backend.
     await this.ensuring?.catch(() => {});
-    const owned = this.owned();
+    const owned = await this.owned();
     if (!owned) return this.ensure();
-    const status = await control<HostHealth>(owned.port, '/restart', 'POST', this.config.startupMs + 7500);
+    const status = await this.control(owned, '/restart', 'POST', this.config.startupMs + 7500);
     usable(status);
     return { socket: owned.port, version: status.version };
   }
 
   async recycle(): Promise<void> {
     await this.ensuring?.catch(() => {});
-    const owned = this.owned();
+    const owned = await this.owned();
     if (!owned) return;
-    await control<HostHealth>(owned.port, '/stop', 'POST', this.config.startupMs + 7500);
+    await this.control(owned, '/stop', 'POST', this.config.startupMs + 7500);
     const deadline = Date.now() + 4000;
-    while (pidAlive(owned.pid) && Date.now() < deadline) await delay(25);
-    if (pidAlive(owned.pid)) throw new Error('Hosted Codex supervisor did not exit after recycle');
+    while (processInstance(owned.identity) === 'present' && Date.now() < deadline) await delay(25);
+    if (processInstance(owned.identity) !== 'gone') throw new Error('Hosted Codex supervisor did not exit after recycle');
   }
 
   /** An explicit seed is used only when requested, and must finish before the thread is returned. */
@@ -166,31 +171,56 @@ export class AppServerHost {
     }
   }
 
-  private owned(sequence = currentGeneration(this.config.directory)): (Generation & { pid: number }) | null {
+  private async owned(sequence = currentGeneration(this.config.directory)): Promise<Owned | null> {
     if (!sequence) return null;
     const slot = generation(this.config.directory, sequence);
     const owner = readOwner(slot);
-    if (!pidAlive(owner.pid)) {
-      if (hasLiveBackend(slot)) throw new Error('A hosted Codex backend outlived its supervisor');
+    const verdict = processInstance(owner);
+    if (verdict === 'unknown') throw new Error('Hosted Codex supervisor identity is unknown and needs inspection');
+    if (verdict === 'gone') {
+      if (!await backendIsGone(slot)) throw new Error('Hosted Codex prior backend exit is unconfirmed and needs inspection');
       return null;
     }
-    if (owner.configHash !== configHash(this.config)) {
+    if (owner.configHash !== codexSharedServerKey(this.config)) {
       throw new Error('This project and CODEX_HOME already have a host with different launch settings');
     }
-    return { ...slot, pid: owner.pid };
+    return { ...slot, identity: owner };
+  }
+
+  private control(owned: Owned, path: string, method = 'GET', timeoutMs = 3500, signal?: AbortSignal) {
+    if (!verifiedEndpoint(owned, owned.identity)) throw new Error('Hosted Codex endpoint ownership is unconfirmed');
+    return control<HostHealth>(owned.port, path, method, timeoutMs, owned.identity.launchNonce, signal);
+  }
+
+  async waitForIdle(threadId: string, signal: AbortSignal): Promise<boolean> {
+    validateThreadId(threadId);
+    const owned = await this.owned();
+    if (signal.aborted) return false;
+    if (!owned || !verifiedEndpoint(owned, owned.identity)) throw new Error('Hosted Codex endpoint is unavailable');
+    const { idle } = await control<{ idle: boolean }>(
+      owned.port, '/idle/' + threadId, 'GET', 3000, owned.identity.launchNonce, signal,
+    );
+    return idle;
   }
 
   private async ensureRunning(): Promise<HostedEndpoint> {
+    try {
+      lstatSync(join(this.config.directory, 'model-reroute'));
+      throw new Error(REROUTE_MESSAGE);
+    } catch (failure) {
+      if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure;
+    }
     const deadline = Date.now() + this.config.startupMs + 7500;
+    let lastStatus: HostHealth | undefined;
     let attempted = false;
     let elected = 0;
     while (Date.now() < deadline) {
       const latest = currentGeneration(this.config.directory);
-      const owned = this.owned(latest);
+      const owned = await this.owned(latest);
       if (!owned) {
         const sequence = latest + 1;
         if (sequence !== elected) {
-          const child = spawn(process.execPath, [SUPERVISOR, JSON.stringify(this.config), String(sequence)], {
+          const child = spawn(process.execPath, [SUPERVISOR, JSON.stringify(this.config), String(sequence), randomUUID()], {
             detached: true, env: this.env, stdio: 'ignore',
           });
           await new Promise<void>((resolve, reject) => {
@@ -204,32 +234,35 @@ export class AppServerHost {
       } else {
         let status: HostHealth | undefined;
         try {
-          status = await control<HostHealth>(owned.port, '/health');
+          status = await this.control(owned, '/health');
         } catch {
           // Another caller may have published ownership just before binding.
         }
-        if (status?.state === 'ready') {
+        if (status?.state === 'ready' || status?.state === 'uncertain') {
           try {
-            status = await control<HostHealth>(owned.port, '/probe');
+            status = await this.control(owned, '/probe');
           } catch {
             status = undefined;
           }
         }
+        if (status) lastStatus = status;
         if (status?.state === 'ready') {
           usable(status);
           return { socket: owned.port, version: status.version };
         }
         if (status?.state === 'failed') {
-          if (attempted || status.modelReroute) usable(status);
+          if (attempted || status.modelReroute || status.exitEpoch === undefined) usable(status);
           attempted = true;
-          status = await control<HostHealth>(owned.port, '/restart', 'POST', this.config.startupMs + 7500);
-          usable(status);
-          return { socket: owned.port, version: status.version };
+          status = await this.control(owned, '/recover/' + status.exitEpoch, 'POST', this.config.startupMs + 7500);
+          if (status.state === 'ready') {
+            usable(status);
+            return { socket: owned.port, version: status.version };
+          }
         }
       }
       await delay(40);
     }
-    throw new Error('Timed out waiting for the hosted Codex supervisor');
+    throw new Error(lastStatus?.error ?? 'Timed out waiting for the hosted Codex supervisor');
   }
 }
 

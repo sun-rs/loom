@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createInterface } from 'node:readline';
+import { once } from 'node:events';
+import { createIncrementalNdjsonFramer } from './orca/main-process-ndjson-framer.ts';
 import { CLIENT_ROLE, rpcMessage } from './protocol.ts';
 import { connectUnixWebSocket } from './unix-websocket.ts';
 
@@ -21,34 +22,44 @@ export function bridgeSocket(args: readonly string[], socketPath: string | undef
 async function main(): Promise<void> {
   const path = bridgeSocket(process.argv.slice(2), process.env[BRIDGE_SOCKET_ENV]);
   const connection = await connectUnixWebSocket(path, { [CLIENT_ROLE]: 'oar' });
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  let detached = false;
-  connection.onClose(() => {
-    if (!detached) {
+  const input = process.stdin.setEncoding('utf8');
+  let sending = false;
+  let ended = false;
+  const framer = createIncrementalNdjsonFramer(
+    (_, line) => {
+      sending = true;
+      input.pause();
+      void connection.send(line).then(sent => {
+        sending = false;
+        if (!sent) return;
+        framer.resume();
+        if (!sending && ended) connection.close();
+        else if (!sending) input.resume();
+      });
+    },
+    () => connection.close(1009),
+    { shouldPause: () => sending },
+  );
+  input.on('data', (chunk: string) => framer.feed(chunk));
+  input.once('end', () => {
+    ended = true;
+    if (!sending) connection.close();
+  });
+  connection.onClose(code => {
+    if (!ended || code !== 1000) {
       process.exitCode = 1;
       process.stderr.write('Hosted Codex WebSocket disconnected\n');
     }
-    lines.close();
-    process.stdin.destroy();
+    framer.reset();
+    input.destroy();
   });
-  connection.read(text => {
+  connection.read(async text => {
     const line = JSON.stringify(rpcMessage(text));
-    if (!process.stdout.write(line + '\n')) {
-      connection.pause();
-      process.stdout.once('drain', () => connection.resume());
-    }
+    await new Promise<void>((resolve, reject) =>
+      process.stdout.write(line + '\n', error => error ? reject(error) : resolve()));
   });
-  process.stdout.on('error', () => {
-    lines.close();
-    process.stdin.destroy();
-    connection.close(1011);
-  });
-  try {
-    for await (const line of lines) connection.send(JSON.stringify(rpcMessage(line)));
-  } finally {
-    detached = true;
-    connection.close();
-  }
+  process.stdout.on('error', () => connection.close(1011));
+  await once(input, 'close');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

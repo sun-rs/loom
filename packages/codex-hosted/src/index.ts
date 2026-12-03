@@ -20,25 +20,37 @@ export type { HostHealth } from './supervisor.ts';
 const BRIDGE = fileURLToPath(new URL('./bridge.ts', import.meta.url));
 const SESSION_OPTIONS = new Set(['cwd', 'resume', 'model', 'retainedBytes']);
 
-async function deliver(session: Session, input: string, options: DeliverOptions = {}): Promise<DeliverResult> {
+async function deliver(
+  session: Session, host: AppServerHost, signal: AbortSignal, input: string, options: DeliverOptions = {},
+): Promise<DeliverResult> {
   const outgoing = {
     ...options, inputId: options.inputId ?? randomUUID(),
     origin: options.origin ?? { kind: 'automation' as const, source: 'codex-hosted' },
   };
-  const result = await session.deliver(input, outgoing);
-  const body = result.result?.response.body;
-  if (result.landed !== 'rejected' || body?.kind !== 'rejected' ||
-      object(body.native).code !== TURN_BUSY || options.when === 'when_idle') return result;
+  for (;;) {
+    const result = await session.deliver(input, outgoing);
+    const body = result.result?.response.body;
+    if (result.landed !== 'rejected' || body?.kind !== 'rejected' || object(body.native).code !== TURN_BUSY) return result;
 
-  // The gate rejected before forwarding turn/start. Only this failure permits a retry.
-  if (options.when !== 'after_turn') {
-    return { ...await session.steerOrQueue(input, outgoing), inputId: outgoing.inputId };
+    // A busy gate rejected before native submission. Only this outcome permits retry.
+    if (options.when === 'when_idle') {
+      try {
+        while (!signal.aborted && !await host.waitForIdle(session.id, signal)) {}
+        if (!signal.aborted) continue;
+      } catch {
+        if (!signal.aborted) return { ...result, reason: 'Hosted Codex could not confirm native idle state' };
+      }
+      return { landed: 'rejected', code: 'runtime_exited', reason: 'Hosted Codex session closed', inputId: outgoing.inputId };
+    }
+    if (options.when !== 'after_turn') {
+      return { ...await session.steerOrQueue(input, outgoing), inputId: outgoing.inputId };
+    }
+    const queued = await session.queue(input, outgoing);
+    return queued.kind === 'accepted'
+      ? { landed: 'queued', result: queued, inputId: outgoing.inputId }
+      : { landed: 'rejected', inputId: outgoing.inputId, code: queued.code, reason: queued.reason,
+          ...(queued.failure === undefined ? {} : { failure: queued.failure }), result: queued };
   }
-  const queued = await session.queue(input, outgoing);
-  return queued.kind === 'accepted'
-    ? { landed: 'queued', result: queued, inputId: outgoing.inputId }
-    : { landed: 'rejected', inputId: outgoing.inputId, code: queued.code, reason: queued.reason,
-        ...(queued.failure === undefined ? {} : { failure: queued.failure }), result: queued };
 }
 
 export function createCodexHostedRuntime(host?: AppServerHost) {
@@ -74,8 +86,18 @@ export function createCodexHostedRuntime(host?: AppServerHost) {
         ...options, cwd: host.cwd, model: CODEX_MODEL,
         env: { CODEX_HOME: host.codexHome, [BRIDGE_SOCKET_ENV]: endpoint.socket },
       });
+      const lifetime = new AbortController();
+      const unsubscribe = session.rawEvents(record => {
+        if (record.kind === 'response' && record.body.kind === 'exited') lifetime.abort();
+      });
       return {
-        ...session, deliver: (input: string, opts?: DeliverOptions) => deliver(session, input, opts),
+        ...session,
+        deliver: (input: string, opts?: DeliverOptions) => deliver(session, host, lifetime.signal, input, opts),
+        async dispose() {
+          lifetime.abort();
+          unsubscribe();
+          return session.dispose();
+        },
         // The OAR process tree contains just the adapter, so it cannot report shared resources.
         resources: async () => null,
       };
@@ -95,14 +117,22 @@ export interface InputAttribution {
   turnId: string;
   itemId: string;
   clientId: string;
+  createdBy?: InputSource;
+  lastModifiedBy?: InputSource;
 }
 
 /** Join to OAR's user_message by native thread, turn, item and input IDs. */
 export function inputAttribution(record: RawEvent): InputAttribution | null {
   if (record.kind !== 'frame' || record.body.type !== INPUT_SOURCE) return null;
-  const { source, threadId, turnId, itemId, clientId } = object(record.body.native);
-  if ((source !== 'human' && source !== 'oar' && source !== 'host') ||
+  const { source, threadId, turnId, itemId, clientId, createdBy, lastModifiedBy } = object(record.body.native);
+  if (!isInputSource(source) ||
       typeof threadId !== 'string' || typeof turnId !== 'string' ||
       typeof itemId !== 'string' || typeof clientId !== 'string' || record.sessionId !== threadId) return null;
-  return { source, threadId, turnId, itemId, clientId };
+  return { source, threadId, turnId, itemId, clientId,
+    ...(isInputSource(createdBy) ? { createdBy } : {}),
+    ...(isInputSource(lastModifiedBy) ? { lastModifiedBy } : {}) };
+}
+
+function isInputSource(value: unknown): value is InputSource {
+  return value === 'human' || value === 'oar' || value === 'host' || value === 'unknown';
 }

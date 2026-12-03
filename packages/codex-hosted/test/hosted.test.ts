@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, readdir, lstat, unlink } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir, lstat, rename, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { test, type TestContext } from 'node:test';
 import { UnsupportedOptionError, type Session } from '@botiverse/oar';
 import { AppServerHost, CODEX_MODEL, codexTuiArgs, createCodexHostedRuntime, cubeRuntimes, inputAttribution } from '../src/index.ts';
-import { AppServerClient, RpcError, object, type JsonObject } from '../src/protocol.ts';
+import { AppServerClient as NativeClient, RpcError, object, type JsonObject } from '../src/protocol.ts';
 
 const mock = fileURLToPath(new URL('./mock-app-server.ts', import.meta.url));
 const bridge = fileURLToPath(new URL('../src/bridge.ts', import.meta.url));
@@ -21,6 +21,27 @@ async function until(check: () => boolean, label: string): Promise<void> {
   while (!check() && Date.now() < deadline) await delay(10);
   assert.ok(check(), label);
 }
+
+// Exercise fixture administration directly on the private mock socket. Production has no test RPCs.
+const AppServerClient = {
+  async connect(path: string) {
+    const result = await NativeClient.connect(path);
+    const observed = result.client;
+    return {
+      ...result,
+      client: {
+        ...observed,
+        async request(method: string, params: JsonObject) {
+          if (!method.startsWith('test/')) return observed.request(method, params);
+          if (method === 'test/log') await observed.request('thread/read', { threadId: randomUUID() }).catch(() => {});
+          const record = JSON.parse(await readFile(path.replace(/\.sock$/, '.pid'), 'utf8')) as { entryPath: string };
+          const { client } = await NativeClient.connect(record.entryPath);
+          try { return await client.request(method, params); } finally { client.close(); }
+        },
+      },
+    };
+  },
+};
 
 async function setup(t: TestContext, env?: NodeJS.ProcessEnv) {
   const root = await mkdtemp('/tmp/cxh-test-');
@@ -50,7 +71,7 @@ async function tui(t: TestContext, path: string, threadId: string) {
   return { client, notices };
 }
 
-async function wireLog(client: AppServerClient) {
+async function wireLog(client: NativeClient) {
   return (await client.request('test/log', {})).received as { method: string; params: JsonObject }[];
 }
 
@@ -247,6 +268,58 @@ test('audit 2: backend restart leaves an unrelated listener at the old raw name'
   assert.equal((await lstat(old)).ino, ino);
 });
 
+test('audit 2: a new public listener cannot receive control or be removed when the owner exits', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const health = await host.health();
+  assert.ok(health?.pid);
+  await rename(socket, socket + '.displaced');
+  const other = createServer(connection => connection.end());
+  await new Promise<void>((resolve, reject) => other.once('error', reject).listen(socket, resolve));
+  const before = await lstat(socket);
+  try {
+    await assert.rejects(host.health(), /ownership is unconfirmed/);
+    process.kill(health.pid, 'SIGTERM');
+    await until(() => {
+      try { process.kill(health.pid, 0); return false; }
+      catch { return true; }
+    }, 'fixture supervisor exits');
+    assert.equal((await lstat(socket)).ino, before.ino);
+  } finally {
+    await new Promise<void>(resolve => other.close(() => resolve()));
+  }
+});
+
+test('audit 3: a missing or torn PID record after supervisor loss requires inspection', async t => {
+  const { host, opts } = await setup(t);
+  const { socket } = await host.ensure();
+  const health = await host.health();
+  assert.ok(health?.pid && health.backendPid);
+  const pid = health.backendPid;
+  const registration = socket.replace(/\.sock$/, '.pid');
+  const saved = await readFile(registration, 'utf8');
+  process.kill(health.pid, 'SIGKILL');
+  await until(() => {
+    try { process.kill(health.pid, 0); return false; }
+    catch { return true; }
+  }, 'fixture supervisor has exited');
+  try {
+    await unlink(registration);
+    await assert.rejects(new AppServerHost(opts).ensure(), /prior backend exit is unconfirmed/);
+    await writeFile(registration, '{"pid":');
+    await assert.rejects(new AppServerHost(opts).ensure(), /prior backend exit is unconfirmed/);
+    assert.doesNotThrow(() => process.kill(pid, 0));
+  } finally {
+    process.kill(pid, 'SIGKILL');
+    await writeFile(registration, saved);
+  }
+  await until(() => {
+    try { process.kill(pid, 0); return false; }
+    catch { return true; }
+  }, 'fixture backend has exited');
+  assert.notEqual((await host.ensure()).socket, socket);
+});
+
 test('audit 3: confirmed group stop includes a descendant that ignores SIGTERM', async t => {
   const { host } = await setup(t);
   const { socket } = await host.ensure();
@@ -274,6 +347,16 @@ test('audit 4: independent inference and unknown capabilities are denied before 
   assert.ok(!(await wireLog(client)).some(entry => ['review/start', 'thread/realtime/start', 'future/generation'].includes(entry.method)));
 });
 
+test('audit 4: resume refuses a persisted foreign provider before it can drain a native queue', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { client } = await AppServerClient.connect(socket);
+  t.after(() => client.close());
+  const { threadId } = await client.request('test/foreign-thread', {});
+  await assert.rejects(client.request('thread/resume', { threadId }), /approved model and provider/);
+  assert.ok(!(await wireLog(client)).some(entry => entry.method === 'thread/resume' && entry.params.threadId === threadId));
+});
+
 test('audit 4: reroute latch survives supervisor recycle', async t => {
   const { host, opts } = await setup(t);
   const { socket } = await host.ensure();
@@ -291,9 +374,11 @@ test('audit 5: TUI inputs never start a second turn while OAR is working', async
   const oar = await open(t, host, threadId);
   const { client } = await tui(t, socket, threadId);
   assert.equal((await oar.deliver('OAR first')).landed, 'prompted');
-  await assert.rejects(client.request('turn/start', messages('TUI second', threadId)),
-    error => error instanceof RpcError && error.code === -32072);
-  assert.equal((await wireLog(client)).filter(entry => entry.method === 'turn/start').length, 1);
+  const queued = await client.request('turn/start', messages('TUI second', threadId));
+  assert.equal(object(queued.turn).status, 'inProgress');
+  const seen = await wireLog(client);
+  assert.equal(seen.filter(entry => entry.method === 'turn/start').length, 1);
+  assert.equal(seen.filter(entry => entry.method === 'thread/queue/add').length, 1);
 });
 
 test('audit 5: when_idle waits through a TUI start in flight and opens a new turn', async t => {
@@ -342,8 +427,8 @@ test('audit 7: attribution retains queue creator and identifies the editor of fi
   const queued = await oar.deliver('Original text', { when: 'after_turn' });
   assert.equal(queued.landed, 'queued');
   const submissions = await client.request('test/queue', { threadId });
-  const [first] = submissions.queue as JsonObject[];
-  await client.request('thread/queue/update', { threadId, submissionId: first?.id, input: [{ type: 'text', text: 'Edited' }] });
+  const first = (submissions.queue as JsonObject[])[0];
+  await client.request('thread/queue/update', { threadId, queuedSubmissionId: first?.id, input: [{ type: 'text', text: 'Edited' }] });
   await client.request('test/finish', { threadId });
   const attribution = () => oar.records().map(inputAttribution).find(value => value?.clientId === queued.inputId);
   await until(() => !!attribution(), 'record includes drained queue input');
@@ -353,12 +438,15 @@ test('audit 7: attribution retains queue creator and identifies the editor of fi
 });
 
 test('audit 8: explicit environment participates in launch identity without plaintext in the owner record', async t => {
-  const { host, opts } = await setup(t, { MOCK_NEEDS_SEED: 'yes' });
+  const { host, opts } = await setup(t, { MOCK_NEEDS_SEED: 'yes', MOCK_CANARY: 'fixture-private-setting' });
   const { socket } = await host.ensure();
   const changed = new AppServerHost({ ...opts, env: { MOCK_NEEDS_SEED: 'no' } });
   await assert.rejects(changed.ensure(), /different launch settings/);
   const files = await readdir(join(socket, '..'));
-  assert.ok(files.some(name => name.endsWith('.owner')));
+  const name = files.find(name => name.endsWith('.owner'));
+  assert.ok(name);
+  const owner = await readFile(join(socket, '..', name), 'utf8');
+  assert.doesNotMatch(owner, /MOCK_CANARY|fixture-private-setting/);
 });
 
 test('audit 10: the deployed provenance record attributes the copied Orca modules to the fixed commit', async () => {

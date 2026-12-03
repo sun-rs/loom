@@ -15,7 +15,7 @@ assert.ok(args.includes('model="' + CODEX_MODEL + '"'));
 const home = process.env.CODEX_HOME!;
 mkdirSync(home, { recursive: true });
 const storage = join(home, 'mock-rollouts.json');
-interface Thread { id: string; name: string | null; durable: boolean; turn?: { id: string; status: string }; queue: JsonObject[] }
+interface Thread { id: string; name: string | null; model: string; modelProvider: string; durable: boolean; turn?: { id: string; status: string }; queue: JsonObject[] }
 const threads = new Map<string, Thread>();
 try {
   for (const thread of JSON.parse(readFileSync(storage, 'utf8')) as Thread[]) {
@@ -101,10 +101,10 @@ server.on('upgrade', (req, socket, head) => {
     }
     if (method === 'initialized') return;
     if (method === 'thread/start') {
-      const thread = { id: randomUUID(), name: null, durable: false, queue: [] };
+      const thread = { id: randomUUID(), name: null, model: CODEX_MODEL, modelProvider: 'openai', durable: false, queue: [] };
       threads.set(thread.id, thread);
       subscriptions.add(thread.id);
-      reply({ thread, model: CODEX_MODEL });
+      reply({ thread, model: thread.model, modelProvider: thread.modelProvider });
       return;
     }
     if (method === 'test/slow-initialize') {
@@ -115,6 +115,16 @@ server.on('upgrade', (req, socket, head) => {
     if (method === 'test/descendant') {
       const child = spawn(process.execPath, ['-e', 'process.on("SIGTERM",()=>{}); console.log("ready"); setInterval(()=>{},1000)'], { stdio: ['ignore', 'pipe', 'ignore'] });
       child.stdout.once('data', () => reply({ pid: child.pid }));
+      return;
+    }
+    if (method === 'test/foreign-thread') {
+      const thread: Thread = {
+        id: randomUUID(), name: 'Foreign thread fixture', model: CODEX_MODEL,
+        modelProvider: 'fixture-provider', durable: true, queue: [],
+      };
+      threads.set(thread.id, thread);
+      save();
+      reply({ threadId: thread.id });
       return;
     }
     if (method === 'test/log') {
@@ -156,7 +166,7 @@ server.on('upgrade', (req, socket, head) => {
           break;
         }
         subscriptions.add(thread.id);
-        reply({ model: CODEX_MODEL, thread: { ...thread, status: { type: thread.turn ? 'active' : 'idle' } } });
+        reply({ model: thread.model, modelProvider: thread.modelProvider, thread: { ...thread, status: { type: thread.turn ? 'active' : 'idle' } } });
         break;
       case 'turn/start':
         if (hold) {
@@ -177,13 +187,13 @@ server.on('upgrade', (req, socket, head) => {
         break;
       case 'thread/queue/add':
         thread.queue.push({ ...params, id: randomUUID() });
-        reply({ submission: thread.queue.at(-1) });
+        reply({ queuedSubmission: thread.queue.at(-1) });
         break;
       case 'thread/queue/update': {
-        const item = thread.queue.find(item => item.id === params.submissionId);
+        const item = thread.queue.find(item => item.id === params.queuedSubmissionId);
         if (!item) { error('no submission'); break; }
         item.input = params.input;
-        reply({ submission: item });
+        reply({ queuedSubmission: item });
         break;
       }
       case 'turn/interrupt':

@@ -1,27 +1,51 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { linkSync, lstatSync, unlinkSync, writeFileSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { lstatSync, unlinkSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ModelGuard, type ClientRole } from './guard.ts';
-import { configHash, generation, type HostConfig } from './ownership.ts';
+import {
+  CONTROL_NONCE, REROUTE_MESSAGE, generation, processInstance, processRecord, publishRecord,
+  type HostConfig, type Owner,
+} from './ownership.ts';
 import { AppServerClient, CLIENT_ROLE, CODEX_MODEL } from './protocol.ts';
 import { acceptUnixWebSocket } from './unix-websocket.ts';
+import { writeFileAtomically } from './orca/atomic-file-publication.ts';
+import { CodexAppServerHandshakeExitUnprovenError } from './orca/codex-app-server-handshake-exit-proof.ts';
+import { killCodexAppServerProcessTree, spawnCodexAppServerProcess } from './orca/codex-app-server-process-tree-kill.ts';
+import { codexSharedServerKey } from './orca/codex-shared-server-key.ts';
+import { CodexSharedServerPool } from './orca/codex-shared-server-pool.ts';
+import {
+  DaemonEndpointUnavailableError, getDaemonSocketBindPath, publishDaemonEndpoint,
+  readDaemonEndpointOwnershipState, readDaemonSocketIdentity, type DaemonSocketIdentity,
+} from './orca/daemon-endpoint-ownership.ts';
+import { probeSocketConnect } from './orca/daemon-endpoint-probe.ts';
+import { posixProcessGroupQuiet } from './orca/process-tree-termination.ts';
+
+const BACKEND_ENTRY = fileURLToPath(new URL('./backend-entry.ts', import.meta.url));
 
 export interface HostHealth {
-  state: 'starting' | 'ready' | 'failed' | 'stopping';
+  state: 'starting' | 'ready' | 'uncertain' | 'failed' | 'stopping';
   pid: number;
   backendPid?: number;
   version?: string;
   error?: string;
+  exitEpoch?: number;
   modelReroute: boolean;
   rejected: ReturnType<ModelGuard['rejections']>;
 }
 
 interface Backend {
   child: ChildProcess;
-  exited: Promise<void>;
-  stopping?: Promise<void>;
+  guard: ModelGuard;
+  raw: string;
+  epoch: number;
+  exited: boolean;
+  rawIdentity: DaemonSocketIdentity | null;
+  spec: { key: string };
+  readonly draining: boolean;
+  stop(): Promise<boolean>;
 }
 
 function respond(response: ServerResponse, data: unknown, statusCode = 200): void {
@@ -29,141 +53,152 @@ function respond(response: ServerResponse, data: unknown, statusCode = 200): voi
   response.end(JSON.stringify(data));
 }
 
-function removeSocket(path: string): void {
-  try {
-    if (lstatSync(path).isSocket()) unlinkSync(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-}
-
-function stopBackend(backend: Backend): Promise<void> {
-  backend.stopping ??= terminate(backend);
-  return backend.stopping;
-}
-
-async function terminate({ child, exited }: Backend): Promise<void> {
-  const signal = (sig: NodeJS.Signals) => {
-    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-    try {
-      process.kill(-child.pid, sig);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'EPERM') child.kill(sig);
-      else if (code !== 'ESRCH') throw error;
-    }
-  };
-  signal('SIGTERM');
-  const timer = setTimeout(() => signal('SIGKILL'), 2000);
-  try {
-    await exited;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function supervise(config: HostConfig, sequence: number): Promise<void> {
+async function supervise(config: HostConfig, sequence: number, launchNonce: string): Promise<void> {
   process.umask(0o077);
   const slot = generation(config.directory, sequence);
-  const candidate = slot.owner + '.' + randomUUID();
-  writeFileSync(candidate, JSON.stringify({ pid: process.pid, configHash: configHash(config) }), { flag: 'wx' });
-  try {
-    linkSync(candidate, slot.owner);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return;
-    throw error;
-  } finally {
-    unlinkSync(candidate);
-  }
+  const identity = processRecord(process.pid);
+  if (!identity) throw new Error('Cannot identify the Codex supervisor process instance');
+  const owner: Owner = { ...identity, entryPath: launchNonce, configHash: codexSharedServerKey(config), launchNonce };
+  if (!publishRecord(slot.owner, JSON.stringify(owner))) return;
 
-  let state: HostHealth['state'] = 'starting';
-  let backend: Backend | undefined;
-  let version: string | undefined;
-  let error: string | undefined;
+  const markStopped = () => writeFileAtomically(slot.backendPid, '{"state":"stopped"}', { mode: 0o600 });
+  markStopped();
+  const latch = join(config.directory, 'model-reroute');
   let rerouted = false;
-  let stopping = false;
+  try { lstatSync(latch); rerouted = true; } catch (failure) {
+    if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure;
+  }
+  let state: HostHealth['state'] = rerouted ? 'failed' : 'starting';
+  let error = rerouted ? REROUTE_MESSAGE : undefined;
+  let version: string | undefined;
+  let epoch = 0;
   let operation: Promise<void> | undefined;
   let stoppingWork: Promise<void> | undefined;
-  const guard = new ModelGuard(slot.upstream, () => {
-    rerouted = true;
-    state = 'failed';
-    error = 'Codex reported a reroute outside the allowed model';
-    guard.reset();
-    if (backend) void stopBackend(backend).catch(() => {});
-  });
+  let endpoint: DaemonSocketIdentity | null = null;
+  let backend: Backend | undefined;
+  let probeWork: Promise<HostHealth> | undefined;
+  const pool = new CodexSharedServerPool<Backend>();
+  const stopping = () => state === 'stopping';
 
   const status = (): HostHealth => ({
     state, pid: process.pid, backendPid: backend?.child.pid, version, error,
-    modelReroute: rerouted, rejected: guard.rejections(),
+    exitEpoch: state === 'failed' && backend?.exited ? backend.epoch : undefined,
+    modelReroute: rerouted, rejected: backend?.guard.rejections() ?? [],
   });
 
-  async function probe(): Promise<string> {
-    const { client, version } = await AppServerClient.connect(slot.upstream);
-    client.close();
-    return version;
-  }
-
-  function removePidFile(): void {
-    try {
-      unlinkSync(slot.backendPid);
-    } catch (failure) {
-      if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') {
-        state = 'failed';
-        error = 'Could not remove the prior Codex backend PID';
-      }
-    }
-  }
-
   function launch(): Backend {
-    removeSocket(slot.upstream);
+    const raw = getDaemonSocketBindPath(slot.upstream);
+    const guard = new ModelGuard(raw, () => {
+      if (rerouted) return;
+      rerouted = true;
+      state = 'failed';
+      error = REROUTE_MESSAGE;
+      guard.reset();
+      try {
+        writeFileAtomically(latch, REROUTE_MESSAGE, { mode: 0o600 });
+      } finally {
+        if (backend) void pool.stop(backend);
+      }
+    });
     const args = [
-      'app-server', '--listen', 'unix://' + slot.upstream,
+      'app-server', '--listen', 'unix://' + raw,
       '-c', 'model="' + CODEX_MODEL + '"', '-c', 'model_provider="openai"',
+      '-c', 'review_model="' + CODEX_MODEL + '"', '-c', 'experimental_realtime_ws_model="' + CODEX_MODEL + '"',
       '-c', 'approval_policy="never"', '-c', 'sandbox_mode="' + config.sandbox + '"',
-      ...config.disabledFeatures.flatMap(feature => ['--disable', feature]),
+      ...[...new Set(['multi_agent', 'multi_agent_v2', 'step_model_switching', 'memory_tool', ...config.disabledFeatures])]
+        .flatMap(feature => ['--disable', feature]),
     ];
     if (config.effort) args.push('-c', 'model_reasoning_effort="' + config.effort + '"');
     if (config.disableWebSearch) args.push('-c', 'web_search="disabled"');
-    const child = spawn(config.command, args, {
+
+    writeFileAtomically(slot.backendPid, '{"state":"launching"}', { mode: 0o600 });
+    const child = spawnCodexAppServerProcess(process.execPath, [BACKEND_ENTRY, config.command, ...args], {
       cwd: config.cwd, env: { ...process.env, CODEX_HOME: config.codexHome },
-      detached: true, stdio: 'ignore',
+      detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
-    const exited = new Promise<void>(resolve => {
-      child.once('error', () => {
-        if (!stopping && backend?.child === child) {
-          state = 'failed';
-          error = 'Could not spawn the Codex app-server';
+    let retired = false;
+    const current = {
+      child, guard, raw, epoch: ++epoch, exited: false, rawIdentity: null as DaemonSocketIdentity | null,
+      spec: { key: owner.configHash },
+      get draining() { return current.exited || stopping() || rerouted; },
+      async stop(): Promise<boolean> {
+        if (retired) return true;
+        const record = child.pid ? processRecord(child.pid) : null;
+        if (registration && record && processInstance(registration) === 'gone' &&
+            !await posixProcessGroupQuiet(record.pid)) return false;
+        if (!await killCodexAppServerProcessTree(child)) return false;
+        await closed;
+        markStopped();
+        retired = true;
+        if (readDaemonEndpointOwnershipState(raw, current.rawIdentity) === 'owned') {
+          try { unlinkSync(raw); } catch (failure) {
+            if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure;
+          }
         }
-      });
+        return true;
+      },
+    };
+    let registration: ReturnType<typeof processRecord> = null;
+    const closed = new Promise<void>(resolve => {
+      child.once('error', () => { if (child.connected) child.disconnect(); });
       child.once('close', (code, signal) => {
-        if (backend?.child === child) removePidFile();
-        if (backend?.child === child && !stopping) {
-          if (!rerouted) error ??= 'App-server exited (' + (signal ?? code) + ')';
+        current.exited = true;
+        guard.reset();
+        if (backend === current && !stopping()) {
           state = 'failed';
-          guard.reset();
+          if (!rerouted) error = 'App-server exited (' + (signal ?? code) + ')';
         }
         resolve();
       });
     });
-    if (child.pid !== undefined) writeFileSync(slot.backendPid, String(child.pid));
-    return { child, exited };
+    child.once('spawn', () => {
+      if (stopping()) { child.disconnect(); return; }
+      try {
+        const observed = child.pid ? processRecord(child.pid) : null;
+        registration = observed && { ...observed, entryPath: raw };
+        if (!registration) throw new Error('Backend instance identity is unknown');
+        writeFileAtomically(slot.backendPid, JSON.stringify(registration), { mode: 0o600 });
+        child.send('go', failure => { if (failure && child.connected) child.disconnect(); });
+      } catch {
+        child.disconnect();
+      }
+    });
+    return pool.track(current);
+  }
+
+  async function probe(current: NonNullable<typeof backend>): Promise<string> {
+    const bound = readDaemonSocketIdentity(current.raw);
+    if (!bound || current.rawIdentity &&
+        readDaemonEndpointOwnershipState(current.raw, current.rawIdentity) !== 'owned') {
+      throw new Error('The Codex backend socket identity is unconfirmed');
+    }
+    const { client, version: observed } = await AppServerClient.connect(current.raw);
+    client.close();
+    if (readDaemonEndpointOwnershipState(current.raw, bound) !== 'owned') {
+      throw new Error('The Codex backend socket identity changed during initialize');
+    }
+    current.rawIdentity ??= bound;
+    return observed;
   }
 
   async function replace(): Promise<void> {
     state = 'starting';
     version = undefined;
     error = undefined;
-    guard.reset();
-    if (backend) await stopBackend(backend);
-    if (stopping) return;
-    state = 'starting';
-    error = undefined;
+    if (backend) {
+      backend.guard.reset();
+      if (!await pool.stop(backend)) {
+        throw new CodexAppServerHandshakeExitUnprovenError({ close: () => pool.stop(backend!) }, error);
+      }
+    }
+    if (stopping() || rerouted) return;
+    if (!pool.canStart(owner.configHash)) throw new Error('The prior Codex backend still owns its launch key');
     const current = backend = launch();
     const deadline = Date.now() + config.startupMs;
-    while (!stopping && state === 'starting' && Date.now() < deadline) {
+    while (!stopping() && !current.exited && Date.now() < deadline) {
       try {
-        const observed = await probe();
-        if (!stopping && state === 'starting') {
+        const observed = await probe(current);
+        if (!stopping() && !current.exited && !rerouted) {
           version = observed;
           state = 'ready';
         }
@@ -172,58 +207,81 @@ async function supervise(config: HostConfig, sequence: number): Promise<void> {
         await delay(50);
       }
     }
-    if (!stopping) {
-      state = 'failed';
-      error ??= 'App-server did not complete initialize before its startup deadline';
-      await stopBackend(current);
+    if (!stopping() && !current.exited && !rerouted) {
+      state = 'uncertain';
+      error = 'App-server initialize is unconfirmed after its startup deadline';
     }
   }
 
-  function restart(): Promise<void> {
-    if (stopping || rerouted) return Promise.resolve();
-    operation ??= replace().catch(() => {
-      if (!stopping) {
+  function restart(expected?: number): Promise<void> {
+    if (stopping() || rerouted) return Promise.resolve();
+    if (operation) return operation;
+    if (expected !== undefined && (backend?.epoch !== expected || !backend.exited)) return Promise.resolve();
+    operation = replace().catch(failure => {
+      if (!stopping()) {
         state = 'failed';
-        error = 'Hosted Codex could not restart';
+        error = failure instanceof CodexAppServerHandshakeExitUnprovenError ? failure.message : 'Hosted Codex could not restart';
       }
     }).finally(() => { operation = undefined; });
     return operation;
   }
 
   function stop(): Promise<void> {
-    stopping = true;
     state = 'stopping';
-    guard.reset();
+    backend?.guard.reset();
     stoppingWork ??= (async () => {
-      // Interrupt a startup probe or in-flight restart before waiting for it.
-      if (backend) await stopBackend(backend);
+      if (backend && !await pool.stop(backend)) throw new Error('App-server process group exit is unconfirmed');
       await operation;
-      removeSocket(slot.upstream);
+      endpoint = null;
       server.close();
-    })();
+    })().catch(failure => {
+      stoppingWork = undefined;
+      throw failure;
+    });
     return stoppingWork;
   }
 
+  function healthProbe(): Promise<HostHealth> {
+    const current = backend;
+    if (!current || (state !== 'ready' && state !== 'uncertain')) return Promise.resolve(status());
+    probeWork ??= probe(current).then(observed => {
+      if (backend === current && state === 'uncertain') {
+        state = 'ready';
+        version = observed;
+        error = undefined;
+      }
+      return status();
+    }, () => backend === current && (state === 'ready' || state === 'uncertain')
+      ? { ...status(), state: 'uncertain' as const, error: 'App-server initialize health probe is unconfirmed' }
+      : status()).finally(() => { probeWork = undefined; });
+    return probeWork;
+  }
+
+  const ownsEndpoint = () => readDaemonEndpointOwnershipState(slot.port, endpoint) === 'owned';
   const server = createServer(async (req, res) => {
-    if (req.method === 'GET' && req.url === '/health') {
+    if (!ownsEndpoint() || req.headers[CONTROL_NONCE] !== launchNonce) {
+      respond(res, { error: 'Hosted Codex endpoint ownership is unconfirmed' }, 409);
+    } else if (req.method === 'GET' && req.url === '/health') {
       respond(res, status());
     } else if (req.method === 'GET' && req.url === '/probe') {
-      try {
-        if (state === 'ready') await probe();
-        respond(res, status());
-      } catch {
-        respond(res, { ...status(), state: 'failed', error: 'App-server initialize health probe failed' });
-      }
+      respond(res, await healthProbe());
+    } else if (req.method === 'GET' && req.url?.startsWith('/idle/')) {
+      const threadId = req.url.slice('/idle/'.length);
+      if (state !== 'ready' || !backend) respond(res, { error: 'Hosted Codex backend is unavailable' }, 503);
+      else respond(res, { idle: await backend.guard.waitForIdle(threadId, 1000) });
     } else if (req.method === 'POST' && req.url === '/restart') {
       await restart();
+      respond(res, status());
+    } else if (req.method === 'POST' && req.url?.startsWith('/recover/')) {
+      const expected = Number(req.url.slice('/recover/'.length));
+      if (Number.isSafeInteger(expected) && expected > 0) await restart(expected);
       respond(res, status());
     } else if (req.method === 'POST' && req.url === '/stop') {
       try {
         await stop();
         respond(res, status());
-      } catch (failure) {
-        const detail = failure instanceof Error ? failure.message : 'unknown error';
-        respond(res, { error: 'Could not recycle the hosted Codex backend: ' + detail }, 500);
+      } catch {
+        respond(res, { error: 'App-server process group exit is unconfirmed' }, 503);
       }
     } else {
       respond(res, { error: 'Unknown hosted Codex control route' }, 404);
@@ -231,22 +289,39 @@ async function supervise(config: HostConfig, sequence: number): Promise<void> {
   });
 
   server.on('upgrade', (req, socket, head) => {
-    if (state !== 'ready') {
+    const current = pool.liveServer(owner.configHash);
+    if (state !== 'ready' || !current || !ownsEndpoint() ||
+        readDaemonEndpointOwnershipState(current.raw, current.rawIdentity) !== 'owned') {
       socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       return;
     }
     const requested = req.headers[CLIENT_ROLE];
     const role: ClientRole = requested === 'oar' || requested === 'host' ? requested : 'tui';
     const client = acceptUnixWebSocket(req, socket, head);
-    if (client) void guard.attach(client, role);
+    if (client) void current.guard.attach(client, role);
   });
-  server.on('error', () => { void stop().catch(() => { process.exitCode = 1; }); });
-  process.once('SIGTERM', () => { void stop().catch(() => { process.exitCode = 1; }); });
-  process.once('SIGINT', () => { void stop().catch(() => { process.exitCode = 1; }); });
-  server.listen(slot.port, () => { void restart(); });
+  const shutdown = () => { void stop().catch(() => { process.exitCode = 1; }); };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+  const bound = getDaemonSocketBindPath(slot.port);
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(bound, resolve));
+  server.on('error', shutdown);
+  try {
+    const published = await publishDaemonEndpoint(bound, slot.port, probeSocketConnect);
+    if (published.status !== 'published') throw new DaemonEndpointUnavailableError(published.status);
+    endpoint = published.identity;
+    if (!endpoint) throw new Error('Hosted Codex requires a Unix socket');
+    owner.endpoint = { dev: String(endpoint.dev), ino: String(endpoint.ino) };
+    writeFileAtomically(slot.owner, JSON.stringify(owner), { mode: 0o600 });
+    await restart();
+  } catch (failure) {
+    await stop();
+    throw failure;
+  }
 }
 
 const config = JSON.parse(process.argv[2] ?? 'null') as HostConfig | null;
 const sequence = Number(process.argv[3]);
-if (!config || !Number.isSafeInteger(sequence) || sequence < 1) process.exitCode = 2;
-else await supervise(config, sequence);
+const nonce = process.argv[4];
+if (!config || !Number.isSafeInteger(sequence) || sequence < 1 || !nonce) process.exitCode = 2;
+else await supervise(config, sequence, nonce);

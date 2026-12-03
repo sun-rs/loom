@@ -1,7 +1,14 @@
-import { accessSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { accessSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { request } from 'node:http';
-import { createHash } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { getDaemonSocketBindPath, readDaemonEndpointOwnershipState } from './orca/daemon-endpoint-ownership.ts';
+import { parseDaemonPidFile, type ParsedDaemonPid } from './orca/daemon-pid-file-parse.ts';
+import { getPsProcessIdentity } from './orca/daemon-process-identity-query.ts';
+import { getProcessStartedAtMs, parseLinuxProcStartTicks } from './orca/daemon-process-start-time.ts';
+import { posixProcessGroupQuiet } from './orca/process-tree-termination.ts';
+import { publishFileWithoutOverwrite } from './orca/atomic-file-publication.ts';
+import { explicitLaunchEnvironmentKey } from './orca/codex-shared-server-key.ts';
 
 export interface HostConfig {
   directory: string;
@@ -13,6 +20,7 @@ export interface HostConfig {
   disabledFeatures: readonly string[];
   disableWebSearch: boolean;
   startupMs: number;
+  launchEnvKey: string;
 }
 
 export interface Generation {
@@ -22,19 +30,48 @@ export interface Generation {
   backendPid: string;
 }
 
-export interface Owner {
+export interface ProcessRecord {
   pid: number;
-  configHash: string;
+  entryPath?: string | null;
+  startedAtMs: number | null;
+  linuxStartTicks: string | null;
+  bootId: string | null;
 }
 
-export function configHash(config: HostConfig): string {
-  return createHash('sha256').update(JSON.stringify(config)).digest('hex');
+export interface Owner extends ProcessRecord {
+  launchNonce: string;
+  configHash: string;
+  endpoint?: { dev: string; ino: string };
+}
+
+export const REROUTE_MESSAGE = 'Codex reported a reroute outside the allowed model';
+export const CONTROL_NONCE = 'x-codex-host-incarnation';
+
+export function publishRecord(path: string, value: string | Buffer): boolean {
+  const candidate = path + '.' + randomUUID();
+  try {
+    writeFileSync(candidate, value, { flag: 'wx', mode: 0o600, flush: true });
+    return publishFileWithoutOverwrite(candidate, path);
+  } finally {
+    rmSync(candidate, { force: true });
+  }
+}
+
+export function launchEnvKey(directory: string, env: NodeJS.ProcessEnv): string {
+  const path = join(directory, 'launch.key');
+  try {
+    return explicitLaunchEnvironmentKey(env, readFileSync(path));
+  } catch (failure) {
+    if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure;
+  }
+  publishRecord(path, randomBytes(32));
+  return explicitLaunchEnvironmentKey(env, readFileSync(path));
 }
 
 export function generation(directory: string, sequence: number): Generation {
   const base = join(directory, sequence.toString());
   const paths = { owner: base + '.owner', port: base + '.sock', upstream: base + '.raw', backendPid: base + '.pid' };
-  if (Buffer.byteLength(paths.port) > 103) throw new Error('Choose a shorter Codex hosted socket directory');
+  if (Buffer.byteLength(getDaemonSocketBindPath(paths.port)) > 103) throw new Error('Choose a shorter Codex hosted socket directory');
   return paths;
 }
 
@@ -42,7 +79,7 @@ export function currentGeneration(directory: string): number {
   let latest = 0;
   for (const name of readdirSync(directory)) {
     const match = /^(\d+)\.owner$/.exec(name);
-    if (match) latest = Math.max(latest, Number(match[1]));
+    if (match && Number.isSafeInteger(Number(match[1]))) latest = Math.max(latest, Number(match[1]));
   }
   return latest;
 }
@@ -93,22 +130,63 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
-export function readOwner(slot: Generation): Owner {
-  return JSON.parse(readFileSync(slot.owner, 'utf8')) as Owner;
-}
-
-export function hasLiveBackend(slot: Generation): boolean {
+export function processRecord(pid: number): ProcessRecord | null {
   try {
-    return pidAlive(Number(readFileSync(slot.backendPid, 'utf8')));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
+    if (process.platform === 'linux') {
+      const ticks = parseLinuxProcStartTicks(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+      const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      return Number.isSafeInteger(ticks) && bootId
+        ? { pid, startedAtMs: null, linuxStartTicks: String(ticks), bootId } : null;
+    }
+    const startedAtMs = getProcessStartedAtMs(pid);
+    return startedAtMs === null ? null : { pid, startedAtMs, linuxStartTicks: null, bootId: null };
+  } catch {
+    return null;
   }
 }
 
-export function control<T>(socketPath: string, path: string, method = 'GET', timeoutMs = 3500): Promise<T> {
+export function processInstance(record: ParsedDaemonPid | ProcessRecord): 'present' | 'gone' | 'unknown' {
+  if (!pidAlive(record.pid)) return 'gone';
+  const current = processRecord(record.pid);
+  if (!current || (record.startedAtMs === null && (!record.linuxStartTicks || !record.bootId))) return 'unknown';
+  if (current.startedAtMs !== record.startedAtMs || current.linuxStartTicks !== record.linuxStartTicks ||
+      current.bootId !== record.bootId) return 'gone';
+  if (process.platform === 'darwin' && record.entryPath) {
+    const argv = getPsProcessIdentity(record.pid)?.commandLine;
+    if (!argv) return 'unknown';
+    return argv.includes(record.entryPath) ? 'present' : 'gone';
+  }
+  return 'present';
+}
+
+export function readOwner(slot: Generation): Owner {
+  const text = readFileSync(slot.owner, 'utf8');
+  const identity = parseDaemonPidFile(text);
+  if (!identity) throw new Error('Hosted Codex owner identity is unknown and needs inspection');
+  const owner = JSON.parse(text) as Owner;
+  return { ...owner, ...identity, launchNonce: owner.launchNonce };
+}
+
+export function verifiedEndpoint(slot: Generation, owner: Owner): boolean {
+  if (!owner.endpoint) return false;
+  const identity = { dev: BigInt(owner.endpoint.dev), ino: BigInt(owner.endpoint.ino) };
+  return readDaemonEndpointOwnershipState(slot.port, identity) === 'owned';
+}
+
+export async function backendIsGone(slot: Generation): Promise<boolean> {
+  try {
+    const text = readFileSync(slot.backendPid, 'utf8');
+    if (text === '{"state":"stopped"}') return true;
+    const record = parseDaemonPidFile(text);
+    return !!record && processInstance(record) === 'gone' && await posixProcessGroupQuiet(record.pid);
+  } catch {
+    return false;
+  }
+}
+
+export function control<T>(socketPath: string, path: string, method = 'GET', timeoutMs = 3500, nonce?: string, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path, method, agent: false }, response => {
+    const req = request({ socketPath, path, method, agent: false, signal, headers: nonce ? { [CONTROL_NONCE]: nonce } : {} }, response => {
       response.setEncoding('utf8');
       let text = '';
       response.on('data', (chunk: string) => { text += chunk; });
