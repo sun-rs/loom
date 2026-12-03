@@ -54,7 +54,7 @@
 | `src/agy/screen.ts` | 获批自写 | 65 | 已组合 Orca 的权限、登录、信任、公告和精确草稿识别。额外的原生屏幕尾部告警优先级和焦点／后台否决需映射到 `PtyHost.DraftState`，Orca 的界面入口面向其带游标与样式的渲染数据。 |
 | `src/agy/stop.ts` | 获批自写 | 58 | 已复用 Orca 仍忙、取消及错误谓词。Orca hook listener 的来源判定没有匹配 holder 授权录制路径、精确输入及最后步号的复合范围，OAR ACP 不读此 Stop。 |
 | `test/recordings.test.ts` | 获批自写 | 110 | 现有 Orca/OAR 录制回放分别测试各自协议。此用例组合 agy 原生步骤、屏幕和 Stop 的本项目语义。 |
-| `test/session.test.ts` | 获批自写 | 556 | Orca/OAR 没有本项目的两路证据的时间区间和跨 open 输入账本。FIX-3 在既有 Mock 场景加入旧步跨独立新根落盘的复现。 |
+| `test/session.test.ts` | 获批自写 | 567 | Orca/OAR 没有本项目的两路证据的时间区间和跨 open 输入账本。FIX-4 扩展为跨新根补落的无时间戳旧步，以及同批和分批落盘的整秒新步。 |
 
 ## 迁移文件与样本
 

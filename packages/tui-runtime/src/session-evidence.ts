@@ -21,7 +21,7 @@ export type Attempt = {
   readonly sentAfter: number;
   phases: readonly PromptStage[];
   submitInvoked: boolean;
-  submitReceiptMissing?: boolean;
+  receiptLookup?: AbortController;
   writePending: boolean;
   enter: TuiInputStatus['enter'];
   receipt?: TuiInputReceipt;
@@ -290,24 +290,8 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       a.round !== undefined && (!!a.round.boundary || (a.openId === openId && a.round === round && !gap));
   }
 
-  function needsSubmitReceipt(a: Attempt): boolean {
-    return a.submitReceiptMissing === true && !a.receipt && !a.writePending && !a.conflict && unresolved(a);
-  }
-
   async function reconcile(a: Attempt, path: string | null, readRevision: number,
     read: (binding: PtyBinding, from: TranscriptWatermark) => Promise<TranscriptBatch | null>): Promise<void> {
-    if (stopped || readRevision !== revision) return;
-    if (needsSubmitReceipt(a) && host.getSendReceipt) {
-      const write = await Promise.try(() => host.getSendReceipt?.(binding.address, a.request.id)).catch(() => undefined);
-      if (stopped || readRevision !== revision || !needsSubmitReceipt(a)) return;
-      if (write?.actionId === a.request.id && (write.outcome === 'submitted' || write.submit.outcome === 'zero')) {
-        a.submitReceiptMissing = false;
-        a.submitInvoked = write.outcome === 'submitted';
-        a.enter = a.submitInvoked ? 'written' : 'not_sent';
-        a.issue = write.submit.outcome === 'zero' ? write.submit.reason : 'native_receipt_pending';
-        frame('input', { ...inputState(a), write }, [], undefined, a.request.id);
-      }
-    }
     const r = a.round;
     if (stopped || readRevision !== revision || !r || !canReconcile(a)) return;
     if (path !== a.path) {
@@ -373,9 +357,12 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
 
     const boundaryTime = r.boundary.observedAt ?? Infinity;
     const nextRoot = roots.find((entry) => !candidates.includes(entry));
-    // Old evidence can flush after the next root. Keep the audited prefix before the first excluded row.
-    const window = nextRoot ? batch.entries.filter((entry) => entry.position.start < nextRoot.position.start ||
-      (entry.observedAt !== undefined && entry.observedAt <= boundaryTime)) : batch.entries;
+    const later = new Set(independent.map((entry) => entry.id));
+    const window = nextRoot ? batch.entries.filter((entry) => {
+      if (later.has(entry.id) || (entry.parentId && later.has(entry.parentId))) { later.add(entry.id); return false; }
+      return entry.sequence !== undefined && nextRoot.sequence !== undefined ? entry.sequence < nextRoot.sequence :
+        entry.position.start < nextRoot.position.start || (entry.observedAt !== undefined && entry.observedAt <= boundaryTime);
+    }) : batch.entries;
     const trace = traceEnds(window, root);
     if (!trace || trace.ends.length > 1) {
       if (a.result) markConflict(a, 'conflicting_native_turn_end');
@@ -399,7 +386,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       if (a.result) markConflict(a, 'conflicting_native_turn_end');
       return;
     }
-    a.audited = nextRoot ? batch.watermarkAt(nextRoot.position.start) : batch.watermark;
+    a.audited = batch.watermarkAt(batch.entries.find((entry, i) => entry !== window[i])?.position.start ?? batch.watermark.end);
     if (!a.result) finalFrame(a, r, root, anchor, end);
     reportReuse();
   }
@@ -412,7 +399,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       try {
         while (scanAgain && !stopped) {
           scanAgain = false;
-          const candidates = [...attempts.values()].filter((a) => needsSubmitReceipt(a) || canReconcile(a));
+          const candidates = [...attempts.values()].filter(canReconcile);
           if (!candidates.length) continue;
           const readRevision = revision;
           let path: string | null;

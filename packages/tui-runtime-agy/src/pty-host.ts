@@ -59,7 +59,7 @@ export interface PtyHost {
   subscribe(observer: (observation: PtyObservation) => void): () => void;
   /** The holder owns verification, both writes and the durable action receipt. */
   send(sessionId: string, actionId: string, text: string, expect: PtySnapshot): Promise<HolderSendResult>;
-  getSendReceipt?(sessionId: string, actionId: string): Promise<HolderSendResult>;
+  getSendReceipt?(sessionId: string, actionId: string, signal?: AbortSignal): Promise<HolderSendResult>;
   interrupt(expected: PtySnapshot): Promise<PtyEffect>;
   /** Explicitly authorized path for this binding. Null means no usable transcript. */
   nativeSessionFile(): Promise<string | null>;

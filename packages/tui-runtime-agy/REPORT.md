@@ -42,3 +42,7 @@ Super 的 FIX-2 审批及 agy 适配保留的上游原件已写入出处记录�
 ## FIX-3
 
 相同原生时间和步号的旧工具步在独立新根之后补落，仍由 agy profile 否决旧完成。没有旧反证的独立轮保留旧完成。agy 80/80，严格 TypeScript 检查与接口字节比对通过。 [骨架 FIX-3](../tui-runtime/REPORT.md#fix-3)
+
+## FIX-4
+
+独立新根与工具步同批或分批写入时，工具步的整秒时间均未撤销旧轮完成。无时间戳的旧步在第三轮开始后补落，仍由原 profile 否决旧完成。agy 83/83，严格 TypeScript 检查与接口字节比对通过。 [骨架 FIX-4](../tui-runtime/REPORT.md#fix-4)

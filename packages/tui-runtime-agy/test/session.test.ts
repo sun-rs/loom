@@ -74,7 +74,7 @@ async function setup(t: TestContext, offset = 0, filename = 'transcript_full.jso
   const semanticEvents = () => session.records().flatMap((record) =>
     record.kind === 'frame' ? record.body.events ?? [] : []);
   t.assert.equal(host.writes.length, 0);
-  return { host, session, prompt, root, duplicate, answer, row, outcome, matched, settleRound, advance,
+  return { host, session, prompt, root, duplicate, answer, row, rows, rootFields, outcome, matched, settleRound, advance,
     inputId, semanticEvents, transcript, releases: () => releases, show: (screen: string[]) => { visible = screen; } };
 }
 
@@ -195,8 +195,9 @@ for (const [name, { stop, state }] of Object.entries(badTerminal)) {
   });
 }
 
-test('agy denies same-window tool evidence in either flush order and preserves an independent next round', async (t) => {
-  for (const mode of ['before done', 'after done', 'after next root', 'independent next round'] as const) await t.test(mode, async (t) => {
+test('agy assigns late steps to their root regardless of flush order or timestamp precision', async (t) => {
+  for (const mode of ['before done', 'after done', 'after next root', 'untimed old step',
+    'independent next round', 'independent coarse together', 'independent coarse separately'] as const) await t.test(mode, async (t) => {
     const f = await setup(t);
     const written = await f.prompt();
     f.advance('working', 0);
@@ -204,7 +205,7 @@ test('agy denies same-window tool evidence in either flush order and preserves a
     await f.answer(1);
     const tool = { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'RUNNING', tool_calls: [{ name: 'read_file' }] };
     const oldTool = () => appendFile(f.transcript, JSON.stringify({
-      ...tool, step_index: 2, created_at: new Date(initialTime + 3).toISOString(),
+      ...tool, step_index: 2, created_at: mode === 'untimed old step' ? undefined : new Date(initialTime + 3).toISOString(),
     }) + '\n');
     if (mode === 'before done') await oldTool();
     f.settleRound(terminal());
@@ -213,16 +214,26 @@ test('agy denies same-window tool evidence in either flush order and preserves a
     if (mode === 'after done') await oldTool();
     else {
       f.advance('working', 1);
-      await f.root(3, 'independent user input');
-      await f.session.refresh();
-      if (mode === 'after next root') {
+      const coarseTool = { ...tool, created_at: new Date(initialTime).toISOString().replace('.000Z', 'Z') };
+      if (mode === 'independent coarse together') {
+        await f.rows([[3, f.rootFields('independent user input')], [4, coarseTool]]);
+      } else {
+        await f.root(3, 'independent user input');
+        await f.session.refresh();
+        if (mode === 'after next root') await oldTool();
+        await f.row(4, mode === 'independent coarse separately' ? coarseTool : tool);
+      }
+      if (mode === 'untimed old step') {
+        f.settleRound(undefined, fullyIdle, 2);
+        f.advance('working', 2);
+        await f.root(5, 'third user input');
+        await f.session.refresh();
         assert.equal(f.outcome(written.seq).kind, 'ended');
         await oldTool();
       }
-      await f.row(4, tool);
     }
     await f.session.refresh();
-    assert.equal(f.outcome(written.seq).kind, mode === 'independent next round' ? 'ended' : 'verifying');
+    assert.equal(f.outcome(written.seq).kind, mode.startsWith('independent') ? 'ended' : 'verifying');
     assert.equal(f.semanticEvents().filter((event) => event.kind === 'user_message').length, 1);
   });
 });

@@ -55,3 +55,13 @@ Orca 的 `agent-prompt-submission-verification.ts` 以 lifecycle、hook 和屏�
 - 独立轮的旧标记复用按 `generation/start/end` 发布一次冲突帧。追加该轮回复和普通人工输入后仍只有原通知，旧轮保持完成。
 
 在 `a0e65e70` 上先复现三项失败。修复后两包 `npm test` 为骨架 57/57、agy 80/80。两包严格 TypeScript 检查包含依赖声明，`profile.ts` 与 `pty-host.ts` 的两份副本逐字节一致。`session.ts` 385 行，生产 diff 新增侧 32 行，含改写和注释。 [FIX-2 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-2-AUDIT.md>)
+
+## FIX-4
+
+- 正常发送直接消费 holder 的终态。发送响应丢失后，原 prompt 返回待核实，运行时以同一 actionId 发出一次后台只读回查，等待 HOLDER-1 R1 的共享结算。未结算的尝试不认领原生根输入。模拟 Enter 明确为零的回执在人工根之前、之后和 done 之后到达，三种顺序均无收件、无结案，始终只有一次 paste。
+- 删除刷新扫描内的回执轮询。后台回查的截止时间为 30 秒，人工核销或关闭会话会取消等待，超时后的迟到结果不再更新尝试。挂起回查时刷新可以返回，人工核销后下一条 prompt 可以执行。已结算但写效果未知时，仍可用可信且唯一的原生证据对账。
+- 独立新根及其父链优先于时间区间。有单调步号时按下一根切分。工具步时间落在旧轮所在的整秒内，跟随新根同批或分批落盘均保留旧完成。属于旧根的无时间戳工具步在第三轮出现后补落，仍撤销旧完成。审计水位限于首条排除记录之前。
+
+在 `e9e50cf8` 上先复现三项失败。修后骨架 62/62、agy 83/83，两包严格 TypeScript 检查及共用接口逐字节比对均通过。生产 diff 新增或改写 30 行、删除侧 33 行。`session.ts` 395 行。 [FIX-3 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-3-AUDIT.md>)
+
+运行时使用 Mock 验证 HOLDER-1 R1 的共享终态、取消与超时。核对 holder 提交 `86591038`，服务端在途回查已等待同一结果，`OrcaPtyHost.getSendReceipt` 客户端仍为双参数。运行时端口传入可选 `AbortSignal`，真实客户端向 v68 请求转发取消信号仍需 HOLDER-1 接通。

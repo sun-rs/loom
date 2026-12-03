@@ -5,7 +5,7 @@ import type {
 } from '@botiverse/oar';
 import { createSessionKernel, inputImagesRefusal, sealSession } from '@botiverse/oar/kernel';
 import { latestNativeTime, type NativeEntry, type NativePosition, type TuiProfile } from './profile.ts';
-import { sameFence, type PtyHost, type PtySnapshot } from './pty-host.ts';
+import { sameFence, type HolderSendResult, type PtyHost, type PtySnapshot } from './pty-host.ts';
 import { readTranscript, sha256, type TranscriptWatermark } from './transcript.ts';
 import { isRoot, matchesInput, observeEvidence, unresolved, type Attempt, type TuiAttemptLedger } from './session-evidence.ts';
 
@@ -167,16 +167,26 @@ export function createTuiSession(
       }
       attempt.submitInvoked = true;
       const received = await Promise.try(() => host.send(binding.address, request.id, `${marker}\n${body.input}`, baseline))
-        .catch(() => host.getSendReceipt?.(binding.address, request.id)).catch(() => undefined);
+        .catch(() => undefined);
+      if (!received && host.getSendReceipt && !evidence.stopped) {
+        const lookup = attempt.receiptLookup = new AbortController();
+        const signal = AbortSignal.any([lookup.signal, AbortSignal.timeout(30_000)]);
+        void Promise.try(() => host.getSendReceipt?.(binding.address, request.id, signal))
+          .then((receipt) => { if (!signal.aborted) settle(attempt, receipt); }).catch(() => {});
+      }
+      return settle(attempt, received);
+    } finally {
+      controlling = false;
+    }
+    function settle(attempt: Attempt, received?: HolderSendResult): ResponseBody {
       const write = received?.actionId === request.id ? received : undefined;
-      attempt.writePending = false;
+      const submit = write?.submit;
+      attempt.writePending = !write || (submit?.outcome === 'unknown' && submit.reason === 'receipt_missing');
       if (write?.outcome === 'zero' && write.paste.outcome === 'zero') {
         attempt.refused = write.paste.reason;
         evidence.active = undefined;
         return { kind: 'rejected', code: 'runtime_refused', reason: attempt.refused, native: { write } };
       }
-      const submit = write?.submit;
-      attempt.submitReceiptMissing = submit?.outcome === 'unknown' && submit.reason === 'receipt_missing';
       attempt.enter = write?.outcome === 'submitted' ? 'written' :
         submit?.outcome === 'zero' ? 'not_sent' : 'unknown';
       attempt.submitInvoked = attempt.enter !== 'not_sent';
@@ -188,8 +198,6 @@ export function createTuiSession(
       if (attempt.enter !== 'written') return { kind: 'rejected', code: 'runtime_refused', reason,
         native: { ...inputState(attempt), write, kind: 'verifying', retryable: false } };
       return { kind: 'accepted', native: { ...inputState(attempt), write } };
-    } finally {
-      controlling = false;
     }
   }
 
@@ -229,7 +237,7 @@ export function createTuiSession(
       if (!host.conditionalInterrupt) return rejected('host has no conditional native interruption', 'unsupported');
       const expected = evidence.current;
       if (evidence.gap || expected?.state !== 'working' || controlling || !evidence.round?.attempt || evidence.round.attempt.conflict ||
-          !unresolved(evidence.round.attempt) || evidence.round.attempt.enter === 'not_sent') {
+          !unresolved(evidence.round.attempt) || evidence.round.attempt.writePending || evidence.round.attempt.enter === 'not_sent') {
         return rejected('no stable active root turn', 'no_active_turn');
       }
       const r = evidence.round;
@@ -266,6 +274,7 @@ export function createTuiSession(
       const detach = async () => {
         if (detached) return;
         evidence.stop();
+        evidence.active?.receiptLookup?.abort();
         if (!unsubscribed) {
           evidence.unsubscribe();
           unsubscribed = true;
@@ -313,11 +322,12 @@ export function createTuiSession(
 
   function resolveInput(inputId: string, resolution: TuiInputResolution): TuiInputStatus {
     const a = attempts.get(inputId);
-    if (evidence.stopped || !a || a.request.id !== resolution.requestId || a.writePending || !unresolved(a)) {
+    if (evidence.stopped || !a || a.request.id !== resolution.requestId || (a.writePending && controlling) || !unresolved(a)) {
       throw new Error('no matching unresolved TUI input');
     }
     if (!resolution.operator.trim() || !resolution.evidence.trim()) throw new Error('operator and evidence are required');
     a.resolution = { requestId: resolution.requestId, operator: resolution.operator, evidence: resolution.evidence };
+    a.receiptLookup?.abort();
     if (evidence.active === a) evidence.active = undefined;
     const status = inputState(a);
     frame('input-resolved', { ...status, snapshot: evidence.current, resolvedAt: now(), priorReceipt: a.receipt }, [], undefined, a.request.id);

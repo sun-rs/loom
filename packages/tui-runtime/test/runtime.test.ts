@@ -657,22 +657,25 @@ test('a lost send response is recovered by holder action id without a second sen
     assert.deepEqual([sessionId, actionId], actions[0]);
     return receipt;
   } });
-  const result = await s.session.prompt(body);
-  assert.equal(result.kind, 'accepted');
+  const inputId = randomUUID();
+  const result = await s.session.promptVerified(body, { inputId });
+  assert.equal(result.kind, 'verifying');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(s.session.inputStatus(inputId)?.enter, 'written');
   assert.deepEqual(actions, [[s.host.binding.address, result.requestId]]);
   assert.deepEqual(s.host.writes.map((write) => write.kind), ['paste', 'submit']);
 });
 
-test('a missing submit receipt during send can be reconciled without a second send', async (t) => {
-  for (const mode of ['holder submitted', 'native evidence', 'holder zero'] as const) await t.test(mode, async (t) => {
+test('only a final holder result permits native reconciliation after response loss', async (t) => {
+  for (const mode of ['holder submitted', 'still missing'] as const) await t.test(mode, async (t) => {
     const s = await setup(t);
     const inputId = randomUUID();
     const pasted = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
+    const publish = Promise.withResolvers<void>();
     const send = s.host.send.bind(s.host);
     let sends = 0;
     let pending!: Promise<HolderSendResult>;
-    let final: HolderSendResult | undefined;
     s.host.afterPaste = () => { pasted.resolve(); return resume.promise; };
     s.host.send = async (...args) => {
       sends++;
@@ -681,33 +684,147 @@ test('a missing submit receipt during send can be reconciled without a second se
       throw new Error('lost send response');
     };
     Object.assign(s.host, { async getSendReceipt(_sessionId: string, actionId: string): Promise<HolderSendResult> {
+      if (mode === 'holder submitted') { await publish.promise; return pending; }
       const size = Buffer.byteLength(s.wire());
-      return final ?? { actionId, outcome: 'pasted', paste: { outcome: 'full', requested: size, written: size },
+      return { actionId, outcome: 'pasted', paste: { outcome: 'full', requested: size, written: size },
         submit: { outcome: 'unknown', requested: null, written: null, reason: 'receipt_missing' } };
     } });
     const result = await s.session.promptVerified(body, { inputId });
     const initialEnter = s.session.inputStatus(inputId)?.enter;
     assert.deepEqual(s.host.writes.map((write) => write.kind), ['paste']);
-    if (mode === 'holder zero') s.host.submit = async () => ({ kind: 'refused', reason: 'zero_enter' });
     resume.resolve();
-    const finished = await pending;
-    assert.equal(finished.outcome, mode === 'holder zero' ? 'pasted' : 'submitted');
-    if (mode !== 'native evidence') final = finished;
-    await s.session.refresh();
-    const enter = { 'holder submitted': 'written', 'native evidence': 'unknown', 'holder zero': 'not_sent' };
-    assert.equal(s.session.inputStatus(inputId)?.enter, enter[mode]);
+    assert.equal((await pending).outcome, 'submitted');
     const root = s.input();
     s.advance('working', 150);
     await s.write([root, s.final(root.uuid)]);
     s.advance('done', 500, 1);
     await s.session.refresh();
+    verifyNoReceipt(s, inputId, result.seq);
+    // The test records the native turn before returning its holder reply.
+    publish.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await s.session.refresh();
     assert.equal(initialEnter, 'unknown');
-    if (mode === 'holder zero') verifyNoReceipt(s, inputId, result.seq);
+    if (mode === 'still missing') verifyNoReceipt(s, inputId, result.seq);
     else {
+      assert.equal(s.session.inputStatus(inputId)?.enter, 'written');
       assert.equal(s.session.turnEndAfter(result.seq, inputId).kind, 'ended');
       assert.equal(s.events().filter((event) => event.kind === 'user_message').length, 1);
     }
-    assert.deepEqual(s.host.writes.map((write) => write.kind), mode === 'holder zero' ? ['paste'] : ['paste', 'submit']);
+    assert.deepEqual(s.host.writes.map((write) => write.kind), ['paste', 'submit']);
     assert.equal(sends, 1);
   });
+});
+
+test('an unsettled holder send cannot claim a copied draft submitted by a human', async (t) => {
+  for (const order of ['before root', 'after root', 'after done'] as const) await t.test(order, async (t) => {
+    const s = await setup(t);
+    const inputId = randomUUID();
+    const pasted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const send = s.host.send.bind(s.host);
+    let pending!: Promise<HolderSendResult>;
+    let sends = 0;
+    let reads = 0;
+    s.host.afterPaste = () => { pasted.resolve(); return release.promise; };
+    s.host.submit = async () => ({ kind: 'refused', reason: 'zero_enter' });
+    s.host.send = async (...args) => {
+      sends++;
+      pending = send(...args);
+      await pasted.promise;
+      throw new Error('lost send response');
+    };
+    Object.assign(s.host, { async getSendReceipt(sessionId: string, actionId: string): Promise<HolderSendResult> {
+      reads++;
+      const final = await pending;
+      assert.deepEqual([sessionId, actionId], [s.host.binding.address, final.actionId]);
+      return final;
+    } });
+    const result = await s.session.promptVerified(body, { inputId });
+    const settle = async () => {
+      release.resolve();
+      assert.equal((await pending).submit.outcome, 'zero');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(s.session.inputStatus(inputId)?.enter, 'not_sent');
+    };
+    if (order === 'before root') await settle();
+    const root = s.input();
+    s.host.draft = '';
+    s.advance('working', 150);
+    await s.write([root]);
+    await s.session.refresh();
+    verifyNoReceipt(s, inputId, result.seq);
+    if (order === 'after root') await settle();
+    await s.write([s.final(root.uuid)]);
+    s.advance('done', 500, 1);
+    await s.session.refresh();
+    verifyNoReceipt(s, inputId, result.seq);
+    if (order === 'after done') await settle();
+    await s.session.refresh();
+    verifyNoReceipt(s, inputId, result.seq);
+    assert.deepEqual(s.host.writes.map((write) => write.kind), ['paste']);
+    assert.equal(sends, 1);
+    assert.equal(reads, 1);
+  });
+});
+
+test('a suspended receipt lookup leaves refresh and later requests responsive', async (t) => {
+  const s = await setup(t);
+  const inputId = randomUUID();
+  const held = Promise.withResolvers<void>();
+  const lookup = Promise.withResolvers<void>();
+  const send = s.host.send.bind(s.host);
+  s.host.send = async (...args) => { await send(...args); throw new Error('lost send response'); };
+  let reads = 0;
+  let signal: AbortSignal | undefined;
+  Object.assign(s.host, { async getSendReceipt(_sessionId: string, actionId: string, cancellation?: AbortSignal): Promise<HolderSendResult> {
+    signal = cancellation;
+    lookup.resolve();
+    if (++reads > 1 || signal) await held.promise;
+    return { actionId, outcome: 'pasted', paste: { outcome: 'full', requested: 1, written: 1 },
+      submit: { outcome: 'unknown', requested: null, written: null, reason: 'receipt_missing' } };
+  } });
+  const prompt = await s.session.promptVerified(body, { inputId });
+  await lookup.promise;
+  const bounded = <T>(work: Promise<T>) => Promise.race([work, new Promise<'blocked'>((resolve) => {
+    setTimeout(() => resolve('blocked'), 75);
+  })]);
+  try {
+    assert.equal(await bounded(s.session.refresh().then(() => 'refreshed')), 'refreshed');
+    s.session.resolveInput(inputId, { requestId: prompt.requestId, operator: 'operator', evidence: 'terminal checked' });
+    assert.equal(signal?.aborted, true);
+    s.host.send = send;
+    const fresh = await bounded(s.session.prompt('fresh').then((value) => value.kind));
+    assert.equal(fresh, 'accepted');
+  } finally {
+    held.resolve();
+  }
+});
+
+test('a receipt returned after the lookup deadline cannot release a pending attempt', async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  const s = await setup(t);
+  const inputId = randomUUID();
+  const final = Promise.withResolvers<HolderSendResult>();
+  const send = s.host.send.bind(s.host);
+  let result!: HolderSendResult;
+  s.host.send = async (...args) => {
+    result = await send(...args);
+    throw new Error('lost send response');
+  };
+  Object.assign(s.host, { getSendReceipt: () => final.promise });
+  const prompt = await s.session.promptVerified(body, { inputId });
+  const root = s.input();
+  s.advance('working', 150);
+  await s.write([root, s.final(root.uuid)]);
+  s.advance('done', 500, 1);
+  await s.session.refresh();
+  verifyNoReceipt(s, inputId, prompt.seq);
+  deadline.abort(new DOMException('lookup timed out', 'TimeoutError'));
+  final.resolve(result);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await s.session.refresh();
+  verifyNoReceipt(s, inputId, prompt.seq);
+  assert.equal(s.session.inputStatus(inputId)?.enter, 'unknown');
 });
