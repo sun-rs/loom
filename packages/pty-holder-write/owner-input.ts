@@ -16,6 +16,7 @@ import {
   writeTerminalAgentPromptPaste,
   writeTerminalAgentPromptSubmit
 } from './upstream/src/main/runtime/terminal/input/terminal-agent-prompt.ts'
+import { isHeadlessScreenLagging } from './upstream/src/main/runtime/terminal/wait/blocked-tail-screen-clear.ts'
 import { OwnerQueue } from './owner-queue.ts'
 import { pasteText, preparePaste } from './paste-payload.ts'
 import { readScreenDraft, type ScreenDraft } from './screen-draft.ts'
@@ -47,21 +48,19 @@ export type OwnerInputOptions = {
   /** Optional synchronous route through the daemon’s existing manual-input admission. */
   manualWriteSync?(bytes: Buffer): number
   resizeSync(cols: number, rows: number): void
-  manualInputHeld(): boolean
   onSubmitWritten?(actionId: string): void
 }
 
 type CompleteView = OwnerView & { screen: TerminalVisibleProjectionSnapshot }
 
 type Pasted = {
-  actionId: string
   text: string
   readyAt: number
   exactOutputSequence?: number
 }
 
 type Ticket = {
-  lease: string
+  actionId: string
   fence: PtySnapshot
   outputSequence: number
   manualSequence: number
@@ -76,7 +75,7 @@ type Admission = () => boolean | void
 
 function currentScreen(view: OwnerView): view is CompleteView {
   return view.screen !== null && Number.isSafeInteger(view.observedOutputSequence) &&
-    view.observedOutputSequence >= 0 && view.screen.outputSequence === view.observedOutputSequence
+    view.observedOutputSequence >= 0 && !isHeadlessScreenLagging(view.screen, view.observedOutputSequence)
 }
 
 function snapshotFence(value: PtySnapshot): PtySnapshot {
@@ -118,7 +117,7 @@ export class OwnerInput {
     if (!ticket) return
     try {
       const view = this.options.readView()
-      if (!this.matchesFence(view, ticket) || this.options.manualInputHeld()) {
+      if (!this.matchesFence(view, ticket)) {
         this.invalidate()
         return
       }
@@ -145,18 +144,18 @@ export class OwnerInput {
     }
   }
 
-  inspectDraft(lease: string, expected: PtySnapshot, pastedText?: string): Promise<DraftState> {
+  inspectDraft(actionId: string, expected: PtySnapshot, pastedText?: string): Promise<DraftState> {
     return this.queue.run(() => {
       try {
-        return this.inspectDraftNow(lease, expected, pastedText)
+        return this.inspectDraftNow(actionId, expected, pastedText)
       } catch {
-        if (this.ticket?.lease === lease) this.invalidate()
+        if (this.ticket?.actionId === actionId) this.invalidate()
         return 'unknown'
       }
     })
   }
 
-  paste(lease: string, actionId: string, expected: PtySnapshot, input: string): Promise<WriteReceipt> {
+  paste(actionId: string, expected: PtySnapshot, input: string): Promise<WriteReceipt> {
     const fence = snapshotFence(expected)
     return this.queue.run(() => {
       const paste = preparePaste(input)
@@ -167,10 +166,9 @@ export class OwnerInput {
       return this.withReceipt(actionId, 'paste', fingerprint, requested, (write) => {
         const ticket = this.ticket
         if (!paste || !ticket || ticket.pasted) return zero(requested, 'paste_without_empty_ticket')
-        let checked: CompleteView | null = null
         const written = writeTerminalAgentPromptPaste(paste.bytes, {
           assertWritable: () => {
-            checked = this.checkTicket(ticket, lease, fence)
+            const checked = this.checkTicket(ticket, actionId, fence)
             if (!checked || checked.observedOutputSequence !== ticket.outputSequence ||
                 this.inspectContent(checked) !== 'empty' || this.ticket !== ticket) {
               throw new Error('empty_composer_fence_changed')
@@ -179,39 +177,37 @@ export class OwnerInput {
           write
         })
         const receipt = countReceipt(requested, written)
-        if (receipt.outcome === 'full' && checked && this.ticket === ticket) {
+        if (receipt.outcome === 'full' && this.ticket === ticket) {
           ticket.pasted = {
-            actionId,
             text: paste.text,
             readyAt: performance.now() + AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS +
               getTerminalPasteIngestMs(process.platform, requested)
           }
         }
         return receipt
-      }, lease)
+      })
     })
   }
 
-  submit(lease: string, actionId: string, expected: PtySnapshot): Promise<WriteReceipt> {
+  submit(actionId: string, expected: PtySnapshot): Promise<WriteReceipt> {
     const fence = snapshotFence(expected)
     return this.queue.run(() => {
       let writtenAndNotified = false
       const receipt = this.withReceipt(actionId, 'submit', fence.binding.programEpoch, 1, (write) => {
         const ticket = this.ticket
         const pasted = ticket?.pasted
-        if (!ticket || !pasted || pasted.actionId !== actionId) {
+        if (!ticket || !pasted) {
           return zero(1, 'submit_without_paste_ticket')
         }
         let view: CompleteView | null = null
         let withheldFor: string | null = null
         const written = writeTerminalAgentPromptSubmit({
           assertWritable: () => {
-            view = this.checkTicket(ticket, lease, fence)
+            view = this.checkTicket(ticket, actionId, fence)
           },
           checkSubmitHoldNow: () => {
             if (!view || performance.now() < pasted.readyAt ||
                 view.observedOutputSequence <= ticket.outputSequence ||
-                view.observedOutputSequence < (pasted.exactOutputSequence ?? 0) ||
                 this.inspectContent(view, pasted.text) !== 'exact' || this.ticket !== ticket) {
               withheldFor = 'submit_composer_or_fence_changed'
             }
@@ -221,7 +217,7 @@ export class OwnerInput {
           onSubmitWritten: () => { writtenAndNotified = true }
         })
         return withheldFor ? zero(1, withheldFor) : countReceipt(1, written)
-      }, lease)
+      })
       if (writtenAndNotified && receipt.outcome === 'full') {
         try {
           this.options.onSubmitWritten?.(actionId)
@@ -233,9 +229,9 @@ export class OwnerInput {
     })
   }
 
-  releaseWrite(lease: string): Promise<void> {
+  releaseWrite(actionId: string): Promise<void> {
     return this.queue.run(() => {
-      if (this.ticket?.lease === lease) this.invalidate()
+      if (this.ticket?.actionId === actionId) this.invalidate()
     })
   }
 
@@ -252,7 +248,7 @@ export class OwnerInput {
 
   manualWrite(data: WriteRequest['payload']['data'], admit?: Admission): Promise<number> {
     return this.queue.run(() => {
-      if (admit?.() === false) throw new Error('manual_lease_not_current')
+      if (admit?.() === false) throw new Error('input_not_admitted')
       this.manualSequence += 1
       this.invalidate()
       const bytes = Buffer.from(data, 'utf8')
@@ -264,7 +260,7 @@ export class OwnerInput {
 
   resize(cols: ResizeRequest['payload']['cols'], rows: ResizeRequest['payload']['rows'], admit?: Admission): Promise<void> {
     return this.queue.run(() => {
-      if (admit?.() === false) throw new Error('manual_lease_not_current')
+      if (admit?.() === false) throw new Error('input_not_admitted')
       this.resizeSequence += 1
       this.invalidate()
       this.options.resizeSync(cols, rows)
@@ -278,7 +274,7 @@ export class OwnerInput {
     })
   }
 
-  private inspectDraftNow(lease: string, expected: PtySnapshot, pastedText?: string): DraftState {
+  private inspectDraftNow(actionId: string, expected: PtySnapshot, pastedText?: string): DraftState {
     let ticket = this.ticket
     const beforeRead = this.generation
     const view = this.options.readView()
@@ -287,7 +283,7 @@ export class OwnerInput {
       this.invalidate()
       ticket = undefined
     }
-    if (ticket && ticket.lease !== lease) return 'blocked'
+    if (ticket && ticket.actionId !== actionId) return 'blocked'
     if (!this.eligible(view, expected)) {
       if (ticket) this.invalidate()
       return view.status.state === 'blocked' || view.status.state === 'working' ? 'blocked' : 'unknown'
@@ -322,7 +318,7 @@ export class OwnerInput {
       return 'unknown'
     }
     this.ticket ??= {
-      lease,
+      actionId,
       fence: snapshotFence(expected),
       outputSequence: view.observedOutputSequence,
       manualSequence: this.manualSequence,
@@ -336,7 +332,7 @@ export class OwnerInput {
 
   private withReceipt(
     actionId: string, stage: WriteStage, fingerprint: string, requested: number,
-    attempt: (write: (bytes: Buffer) => number) => WriteReceipt, lease: string
+    attempt: (write: (bytes: Buffer) => number) => WriteReceipt
   ): WriteReceipt {
     const { receipts, sessionId } = this.options
     let result: WriteReceipt
@@ -358,22 +354,21 @@ export class OwnerInput {
     } catch {
       result = unknownReceipt('receipt_store_unavailable', requested)
     }
-    if ((stage === 'submit' || result.outcome !== 'full') && this.ticket?.lease === lease) {
+    if ((stage === 'submit' || result.outcome !== 'full') && this.ticket?.actionId === actionId) {
       this.invalidate()
     }
     return result
   }
 
-  private checkTicket(ticket: Ticket, lease: string, expected: PtySnapshot): CompleteView | null {
-    if (ticket.lease !== lease || !sameFence(ticket.fence, expected)) return null
+  private checkTicket(ticket: Ticket, actionId: string, expected: PtySnapshot): CompleteView | null {
+    if (ticket.actionId !== actionId || !sameFence(ticket.fence, expected)) return null
     const view = this.options.readView()
-    return this.eligible(view, expected) && this.matchesFence(view, ticket) &&
+    return this.matchesFence(view, ticket) &&
       currentScreen(view) && this.matchesScreen(view, ticket) && this.ticket === ticket ? view : null
   }
 
   private eligible(view: OwnerView, expected: PtySnapshot): boolean {
-    return view.focused && view.status.state === 'idle' && sameFence(view.status, expected) &&
-      !this.options.manualInputHeld()
+    return view.focused && view.status.state === 'idle' && sameFence(view.status, expected)
   }
 
   private matchesFence(view: OwnerView, ticket: Ticket): boolean {

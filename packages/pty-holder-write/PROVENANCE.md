@@ -37,11 +37,13 @@ Orca 基线为 `833d887e90db420292bc6613006c615cd7e9e9a1`。先从该提交整�
 | `src/main/runtime/agent-state-rules/prime-agent.json` | 原样 | 内容与上游相同。 |
 | `src/main/runtime/agent-state-rules/unknown-pane.json` | 原样 | 内容与上游相同。 |
 | `src/main/runtime/orchestration/terminal-authority/views/worker-terminal-redaction.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `1+/1-`。 |
+| `src/main/runtime/terminal/input/agent-prompt-signals.ts` | 裁剪 | 保留 Orca 的等待与活跃断言，删应用写入选项、signal 合并及观察 Promise 包装。 `0+/44-`。 |
 | `src/main/runtime/terminal/input/terminal-agent-prompt-guards.ts` | 裁剪 | 保留画面的提交守卫。删 Runtime handle、异步追平和 hook 组合。仅排除证明属于本次的完整草稿，按整个可见画面扫阻塞。 `7+/260-`。 |
 | `src/main/runtime/terminal/input/terminal-agent-prompt.ts` | 裁剪 | 保留整帧粘贴、同步 Enter 守卫及写后回调。剪去应用 Runtime 继承链、Windows 临时文件、OMP 合并写、应用等待和自动补 Enter。等待在宿主队列外，结算改按物理字节，原生轮次结算留在调用侧。 `25+/302-`。 |
 | `src/main/runtime/terminal/wait/antigravity-permission-prompt-context.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `2+/2-`。 |
 | `src/main/runtime/terminal/wait/antigravity-permission-prompt.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `3+/3-`。 |
 | `src/main/runtime/terminal/wait/antigravity-readiness-screen.ts` | 裁剪 | 保留 agy composer 框、登录、忙碌和 announcement。删 title 探测入口，导出已有的 cursor 与 footer 规则。 `5+/24-`。 |
+| `src/main/runtime/terminal/wait/blocked-tail-screen-clear.ts` | 裁剪 | 保留 Orca 的画面追平判定，删应用层 stale blocker 清除及等待。 `0+/37-`。 |
 | `src/main/runtime/terminal/wait/claude-open-dialog-hold.ts` | 裁剪 | 保留可见 Claude 弹窗、选项及选中行检测。删 IPC hook 等候、超时和工具警告摘要。 `0+/68-`。 |
 | `src/main/runtime/terminal/wait/launch-unexpected-composer-text.ts` | 裁剪 | 保留 agy 框内已有草稿的引导行、分隔行、busy 和 picker 检测，删 Runtime 等候缓存。 `0+/58-`。 |
 | `src/main/runtime/terminal/wait/startup-dialog-blocked-signals.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `1+/1-`。 |
@@ -57,7 +59,7 @@ Orca 基线为 `833d887e90db420292bc6613006c615cd7e9e9a1`。先从该提交整�
 | `src/shared/json-stream/main-process-ndjson-framer.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `2+/2-`。 |
 | `src/shared/schema/lazy-zod-schema.ts` | 原样 | 内容与上游相同。 |
 | `src/shared/terminal/input/dsh-composer-draft.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `1+/1-`。 |
-| `src/shared/terminal/input/terminal-composer-draft.ts` | 裁剪＋待批自写 | 保留既有画面和游标判定。新增 readCompleteClaudeComposerText 待批。上游普通显示投影会 trim，需保留空格、闭合边框和完整可见草稿才能决定同一草稿是否可提交。 `48+/2-`。 |
+| `src/shared/terminal/input/terminal-composer-draft.ts` | 裁剪＋获批自写 | 保留既有画面和游标判定。Super 已批准新增精确草稿读取 +48 行。上游普通显示投影会 trim，需保留空格、闭合边框和完整可见草稿才能决定同一草稿是否可提交。 `48+/2-`。 |
 | `src/shared/terminal/input/terminal-composer-stock-placeholder.ts` | 原样 | 内容与上游相同。 |
 | `src/shared/terminal/input/terminal-cursor-line-context.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `3+/3-`。 |
 | `src/shared/terminal/input/terminal-grid-cursor-line-context.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `3+/3-`。 |
@@ -73,14 +75,14 @@ Orca 基线为 `833d887e90db420292bc6613006c615cd7e9e9a1`。先从该提交整�
 | 本地文件 | 分类 | 作用及待批理由 |
 | --- | --- | --- |
 | `index.ts` | 胶水 | 导出宿主写入口、工厂、账本和 Orca 传输入口。 |
-| `owner-input.ts` | 胶水＋待批自写 | 接线 HOST-1 v68 画面、同一 PTY 的多种输入和 Orca 提交。待批部分是租约、水位、失效规则、取消和回执结算胶水中的宿主围栏；Orca 的应用层守卫跨 IPC，物理写前缺少此 fence。 |
-| `owner-input-factory.ts` | 胶水 | 绑定 HOST-1 Session 的同步 screen/cursor、尺寸、master FD 和既有人工输入处理。 |
-| `owner-queue.ts` | 待批自写 | 同步可重入入队，串联各写源。Orca 的应用提交序列可等待 Promise，provider 写队列面向异步 stdio，无法保证最后复核与系统写之间无让出。 |
-| `orca-pty-host.ts` | 胶水＋待批自写 | 复用独立 PtyHost 结构并委托读侧。待批部分是写 scope 和在队列外等画面追平；原接口未携带 actionId 或两段票据。 |
+| `owner-input.ts` | 胶水＋待批自写 | 接线 HOST-1 v68 画面、同一 PTY 的多种输入和 Orca 提交。动作票据只用 actionId，人工准入来自 HOST-1。397 行中的水位、失效、取消及物理写结算仍待批，逐块范围和上游差异见 REPORT.md。 |
+| `owner-input-factory.ts` | 胶水 | 绑定 HOST-1 Session 的同步 screen/cursor、尺寸、master FD 和既有人工输入处理。唯一人工租约来自 HOST-1，工厂只消费其占用判断。 |
+| `owner-queue.ts` | 获批自写（25 行） | 同步可重入入队，串联各写源。Orca 的应用提交序列可等待 Promise，provider 写队列面向异步 stdio，无法保证最后复核与系统写之间无让出。 |
+| `pty-write-side.ts` | 胶水（59 行） | 从重复适配裁出四个写侧函数。复用已抽取的摄入等待和回执读写。由 HOST-1 管理读、写动作 ID、取消和观察生命周期。 |
 | `paste-payload.ts` | 胶水 | 兼容纯文本和已有括号粘贴帧，复用 Orca 编码和输入上限。 |
-| `screen-draft.ts` | 胶水＋待批自写 | 串联同步投影与现有 composer、权限规则。待批部分为 agy 单行的光标绑定和逐字草稿回读；现有 Orca 规则只证明框或存在草稿。 |
-| `write-receipts.ts` | 待批自写 | SQLite 以 actionId 先落意图再结算，去重、查询并保存系统字节数。Orca 的 notify 回执只证明传输交接，Runtime 回执未落物理 owner 的 syscall 结果。 |
-| `fixtures/fake-composer.ts` | 待批自写（测试夹具） | 模拟 composer、忙碌与弹窗的最小假 CLI。此前已完成，迁移时只移动路径。 |
+| `screen-draft.ts` | 获批自写（89 行） | 串联同步投影与现有 composer、权限规则。包括 agy 单行的光标绑定和逐字草稿回读；现有 Orca 规则只证明框或存在草稿。 |
+| `write-receipts.ts` | 获批自写（136 行） | Node 内置 node:sqlite 以 actionId 先落意图再结算，去重、查询并保存系统字节数。Orca 的 notify 回执只证明传输交接，Runtime 回执未落物理 owner 的 syscall 结果。 |
+| `fixtures/fake-composer.ts` | 获批自写（测试夹具） | 模拟 composer、忙碌与弹窗的最小假 CLI。 |
 | `test/owner-input.test.ts` | 胶水（测试） | 专项用例，接好真实 Unix PTY、xterm、SQLite 与本包假 CLI。 |
 | `test/prepare-node-pty.ts` | 原样（原型） | 从 `/Users/sun/Code/exp-relay/orca-pty-host/src/prepare-node-pty.ts` 继承。原型据同提交的 `src/main/providers/local-pty/local-pty-executable-spawn.ts` 裁掉应用平台布局。 |
 | `.gitignore` | 胶水 | 排除本卡安装依赖。 |

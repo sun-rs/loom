@@ -41,10 +41,9 @@ export function createOwnerInputFactory(options: OwnerInputFactoryOptions): Fact
     const input = new OwnerInput({
       receipts: options.receipts,
       sessionId: session.sessionId,
-      manualInputHeld,
       readView() {
         const authority = options.readAuthority?.(session)
-        if (!authority || authority.status.binding.pid !== session.pid ||
+        if (manualInputHeld() || !authority || authority.status.binding.pid !== session.pid ||
             authority.status.binding.address !== session.sessionId ||
             session.isTerminating || session.getMasterFd() === null) {
           throw new Error('owner_write_authority_unavailable')

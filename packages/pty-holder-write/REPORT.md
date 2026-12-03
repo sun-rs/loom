@@ -1,25 +1,27 @@
-HOST-2 已交付可独立接入 holder 的两段写入、宿主内回执对账和统一输入队列，20 项专项测试通过，既有自写围栏和账本待 Super 审查。
+HOST-2 已删重复 PtyHost 适配和本地租约门禁，写侧函数与 HOST-1 对齐，20 项专项通过，剩余 owner 围栏按块提交 Super 复审。
 
-## 交付
+## 单一适配和人工准入
 
-- [OwnerInput](owner-input.ts) 将自动粘贴、Enter、人工输入、resize 和终端应答交给每 PTY 的同一同步队列。最后一次可见画面、焦点、程序代、状态 fence 及人工和尺寸水位复核完成后，同一执行区内执行一次 PTY 系统写。
-- [OrcaPtyHost](orca-pty-host.ts) 实现 inspectDraft、paste、submit 和 releaseWrite。释放写票据时保留草稿。conditionalInterrupt 为 false。接入侧可先以 beginWrite 设定持久 actionId，再用 lookupReceipt 查询该动作的两段结算。
-- [ReceiptLedger](write-receipts.ts) 在写前落 SQLite 意图，写后持久化请求和实际字节数，分别记录零字节、全写、部分和未知。已存在的 actionId 和阶段直接读取回执。挂起意图被查到时返回 unknown，保留原意图。完整 Enter 的通知在物理写成功且结算落盘后触发。原生程序的轮次及归属由其原生证据确定。
-- [会话工厂](owner-input-factory.ts) 直接接 HOST-1 Session 的 master FD、画面和人工写入入口。开窗、焦点、画面缺失或切换连接等条件由 owner 重新核验。人工租约交接通过同步失效钩子撤销自动写票据。业务运行依赖持有 PTY 的 holder，Orca v68 的 write 和 resize 继续使用 HOST-1 协议。
+- HOST-1 的 orca-pty-host.ts 是系统唯一 PtyHost 适配。HOST-2 的 [写侧委托](pty-write-side.ts) 从旧适配裁出 inspectDraft、paste、submit 和 releaseWrite，共 59 行，复用 Orca 的粘贴摄入估算与等待。HOST-1 持有 actionId 和连接生命周期，回执由 owner.lookupReceipt 查询。此前 124 行的重复适配已删除。
+- HOST-1 的 owner-session-input.ts 负责连接与会话准入、人工租约及占用状态。HOST-2 的 [工厂](owner-input-factory.ts) 只把该占用状态接成自动写门禁，并在串行队列调用 HOST-1 传来的准入回调。HOST-2 的自动写票据以 actionId 和现有状态 fence 关联，释放票据时保留草稿。
+- 每 PTY 的同步队列串联人工键、resize、自动应答、粘贴和 Enter。完成最后一次画面、焦点、程序代及水位复核后，在同一执行区执行一次 PTY 系统写。回执先落意图，结算记录请求及实际字节数。未知结果可查询并保持原状，同一动作及阶段保持幂等。
 
-## 来源与迁移
+## owner-input 复审
 
-按追加 58 迁到本 worktree 的 packages/pty-holder-write，假 CLI 随包放在 fixtures。跨 worktree 的 v68 和独立 PtyHost 契约暂以绝对路径导入，集成时改为仓内相对路径。按 Orca 833d887e 固定提交比对，30 份原样，32 份裁剪，另有一份 Orca 草稿读法含待批自写变更。假 CLI、现有同步队列、租约围栏、回执账本及其他待审部分已逐项标明，并说明 Orca 为什么只能供部分代码复用。 [PROVENANCE.md](PROVENANCE.md)
+行数按 [owner-input.ts](owner-input.ts) 中的物理行统计，范围互不重叠。397 行中，以下四块共 248 行，两段编排 73 行，其余 76 行为导入、类型、接线和空白。人工租约逻辑已从该文件移出。
 
-## 验证
+| 待批块 | 行数与范围 | Orca 可复用部分及剩余理由 |
+| --- | --- | --- |
+| 水位与票据核验 | 116 行。56–72、76–83、103–104、277–331、363–396 | 已复用 Orca 的 isHeadlessScreenLagging、草稿和权限匹配，直接接 HOST-1 的 v68 画面水位与状态契约。Orca 的应用守卫分别用输出序列和最后打字时间，daemon write 不接收绑定程序代、状态、画面、人工键和尺寸的同一写前票据。 |
+| 失效 | 66 行。102、108–145、249–275 | Orca 的画面与弹窗判定已复用。仍需在宿主输出事件上撤销两段写票据，防止粘贴之后出现又消失的弹窗恢复旧票，并让入队键、resize 和应答都撤销旧票。原 Orca 架构的提示守卫主要活在应用层，物理端没有这张宿主票据。 |
+| 取消 | 15 行。147–156、232–236 | 已复制 Orca 的 agent-prompt-signals 等待及活跃断言。Orca 对应用请求提供 AbortSignal，宿主还需按当前 actionId 释放两段写票据，保留已粘贴草稿。写侧委托使用唯一适配给出的当前动作判断，停止等待失效的画面。 |
+| 回执结算 | 51 行。85–96、238–247、333–361 | Orca notify 回执提供 socket 交付结果，应用回执给出提示与原生轮次。系统写的实际字节数由本块记录。本块对接获批账本，区分写前失败零字节、全写、部分及未知，查询挂起意图且不重放。 |
+| 两段编排 | 73 行。158–230 | 复用裁剪后的 Orca 整帧粘贴、扣 Enter 与成功回调，接上本进程队列、分段复核和回执。上游最后复核之后调用 PTY controller，物理 daemon 写接口接收普通字节。 |
 
-- 在本包运行 npm ci --no-audit --no-fund、npm run check 和 npm test，均退出 0。专项 20/20，环境为 macOS arm64、Node 25.9.0。用本地假 CLI 驱动真实 Unix PTY、xterm 画面和 SQLite，未启动真实 Claude、agy 或 Codex。
-- 弹窗、弹出又消失的权限画面及忙碌场景均扣住 Enter。人工键、resize、应答、焦点丢失与程序换代撤销票据。最后复核抛错时落盘零字节；画面落后原始输出时扣住 Enter。竞争人工键排在当前提交之后，检测到的部分写保留实际 UTF-8 字节数。
-- 用独立子进程继承测试 master FD。在 Enter 已写且 SQLite 尚未结算时向该子进程发送 SIGKILL。重开账本为 unknown，同 actionId 的提交再次调用保持 unknown，假 CLI 最终只观察到一次 Enter。
-- 草稿尾部空格用例修复前错误放行，修复后扣住 Enter。完整多行草稿保留前后空格后可提交。断开重接后可查已有回执，也能清理旧连接的空票据。
+对比依据位于 Orca 833d887e 的 runtime/terminal/input/terminal-agent-prompt.ts、terminal-agent-prompt-guards.ts、agent-prompt-signals.ts、runtime/terminal/wait/blocked-tail-screen-clear.ts、daemon/server/daemon-request-router.ts 及 daemon/transport/client/daemon-client-notify-settlement.ts。逐文件状态见 [PROVENANCE.md](PROVENANCE.md)。
 
-## 缺口
+## 验证与缺口
 
-- v68 自动写和对账入口当前在宿主进程内。跨进程调用方接入、FD 热交接中账本串联，以及真实 Claude、agy 版本画面回放未在本卡验证。
-- HOST-1 默认工厂挂载人工输入队列。自动写需要调用侧接入可信前台程序、焦点与状态证据；证据缺失时守卫拒写。agy 仅核验可确认的单行草稿；其他画面保留草稿交给人工。
-- 同步围栏约束已交给宿主处理的输入和输出。CLI 自己在读取 PTY 字节前仍可能切换内部程序状态，原生轮次归属须独立核验。
+- 在本包运行 npm run check 和 npm test，均退出 0。20 项专项使用本包假 CLI、真实 Unix PTY、xterm 和 SQLite。保留弹窗扣 Enter、最后复核抛错零写、实际部分字节、人工准入、断线重查、SIGKILL 窗口及动作幂等。旧适配测试改为直接验证四个写侧委托，释放用例检查调用侧取消到达时丢弃旧画面结果。
+- 获批的同步队列 25 行，账本 136 行并使用内置 node:sqlite，精确 composer 读增加 48 行，画面胶水 89 行，假 CLI 夹具获批。
+- HOST-1 持有总适配接线。本卡验证委托与工厂接口，跨进程回执入口、FD 热交接中的账本串联及真实 Claude、agy 的画面回放留待集成。
