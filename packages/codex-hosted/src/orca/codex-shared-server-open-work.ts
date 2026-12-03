@@ -1,5 +1,5 @@
 import type { CodexAppServerConnection } from './codex-app-server-connection-types.ts'
-import { object as readRecord } from '../protocol.ts'
+import { readRecord } from './codex-item-field-readers.ts'
 
 export const CODEX_SHARED_METADATA_READS = 4
 const READ_TIMEOUT_MS = 5_000

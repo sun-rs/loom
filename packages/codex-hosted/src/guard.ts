@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
   CODEX_MODEL, INPUT_SOURCE, TURN_BUSY, TURN_QUEUED, TURN_UNCONFIRMED,
-  object, rpcId, rpcMessage, type JsonObject, type RpcId,
+  object, rpcId, rpcMessage, type ClientRole, type InputSource, type JsonObject, type ModelRejection, type RpcId,
 } from './protocol.ts';
-import { approvedRoute, permitted, pinModel } from './rpc-policy.ts';
+import { approvedRoute, localReplies, permitted, pinModel } from './rpc-policy.ts';
 import { connectUnixWebSocket, type UnixWebSocket } from './unix-websocket.ts';
 import { CodexAppServerTimeoutError } from './orca/codex-app-server-request-error.ts';
 import { codexTurnId } from './orca/codex-shared-server-frames.ts';
@@ -14,9 +14,6 @@ import { CodexSharedServerKeep } from './orca/codex-shared-server-keep.ts';
 import { CODEX_SHARED_SERVER_HUNG_MS } from './orca/codex-shared-server-hang-watch.ts';
 import { readCodexSharedThread } from './orca/codex-shared-server-open-work.ts';
 import { CodexSharedServerTurns } from './orca/codex-shared-server-turns.ts';
-
-export type ClientRole = 'host' | 'oar' | 'tui';
-export type InputSource = 'host' | 'oar' | 'human' | 'unknown';
 
 interface QueueReceipt {
   queueKey: string;
@@ -61,7 +58,7 @@ export class ModelGuard {
   private readonly queue = new Map<string, QueueReceipt>();
   private readonly queueIds = new Map<string, string>();
   private readonly editing = new Set<string>();
-  private readonly attempts: { role: ClientRole; method: string; model?: string }[] = [];
+  private readonly attempts: ModelRejection[] = [];
   private closed = false;
 
   constructor(backend: string, onReroute: () => void) {
@@ -120,6 +117,7 @@ export class ModelGuard {
       for (const threadId of lease.threads) this.unobserve(lease.threads, threadId);
     });
     const subscriptions = lease.threads;
+    const unsubscribed = new Set<string>();
     this.peers.set(front, lease);
     front.onClose(() => lease.endQuietly());
     try {
@@ -195,6 +193,8 @@ export class ModelGuard {
         }
         if (method === 'initialized') { await upstream.send(text); return; }
         if (!rpcId(id) || pending.has(id)) { front.close(1002); return; }
+        const local = localReplies.get(method);
+        if (local) { await send({ id, result: local }); return; }
         const threadId = typeof params.threadId === 'string' ? params.threadId : undefined;
         if (method === 'thread/resume' && threadId && !this.named.has(threadId)) {
           const thread = await readThread(threadId);
@@ -275,7 +275,7 @@ export class ModelGuard {
         const threadId = typeof params.threadId === 'string' ? params.threadId : undefined;
         const settings = object(params.threadSettings);
         if (method === 'model/rerouted' && params.toModel !== CODEX_MODEL ||
-            method === 'thread/settings/updated' && typeof settings.model === 'string' && settings.model !== CODEX_MODEL) {
+            method === 'thread/settings/updated' && !approvedRoute(settings)) {
           this.onReroute();
           return;
         }
@@ -307,6 +307,7 @@ export class ModelGuard {
             this.verifiedThreads.add(opened);
             subscriptions.add(opened);
             this.unobserved.delete(opened);
+            unsubscribed.delete(opened);
           }
         }
         if (entry.threadId) {
@@ -315,6 +316,7 @@ export class ModelGuard {
           if (entry.method === 'thread/unsubscribe' &&
               ['unsubscribed', 'notSubscribed', 'notLoaded'].includes(String(result.status))) {
             this.unobserve(subscriptions, threadId);
+            unsubscribed.add(threadId);
             seen.delete(threadId);
           }
           const turn = object(result.turn);
@@ -361,6 +363,7 @@ export class ModelGuard {
 
       const guard = this;
       async function observe(method: string, threadId: string, params: JsonObject, message: JsonObject): Promise<boolean> {
+        if (unsubscribed.has(threadId)) return false;
         const turnId = codexTurnId(params);
         if (turnId && (method === 'turn/started' || method === 'turn/completed')) {
           const running = guard.turns.runningOn(threadId);

@@ -1,6 +1,8 @@
-已交付仓外 `codex-hosted` 包，Codex 0.173.0 真机验证了 OAR 与原生 TUI 共连、忙时 steer、双向中断和重连，预命名线程未发起 Luna 标题请求。
+FIX-1 已迁入 cube/codex-hosted，审计 10 项的专项复现通过。离线原生 TUI 验证了显示与恢复，唯一一次真机试跑只确认到 OAR 首轮完成。
 
-## 交付与接入
+## 初版交付与接入
+
+已交付仓外 `codex-hosted` 包，Codex 0.173.0 真机验证了 OAR 与原生 TUI 共连、忙时 steer、双向中断和重连，预命名线程未发起 Luna 标题请求。
 
 - `AppServerHost` 按项目标识与规范化的 `CODEX_HOME` 选举独立宿主。宿主脱离调用进程，并负责 app-server 的初始化探测、按需健康检查、重启和回收。两个调用进程同时启动时只选出一个宿主。loomd 重启后可按同一配置发现它，OAR 退出只断开自身转接连接。
 - `createThread()` 顺序执行 `thread/start → thread/name/set → 可选首轮 → thread/resume`，确认线程名和可续接性。调用者据 `resumable` 决定是否开放 OAR 和 TUI。真机上立即设名后就能续接空线程，省去首轮。
@@ -73,3 +75,42 @@ hc run --bg --no-notify --name "$terminal" --cwd "$test_cwd" -- \
 - 当宿主进程本身被强杀且确认后端仍活着时，当前版本拒绝另起一只，留待宿主级回收。loomd 或 OAR 退出不影响独立宿主。重启 app-server 后，客户端重新连接并 resume，测试覆盖了持久历史，未验证跨后端崩溃恢复进行中的 turn。
 - 输入来源账本在宿主内存中有界保存。隔着观察缺口的在线输入可保守排队，既往历史的来源不能由客户端 ID 猜测。来源标记依赖本机同一 Unix 用户信任，底层私有 socket 不是同 UID 的隔离边界。本卡未验收多客户端审批、跨版本 WebSocket 行为或 TUI 已 working 时原生手动队列的展开方式。
 - 真实测试只用默认 Pro 账号与 Sol。实验终端、独立宿主、后端和临时目录已回收。早期模拟 reroute 测试暴露了重复发信号导致的回收失败，已去重并回收遗留的三个模拟宿主。真机小问答的普通 Codex 历史保留，用于验证跨后端重启续接。本机既有 managed app-server PID 26721 始终在运行。
+
+## FIX-1
+
+源码迁至 `cube/codex-hosted` 工作树的 `packages/codex-hosted/`。宿主、连接、记录分发、端点发布、进程组回收和逐 peer 流控取自 Orca `833d887e`。OAR 会话、投递方式、事件和输入投影沿用 `@botiverse/oar@0.130.1` 的公开接口。逐文件来源、Git blob 和裁剪理由见 [PROVENANCE.md](PROVENANCE.md)。
+
+| 审计 | 修复和验收 |
+| --- | --- |
+| 1 · 慢探测误替换 | 健康探测失败为 `uncertain`。自动替换要求监督进程观察到当代 child exit 并复核进程组。模拟延迟 initialize 后，原 PID 和现有客户端继续使用。 |
+| 2 · 端点所有权 | 前端先绑定私有地址，再按 Orca 的链接发布和 inode/设备核验。控制请求还需匹配宿主实例。换走公开 socket 后，前宿主退出保留新监听器。重启也保留旧式 raw 名称上的外部监听器。 |
+| 3 · PID 与回收 | 原子发布启动意向和进程实例，登记完成才向 launcher 发 GO。PID 文件缺失或损坏进入待处置。原进程组号被独立新 leader 占用时可启动新代。原领进程退出后，仍在旧组内且忽略 TERM 的子进程被强制回收并确认。 |
+| 4 · 白名单和持久封禁 | 入站 RPC、字段和有效模型/provider 默认拒绝，需在表中审核。review、realtime、手动 compaction 与未知生成请求在 app-server 前拒绝。冷续接先读原生线程模型与 provider，避免旧队列用其他 provider 启动。改路封禁跨 supervisor recycle 持久。真实 0.173.0 TUI 对 hooks/plugins 的 resume 配置只接受两个 false 值。 |
+| 5 · 共享输入准入 | 两侧共用 Orca 在途和活跃 turn 跟踪。忙时 TUI 的 start 转原生队列，OAR 用原生 steer/queue。OAR `when_idle` 等待同一个准入状态后再用 OAR deliver 开新轮。超时未确认与进入原生队列有不同的 RPC 状态。 |
+| 6 · 退订与旧事件 | 原生退订回复移除订阅。连接或订阅断档后用权威 thread 状态消解旧事件，必要时再读线程。idle resume 不重放已结束回合。 |
+| 7 · 队列归属 | 原生 queue ID 与初始 client ID 关联，分别记录创建者和最后确认的修改者。模拟中 OAR 入队、人类编辑，最终回波归人类。确认缺失时标记 unknown。 |
+| 8 · 启动配置身份 | 显式环境键值按确定顺序参与 HMAC 启动身份。模拟变更环境不能静默接回旧启动设置，owner 记录无环境名称或明文值。 |
+| 9 · WebSocket | 使用 Orca 同版 `ws@8.23.1`，结合 Orca lease 队列以及 JSONL 分帧做逐跳流控。两跳暂停读端测试验证顺序及完整性，控制帧测试覆盖关闭状态码、UTF-8、发起方等对端确认。按 Super 裁定接受 ws 原生接收非最短扩展长度编码的行为，作为已知 RFC 6455 偏差。 |
+| 10 · 逐文件抽取 | PROVENANCE 检查四份审计重点原件及固定来源提交。原 Orca stdio/持久 spool 专有的 relay ACK 不适用于 native WS，相关裁剪逐文件说明。 |
+
+### 回归记录
+
+修改前先运行新增复现，7 通过、12 失败，覆盖全 10 项。另两项边界测试在各自修复前重现失败，包括冷续接外部 provider 和 PID 被其他组的 leader 复用。按照追加 58 的后续裁定，移除非最短扩展长度要求的测试，保留关闭码、UTF-8、握手和背压证据。规范与原生协议字段以安装的 Codex 0.173.0 `app-server generate-ts --experimental` 及 [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455) 为准。
+
+在指定工作树用 Node 25.9.0 和 TypeScript 5.9.3 验收。npm ci 安装 149 个包。npm test 25 通过、0 失败、0 跳过，最终一轮约 20.5 秒。严格 tsc 以 ES2023 和 NodeNext 检查 src、src/orca 和 test，退出 0，未使用 skipLibCheck。
+
+    npm ci --ignore-scripts --no-audit --no-fund
+    npm test
+    node /Users/sun/.npm/_npx/a322a253dbd59f36/node_modules/typescript/bin/tsc --noEmit --strict --target es2023 --module nodenext --allowImportingTsExtensions --types node       --typeRoots /Users/sun/.npm/_npx/eea2bd7412d4593b/node_modules/@types,./node_modules/@types       src/*.ts src/orca/*.ts test/*.ts
+
+### 原生 TUI 与真机结果
+
+- 唯一一次真机命令为 `node test/hosted-live.ts --default-pro`。Codex 0.173.0 返回默认 ChatGPT Pro 和 Sol。预命名空线程可通过宿主和 OAR 续接，OAR 的一个小问题返回 `prompted` 并收到已完成的原生回合。脚本在 TUI 显示 96 的检查退出 1。随后仅用无凭据夹具复现了原生 TUI 对远程权限覆盖的拒绝，并核对其启动 RPC、字段和验收脚本。证据停在 OAR 首轮，无法确认这次真机的 TUI 收发、steer、双向中断或 Luna 零调用。验收不读取提供方调用清单，也不再使用常量零计数。
+- 离线命令 `node test/hosted-live.ts --mock-native` 在合成 HOME 下使用真实 0.173.0 TUI 与模拟 app-server，退出 0。确认首轮前的预命名续接、OAR 回复 96 出现在原生 TUI、OAR 接回保持后端 PID、后端换代后原生 TUI 从同一线程恢复 96 历史。原生 TUI 的反向键入另外做了 raw socket 与守卫 socket 对照，两侧均显示草稿但未观察到对应的 turn/start。反向输入、归属、steer 和双向中断由专项模拟测试覆盖。
+- 验收实验的进程、终端和临时目录均已回收。真机小问答保留在默认 Codex 的会话历史中。
+
+### 架构边界
+
+按 [Agent Cube 分层与模块边界](../../../_base/ARCHITECTURE.md) 复核，修正两处旧边界。L2 包不再组装全局注册表，由 L3 的 cubeRuntimes() 消费 createCodexHostedRuntime(host)。Orca 复制件原来向上导入宿主协议及 Unix WS，现由 L2 注入 transport 和解码入口，L0 快照只使用 Orca 字段读取器。
+
+生产入口直接依赖 Node、OAR 和批准的 ws，无跨 L2 包的 import。PTY holder 持有 PtyHost 适配、人工输入租约、统一 send 和持久回执。Codex 的内存来源记录只关联原生事件的 thread、turn、item、client 及队列 ID，投递结果使用 OAR Session。

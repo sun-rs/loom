@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, readFile, readdir, lstat, rename, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -8,9 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { test, type TestContext } from 'node:test';
-import { UnsupportedOptionError, type Session } from '@botiverse/oar';
-import { AppServerHost, CODEX_MODEL, codexTuiArgs, createCodexHostedRuntime, cubeRuntimes, inputAttribution } from '../src/index.ts';
-import { AppServerClient as NativeClient, RpcError, object, type JsonObject } from '../src/protocol.ts';
+import { createRuntimeRegistry, UnsupportedOptionError, type Session } from '@botiverse/oar';
+import { AppServerHost, CODEX_MODEL, codexTuiArgs, createCodexHostedRuntime, inputAttribution } from '../src/index.ts';
+import { processRecord } from '../src/ownership.ts';
+import { AppServerClient as NativeClient } from '../src/app-server-client.ts';
+import { RpcError, object, type JsonObject } from '../src/protocol.ts';
 
 const mock = fileURLToPath(new URL('./mock-app-server.ts', import.meta.url));
 const bridge = fileURLToPath(new URL('../src/bridge.ts', import.meta.url));
@@ -198,8 +200,8 @@ test('guard rejects Luna or model overrides before forwarding and the runtime re
   assert.equal(received.filter(item => item.method === 'thread/start').length, 1);
   assert.equal(received.filter(item => item.method === 'thread/fork' || item.method === 'turn/start').length, 0);
   assert.equal((await host.health())?.rejected.length, 3);
-  assert.equal(cubeRuntimes(host).require('codex-hosted').id, 'codex-hosted');
   const runtime = createCodexHostedRuntime(host);
+  assert.equal(createRuntimeRegistry([runtime]).require('codex-hosted').id, 'codex-hosted');
   const installation = await runtime.installation();
   const options = { cwd: host.cwd, resume: threadId };
   await assert.rejects(runtime.session(installation, { ...options, launchArgs: ['--new-flag'] }), error => error instanceof UnsupportedOptionError && error.option === 'launchArgs');
@@ -320,6 +322,34 @@ test('audit 3: a missing or torn PID record after supervisor loss requires inspe
   assert.notEqual((await host.ensure()).socket, socket);
 });
 
+test('audit 3: a reused PID that leads a new group does not block a fresh generation', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  await host.recycle();
+  const unrelated = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: true, stdio: 'ignore' });
+  const exited = new Promise<void>(resolve => unrelated.once('close', () => resolve()));
+  const livePid = unrelated.pid;
+  assert.ok(livePid);
+  const registration = socket.replace(/\.sock$/, '.pid');
+  const saved = await readFile(registration, 'utf8');
+  try {
+    const observed = processRecord(livePid);
+    assert.ok(observed);
+    const old = {
+      ...observed,
+      startedAtMs: observed.startedAtMs === null ? null : observed.startedAtMs - 2000,
+      linuxStartTicks: observed.linuxStartTicks === null ? null : String(Number(observed.linuxStartTicks) - 1),
+    };
+    await writeFile(registration, JSON.stringify(old));
+    assert.notEqual((await host.ensure()).socket, socket);
+    assert.doesNotThrow(() => process.kill(livePid, 0));
+  } finally {
+    unrelated.kill('SIGKILL');
+    await exited;
+    await writeFile(registration, saved);
+  }
+});
+
 test('audit 3: confirmed group stop includes a descendant that ignores SIGTERM', async t => {
   const { host } = await setup(t);
   const { socket } = await host.ensure();
@@ -355,6 +385,25 @@ test('audit 4: resume refuses a persisted foreign provider before it can drain a
   const { threadId } = await client.request('test/foreign-thread', {});
   await assert.rejects(client.request('thread/resume', { threadId }), /approved model and provider/);
   assert.ok(!(await wireLog(client)).some(entry => entry.method === 'thread/resume' && entry.params.threadId === threadId));
+});
+
+test('audit 4: native metadata bootstrap forwards only audited settings', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Bootstrap' });
+  const { client } = await AppServerClient.connect(socket);
+  t.after(() => client.close());
+  const config = { features: { hooks: false, plugins: false } };
+  await client.request('thread/resume', { threadId, config });
+  await assert.rejects(client.request('thread/resume', { threadId, config: { features: { hooks: true } } }),
+    error => error instanceof RpcError && error.code === -32602);
+  await assert.rejects(client.request('model/list', { modelProvider: 'fixture-provider' }),
+    error => error instanceof RpcError && error.code === -32602);
+  assert.deepEqual(await client.request('account/bedrock/checkGovCloudRequirements', {}),
+    { isGovCloud: false, shouldWarn: false });
+  const seen = await wireLog(client);
+  assert.deepEqual(seen.findLast(entry => entry.method === 'thread/resume')?.params.config, config);
+  assert.ok(!seen.some(entry => entry.method === 'account/bedrock/checkGovCloudRequirements'));
 });
 
 test('audit 4: reroute latch survives supervisor recycle', async t => {

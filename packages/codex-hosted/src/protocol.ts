@@ -1,3 +1,27 @@
+import { isProviderRecord } from './orca/provider-json-record.ts';
+export { readRecord as object } from './orca/codex-item-field-readers.ts';
+
+export type ClientRole = 'host' | 'oar' | 'tui';
+export type InputSource = 'host' | 'oar' | 'human' | 'unknown';
+
+export interface ModelRejection {
+  role: ClientRole;
+  method: string;
+  model?: string;
+}
+
+export interface HostHealth {
+  state: 'starting' | 'ready' | 'uncertain' | 'failed' | 'stopping';
+  pid: number;
+  backendPid?: number;
+  version?: string;
+  error?: string;
+  exitEpoch?: number;
+  modelReroute: boolean;
+  rejected: ModelRejection[];
+}
+
+export const BRIDGE_SOCKET_ENV = 'LOOM_CODEX_HOST_SOCKET';
 export const CODEX_MODEL = 'gpt-6.2-sol';
 export const CLIENT_ROLE = 'x-loom-codex-role';
 export const INPUT_SOURCE = 'codex-hosted/inputSource';
@@ -7,10 +31,6 @@ export const TURN_UNCONFIRMED = -32074;
 export type JsonObject = Record<string, unknown>;
 export type RpcId = number | string;
 
-export function object(value: unknown): JsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as JsonObject : {};
-}
-
 export function rpcMessage(text: string): JsonObject {
   let value: unknown;
   try {
@@ -18,10 +38,10 @@ export function rpcMessage(text: string): JsonObject {
   } catch {
     throw new Error('Invalid JSON-RPC message');
   }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (!isProviderRecord(value)) {
     throw new Error('Expected a JSON-RPC object');
   }
-  return object(value);
+  return value;
 }
 
 export function rpcId(value: unknown): value is RpcId {
@@ -29,4 +49,3 @@ export function rpcId(value: unknown): value is RpcId {
 }
 
 export { CodexAppServerRequestError as RpcError } from './orca/codex-app-server-request-error.ts';
-export { AppServerClient } from './orca/codex-app-server-connection.ts';

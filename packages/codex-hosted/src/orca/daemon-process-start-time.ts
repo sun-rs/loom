@@ -76,7 +76,7 @@ export function getProcessStartedAtMs(pid: number): number | null {
     return null
   }
 
-  return getPsProcessIdentity(pid)?.startedAtMs ?? null
+  return getPsProcessIdentity(pid, { utc: true })?.startedAtMs ?? null
 }
 
 export function startTimeMatches(pid: number, expectedStartedAtMs: number | null): boolean {

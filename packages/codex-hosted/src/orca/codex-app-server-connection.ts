@@ -1,5 +1,4 @@
-import { connectUnixWebSocket } from '../unix-websocket.ts'
-import { CLIENT_ROLE, object, rpcMessage, type JsonObject } from '../protocol.ts'
+import { readRecord as object } from './codex-item-field-readers.ts'
 import { CodexAppServerExitError } from './codex-app-server-exit-error.ts'
 import { initializeCodexAppServerConnection } from './codex-app-server-handshake.ts'
 import { createCodexAppServerRecordDispatcher } from './codex-app-server-record-dispatch.ts'
@@ -8,17 +7,25 @@ import { CodexAppServerTimeoutError } from './codex-app-server-request-error.ts'
 export const DEFAULT_CODEX_REQUEST_TIMEOUT_MS = 10_000
 
 /** One RPC connection to the native server. A socket loss proves no process exit. */
-export const AppServerClient = { connect: connectCodexAppServer }
-export type AppServerClient = Client
-
-type Client = {
+export type AppServerClient = {
   request(method: string, params?: JsonObject, timeoutMs?: number): Promise<JsonObject>
   observe(fn: (message: JsonObject) => void): () => void
   close(): void
 }
 
-async function connectCodexAppServer(path: string, role?: 'host'): Promise<{ client: Client; version: string }> {
-  const socket = await connectUnixWebSocket(path, role ? { [CLIENT_ROLE]: role } : {})
+type JsonObject = Record<string, unknown>
+type AppServerTransport = {
+  alive: boolean
+  send(text: string): Promise<boolean>
+  read(onText: (text: string) => void): void
+  onClose(onClose: () => void): void
+  close(code?: number): void
+}
+
+export async function connectCodexAppServer(
+  socket: AppServerTransport,
+  decode: (text: string) => JsonObject
+): Promise<{ client: AppServerClient; version: string }> {
   const observers = new Set<(message: JsonObject) => void>()
   const send = (payload: JsonObject) => socket.send(JSON.stringify(payload))
   const close = () => socket.close()
@@ -33,7 +40,7 @@ async function connectCodexAppServer(path: string, role?: 'host'): Promise<{ cli
     writeResponse: send,
     onProtocolFailure: () => socket.close(1009)
   })
-  socket.read(text => dispatcher.dispatch(rpcMessage(text)))
+  socket.read(text => dispatcher.dispatch(decode(text)))
   socket.onClose(() => {
     terminalError = new CodexAppServerExitError('RPC lost its app-server connection')
     dispatcher.failPending(terminalError)
@@ -73,7 +80,6 @@ async function connectCodexAppServer(path: string, role?: 'host'): Promise<{ cli
     })
   }
 
-
   const connection = {
     request,
     notify: (method: string, params?: JsonObject) => { void send({ method, params }) }
@@ -83,7 +89,7 @@ async function connectCodexAppServer(path: string, role?: 'host'): Promise<{ cli
     const match = typeof initialized.userAgent === 'string'
       ? /\/(\d+\.\d+\.\d+\S*)/.exec(initialized.userAgent) : null
     if (!match?.[1]) throw new Error('Codex initialize did not report a version')
-    const client: Client = {
+    const client: AppServerClient = {
       request: (method, params, timeoutMs) => request(method, params, { timeoutMs }).then(object),
       observe(fn) {
         observers.add(fn)

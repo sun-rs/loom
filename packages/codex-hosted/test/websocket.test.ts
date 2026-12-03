@@ -102,13 +102,22 @@ test('audit 9: a paused downstream eventually receives every message across two 
   });
   await once(sender, 'open');
   const ids = Array.from({ length: count }, (_, index) => index.toString().padStart(3, '0'));
-  const writing = Promise.all(ids.map(id => new Promise<void>((resolve, reject) => {
-    sender.send(id + payload, error => error ? reject(error) : resolve());
-  })));
+  const send = (data: string | Buffer, fin = true) => new Promise<void>((resolve, reject) => {
+    sender.send(data, { fin, binary: false }, error => error ? reject(error) : resolve());
+  });
+  const firstFrame = Buffer.from(ids[0] + payload);
+  // Split the first UTF-8 character between continuation frames with a ping in between.
+  const pong = once(sender, 'pong');
+  const writing = (async () => {
+    await send(firstFrame.subarray(0, 4), false);
+    sender.ping('between fragments');
+    await Promise.all([send(firstFrame.subarray(4)), ...ids.slice(1).map(id => send(id + payload))]);
+  })();
   await delay(125);
   assert.equal(closeCode, undefined);
   assert.ok(sender.bufferedAmount > 0, 'backpressure propagated to the first sender');
   release();
   await writing;
+  assert.equal(String((await pong)[0]), 'between fragments');
   assert.deepEqual(await received, ids);
 });

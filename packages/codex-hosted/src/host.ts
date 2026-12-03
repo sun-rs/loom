@@ -10,9 +10,9 @@ import {
   REROUTE_MESSAGE, launchEnvKey, privateDirectory, processInstance, readOwner, verifiedEndpoint,
   type Generation, type HostConfig, type Owner,
 } from './ownership.ts';
-import { AppServerClient, CODEX_MODEL, RpcError, object, type JsonObject } from './protocol.ts';
+import { AppServerClient } from './app-server-client.ts';
+import { CODEX_MODEL, RpcError, object, type HostHealth, type JsonObject } from './protocol.ts';
 import { codexSharedServerKey } from './orca/codex-shared-server-key.ts';
-import type { HostHealth } from './supervisor.ts';
 
 type Owned = Generation & { identity: Owner };
 

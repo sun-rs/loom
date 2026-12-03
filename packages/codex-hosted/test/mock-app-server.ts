@@ -15,7 +15,17 @@ assert.ok(args.includes('model="' + CODEX_MODEL + '"'));
 const home = process.env.CODEX_HOME!;
 mkdirSync(home, { recursive: true });
 const storage = join(home, 'mock-rollouts.json');
-interface Thread { id: string; name: string | null; model: string; modelProvider: string; durable: boolean; turn?: { id: string; status: string }; queue: JsonObject[] }
+interface Turn { id: string; rootTurnId: string; status: string; items: JsonObject[]; itemsView: 'full'; error: null }
+interface Thread {
+  id: string;
+  name: string | null;
+  model: string;
+  modelProvider: string;
+  durable: boolean;
+  turn?: Turn;
+  history?: Turn[];
+  queue: JsonObject[];
+}
 const threads = new Map<string, Thread>();
 try {
   for (const thread of JSON.parse(readFileSync(storage, 'utf8')) as Thread[]) {
@@ -30,6 +40,31 @@ let held: (() => void) | undefined;
 let hold = false;
 let slowInitialize = false;
 
+function threadView(thread: Thread, includeTurns = false): JsonObject {
+  return {
+    id: thread.id, sessionId: thread.id, name: thread.name, model: thread.model,
+    modelProvider: thread.modelProvider, status: thread.turn ? { type: 'active', activeFlags: [] } : { type: 'idle' },
+    preview: '', ephemeral: false, historyMode: 'paginated', createdAt: 0, updatedAt: 0,
+    cwd: process.cwd(), cliVersion: '0.173.0', source: 'appServer', canAcceptDirectInput: true,
+    turns: includeTurns ? [...thread.history ?? [], ...thread.turn ? [thread.turn] : []] : [],
+  };
+}
+
+function opened(thread: Thread, params: JsonObject): JsonObject {
+  return {
+    thread: threadView(thread, params.excludeTurns !== true), model: thread.model, modelProvider: thread.modelProvider,
+    cwd: process.cwd(), approvalPolicy: 'never', approvalsReviewer: 'user',
+    sandbox: { type: 'readOnly', networkAccess: false }, multiAgentMode: 'explicitRequestOnly',
+    reasoningEffort: 'low', disabledPluginIds: [], runtimeWorkspaceRoots: [], instructionSources: [],
+    initialTurnsPage: params.initialTurnsPage ? { data: thread.history ?? [], nextCursor: null, backwardsCursor: null } : null,
+  };
+}
+
+const initialized = {
+  userAgent: 'mock/0.173.0 (test)', codexHome: home, platformFamily: 'unix',
+  platformOs: process.platform === 'darwin' ? 'macos' : 'linux',
+};
+
 function save(): void {
   writeFileSync(storage, JSON.stringify([...threads.values()].filter(thread => thread.durable)));
 }
@@ -43,6 +78,7 @@ function broadcast(method: string, threadId: string, details: JsonObject = {}): 
 function echo(thread: Thread, params: JsonObject): void {
   const turnId = thread.turn!.id;
   const item = { id: randomUUID(), type: 'userMessage', content: params.input, clientId: params.clientUserMessageId };
+  thread.turn!.items.push(item);
   broadcast('item/started', thread.id, { turnId, item });
   broadcast('item/completed', thread.id, { turnId, item });
 }
@@ -51,14 +87,20 @@ function start(thread: Thread, params: JsonObject, reply: (result: JsonObject) =
   if (thread.turn) {
     reply({ turn: thread.turn });
   } else {
-    thread.turn = { id: randomUUID(), status: 'inProgress' };
+    const id = randomUUID();
+    thread.turn = { id, rootTurnId: id, status: 'inProgress', items: [], itemsView: 'full', error: null };
     thread.durable = true;
     save();
     reply({ turn: thread.turn });
+    broadcast('thread/status/changed', thread.id, { status: { type: 'active', activeFlags: [] } });
     broadcast('turn/started', thread.id, { turn: thread.turn });
   }
   echo(thread, params);
   if (process.env.MOCK_AUTO_COMPLETE === 'yes') complete(thread, 'completed');
+  if (process.env.MOCK_AUTO_COMPLETE === 'delayed') {
+    const id = thread.turn?.id;
+    if (id) setTimeout(() => { if (thread.turn?.id === id) complete(thread, 'completed'); }, 1800);
+  }
 }
 
 function complete(thread: Thread, status: string): void {
@@ -66,9 +108,19 @@ function complete(thread: Thread, status: string): void {
   const turn = { ...thread.turn, status };
   thread.turn = undefined;
   if (status === 'completed') {
-    broadcast('item/agentMessage/delta', thread.id, { turnId: turn.id, itemId: randomUUID(), delta: '42' });
+    const input = object((turn.items.at(-1)?.content as JsonObject[] | undefined)?.[0]).text;
+    const simple = typeof input === 'string' ? /^(?:reply only |Reply with only the number )(\d+)\.?$/.exec(input) : null;
+    const text = simple?.[1] ?? (input === 'What is 12 times 8? Reply with only the number.' ? '96' : '42');
+    const item = { type: 'agentMessage', id: randomUUID(), text, phase: null, memoryCitation: null };
+    turn.items.push(item);
+    broadcast('item/started', thread.id, { turnId: turn.id, item: { ...item, text: '' } });
+    broadcast('item/agentMessage/delta', thread.id, { turnId: turn.id, itemId: item.id, delta: item.text });
+    broadcast('item/completed', thread.id, { turnId: turn.id, item });
   }
+  (thread.history ??= []).push(turn);
+  save();
   broadcast('turn/completed', thread.id, { turn });
+  broadcast('thread/status/changed', thread.id, { status: { type: 'idle' } });
   if (status === 'completed' && thread.queue.length) start(thread, thread.queue.shift()!, () => {});
 }
 
@@ -95,16 +147,41 @@ server.on('upgrade', (req, socket, head) => {
     if (method === 'initialize') {
       if (slowInitialize) {
         slowInitialize = false;
-        setTimeout(() => reply({ userAgent: 'mock/0.173.0 (test)' }), 2300);
-      } else reply({ userAgent: 'mock/0.173.0 (test)' });
+        setTimeout(() => reply(initialized), 2300);
+      } else reply(initialized);
       return;
     }
     if (method === 'initialized') return;
+    if (method === 'account/bedrock/checkGovCloudRequirements') {
+      reply({ isGovCloud: false, shouldWarn: false });
+      return;
+    }
+    if (method === 'account/read') {
+      reply({ account: null, userId: null, workspaceRouting: null, requiresOpenaiAuth: false });
+      return;
+    }
+    if (method === 'model/list') {
+      reply({ nextCursor: null, data: [{
+        id: CODEX_MODEL, model: CODEX_MODEL, displayName: CODEX_MODEL, description: 'Mock model',
+        supportedReasoningEfforts: [], defaultReasoningEffort: 'low', inputModalities: ['text'],
+        hidden: false, supportsPersonality: false, additionalSpeedTiers: [], serviceTiers: [], isDefault: true,
+      }] });
+      return;
+    }
+    if (['hooks/list', 'skills/list', 'mcpServerStatus/list', 'experimentalFeature/list', 'collaborationMode/list'].includes(method)) {
+      reply({ data: [], nextCursor: null });
+      return;
+    }
+    if (method === 'config/read') {
+      reply({ config: { model: CODEX_MODEL, model_provider: 'openai' }, origins: {}, layers: null });
+      return;
+    }
+    if (method === 'config/requirements/read' || method === 'configRequirements/read') { reply({ requirements: null }); return; }
     if (method === 'thread/start') {
       const thread = { id: randomUUID(), name: null, model: CODEX_MODEL, modelProvider: 'openai', durable: false, queue: [] };
       threads.set(thread.id, thread);
       subscriptions.add(thread.id);
-      reply({ thread, model: thread.model, modelProvider: thread.modelProvider });
+      reply(opened(thread, params));
       return;
     }
     if (method === 'test/slow-initialize') {
@@ -142,6 +219,9 @@ server.on('upgrade', (req, socket, head) => {
       reply({});
       return;
     }
+    if (method === 'thread/list') { reply({ data: [...threads.values()].map(thread => threadView(thread)),
+      nextCursor: null, backwardsCursor: null }); return; }
+    if (method === 'thread/loaded/list') { reply({ data: [...threads.keys()], nextCursor: null }); return; }
     const thread = threads.get(String(params.threadId));
     if (!thread) {
       error('thread not found: ' + String(params.threadId));
@@ -154,8 +234,11 @@ server.on('upgrade', (req, socket, head) => {
         save();
         reply({});
         break;
+      case 'thread/goal/get':
+        reply({ goal: null });
+        break;
       case 'thread/read':
-        reply({ thread: { ...thread, turns: thread.turn ? [thread.turn] : [], status: { type: thread.turn ? 'active' : 'idle' } } });
+        reply({ thread: threadView(thread, params.includeTurns === true), readState: null });
         break;
       case 'thread/unsubscribe':
         reply({ status: subscriptions.delete(thread.id) ? 'unsubscribed' : 'notSubscribed' });
@@ -166,7 +249,16 @@ server.on('upgrade', (req, socket, head) => {
           break;
         }
         subscriptions.add(thread.id);
-        reply({ model: thread.model, modelProvider: thread.modelProvider, thread: { ...thread, status: { type: thread.turn ? 'active' : 'idle' } } });
+        reply(opened(thread, params));
+        break;
+      case 'thread/turns/list':
+        reply({ data: thread.history ?? [], nextCursor: null, backwardsCursor: null });
+        break;
+      case 'thread/items/list':
+        reply({ data: [], nextCursor: null, backwardsCursor: null });
+        break;
+      case 'thread/queue/list':
+        reply({ queuedSubmissions: thread.queue, queueState: 'running' });
         break;
       case 'turn/start':
         if (hold) {

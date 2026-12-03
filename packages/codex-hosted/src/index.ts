@@ -2,20 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  createRuntimeRegistry, defaultRuntimes, defineRuntime, UnsupportedOptionError,
+  defineRuntime, UnsupportedOptionError,
   type DeliverOptions, type DeliverResult, type ExecutableInstallation, type RawEvent, type Session,
   type SessionOptions,
 } from '@botiverse/oar';
 import { codexRuntime } from '@botiverse/oar/runtimes/codex';
-import { BRIDGE_SOCKET_ENV } from './bridge.ts';
 import { AppServerHost, validateThreadId } from './host.ts';
-import { CODEX_MODEL, INPUT_SOURCE, TURN_BUSY, object } from './protocol.ts';
-import type { InputSource } from './guard.ts';
+import { BRIDGE_SOCKET_ENV, CODEX_MODEL, INPUT_SOURCE, TURN_BUSY, object, type InputSource } from './protocol.ts';
 
 export { AppServerHost, codexTuiArgs, type AppServerHostOptions, type HostedEndpoint, type HostedThread,
   type CreateThreadOptions } from './host.ts';
-export { CODEX_MODEL } from './protocol.ts';
-export type { HostHealth } from './supervisor.ts';
+export { CODEX_MODEL, type HostHealth, type InputSource } from './protocol.ts';
 
 const BRIDGE = fileURLToPath(new URL('./bridge.ts', import.meta.url));
 const SESSION_OPTIONS = new Set(['cwd', 'resume', 'model', 'retainedBytes']);
@@ -106,10 +103,6 @@ export function createCodexHostedRuntime(host?: AppServerHost) {
 }
 
 export const codexHosted = createCodexHostedRuntime();
-
-export function cubeRuntimes(host?: AppServerHost) {
-  return createRuntimeRegistry([...defaultRuntimes.list(), host ? createCodexHostedRuntime(host) : codexHosted]);
-}
 
 export interface InputAttribution {
   source: InputSource;

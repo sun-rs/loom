@@ -78,7 +78,7 @@ export async function waitForPosixProcessGroupQuiescence(
   }
 }
 
-type GroupStates = Map<number, string[]>
+type GroupStates = Map<number, { states: string[]; liveLeader: boolean }>
 
 // One parse per shared read; each waiter looks up only its own group.
 function indexGroupStates(output: string | null): GroupStates | null {
@@ -87,15 +87,13 @@ function indexGroupStates(output: string | null): GroupStates | null {
   }
   const groups: GroupStates = new Map()
   for (const line of output.split('\n')) {
-    const match = line.trim().match(/^(\d+)\s+(\S+)/)
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)/)
     if (match) {
-      const id = Number(match[1])
-      const states = groups.get(id)
-      if (states) {
-        states.push(match[2])
-      } else {
-        groups.set(id, [match[2]])
-      }
+      const id = Number(match[2])
+      const group = groups.get(id) ?? { states: [], liveLeader: false }
+      group.states.push(match[3])
+      group.liveLeader ||= match[1] === match[2] && !match[3].startsWith('Z')
+      groups.set(id, group)
     }
   }
   return groups
@@ -104,14 +102,18 @@ function indexGroupStates(output: string | null): GroupStates | null {
 const readTableAfterNow = coalescedReading(async () => indexGroupStates(await readPosixProcessTable()))
 
 function readPosixProcessGroupStates(processGroupId: number): Promise<string[] | null> {
-  return readTableAfterNow().then((groups) => (groups ? (groups.get(processGroupId) ?? []) : null))
+  return readTableAfterNow().then((groups) => (groups ? (groups.get(processGroupId)?.states ?? []) : null))
+}
+
+export async function posixProcessGroupHasLiveLeader(processGroupId: number): Promise<boolean> {
+  return (await readTableAfterNow())?.get(processGroupId)?.liveLeader === true
 }
 
 function readPosixProcessTable(): Promise<string | null> {
   return new Promise((resolve) => {
     let probe: ChildProcess
     try {
-      probe = nodeSpawn('/bin/ps', ['-axo', 'pgid=,state='], {
+      probe = nodeSpawn('/bin/ps', ['-axo', 'pid=,pgid=,state='], {
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
         shell: false

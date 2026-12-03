@@ -3,10 +3,8 @@ import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import { createIncrementalNdjsonFramer } from './orca/main-process-ndjson-framer.ts';
-import { CLIENT_ROLE, rpcMessage } from './protocol.ts';
+import { BRIDGE_SOCKET_ENV, CLIENT_ROLE, rpcMessage } from './protocol.ts';
 import { connectUnixWebSocket } from './unix-websocket.ts';
-
-export const BRIDGE_SOCKET_ENV = 'LOOM_CODEX_HOST_SOCKET';
 
 export function bridgeSocket(args: readonly string[], socketPath: string | undefined): string {
   const basic = args.length === 3;

@@ -1,15 +1,16 @@
 import type { ChildProcess } from 'node:child_process';
 import { lstatSync, unlinkSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ModelGuard, type ClientRole } from './guard.ts';
+import { ModelGuard } from './guard.ts';
 import {
-  CONTROL_NONCE, REROUTE_MESSAGE, generation, processInstance, processRecord, publishRecord,
+  CONTROL_NONCE, REROUTE_MESSAGE, generation, processInstance, processRecord, publishRecord, registeredGroupIsGone,
   type HostConfig, type Owner,
 } from './ownership.ts';
-import { AppServerClient, CLIENT_ROLE, CODEX_MODEL } from './protocol.ts';
+import { AppServerClient } from './app-server-client.ts';
+import { CLIENT_ROLE, CODEX_MODEL, type ClientRole, type HostHealth } from './protocol.ts';
 import { acceptUnixWebSocket } from './unix-websocket.ts';
 import { writeFileAtomically } from './orca/atomic-file-publication.ts';
 import { CodexAppServerHandshakeExitUnprovenError } from './orca/codex-app-server-handshake-exit-proof.ts';
@@ -21,20 +22,8 @@ import {
   readDaemonEndpointOwnershipState, readDaemonSocketIdentity, type DaemonSocketIdentity,
 } from './orca/daemon-endpoint-ownership.ts';
 import { probeSocketConnect } from './orca/daemon-endpoint-probe.ts';
-import { posixProcessGroupQuiet } from './orca/process-tree-termination.ts';
 
 const BACKEND_ENTRY = fileURLToPath(new URL('./backend-entry.ts', import.meta.url));
-
-export interface HostHealth {
-  state: 'starting' | 'ready' | 'uncertain' | 'failed' | 'stopping';
-  pid: number;
-  backendPid?: number;
-  version?: string;
-  error?: string;
-  exitEpoch?: number;
-  modelReroute: boolean;
-  rejected: ReturnType<ModelGuard['rejections']>;
-}
 
 interface Backend {
   child: ChildProcess;
@@ -58,7 +47,7 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
   const slot = generation(config.directory, sequence);
   const identity = processRecord(process.pid);
   if (!identity) throw new Error('Cannot identify the Codex supervisor process instance');
-  const owner: Owner = { ...identity, entryPath: launchNonce, configHash: codexSharedServerKey(config), launchNonce };
+  const owner: Owner = { ...identity, configHash: codexSharedServerKey(config), launchNonce };
   if (!publishRecord(slot.owner, JSON.stringify(owner))) return;
 
   const markStopped = () => writeFileAtomically(slot.backendPid, '{"state":"stopped"}', { mode: 0o600 });
@@ -124,9 +113,9 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
       async stop(): Promise<boolean> {
         if (retired) return true;
         const record = child.pid ? processRecord(child.pid) : null;
-        if (registration && record && processInstance(registration) === 'gone' &&
-            !await posixProcessGroupQuiet(record.pid)) return false;
-        if (!await killCodexAppServerProcessTree(child)) return false;
+        if (registration && record && record.state !== 'Z' && processInstance(registration) === 'gone') {
+          if (!await registeredGroupIsGone(registration)) return false;
+        } else if (!await killCodexAppServerProcessTree(child)) return false;
         await closed;
         markStopped();
         retired = true;
@@ -155,7 +144,7 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
       if (stopping()) { child.disconnect(); return; }
       try {
         const observed = child.pid ? processRecord(child.pid) : null;
-        registration = observed && { ...observed, entryPath: raw };
+        registration = observed && { ...observed, entryPath: raw, launchNonce: basename(raw) };
         if (!registration) throw new Error('Backend instance identity is unknown');
         writeFileAtomically(slot.backendPid, JSON.stringify(registration), { mode: 0o600 });
         child.send('go', failure => { if (failure && child.connected) child.disconnect(); });
