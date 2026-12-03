@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Lovecast Inc.
+// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-session/options/model-catalog/agent-session-model-option.ts
+
+import type { AgentSessionOptionChoice } from '../../agent-session-wire'
+
+export type AgentSessionModelOption = {
+  resolvedModel?: string | null
+  effortsKnown?: false
+  id: string
+  label: string
+  description?: string
+  isDefault: boolean
+  defaultEffort?: string
+  /** Transient display declaration; null is observed unknown, absence supplies no evidence. */
+  declaredDefaultEffort?: string | null
+  efforts: AgentSessionOptionChoice[]
+  /** Additional structured-chat choices; never CLI effort arguments. Older hosts omit this. */
+  chatEfforts?: AgentSessionOptionChoice[]
+  /** Provider catalog fact. Absent means the host could not determine support. */
+  supportsFastMode?: boolean
+  /** Whether this model runs Fast until the person picks; absent is off. */
+  defaultFastMode?: boolean
+  /** Whether the model runs Approve for me; absent is unknown, which neither offers nor launches it. */
+  supportsAutoMode?: boolean
+  /** Provider tier IDs beyond standard; capable clients replace Fast with one speed choice including default. Absence means unknown. */
+  serviceTiers?: AgentSessionOptionChoice[]
+}

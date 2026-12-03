@@ -1,0 +1,7 @@
+export { createOutOfProcessLauncher, type DaemonLaunchPolicy } from './launch/daemon-out-of-process-launcher'
+export { DaemonSpawner, getDaemonSocketPath, getDaemonTokenPath, getMirrorTokenPath } from './launch/daemon-spawner'
+export { createLegacyDaemonAdapters } from './providers/routing/daemon-legacy-adapters'
+export { OrcaPtyHost, type OrcaObservationTarget } from './orca-pty-host'
+export { DaemonClient, type DaemonClientOptions } from '@loom/pty-holder-protocol/transport/client/daemon-client'
+export type { PtyBinding, PtyHost, PtyObservation, PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
+export type { HolderSendResult } from './holder-send-result'

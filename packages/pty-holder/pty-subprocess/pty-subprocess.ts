@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Lovecast Inc.
+// Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/pty-subprocess/pty-subprocess.ts
+
+import type { PtyCreationDisposition } from '../upstream/src/shared/terminal/pty/lifecycle/pty-creation-disposition'
+import { TerminalCreationWork } from '../terminal-host/terminal-creation-work'
+import type { SubprocessHandle } from '../sessions/session-subprocess-handle'
+import { normalizePtySize } from '@loom/pty-holder-protocol/protocol/daemon-pty-size'
+import { TerminalAttachCanceledError } from '@loom/pty-holder-protocol/protocol/daemon-errors'
+import { createDaemonPtyEnvironment } from './spawn-environment'
+import { createPtyShellLaunchPlan } from './shell-launch-plan'
+import { spawnNativeDaemonPty } from './native-pty-spawn'
+import {
+  preflightPtySpawn,
+  preflightPtySpawnHealth,
+  runPtySpawnHealthProbe
+} from './spawn-preflight'
+import { createDaemonPtySubprocessHandle } from './subprocess-handle'
+import type { StartupCommandDelivery } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/codex-startup-delivery'
+import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
+
+const PTY_SPAWN_HEALTH_RETRY_ATTEMPTS = 2
+
+export type PtySubprocessOptions = {
+  sessionId: string
+  cols: number
+  rows: number
+  cwd?: string
+  env?: Record<string, string>
+  envToDelete?: string[]
+  command?: string
+  startupCommandDelivery?: StartupCommandDelivery
+  launchAgent?: TuiAgent
+  shellOverride?: string
+  /** Unix interactive profile args are ignored for command and agent launches. */
+  terminalShellArgs?: string[]
+  terminalWindowsWslDistro?: string | null
+  terminalWindowsPowerShellImplementation?: 'auto' | 'powershell.exe' | 'pwsh.exe'
+  onCreationDisposition?: (disposition: PtyCreationDisposition) => void
+  assertCreateAllowed?: () => void
+  isCanceled?: () => boolean
+  /** Aborts in-progress cwd validation; `isCanceled` is only polled between steps. */
+  cancelSignal?: AbortSignal
+  onMacosTccSpawnStrategy?: (strategy: 'wrapped' | 'direct') => void
+}
+
+export async function checkPtySpawnHealth(): Promise<void> {
+  if (!preflightPtySpawnHealth()) {
+    return
+  }
+  let lastError: unknown
+  for (let attempt = 1; attempt <= PTY_SPAWN_HEALTH_RETRY_ATTEMPTS; attempt++) {
+    try {
+      await runPtySpawnHealthProbe()
+      return
+    } catch (error) {
+      lastError = error
+      if (attempt < PTY_SPAWN_HEALTH_RETRY_ATTEMPTS) {
+        console.warn(
+          `[daemon] PTY spawn health probe attempt ${attempt} failed; retrying`,
+          error instanceof Error ? error.message : error
+        )
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError))
+}
+
+/** Plan first so validation uses the host or WSL cwd that spawn will actually use. */
+export async function createPtySubprocess(opts: PtySubprocessOptions): Promise<SubprocessHandle> {
+  const work = new TerminalCreationWork()
+  try {
+    const size = normalizePtySize(opts.cols, opts.rows)
+    const env = createDaemonPtyEnvironment(opts)
+    const launch = createPtyShellLaunchPlan(opts, env)
+
+    await preflightPtySpawn({
+      validationCwd: launch.validationCwd,
+      sessionId: opts.sessionId,
+      ...(opts.cancelSignal ? { signal: opts.cancelSignal } : {})
+    })
+    if (opts.isCanceled?.()) {
+      throw new TerminalAttachCanceledError(opts.sessionId)
+    }
+
+    const spawned = await spawnNativeDaemonPty({
+      creationWork: work,
+      assertCreateAllowed: opts.assertCreateAllowed,
+      shellPath: launch.shellPath,
+      shellArgs: launch.shellArgs,
+      spawnCwd: launch.spawnCwd,
+      env,
+      cols: size.cols,
+      rows: size.rows,
+      onMacosTccSpawnStrategy: opts.onMacosTccSpawnStrategy,
+      ...(opts.cancelSignal ? { signal: opts.cancelSignal } : {})
+    }).catch((error: unknown) => {
+      if (opts.cancelSignal?.aborted) throw new TerminalAttachCanceledError(opts.sessionId)
+      throw error
+    })
+
+    return createDaemonPtySubprocessHandle({
+      process: spawned.process,
+      physicalOwner: spawned.physicalOwner,
+      shellPath: spawned.shellPath,
+      spawnCwd: spawned.spawnCwd,
+      env,
+      startupCommandDeliveredInShellArgs: false,
+      reportsChildExitStatus: spawned.reportsChildExitStatus,
+      requestedCwd: opts.cwd,
+      sessionId: opts.sessionId,
+      startupAgentRecognition: launch.startupAgentRecognition
+    })
+  } finally {
+    await work.finish()
+    opts.onCreationDisposition?.(await work.completion)
+  }
+}
