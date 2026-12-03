@@ -240,6 +240,16 @@ export class OwnerInput {
     })
   }
 
+  skipWrite(actionId: string, stage: WriteStage, reason: string): Promise<WriteReceipt> {
+    return this.queue.run(() => {
+      try {
+        return this.options.receipts.recordSkip(this.options.sessionId, actionId, stage, reason)
+      } catch {
+        return unknownReceipt('receipt_store_unavailable', stage === 'paste' ? 0 : 1)
+      }
+    })
+  }
+
   lookupReceipt(actionId: string): ActionReceipts {
     try {
       return this.options.receipts.lookup(this.options.sessionId, actionId)

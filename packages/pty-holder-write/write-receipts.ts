@@ -84,8 +84,10 @@ export class ReceiptLedger {
         FROM write_receipt WHERE session_id = ? AND action_id = ?
       `)
       this.insert = this.db.prepare(`
-        INSERT INTO write_receipt (session_id, action_id, stage, fingerprint, requested)
-        VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id, action_id, stage) DO NOTHING
+        INSERT INTO write_receipt
+          (session_id, action_id, stage, fingerprint, requested, outcome, written, reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, action_id, stage) DO NOTHING
       `)
       this.finish = this.db.prepare(`
         UPDATE write_receipt SET outcome = ?, written = ?, reason = ?
@@ -99,7 +101,7 @@ export class ReceiptLedger {
 
   claim(sessionId: string, actionId: string, stage: WriteStage, fingerprint: string, requested: number): Claim {
     // SQLite commits the intent before this returns. A concurrent opener can only read it.
-    const inserted = this.insert.run(sessionId, actionId, stage, fingerprint, requested)
+    const inserted = this.insert.run(sessionId, actionId, stage, fingerprint, requested, null, null, null)
     if (inserted.changes === 1) return { kind: 'new' }
     const row = this.row(sessionId, actionId, stage)
     return {
@@ -108,6 +110,12 @@ export class ReceiptLedger {
         ? readReceipt(row)
         : unknownReceipt('action_id_conflict', requested)
     }
+  }
+
+  recordSkip(sessionId: string, actionId: string, stage: WriteStage, reason: string): WriteReceipt {
+    const requested = stage === 'paste' ? 0 : 1
+    this.insert.run(sessionId, actionId, stage, 'skipped', requested, 'zero', 0, reason)
+    return readReceipt(this.row(sessionId, actionId, stage))
   }
 
   complete(sessionId: string, actionId: string, stage: WriteStage, receipt: WriteReceipt): void {

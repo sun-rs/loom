@@ -153,6 +153,21 @@ async function stage(fixture: Fixture, text = fixtureText): Promise<void> {
   assert.equal(await inspectDraft(fixture.owner, fixtureAction, fixture.status, text), 'exact')
 }
 
+test('invariant [persistence] a skipped stage records zero bytes without entering the PTY write path', async (t) => {
+  const f = await fakeOwner(t)
+  f.controls.readFault = true
+  const paste = { outcome: 'zero', requested: 0, written: 0, reason: 'preflight_refused' }
+  const submit = { outcome: 'zero', requested: 1, written: 0, reason: 'enter_withheld' }
+  assert.deepEqual(await f.owner.skipWrite(fixtureAction, 'paste', paste.reason), paste)
+  assert.deepEqual(await f.owner.skipWrite(fixtureAction, 'submit', submit.reason), submit)
+  assert.deepEqual(await f.owner.skipWrite(fixtureAction, 'submit', 'different_reason'), submit)
+  const reopened = new ReceiptLedger(f.path)
+  t.after(() => reopened.close())
+  assert.deepEqual(reopened.lookup('S', fixtureAction), { paste, submit })
+  assert.deepEqual(f.writes, [])
+  assert.deepEqual(f.submitted, [])
+})
+
 test('invariant [idempotency] one bracketed paste and one Enter for an action, with durable receipts', async (t) => {
   const f = await fakeOwner(t)
   await stage(f)
@@ -165,6 +180,10 @@ test('invariant [idempotency] one bracketed paste and one Enter for an action, w
   const result = f.owner.lookupReceipt(fixtureAction)
   assert.deepEqual(result.paste, { outcome: 'full', requested: 26, written: 26 })
   assert.deepEqual(result.submit, { outcome: 'full', requested: 1, written: 1 })
+  assert.deepEqual(await f.owner.skipWrite(fixtureAction, 'paste', 'preflight_refused'), result.paste)
+  assert.deepEqual(await f.owner.skipWrite(fixtureAction, 'submit', 'enter_withheld'), result.submit)
+  assert.deepEqual(f.owner.lookupReceipt(fixtureAction), result)
+  assert.equal(f.writes.length, 2)
 })
 
 for (const scenario of ['popup', 'transient-popup', 'busy']) {
@@ -337,6 +356,8 @@ test('invariant [retry] a crash after the actual Enter and before settlement sta
   const ledger = new ReceiptLedger(f.path)
   t.after(() => ledger.close())
   const unknown = { outcome: 'unknown', requested: 1, written: null, reason: 'write_completion_unrecorded' }
+  assert.deepEqual(ledger.lookup('S', fixtureAction).submit, unknown)
+  assert.deepEqual(await f.owner.skipWrite(fixtureAction, 'submit', 'enter_withheld'), unknown)
   assert.deepEqual(ledger.lookup('S', fixtureAction).submit, unknown)
   assert.deepEqual(await submit(f.owner, fixtureAction, f.status), { kind: 'unknown', reason: unknown.reason })
   await f.waitForPaint('Enter count 1')

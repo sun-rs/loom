@@ -77,13 +77,13 @@ Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。�
 | 本地文件 | 分类 | 作用及审批依据 |
 | --- | --- | --- |
 | `index.ts` | 胶水 | 导出宿主写入口、工厂、账本和 Orca 传输入口。 |
-| `owner-input.ts` | 获批自写＋胶水 | Super 追加 62 批准水位、失效、取消、回执和两段编排。压缩后水位 80、失效 66、取消 15、回执 51、两段编排 72。动作票据使用 actionId，人工准入来自 HOST-1。逐块范围和上游差异见 REPORT.md。 |
+| `owner-input.ts` | 获批自写＋胶水 | Super 追加 62 批准水位、失效、取消、回执和两段编排。压缩后水位 80、失效 66、取消 15、回执 51、两段编排 72。追加 63 的统一 send 另经 HOST-1 转达 Super 批准，净增 10 行队列内 skipWrite 接线。动作票据使用 actionId，人工准入来自 HOST-1。逐块范围和上游差异见 REPORT.md。 |
 | `owner-input-factory.ts` | 胶水 | 绑定 HOST-1 Session 的同步 screen/cursor、尺寸、master FD 和既有人工输入处理。唯一人工租约来自 HOST-1，工厂只消费其占用判断。 |
 | `owner-queue.ts` | 获批自写（25 行） | 同步可重入入队，串联各写源。Orca 的应用提交序列可等待 Promise，provider 写队列面向异步 stdio，无法保证最后复核与系统写之间无让出。 |
 | `pty-write-side.ts` | 获批自写（59 行） | Super 追加 62 批准。从重复适配裁出四个写侧函数。复用已抽取的摄入等待和回执读写。由 HOST-1 管理读、写动作 ID、取消和观察生命周期。 |
 | `paste-payload.ts` | 胶水 | 兼容纯文本和已有括号粘贴帧，复用 Orca 编码和输入上限。 |
 | `screen-draft.ts` | 获批自写（89 行） | 串联同步投影与现有 composer、权限规则。包括 agy 单行的光标绑定和逐字草稿回读；现有 Orca 规则只证明框或存在草稿。 |
-| `write-receipts.ts` | 获批自写（136 行） | Node 内置 node:sqlite 以 actionId 先落意图再结算，去重、查询并保存系统字节数。Orca 的 notify 回执只证明传输交接，Runtime 回执未落物理 owner 的 syscall 结果。 |
+| `write-receipts.ts` | 获批自写（原 136 行，本次净增 8 行） | 经 HOST-1 转达，Super 批准追加 63 的跳过阶段结算胶水。跳过阶段一次插入完整的零字节回执，主键冲突时读原行。Node 内置 node:sqlite 以 actionId 先落意图再结算，去重、查询并保存系统字节数。Orca 的 notify 回执只证明传输交接，Runtime 回执未落物理 owner 的 syscall 结果。 |
 | `fixtures/fake-composer.ts` | 获批自写（测试夹具） | 模拟 composer、忙碌与弹窗的最小假 CLI。 |
 | `test/owner-input.test.ts` | 胶水（测试） | 专项用例，接好真实 Unix PTY、xterm、SQLite 与本包假 CLI。 |
 | `test/prepare-node-pty.ts` | 原样（原型） | 从 `/Users/sun/Code/exp-relay/orca-pty-host/src/prepare-node-pty.ts` 继承。原型据同提交的 `src/main/providers/local-pty/local-pty-executable-spawn.ts` 裁掉应用平台布局。 |
