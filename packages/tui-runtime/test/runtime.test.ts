@@ -10,7 +10,7 @@ import {
   claudeProfile, createTuiSession, cubeRuntimes, isTuiSession, MockPtyHost,
   type TuiSession, type HolderSendResult, type PtyBinding, type PtySnapshot, type PtyState, type TuiProfile,
 } from '../src/index.ts';
-import { readTranscript } from '../src/transcript.ts';
+import { readTranscript, sha256 } from '../src/transcript.ts';
 
 const binding: PtyBinding = {
   coreId: 'test-core', address: 't7', createdMs: 1000, pid: 550, programEpoch: 'boot-1',
@@ -802,7 +802,7 @@ test('a lost send response is recovered by holder action id without a second sen
   assert.equal(result.kind, 'verifying');
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(s.session.inputStatus(inputId)?.enter, 'written');
-  assert.deepEqual(actions, [[s.host.binding.address, result.requestId]]);
+  assert.deepEqual(actions, [[s.host.binding.address, sha256(JSON.stringify([s.host.binding.nativeId, inputId]))]]);
   assert.deepEqual(s.host.writes.map((write) => write.kind), ['paste', 'submit']);
 });
 

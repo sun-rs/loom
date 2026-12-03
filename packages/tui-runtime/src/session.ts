@@ -132,6 +132,14 @@ export function createTuiSession(
     if (!body.input.trim() || invalidText.test(body.input) || Buffer.byteLength(body.input) > 64 * 1024) {
       return rejected('unsupported prompt text', 'unsupported');
     }
+    const actionId = sha256(JSON.stringify([binding.nativeId, body.inputId]));
+    if (host.durableSendReceipts && host.getSendReceipt) {
+      const prior = await host.getSendReceipt(binding.address, actionId, AbortSignal.timeout(5_000)).catch(() => undefined);
+      if (!prior || prior.actionId !== actionId) return settle(undefined);
+      if ([prior.paste, prior.submit].some(receipt => receipt.outcome !== 'unknown' || receipt.reason !== 'receipt_missing')) {
+        return settle(undefined, prior);
+      }
+    }
     if (controlling || hasUnresolved()) return rejected('another TUI input is in progress or remains unverified');
     if (!evidence.gap && evidence.current?.state === 'working') return rejected('native root turn is active', 'busy');
     if (evidence.gap || evidence.current?.state !== 'idle') return rejected('trustworthy native idle required');
@@ -166,20 +174,21 @@ export function createTuiSession(
         return rejected('pre_paste_source_changed');
       }
       attempt.submitInvoked = true;
-      const received = await Promise.try(() => host.send(binding.address, request.id, `${marker}\n${body.input}`, baseline))
+      const received = await Promise.try(() => host.send(binding.address, actionId, `${marker}\n${body.input}`, baseline))
         .catch(() => undefined);
       if (!received && host.getSendReceipt && !evidence.stopped) {
         const lookup = attempt.receiptLookup = new AbortController();
         const signal = AbortSignal.any([lookup.signal, AbortSignal.timeout(30_000)]);
-        void Promise.try(() => host.getSendReceipt?.(binding.address, request.id, signal))
+        void Promise.try(() => host.getSendReceipt?.(binding.address, actionId, signal))
           .then((receipt) => { if (!signal.aborted) settle(attempt, receipt); }).catch(() => {});
       }
       return settle(attempt, received);
     } finally {
       controlling = false;
     }
-    function settle(attempt: Attempt, received?: HolderSendResult): ResponseBody {
-      const write = received?.actionId === request.id ? received : undefined;
+    function settle(tracked: Attempt | undefined, received?: HolderSendResult): ResponseBody {
+      const attempt: Partial<Attempt> = tracked ?? {};
+      const write = received?.actionId === actionId ? received : undefined;
       const submit = write?.submit;
       attempt.refused = write?.paste.outcome === 'zero' && submit?.outcome === 'zero' ? write.paste.reason : undefined;
       attempt.writePending = attempt.refused === undefined &&
@@ -190,12 +199,13 @@ export function createTuiSession(
       const reason = attempt.refused ?? (submit && 'reason' in submit ? submit.reason : 'holder_write_effect_unknown');
       attempt.issue = attempt.enter === 'written' ? 'native_receipt_pending' : reason;
       if (attempt.refused !== undefined && evidence.active === attempt) evidence.active = undefined;
-      frame('input', { ...inputState(attempt), write }, [], undefined, request.id);
+      const native = { ...(tracked ? inputState(tracked) : { enter: attempt.enter }), write };
+      if (tracked) frame('input', native, [], undefined, request.id);
       void refresh();
       if (attempt.refused !== undefined) return { kind: 'rejected', code: 'runtime_refused', reason, native: { write } };
       if (attempt.enter !== 'written') return { kind: 'rejected', code: 'runtime_refused', reason,
-        native: { ...inputState(attempt), write, kind: 'verifying', retryable: false } };
-      return { kind: 'accepted', native: { ...inputState(attempt), write } };
+        native: { ...native, kind: 'verifying', retryable: false } };
+      return { kind: 'accepted', native };
     }
   }
 
@@ -234,15 +244,17 @@ export function createTuiSession(
     abort: () => kernel.control({ kind: 'abort' }, async () => {
       if (!host.conditionalInterrupt && !host.nativeInterrupt) return rejected('host has no native interruption', 'unsupported');
       const expected = evidence.current;
-      if (evidence.gap || expected?.state !== 'working' || controlling || !evidence.round?.attempt || evidence.round.attempt.conflict ||
-          !unresolved(evidence.round.attempt) || evidence.round.attempt.writePending || evidence.round.attempt.enter === 'not_sent') {
+      if (evidence.gap || expected?.state !== 'working' || controlling || !evidence.round) {
         return rejected('no stable active root turn', 'no_active_turn');
       }
       const r = evidence.round;
       controlling = true;
       try {
-        if (host.conditionalInterrupt) {
-          const a = r.attempt!;
+        if (!host.nativeInterrupt) {
+          const a = r.attempt;
+          if (!a || a.conflict || !unresolved(a) || a.writePending || a.enter === 'not_sent') {
+            return rejected('no stable active root turn', 'no_active_turn');
+          }
           const path = await host.nativeSessionFile();
           const batch = path === a.path ? await readTranscript(path, binding, profile, a.from) : null;
           const roots = batch?.entries.filter(isRoot);

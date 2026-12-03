@@ -71,6 +71,7 @@ export class OrcaPtyHost implements PtyHost {
   }
 
   get nativeInterrupt(): boolean { return !!this.target.transcriptPath }
+  readonly durableSendReceipts = true
 
   status(): Promise<PtySnapshot> {
     if (this.disposed) return Promise.reject(new Error('PTY observation is disposed'))
@@ -227,6 +228,9 @@ export class OrcaPtyHost implements PtyHost {
   async interrupt(): Promise<PtyEffect> {
     if (!this.nativeInterrupt) return { kind: 'refused', reason: 'Native interruption is unavailable' }
     await this.status()
+    if ((await this.readAgent()).snapshots.at(-1)?.state !== 'working') {
+      return { kind: 'refused', reason: 'Native PTY is no longer working' }
+    }
     await this.client.request('write', { sessionId: this.binding.address, data: '\x1b' })
     return { kind: 'accepted' }
   }

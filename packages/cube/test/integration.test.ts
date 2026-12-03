@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { access, readFile, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import type { RequestBody, Runtime } from '@botiverse/oar';
 import { AppServerHost } from 'agent-codex-host';
 import { isTuiSession } from 'agent-tui-runtime';
 import { cubeRuntimes, upstreamVersions } from '../src/index.ts';
 
+const exec = promisify(execFile);
+const takeoverClient = fileURLToPath(new URL('./takeover-client.ts', import.meta.url));
 const service = new URL('../../pty-holder/dist/service.js', import.meta.url);
 const fixture = fileURLToPath(new URL('./fake-tui.ts', import.meta.url));
 const codexFixture = fileURLToPath(new URL('../../codex-hosted/test/mock-app-server.ts', import.meta.url));
@@ -40,8 +44,7 @@ async function setup(t: TestContext) {
   return { cwd, codex };
 }
 
-for (const agent of ['claude', 'agy'] as const) test(`registry ${agent} through an external v68 holder`, { timeout: 20000 }, async t => {
-  const { cwd, codex } = await setup(t);
+async function startHolder(t: TestContext, cwd: string) {
   const runtimeDir = join(cwd, 'h');
   const daemon = spawn(process.execPath, ['--input-type=module', '-e', `
     import { serve } from ${JSON.stringify(service.href)};
@@ -55,6 +58,12 @@ for (const agent of ['claude', 'agy'] as const) test(`registry ${agent} through 
     try { await exited; } finally { clearTimeout(force); }
   });
   assert.equal((await once(daemon, 'message', { signal: AbortSignal.timeout(5000) }))[0].type, 'ready');
+  return runtimeDir;
+}
+
+for (const agent of ['claude', 'agy'] as const) test(`registry ${agent} through an external v68 holder`, { timeout: 20000 }, async t => {
+  const { cwd, codex } = await setup(t);
+  const runtimeDir = await startHolder(t, cwd);
   const make = () => cubeRuntimes({ codex, tui: () => ({
     runtimeDir, agent, executable: [process.execPath, fixture, agent],
     claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
@@ -90,6 +99,64 @@ for (const agent of ['claude', 'agy'] as const) test(`registry ${agent} through 
     assert.equal((await session.awaitTurnEnd(background.seq, promptInputId(background.request.body), 7000)).kind, 'ended');
     assert.equal(session.nativeStatus().snapshot?.reason, '本轮已结束·等待后台');
   }
+});
+
+const handoffInputId = '92ba7437-0ac5-48dc-ac34-c87c999c7861';
+
+type ClientReport = {
+  clientPid: number;
+  binding: NonNullable<ReturnType<import('agent-tui-runtime').TuiSession['nativeStatus']>['snapshot']>['binding'];
+  path: string;
+  outcome?: string;
+  actionId?: string;
+  abortKind?: string;
+  abortReason?: string;
+  nextOutcome?: string;
+};
+
+async function takeover(cwd: string, agent: string, phase: string, resume?: string): Promise<ClientReport> {
+  const { stdout } = await exec(process.execPath, [takeoverClient, cwd, agent, phase, handoffInputId, resume ?? ''], { timeout: 15000 });
+  return JSON.parse(stdout);
+}
+
+function assertSamePty(before: ClientReport, after: ClientReport) {
+  assert.notEqual(after.clientPid, before.clientPid);
+  assert.deepEqual(after.binding, before.binding);
+  assert.equal(after.path, before.path);
+}
+
+for (const agent of ['claude', 'agy']) test(`cross-process ${agent} retry reuses the holder receipt without writing`, { timeout: 25000 }, async t => {
+  const { cwd } = await setup(t);
+  const runtimeDir = await startHolder(t, cwd);
+  const started = await takeover(cwd, agent, 'unacknowledged');
+  const db = new DatabaseSync(join(runtimeDir, 'write-receipts.sqlite'), { readOnly: true });
+  t.after(() => db.close());
+  const entered = db.prepare("SELECT action_id, written FROM write_receipt WHERE session_id = ? AND stage = 'submit' AND outcome = 'full'");
+  const actions = () => entered.all(started.binding.address);
+  await until(() => actions().length === 1, 'first Enter has a durable receipt');
+  const [original] = actions();
+  const replay = await takeover(cwd, agent, 'retry', started.binding.nativeId);
+  assertSamePty(started, replay);
+  assert.equal(replay.outcome, 'accepted');
+  assert.equal((await readFile(started.path, 'utf8')).split('input=' + handoffInputId + ' ').length - 1, 1,
+    'the native CLI saw just one input with the retried ID');
+  assert.equal(replay.actionId, original.action_id);
+  assert.equal(original.written, 1);
+  assert.equal(replay.nextOutcome, 'accepted', 'the same restarted client can submit a new input after replay');
+  assert.equal(actions().length, 2, 'one Enter for each distinct input, including the new input after replay');
+});
+
+test('cross-process Claude takeover interrupts an already working native round', { timeout: 25000 }, async t => {
+  const { cwd } = await setup(t);
+  await startHolder(t, cwd);
+  const started = await takeover(cwd, 'claude', 'leave-working');
+  const resumed = await takeover(cwd, 'claude', 'abort', started.binding.nativeId);
+  assertSamePty(started, resumed);
+  assert.equal(resumed.abortKind, 'accepted', resumed.abortReason);
+  const rows = (await readFile(started.path, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(rows[0]?.uuid);
+  assert.equal(rows[1]?.interruptedMessageId, rows[0].uuid);
+  assert.equal(rows[1]?.message.content, '[Request interrupted by user]');
 });
 
 test('registry Codex uses the native app-server prompt, steer and interrupt', { timeout: 15000 }, async t => {

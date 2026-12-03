@@ -88,3 +88,12 @@ agy 缺少 `continuationActive` 的普通 Stop 能结案。后台托盘与静默
 按 `pty-holder-protocol → pty-holder → pty-holder-write → pty-holder-mirror → 其余包` 执行。protocol 当前没有独立测试入口。holder 的标准测试先构建 `dist`，随后 mirror 才运行。
 
 以 `git archive 5b4b5495` 解包，确认测试前不存在 `packages/pty-holder/dist`。在副本运行新版脚本的离线安装、版本摘要生成和测试阶段，退出 0。七包 293/293，其中 holder 13/13、写包 22/22、mirror 7/7。脚本另通过 `bash -n`。
+
+### CUBE-INTEGRATE-1 FIX-1
+
+先在 `a0fba40d` 上加入独立 Node 客户端的接管测试。修前 Claude 和 agy 的同一 `inputId` 均产生两条原生输入，Claude 接管正在执行的回合时返回 `no stable active root turn`，三项均失败。 [审计](</Users/sun/Code/exp-relay/gates/CUBE-INTEGRATE-1-AUDIT.md>)
+
+- 写入 `actionId` 使用原生会话 ID 和 `inputId` 的确定性 SHA-256，OAR request ID 仍用于关联本次客户端事件。在创建新尝试前查询 holder 已有结算。重投返回原 action 回执，新客户端可继续投递另一笔输入。修后两种 profile 各只有一条对应的原生输入、一次 Enter。持久化仍使用 holder 的原回执账本。
+- 新客户端接回正在 working 的 PTY 后可以发 Esc。holder 发键前重新读取原生 working，返回的 accepted 只表示该次按键已送入。测试在同一原生会话、PTY PID、代次和转录路径上确认 Stop 回到 idle，并从同一根的原生转录解码出 aborted。已有归属的回合仍沿用原结束裁决。
+- 新增及改写生产差异共 29 行，均为本轮批准的接线。两份 TUI `pty-host.ts` 和 `profile.ts` 分别逐字节一致。受影响四包测试合计 255/255，其中 cube 7、holder 13、tui-runtime 117、tui-runtime-agy 118。holder 和两套 TUI 严格 TypeScript 检查通过。cube 指向 holder 源码时通过严格检查，直接通过包导出仍命中审计记录的 TS7016 声明缺口。
+- 确定性 action ID 适用于本修复发送的动作。使用旧随机 action ID 写入的回执无法通过新键直接查回。本轮使用假 CLI 和独立 v68 holder 验收。
