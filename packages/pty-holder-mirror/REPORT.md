@@ -14,13 +14,13 @@ HOST-3 已交付基于 Orca v68 的通用终端镜像，专项验证通过，等
 
 ## 专项验收
 
-在 `packages/pty-holder-mirror` 使用 macOS 上的 Node v25.9.0。固定复跑的 HOST-1 `dist/service.js` SHA256 为 `5c16ae0e72bf1f1f130cfdf3c8f708ccd8e78be9a6b47869900cd34284476f24`，命令运行前后摘要一致。
+在 `packages/pty-holder-mirror` 使用 macOS 上的 Node v25.9.0。固定复跑的 HOST-1 `dist/service.js` SHA256 为 `f5a4bab161b9263f238e7d0ec0fbccd96e8e4aef5d255289056226007e6f15a0`，命令运行前后摘要一致。HOST-1 通报该构建使用 HOST-2 `6173aa51`。
 
 | 实际命令 | 结果 |
 | --- | --- |
 | `npm ci --ignore-scripts --no-audit --no-fund` | 退出 0，在包含共享 L0 包的验证布局按锁文件安装。 |
 | `PTY_HOLDER_ENTRY=…/dist/service.js npm test` | 退出 0，3 项通过。验证 checkpoint 加增量恢复正常滚屏和备选屏，查询按每个可能切点分片，真实 Bash PTY 两镜像并行、只读写入和 resize 拒绝、租约竞争和转移、raw 粘贴/鼠标/焦点从镜像到 owner、DA1 只应答一次、客户端背压、镜像客户端收到注入的 v68 dataGap 后触发补快照、真实 stream socket 断线恢复、关闭镜像后 PID/代际保留、旧镜像拒绝同名替代 PTY。 |
-| `PTY_HOLDER_ENTRY=…/dist/service.js npm run test:hc` | 退出 0，1 项通过。仅对新建的测试终端 `t4cg` 执行 hc run/read/kill，实际读到 `HOST3-HC-SNAPSHOT` 与 `HOST3-HC-LIVE`。关闭该镜像后，由 bash 启动的 cat 保持同一 PTY PID `25995`。 |
+| `PTY_HOLDER_ENTRY=…/dist/service.js npm run test:hc` | 退出 0，1 项通过。仅对新建的测试终端 `t4cn` 执行 hc run/read/kill，实际读到 `HOST3-HC-SNAPSHOT` 与 `HOST3-HC-LIVE`。关闭该镜像后，由 bash 启动的 cat 保持同一 PTY PID `21482`。 |
 | `git diff --cached --check` | 分层收口提交前退出 0。 |
 | `tsc --noEmit --strict`，Bundler 模块解析 | 退出 0，覆盖镜像生产入口和本包专项测试源码。 |
 
