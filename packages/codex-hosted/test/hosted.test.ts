@@ -10,7 +10,8 @@ import { promisify } from 'node:util';
 import { test, type TestContext } from 'node:test';
 import { createRuntimeRegistry, UnsupportedOptionError, type Session } from '@botiverse/oar';
 import { AppServerHost, CODEX_MODEL, codexTuiArgs, createCodexHostedRuntime, inputAttribution } from '../src/index.ts';
-import { processRecord } from '../src/ownership.ts';
+import { control } from '../src/ownership.ts';
+import { processRecord } from '../src/process-registration.ts';
 import { AppServerClient as NativeClient } from '../src/app-server-client.ts';
 import { RpcError, object, type JsonObject } from '../src/protocol.ts';
 
@@ -114,7 +115,8 @@ test('host names before any seed and verifies resumability', async t => {
   assert.deepEqual(codexTuiArgs(endpoint, thread.threadId),
     ['resume', '--remote', 'unix://' + endpoint.socket, '-m', CODEX_MODEL, thread.threadId]);
   const { client } = await tui(t, endpoint.socket, thread.threadId);
-  const relevant = (await wireLog(client)).filter(entry => entry.params.threadId === thread.threadId);
+  const relevant = (await wireLog(client)).filter(entry =>
+    entry.params.threadId === thread.threadId && entry.method !== 'thread/read');
   assert.deepEqual(relevant.map(entry => entry.method).slice(0, 3), ['thread/name/set', 'turn/start', 'thread/resume']);
 });
 
@@ -322,7 +324,7 @@ test('audit 3: a missing or torn PID record after supervisor loss requires inspe
   assert.notEqual((await host.ensure()).socket, socket);
 });
 
-test('audit 3: a reused PID that leads a new group does not block a fresh generation', async t => {
+test('audit 3: PID reuse needs native exit evidence before a fresh generation', async t => {
   const { host } = await setup(t);
   const { socket } = await host.ensure();
   await host.recycle();
@@ -333,7 +335,7 @@ test('audit 3: a reused PID that leads a new group does not block a fresh genera
   const registration = socket.replace(/\.sock$/, '.pid');
   const saved = await readFile(registration, 'utf8');
   try {
-    const observed = processRecord(livePid);
+    const observed = await processRecord(livePid);
     assert.ok(observed);
     const old = {
       ...observed,
@@ -341,7 +343,8 @@ test('audit 3: a reused PID that leads a new group does not block a fresh genera
       linuxStartTicks: observed.linuxStartTicks === null ? null : String(Number(observed.linuxStartTicks) - 1),
     };
     await writeFile(registration, JSON.stringify(old));
-    assert.notEqual((await host.ensure()).socket, socket);
+    if (process.platform === 'linux') assert.notEqual((await host.ensure()).socket, socket);
+    else await assert.rejects(host.ensure(), /prior backend exit is unconfirmed/);
     assert.doesNotThrow(() => process.kill(livePid, 0));
   } finally {
     unrelated.kill('SIGKILL');
@@ -466,7 +469,7 @@ test('audit 6: native unsubscribe followed by idle resume does not replay the co
   assert.equal((await oar.deliver('New turn')).landed, 'prompted');
 });
 
-test('audit 7: attribution retains queue creator and identifies the editor of final text', async t => {
+test('audit 7: a queue edit by a second peer makes attribution unknown', async t => {
   const { host } = await setup(t);
   const { socket } = await host.ensure();
   const { threadId } = await host.createThread({ name: 'Queue edit' });
@@ -481,9 +484,7 @@ test('audit 7: attribution retains queue creator and identifies the editor of fi
   await client.request('test/finish', { threadId });
   const attribution = () => oar.records().map(inputAttribution).find(value => value?.clientId === queued.inputId);
   await until(() => !!attribution(), 'record includes drained queue input');
-  assert.equal(attribution()?.source, 'human');
-  assert.equal(object(attribution()).createdBy, 'oar');
-  assert.equal(object(attribution()).lastModifiedBy, 'human');
+  assert.equal(attribution()?.source, 'unknown');
 });
 
 test('audit 8: explicit environment participates in launch identity without plaintext in the owner record', async t => {
@@ -505,4 +506,103 @@ test('audit 10: the deployed provenance record attributes the copied Orca module
     assert.ok(provenance.includes(file));
   }
   assert.ok(provenance.includes('833d887e'));
+});
+
+
+for (const canRead of [true, false]) {
+  test('FIX-2 1: unanswered start ' + (canRead ? 'clears after native idle without history' : 'terminates when thread/read times out'), async t => {
+    const { host } = await setup(t);
+    const { socket } = await host.ensure();
+    const { threadId } = await host.createThread({ name: 'Unanswered turn' });
+    const { client } = await tui(t, socket, threadId);
+    const { client: admin } = await AppServerClient.connect(socket);
+    t.after(() => admin.close());
+    await client.request('test/hold-start', {});
+    const input = messages('Unanswered input', threadId);
+    const pending = client.request('turn/start', input);
+    void pending.catch(() => {});
+    assert.ok((await wireLog(client)).some(packet => packet.params.clientUserMessageId === input.clientUserMessageId));
+    client.close();
+    await assert.rejects(pending);
+    await delay(100);
+    await admin.request('test/discard-start', {});
+    const oar = await open(t, host, threadId);
+    assert.equal(oar.status().value.kind, 'idle');
+    if (!canRead) await admin.request('test/withhold-thread-read', {});
+    try {
+      const result = await Promise.race([
+        oar.deliver('Start after native idle', { when: 'when_idle' }),
+        delay(canRead ? 1800 : 6500, undefined, { ref: false }),
+      ]);
+      assert.ok(result, 'when_idle must settle before the caller deadline');
+      assert.equal(result.landed, canRead ? 'prompted' : 'rejected');
+      if (result.landed === 'rejected') {
+        assert.match(result.reason, /could not confirm idle/i);
+        const response = result.result?.response.body;
+        assert.equal(object(object(response).native).code, -32074);
+      }
+    } finally {
+      await oar.dispose();
+    }
+  });
+}
+
+test('FIX-2 2: attached manager can recycle after same-path executable replacement', async t => {
+  const { opts, hosts } = await setup(t);
+  const command = join(opts.cwd, 'codex-fixture');
+  const script = '#!/bin/sh\nexec "' + mock + '" "$@"\n';
+  await writeFile(command, script, { mode: 0o700 });
+  const host = new AppServerHost({ ...opts, command });
+  hosts.splice(0, hosts.length, host);
+  await host.ensure();
+  const pid = (await host.health())?.backendPid;
+  await rename(command, command + '.old');
+  await writeFile(command, script, { mode: 0o700 });
+  try {
+    await assert.rejects(new AppServerHost({ ...opts, command }).ensure(), /different launch settings/);
+    assert.equal((await host.health())?.backendPid, pid);
+    await host.recycle();
+  } finally {
+    await rename(command + '.old', command);
+  }
+});
+
+test('FIX-2 3: unknown backend identity cannot authorize a stop', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { client } = await AppServerClient.connect(socket);
+  t.after(() => client.close());
+  const pid = (await client.request('test/withhold-process-identity', {})).pid;
+  assert.ok(typeof pid === 'number' && pid > 0);
+  const owner = JSON.parse(await readFile(socket.replace(/\.sock$/, '.owner'), 'utf8')) as { launchNonce: string };
+  try {
+    await assert.rejects(control(socket, '/stop', 'POST', 1500, owner.launchNonce), /unconfirmed/);
+    assert.doesNotThrow(() => process.kill(pid, 0));
+  } finally {
+    try { process.kill(pid, 'SIGKILL'); } catch {}
+    await until(() => {
+      try { process.kill(pid, 0); return false; } catch { return true; }
+    }, 'fixture backend exits for teardown');
+  }
+});
+
+test('FIX-2 4: queue conversion keeps native user ID and shared client metadata', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Metadata' });
+  const { client } = await tui(t, socket, threadId);
+  await client.request('turn/start', messages('Running turn', threadId));
+  const next = { ...messages('Queued turn', threadId), responsesapiClientMetadata: { source: 'fixture' } };
+  await client.request('turn/start', next);
+  const list = await client.request('thread/queue/list', { threadId });
+  const [queued] = list.queuedSubmissions as JsonObject[];
+  assert.equal(queued?.clientUserMessageId, next.clientUserMessageId);
+  assert.deepEqual(queued?.responsesapiClientMetadata, next.responsesapiClientMetadata);
+});
+
+test('FIX-2 5: recycling removes the public socket still owned by the generation', async t => {
+  const { host } = await setup(t);
+  const { socket } = await host.ensure();
+  await host.recycle();
+  await assert.rejects(lstat(socket), { code: 'ENOENT' });
 });

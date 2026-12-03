@@ -3,10 +3,11 @@ import {
   CODEX_MODEL, INPUT_SOURCE, TURN_BUSY, TURN_QUEUED, TURN_UNCONFIRMED,
   object, rpcId, rpcMessage, type ClientRole, type InputSource, type JsonObject, type ModelRejection, type RpcId,
 } from './protocol.ts';
-import { approvedRoute, localReplies, permitted, pinModel } from './rpc-policy.ts';
+import { approvedRoute, permitted, pinModel } from './rpc-policy.ts';
+import { localReplies, queueAddFields } from './rpc-policy-data.ts';
 import { connectUnixWebSocket, type UnixWebSocket } from './unix-websocket.ts';
 import { CodexAppServerTimeoutError } from './orca/codex-app-server-request-error.ts';
-import { codexTurnId } from './orca/codex-shared-server-frames.ts';
+import { codexOpenedThreadId, codexTurnId, field } from './orca/codex-shared-server-frames.ts';
 import { createDeferred } from './orca/browser-screencast-binary-control-test-harness.ts';
 import { CodexSharedServerLease } from './orca/codex-shared-server-lease.ts';
 import { CodexSharedServerRequests } from './orca/codex-shared-server-requests.ts';
@@ -15,19 +16,17 @@ import { CODEX_SHARED_SERVER_HUNG_MS } from './orca/codex-shared-server-hang-wat
 import { readCodexSharedThread } from './orca/codex-shared-server-open-work.ts';
 import { CodexSharedServerTurns } from './orca/codex-shared-server-turns.ts';
 
-interface QueueReceipt {
-  queueKey: string;
-  createdBy: InputSource;
-  lastModifiedBy: InputSource;
+interface Receipt {
+  peer: symbol;
+  source: InputSource;
 }
 
 interface Pending {
   method: string;
   threadId?: string;
-  revision?: number;
-  start?: { resolve: () => void; reject: (error: Error) => void };
+  start?: ReturnType<typeof createDeferred<void>>;
   timer?: ReturnType<typeof setTimeout>;
-  editKey?: string;
+  receipt?: Receipt;
   queuedStart?: boolean;
 }
 
@@ -37,7 +36,6 @@ const OPEN_METHODS = new Set(['thread/start', 'thread/resume']);
 const MAX_RECEIPTS = 8192;
 
 function remember<T>(map: Map<string, T>, key: string, value: T): void {
-  map.delete(key);
   map.set(key, value);
   if (map.size > MAX_RECEIPTS) map.delete(map.keys().next().value!);
 }
@@ -46,18 +44,10 @@ export class ModelGuard {
   private readonly backend: string;
   private readonly onReroute: () => void;
   private readonly turns = new CodexSharedServerTurns();
-  private readonly peers = new Map<UnixWebSocket, CodexSharedServerLease>();
+  private readonly peers = new Map<UnixWebSocket, Map<string, JsonObject>>();
   private readonly keep = new CodexSharedServerKeep();
-  private readonly unobserved = new Set<string>();
-  private readonly active = new Map<string, JsonObject>();
-  private readonly knownBusy = new Set<string>();
-  private readonly revisions = new Map<string, number>();
-  private readonly verifiedThreads = new Set<string>();
-  private readonly named = new Set<string>();
-  private readonly sources = new Map<string, InputSource>();
-  private readonly queue = new Map<string, QueueReceipt>();
-  private readonly queueIds = new Map<string, string>();
-  private readonly editing = new Set<string>();
+  private readonly verifiedThreads = new Map<string, boolean>();
+  private readonly sources = new Map<string, Receipt>();
   private readonly attempts: ModelRejection[] = [];
   private closed = false;
 
@@ -77,48 +67,18 @@ export class ModelGuard {
     this.turns.endAll();
   }
 
-  waitForIdle(threadId: string, ms: number): Promise<boolean> {
-    return this.turns.waitUntil(() => this.closed || !this.busy(threadId), ms, threadId)
-      .then(idle => idle && !this.closed);
-  }
-
-  private busy(threadId: string): boolean {
-    return this.turns.anyStartPending([threadId]) || !!this.turns.runningOn(threadId) || this.knownBusy.has(threadId);
-  }
-
-  private bump(threadId: string): void {
-    this.revisions.set(threadId, (this.revisions.get(threadId) ?? 0) + 1);
-    this.turns.changed(threadId);
-  }
-
-  private unobserve(subscriptions: Set<string>, threadId: string): void {
-    subscriptions.delete(threadId);
-    if (![...this.peers.values()].some(lease => lease.threads.has(threadId))) {
-      this.active.delete(threadId);
-      this.unobserved.add(threadId);
-    }
-  }
-
-  private snapshot(threadId: string, thread: JsonObject): void {
-    const status = object(thread.status).type;
-    if (status === 'idle' || status === 'notLoaded') {
-      this.turns.noteIdle(threadId);
-      this.active.delete(threadId);
-      this.knownBusy.delete(threadId);
-    } else if (status === 'active') this.knownBusy.add(threadId);
-    this.turns.changed(threadId);
+  private activeFrame(threadId: string): JsonObject | undefined {
+    const turnId = this.turns.runningOn(threadId);
+    return [...this.peers.values()].map(cache => cache.get(threadId))
+      .find(frame => frame && codexTurnId(frame.params) === turnId);
   }
 
   async attach(front: UnixWebSocket, role: ClientRole): Promise<void> {
     if (this.closed) { front.close(1012); return; }
-    const origin: InputSource = role === 'tui' ? 'human' : role;
-    const lease = new CodexSharedServerLease(() => {
-      this.peers.delete(front);
-      for (const threadId of lease.threads) this.unobserve(lease.threads, threadId);
-    });
-    const subscriptions = lease.threads;
-    const unsubscribed = new Set<string>();
-    this.peers.set(front, lease);
+    const lease = new CodexSharedServerLease(() => { this.peers.delete(front); });
+    const seen = new Map<string, JsonObject>();
+    const peer = Symbol(role);
+    this.peers.set(front, seen);
     front.onClose(() => lease.endQuietly());
     try {
       const upstream = await connectUnixWebSocket(this.backend);
@@ -126,27 +86,15 @@ export class ModelGuard {
       const pending = new Map<RpcId, Pending>();
       const reads = new Map<RpcId, (reply: JsonObject) => void>();
       const serverRequests = new CodexSharedServerRequests();
-      const seen = new Map<string, string>();
       const send = (message: JsonObject) => front.send(JSON.stringify(message));
       const refuse = (id: unknown, code: number, message: string, data?: JsonObject) =>
         rpcId(id) ? send({ id, error: { code, message, data } }) : Promise.resolve(false);
-      const settleUnconfirmed = (entry: Pending) => {
-        clearTimeout(entry.timer);
-        entry.start?.reject(new CodexAppServerTimeoutError('Native turn start is unconfirmed'));
-        if (entry.editKey) {
-          this.editing.delete(entry.editKey);
-          const clientId = this.queueIds.get(entry.editKey);
-          if (clientId && entry.threadId) {
-            const receipt = this.queue.get(entry.threadId + '\0' + clientId);
-            if (receipt) receipt.lastModifiedBy = 'unknown';
-          }
-        }
-      };
       lease.outstanding.add(() => {
         for (const entry of pending.values()) {
           clearTimeout(entry.timer);
-          if (!this.closed) settleUnconfirmed(entry);
-          else entry.start?.resolve();
+          if (this.closed) entry.start?.resolve();
+          else entry.start?.reject(new CodexAppServerTimeoutError('Native turn start is unconfirmed'));
+          if (entry.receipt) entry.receipt.source = 'unknown';
         }
         pending.clear();
         for (const read of reads.values()) read({});
@@ -173,7 +121,7 @@ export class ModelGuard {
           }
         },
       }, { live: () => front.alive && upstream.alive });
-      const readThread = (threadId: string) => readCodexSharedThread(metadata, threadId).catch(() => ({} as JsonObject));
+      const readThread = (threadId: string) => readCodexSharedThread(metadata, threadId).catch((): JsonObject => ({}));
 
       front.read(async text => {
         const message = rpcMessage(text);
@@ -196,14 +144,13 @@ export class ModelGuard {
         const local = localReplies.get(method);
         if (local) { await send({ id, result: local }); return; }
         const threadId = typeof params.threadId === 'string' ? params.threadId : undefined;
-        if (method === 'thread/resume' && threadId && !this.named.has(threadId)) {
+        if (method === 'thread/resume' && threadId && !this.verifiedThreads.get(threadId)) {
           const thread = await readThread(threadId);
           if (!approvedRoute(thread) || typeof thread.name !== 'string' || !thread.name.trim()) {
             await refuse(id, -32602, 'Hosted Codex requires a pre-named thread with an approved model and provider');
             return;
           }
-          this.verifiedThreads.add(threadId);
-          this.named.add(threadId);
+          this.verifiedThreads.set(threadId, true);
         }
         if (threadId && (method === 'thread/name/set' || method === 'thread/settings/update') &&
             !this.verifiedThreads.has(threadId)) {
@@ -212,16 +159,24 @@ export class ModelGuard {
         }
 
         let forwarded = method;
-        if (threadId && START_METHODS.has(method) && this.unobserved.has(threadId) &&
-            !this.turns.anyStartPending([threadId])) {
-          const revision = this.revisions.get(threadId);
-          const thread = await readThread(threadId);
-          if (revision === this.revisions.get(threadId)) this.snapshot(threadId, thread);
-        }
         if (threadId && (START_METHODS.has(method) || INPUT_METHODS.has(method) ||
-            method.startsWith('thread/queue/') && method !== 'thread/queue/list')) {
-          if (!this.named.has(threadId)) { await refuse(id, -32602, 'Hosted Codex requires a pre-named thread'); return; }
-          if (START_METHODS.has(method) && this.busy(threadId)) {
+            method.startsWith('thread/queue/') && method !== 'thread/queue/list') &&
+            !this.verifiedThreads.get(threadId)) {
+          await refuse(id, -32602, 'Hosted Codex requires a pre-named thread');
+          return;
+        }
+        const entry: Pending = { method, threadId };
+        if (threadId && START_METHODS.has(method)) {
+          const priorTurn = this.turns.runningOn(threadId);
+          let nativeStatus: unknown;
+          if (!this.turns.anyStartPending([threadId]) || this.turns.awaitingStatus(threadId)) {
+            nativeStatus = field(await readThread(threadId), 'status', 'type');
+            if (this.turns.runningOn(threadId) === priorTurn) this.turns.reconcile(threadId, nativeStatus);
+          }
+          if (this.turns.awaitingStatus(threadId)) {
+            return void await refuse(id, TURN_UNCONFIRMED, 'Native thread/read could not confirm idle after an unanswered start');
+          }
+          if (nativeStatus === 'active' || this.turns.runningOn(threadId) || this.turns.anyStartPending([threadId])) {
             if (role !== 'tui' || method !== 'turn/start') {
               await refuse(id, TURN_BUSY, 'Hosted Codex already has a running or starting turn');
               return;
@@ -229,41 +184,31 @@ export class ModelGuard {
             forwarded = 'thread/queue/add';
           }
         }
+        if (!front.alive || !upstream.alive) return;
+        entry.method = forwarded;
         if (threadId && INPUT_METHODS.has(forwarded)) {
-          const inputId = typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : randomUUID();
-          const key = threadId + '\0' + inputId;
-          const prior = this.sources.get(key);
-          if (prior && prior !== origin) {
-            await refuse(id, -32602, 'The client user message ID already belongs to another source');
-            return;
-          }
-          remember(this.sources, key, origin);
-          params.clientUserMessageId = inputId;
+          if (typeof params.clientUserMessageId !== 'string') params.clientUserMessageId = randomUUID();
+          const key = threadId + '\0input\0' + params.clientUserMessageId;
+          const previous = this.sources.get(key);
+          entry.receipt = { peer, source: role === 'tui' ? 'human' : role };
+          if (previous && previous.peer !== peer) previous.source = entry.receipt.source = 'unknown';
+          remember(this.sources, key, entry.receipt);
         }
-        const entry: Pending = { method: forwarded, threadId };
         if (threadId && START_METHODS.has(forwarded)) {
-          const start = createDeferred<void>();
-          entry.start = start;
-          this.turns.trackStart(threadId, start.promise);
-          this.bump(threadId);
+          entry.start = createDeferred<void>();
+          entry.receipt ??= this.sources.get(threadId + '\0queue\0' + params.queuedSubmissionId);
+          this.turns.trackStart(threadId, entry.start.promise);
         }
-        if (threadId && (forwarded === 'thread/resume' || forwarded === 'thread/read')) {
-          entry.revision = this.revisions.get(threadId);
+        if (threadId && method === 'thread/queue/update') {
+          const edited = this.sources.get(threadId + '\0queue\0' + params.queuedSubmissionId);
+          if (edited && edited.peer !== peer) edited.source = 'unknown';
         }
-        if (threadId && forwarded === 'thread/queue/update' && typeof params.queuedSubmissionId === 'string') {
-          entry.editKey = threadId + '\0' + params.queuedSubmissionId;
-          if (this.editing.has(entry.editKey)) { await refuse(id, TURN_BUSY, 'Queue entry already has an edit in flight'); return; }
-          this.editing.add(entry.editKey);
-        }
-        const timeout = entry.start || INPUT_METHODS.has(forwarded) || entry.editKey ? 30_000 : CODEX_SHARED_SERVER_HUNG_MS;
-        entry.timer = setTimeout(() => {
-          settleUnconfirmed(entry);
-          void refuse(id, TURN_UNCONFIRMED, 'Native Codex did not confirm the operation. It may have been accepted.');
-          front.close(1011);
-        }, timeout);
+        entry.timer = setTimeout(() => front.close(1011), entry.start ? 30_000 : CODEX_SHARED_SERVER_HUNG_MS);
         entry.queuedStart = method !== forwarded;
         pending.set(id, entry);
-        const outgoing = entry.queuedStart ? { threadId, input: params.input, clientUserMessageId: params.clientUserMessageId } : params;
+        const outgoing = entry.queuedStart
+          ? Object.fromEntries(queueAddFields.filter(key => key in params).map(key => [key, params[key]]))
+          : params;
         pinModel(forwarded, outgoing);
         await upstream.send(JSON.stringify({ ...message, method: forwarded, params: outgoing }));
       });
@@ -294,68 +239,36 @@ export class ModelGuard {
         pending.delete(id);
         clearTimeout(entry.timer);
         entry.start?.resolve();
-        if (entry.editKey) this.editing.delete(entry.editKey);
         if (message.error !== undefined) { await send(message); return; }
         const result = object(message.result);
-        const opened = object(result.thread).id;
+        const opened = codexOpenedThreadId(result);
         if (OPEN_METHODS.has(entry.method)) {
           if (!approvedRoute(result)) {
             this.onReroute();
             return;
           }
-          if (typeof opened === 'string') {
-            this.verifiedThreads.add(opened);
-            subscriptions.add(opened);
-            this.unobserved.delete(opened);
-            unsubscribed.delete(opened);
-          }
+          if (opened && !this.verifiedThreads.has(opened)) this.verifiedThreads.set(opened, false);
         }
         if (entry.threadId) {
           const threadId = entry.threadId;
-          if (entry.method === 'thread/name/set') this.named.add(threadId);
-          if (entry.method === 'thread/unsubscribe' &&
-              ['unsubscribed', 'notSubscribed', 'notLoaded'].includes(String(result.status))) {
-            this.unobserve(subscriptions, threadId);
-            unsubscribed.add(threadId);
-            seen.delete(threadId);
+          if (entry.method === 'thread/name/set') this.verifiedThreads.set(threadId, true);
+          if (entry.method === 'thread/unsubscribe') seen.delete(threadId);
+          const submissionId = field(result, 'queuedSubmission', 'id');
+          if (entry.method === 'thread/queue/add' && entry.receipt && typeof submissionId === 'string') {
+            remember(this.sources, threadId + '\0queue\0' + submissionId, entry.receipt);
           }
-          const turn = object(result.turn);
-          if (entry.start && turn.status === 'inProgress' && typeof turn.id === 'string') {
-            this.turns.noteStarted(threadId, turn.id);
-          }
-          if (entry.method === 'thread/queue/add' || entry.method === 'thread/queue/update') {
-            this.recordQueue(threadId, object(result.queuedSubmission), origin, entry.method === 'thread/queue/update');
-          }
+          const active = this.activeFrame(threadId);
           if (entry.queuedStart) {
-            const active = object(object(this.active.get(threadId)?.params).turn);
-            if (active.id === this.turns.runningOn(threadId) && typeof active.id === 'string') {
-              await send({ id, result: { turn: active, queuedSubmission: result.queuedSubmission } });
-            } else {
-              await refuse(id, TURN_QUEUED, 'Input accepted by the native queue', { queued: true });
-            }
+            if (active) await send({ id, result: { ...result, turn: field(active, 'params', 'turn') } });
+            else await refuse(id, TURN_QUEUED, 'Input accepted by the native queue', { queued: true });
             return;
           }
-          if (entry.method === 'thread/resume' || entry.method === 'thread/read') {
-            const thread = object(result.thread);
-            const current = this.revisions.get(threadId);
-            const state = object(thread.status).type;
-            if (entry.revision === current && typeof state === 'string') this.snapshot(threadId, thread);
-            if (entry.method === 'thread/resume' && (entry.revision !== current || state === undefined)) {
-              // Don't hold the receive hop while waiting for the same hop to deliver the read reply.
-              const revision = this.revisions.get(threadId);
-              void readThread(threadId).then(fresh => {
-                if (revision === this.revisions.get(threadId)) this.snapshot(threadId, fresh);
-              });
-            }
-            const active = this.active.get(threadId);
-            const activeId = codexTurnId(object(active?.params));
-            if (entry.method === 'thread/resume' && role === 'oar' && state === 'active' &&
-                active && activeId && seen.get(threadId) !== activeId) {
-              await send(message);
-              seen.set(threadId, activeId);
-              await send(active);
-              return;
-            }
+          if (entry.method === 'thread/resume' && role === 'oar' && active && !seen.has(threadId) &&
+              field(result, 'thread', 'status', 'type') === 'active') {
+            await send(message);
+            seen.set(threadId, active);
+            await send(active);
+            return;
           }
         }
         await send(message);
@@ -363,47 +276,24 @@ export class ModelGuard {
 
       const guard = this;
       async function observe(method: string, threadId: string, params: JsonObject, message: JsonObject): Promise<boolean> {
-        if (unsubscribed.has(threadId)) return false;
         const turnId = codexTurnId(params);
-        if (turnId && (method === 'turn/started' || method === 'turn/completed')) {
-          const running = guard.turns.runningOn(threadId);
-          guard.turns.observe(method, params);
-          const now = guard.turns.runningOn(threadId);
-          if (method === 'turn/started') {
-            if (now !== turnId) return role !== 'oar';
-            guard.active.set(threadId, message);
-            guard.knownBusy.delete(threadId);
-            if (seen.get(threadId) === turnId && role === 'oar') return false;
-            seen.set(threadId, turnId);
-          } else if (now === undefined) {
-            guard.active.delete(threadId);
-            guard.knownBusy.delete(threadId);
-          }
-          if (running !== now || method === 'turn/completed') guard.bump(threadId);
+        guard.turns.observe(method, params);
+        if (method === 'turn/completed') seen.delete(threadId);
+        if (method === 'turn/started') {
+          if (role === 'oar' && (guard.turns.runningOn(threadId) !== turnId ||
+              codexTurnId(seen.get(threadId)?.params) === turnId)) return false;
+          seen.set(threadId, message);
         }
         const item = object(params.item);
         if (method === 'item/started' && role === 'oar' && turnId && item.type === 'userMessage' &&
             typeof item.clientId === 'string' && typeof item.id === 'string') {
-          const key = threadId + '\0' + item.clientId;
-          const queue = guard.queue.get(key);
-          const source = queue && guard.editing.has(queue.queueKey) ? 'unknown' :
-            queue?.lastModifiedBy ?? guard.sources.get(key) ?? 'unknown';
-          await send({ method: INPUT_SOURCE, params: { source, threadId, turnId, itemId: item.id,
-            clientId: item.clientId, ...(queue ? { createdBy: queue.createdBy, lastModifiedBy: source } : {}) } });
+          const source = guard.sources.get(threadId + '\0input\0' + item.clientId)?.source ?? 'unknown';
+          await send({ method: INPUT_SOURCE, params: { source, threadId, turnId, itemId: item.id, clientId: item.clientId } });
         }
         return true;
       }
     } catch {
       front.close(1011);
     }
-  }
-
-  private recordQueue(threadId: string, item: JsonObject, origin: InputSource, edited: boolean): void {
-    if (typeof item.id !== 'string' || typeof item.clientUserMessageId !== 'string') return;
-    const key = threadId + '\0' + item.clientUserMessageId;
-    const queueKey = threadId + '\0' + item.id;
-    remember(this.queueIds, queueKey, item.clientUserMessageId);
-    const createdBy = this.queue.get(key)?.createdBy ?? this.sources.get(key) ?? (edited ? 'unknown' : origin);
-    remember(this.queue, key, { queueKey, createdBy, lastModifiedBy: origin });
   }
 }

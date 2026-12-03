@@ -1,15 +1,18 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   absolutePath, backendIsGone, canonicalPath, control, currentGeneration, executable, generation,
-  REROUTE_MESSAGE, launchEnvKey, privateDirectory, processInstance, readOwner, verifiedEndpoint,
+  launchEnvKey, privateDirectory, readOwner, verifiedEndpoint,
   type Generation, type HostConfig, type Owner,
 } from './ownership.ts';
+import { isRerouted, rerouteLatch } from './rpc-policy.ts';
+import { REROUTE_MESSAGE } from './rpc-policy-data.ts';
+import { processInstance } from './process-registration.ts';
 import { AppServerClient } from './app-server-client.ts';
 import { CODEX_MODEL, RpcError, object, type HostHealth, type JsonObject } from './protocol.ts';
 import { codexSharedServerKey } from './orca/codex-shared-server-key.ts';
@@ -68,6 +71,7 @@ export class AppServerHost {
   private readonly config: HostConfig;
   private readonly env: NodeJS.ProcessEnv;
   private ensuring?: Promise<HostedEndpoint>;
+  private managedNonce?: string;
 
   constructor(options: AppServerHostOptions) {
     if (!process.getuid || !options.project.trim() || options.project.includes('\0')) {
@@ -110,7 +114,7 @@ export class AppServerHost {
   }
 
   async health(): Promise<HostHealth | null> {
-    const owned = await this.owned();
+    const owned = await this.owned(undefined, true);
     if (!owned) return null;
     return this.control(owned, '/probe');
   }
@@ -127,12 +131,12 @@ export class AppServerHost {
 
   async recycle(): Promise<void> {
     await this.ensuring?.catch(() => {});
-    const owned = await this.owned();
+    const owned = await this.owned(undefined, true);
     if (!owned) return;
     await this.control(owned, '/stop', 'POST', this.config.startupMs + 7500);
     const deadline = Date.now() + 4000;
-    while (processInstance(owned.identity) === 'present' && Date.now() < deadline) await delay(25);
-    if (processInstance(owned.identity) !== 'gone') throw new Error('Hosted Codex supervisor did not exit after recycle');
+    while (await processInstance(owned.identity) !== 'gone' && Date.now() < deadline) await delay(25);
+    if (await processInstance(owned.identity) !== 'gone') throw new Error('Hosted Codex supervisor did not exit after recycle');
   }
 
   /** An explicit seed is used only when requested, and must finish before the thread is returned. */
@@ -171,45 +175,31 @@ export class AppServerHost {
     }
   }
 
-  private async owned(sequence = currentGeneration(this.config.directory)): Promise<Owned | null> {
+  private async owned(sequence = currentGeneration(this.config.directory), managing = false): Promise<Owned | null> {
     if (!sequence) return null;
     const slot = generation(this.config.directory, sequence);
     const owner = readOwner(slot);
-    const verdict = processInstance(owner);
+    const verdict = await processInstance(owner);
     if (verdict === 'unknown') throw new Error('Hosted Codex supervisor identity is unknown and needs inspection');
     if (verdict === 'gone') {
       if (!await backendIsGone(slot)) throw new Error('Hosted Codex prior backend exit is unconfirmed and needs inspection');
       return null;
     }
-    if (owner.configHash !== codexSharedServerKey(this.config)) {
+    if (!(managing && this.managedNonce === owner.launchNonce) && owner.configHash !== codexSharedServerKey(this.config)) {
       throw new Error('This project and CODEX_HOME already have a host with different launch settings');
     }
     return { ...slot, identity: owner };
   }
 
-  private control(owned: Owned, path: string, method = 'GET', timeoutMs = 3500, signal?: AbortSignal) {
+  private async control(owned: Owned, path: string, method = 'GET', timeoutMs = 3500, signal?: AbortSignal) {
     if (!verifiedEndpoint(owned, owned.identity)) throw new Error('Hosted Codex endpoint ownership is unconfirmed');
-    return control<HostHealth>(owned.port, path, method, timeoutMs, owned.identity.launchNonce, signal);
-  }
-
-  async waitForIdle(threadId: string, signal: AbortSignal): Promise<boolean> {
-    validateThreadId(threadId);
-    const owned = await this.owned();
-    if (signal.aborted) return false;
-    if (!owned || !verifiedEndpoint(owned, owned.identity)) throw new Error('Hosted Codex endpoint is unavailable');
-    const { idle } = await control<{ idle: boolean }>(
-      owned.port, '/idle/' + threadId, 'GET', 3000, owned.identity.launchNonce, signal,
-    );
-    return idle;
+    const status = await control<HostHealth>(owned.port, path, method, timeoutMs, owned.identity.launchNonce, signal);
+    this.managedNonce = owned.identity.launchNonce;
+    return status;
   }
 
   private async ensureRunning(): Promise<HostedEndpoint> {
-    try {
-      lstatSync(join(this.config.directory, 'model-reroute'));
-      throw new Error(REROUTE_MESSAGE);
-    } catch (failure) {
-      if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure;
-    }
+    if (isRerouted(rerouteLatch(this.config.directory))) throw new Error(REROUTE_MESSAGE);
     const deadline = Date.now() + this.config.startupMs + 7500;
     let lastStatus: HostHealth | undefined;
     let attempted = false;

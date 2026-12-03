@@ -38,6 +38,7 @@ const received: { method: string; params: JsonObject }[] = [];
 const peers = new Map<UnixWebSocket, Set<string>>();
 let held: (() => void) | undefined;
 let hold = false;
+let withholdThreadRead = false;
 let slowInitialize = false;
 
 function threadView(thread: Thread, includeTurns = false): JsonObject {
@@ -213,6 +214,21 @@ server.on('upgrade', (req, socket, head) => {
       reply({});
       return;
     }
+    if (method === 'test/withhold-thread-read') {
+      withholdThreadRead = true;
+      reply({});
+      return;
+    }
+    if (method === 'test/discard-start') {
+      held = undefined;
+      reply({});
+      return;
+    }
+    if (method === 'test/withhold-process-identity') {
+      process.title = 'fixture-withheld';
+      reply({ pid: process.pid });
+      return;
+    }
     if (method === 'test/release-start') {
       held?.();
       held = undefined;
@@ -238,7 +254,7 @@ server.on('upgrade', (req, socket, head) => {
         reply({ goal: null });
         break;
       case 'thread/read':
-        reply({ thread: threadView(thread, params.includeTurns === true), readState: null });
+        if (!withholdThreadRead) reply({ thread: threadView(thread, params.includeTurns === true), readState: null });
         break;
       case 'thread/unsubscribe':
         reply({ status: subscriptions.delete(thread.id) ? 'unsubscribed' : 'notSubscribed' });

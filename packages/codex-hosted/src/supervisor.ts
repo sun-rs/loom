@@ -1,16 +1,19 @@
 import type { ChildProcess } from 'node:child_process';
-import { lstatSync, unlinkSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ModelGuard } from './guard.ts';
 import {
-  CONTROL_NONCE, REROUTE_MESSAGE, generation, processInstance, processRecord, publishRecord, registeredGroupIsGone,
+  CONTROL_NONCE, generation, publishRecord,
   type HostConfig, type Owner,
 } from './ownership.ts';
+import { processInstance, processRecord, registeredGroupIsGone, type ProcessRecord } from './process-registration.ts';
+import { posixProcessGroupHasLiveLeader } from './orca/process-tree-termination.ts';
 import { AppServerClient } from './app-server-client.ts';
-import { CLIENT_ROLE, CODEX_MODEL, type ClientRole, type HostHealth } from './protocol.ts';
+import { CLIENT_ROLE, type ClientRole, type HostHealth } from './protocol.ts';
+import { isRerouted, rerouteLatch } from './rpc-policy.ts';
+import { disabledFeatures, nativeModelFlags, REROUTE_MESSAGE } from './rpc-policy-data.ts';
 import { acceptUnixWebSocket } from './unix-websocket.ts';
 import { writeFileAtomically } from './orca/atomic-file-publication.ts';
 import { CodexAppServerHandshakeExitUnprovenError } from './orca/codex-app-server-handshake-exit-proof.ts';
@@ -19,7 +22,7 @@ import { codexSharedServerKey } from './orca/codex-shared-server-key.ts';
 import { CodexSharedServerPool } from './orca/codex-shared-server-pool.ts';
 import {
   DaemonEndpointUnavailableError, getDaemonSocketBindPath, publishDaemonEndpoint,
-  readDaemonEndpointOwnershipState, readDaemonSocketIdentity, type DaemonSocketIdentity,
+  readDaemonEndpointOwnershipState, readDaemonSocketIdentity, unlinkOwnedDaemonSocket, type DaemonSocketIdentity,
 } from './orca/daemon-endpoint-ownership.ts';
 import { probeSocketConnect } from './orca/daemon-endpoint-probe.ts';
 
@@ -45,18 +48,15 @@ function respond(response: ServerResponse, data: unknown, statusCode = 200): voi
 async function supervise(config: HostConfig, sequence: number, launchNonce: string): Promise<void> {
   process.umask(0o077);
   const slot = generation(config.directory, sequence);
-  const identity = processRecord(process.pid);
+  const identity = await processRecord(process.pid);
   if (!identity) throw new Error('Cannot identify the Codex supervisor process instance');
   const owner: Owner = { ...identity, configHash: codexSharedServerKey(config), launchNonce };
   if (!publishRecord(slot.owner, JSON.stringify(owner))) return;
 
   const markStopped = () => writeFileAtomically(slot.backendPid, '{"state":"stopped"}', { mode: 0o600 });
   markStopped();
-  const latch = join(config.directory, 'model-reroute');
-  let rerouted = false;
-  try { lstatSync(latch); rerouted = true; } catch (failure) {
-    if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure;
-  }
+  const latch = rerouteLatch(config.directory);
+  let rerouted = isRerouted(latch);
   let state: HostHealth['state'] = rerouted ? 'failed' : 'starting';
   let error = rerouted ? REROUTE_MESSAGE : undefined;
   let version: string | undefined;
@@ -91,10 +91,8 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
     });
     const args = [
       'app-server', '--listen', 'unix://' + raw,
-      '-c', 'model="' + CODEX_MODEL + '"', '-c', 'model_provider="openai"',
-      '-c', 'review_model="' + CODEX_MODEL + '"', '-c', 'experimental_realtime_ws_model="' + CODEX_MODEL + '"',
-      '-c', 'approval_policy="never"', '-c', 'sandbox_mode="' + config.sandbox + '"',
-      ...[...new Set(['multi_agent', 'multi_agent_v2', 'step_model_switching', 'memory_tool', ...config.disabledFeatures])]
+      ...nativeModelFlags, '-c', 'sandbox_mode="' + config.sandbox + '"',
+      ...[...new Set([...disabledFeatures, ...config.disabledFeatures])]
         .flatMap(feature => ['--disable', feature]),
     ];
     if (config.effort) args.push('-c', 'model_reasoning_effort="' + config.effort + '"');
@@ -112,22 +110,23 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
       get draining() { return current.exited || stopping() || rerouted; },
       async stop(): Promise<boolean> {
         if (retired) return true;
-        const record = child.pid ? processRecord(child.pid) : null;
-        if (registration && record && record.state !== 'Z' && processInstance(registration) === 'gone') {
-          if (!await registeredGroupIsGone(registration)) return false;
-        } else if (!await killCodexAppServerProcessTree(child)) return false;
+        if (!registration) {
+          if (child.connected) child.disconnect();
+        } else if (!await registeredGroupIsGone(registration)) {
+          const record = registration;
+          if (await processInstance(record, 'app-server') === 'unknown' || !await killCodexAppServerProcessTree(child, async () => {
+            const verdict = await processInstance(record, 'app-server');
+            return verdict === 'present' || verdict === 'gone' && !await posixProcessGroupHasLiveLeader(record.pid);
+          })) return false;
+        }
         await closed;
         markStopped();
         retired = true;
-        if (readDaemonEndpointOwnershipState(raw, current.rawIdentity) === 'owned') {
-          try { unlinkSync(raw); } catch (failure) {
-            if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure;
-          }
-        }
+        unlinkOwnedDaemonSocket(raw, current.rawIdentity);
         return true;
       },
     };
-    let registration: ReturnType<typeof processRecord> = null;
+    let registration: ProcessRecord | null = null;
     const closed = new Promise<void>(resolve => {
       child.once('error', () => { if (child.connected) child.disconnect(); });
       child.once('close', (code, signal) => {
@@ -140,16 +139,17 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
         resolve();
       });
     });
-    child.once('spawn', () => {
-      if (stopping()) { child.disconnect(); return; }
+    child.once('spawn', async () => {
+      if (stopping()) { if (child.connected) child.disconnect(); return; }
       try {
-        const observed = child.pid ? processRecord(child.pid) : null;
+        const observed = child.pid ? await processRecord(child.pid) : null;
+        if (!child.connected || stopping()) return;
         registration = observed && { ...observed, entryPath: raw, launchNonce: basename(raw) };
         if (!registration) throw new Error('Backend instance identity is unknown');
         writeFileAtomically(slot.backendPid, JSON.stringify(registration), { mode: 0o600 });
         child.send('go', failure => { if (failure && child.connected) child.disconnect(); });
       } catch {
-        child.disconnect();
+        if (child.connected) child.disconnect();
       }
     });
     return pool.track(current);
@@ -221,6 +221,7 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
     stoppingWork ??= (async () => {
       if (backend && !await pool.stop(backend)) throw new Error('App-server process group exit is unconfirmed');
       await operation;
+      unlinkOwnedDaemonSocket(slot.port, endpoint);
       endpoint = null;
       server.close();
     })().catch(failure => {
@@ -254,10 +255,6 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
       respond(res, status());
     } else if (req.method === 'GET' && req.url === '/probe') {
       respond(res, await healthProbe());
-    } else if (req.method === 'GET' && req.url?.startsWith('/idle/')) {
-      const threadId = req.url.slice('/idle/'.length);
-      if (state !== 'ready' || !backend) respond(res, { error: 'Hosted Codex backend is unavailable' }, 503);
-      else respond(res, { idle: await backend.guard.waitForIdle(threadId, 1000) });
     } else if (req.method === 'POST' && req.url === '/restart') {
       await restart();
       respond(res, status());

@@ -131,3 +131,40 @@ Super 重新开放额度后，在默认 CODEX_HOME 用 Codex 0.173.0 和 hc 0.1.
 | 后端重启恢复 | 宿主 PID 53991 与公开 socket 保持，后端从 54090 变为 72111。原生 TUI 恢复 71 历史，接回复用同一线程。OAR 的新回合收到原生助手 item 83，TUI 同时显示 83。 |
 
 两代守卫拒绝日志仅含 `account/rateLimits/read`、`app/installed` 和 `thread/readState/update`，未记录 Luna 或改路。Codex 原生 trace-safe 日志有 11 条 `codex.websocket_request`，模型全为 Sol。两代和各场景共 5 个原生 rollout trace，7 条 `inference_started` 全为 Sol，0 行解析失败。OAR 先手中断的 TUI 回合收到 `interrupted`，该回合未记录推理启动。模型证据只取 native 日志和 trace 元数据，未读取请求 payload、凭据或提供方调用清单。验收探针只在守卫前转发原始 TUI 报文，记录请求字段名，产品路径未改。 [Codex 原生 trace 格式](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/rollout-trace/src/raw_event.rs) · [Codex 原生请求日志](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/otel/src/events/session_telemetry.rs)
+
+## FIX-2
+
+FIX-1 真机记录独立提交为 `b5acbcc8`。本轮在相同 Orca、OAR 和 ws 版本上修复五项回归。先补六个用例并在旧实现跑红，覆盖五项发现以及未应答 start 的两种结果。随后按 Super 对③的最终裁定，将第一项用例改为验证权威 idle 与原生读取超时。
+
+| 复审项 | 修复和验收 |
+| --- | --- |
+| 1 未应答 start | 断连将受影响的输入归属置为 `unknown`。准入以原生 `thread/read` 为准。权威 idle 可放行下一轮。读超时返回可识别的 `TURN_UNCONFIRMED`（`-32074`）。`when_idle` 对跨端准入忙态保留 15 秒重试窗口，已发往原生的操作由原生回包或连接关闭结算。 |
+| 2 同路径替换启动程序 | 原管理方凭已验证的代际 nonce 和端点身份继续 health、recycle。新调用方仍检查启动指纹。用相同内容和权限的不同 inode 复现。 |
+| 3 PID 归属未知 | 用 Orca 原始三态裁决和 Linux start ticks、boot ID 原件。macOS 参数或启动时间失配保持 `unknown`。在 TERM 和 KILL 前再次验证，身份未知保留待人工处置。 |
+| 4 忙时改投原生队列 | 从 `thread/queue/add` 字段表选取共享字段，验证 client ID 和 `responsesapiClientMetadata` 原样落入原生队列。 |
+| 5 正常回收 | 关闭监听器前以 Orca 设备号、inode 检查公开路径，回收后本代目录项为 `ENOENT`。旧测试中的其他监听器仍可连接。 |
+
+跨客户端仲裁沿用 Orca 回合跟踪。活跃回合的新输入走 steer 或原生队列，退订清除该 peer 的缓存，冲突以 `thread/read` 为准。跨 peer 提交队列编辑时保守标 `unknown`，即使回执随后丢失。已移除逐输入历史结算及队列创建者、编辑者跟踪。
+
+`npm test` 31 通过，0 失败，0 跳过。严格 TypeScript 检查通过，未用 `skipLibCheck`。PID 复用和进程组测试在 macOS 上运行。核对 49 份 Orca 原件的 Git blob，全部匹配清单。
+
+`node test/hosted-live.ts --mock-native` 退出 0。Codex 0.173.0 原生 TUI 收到 OAR 投递，后端重启后同端点、同线程恢复历史。该轮用无凭据的模拟后端。
+
+### 自写有效行
+
+按复审算法取 `git diff --unified=0 d8fbf392` 的相关新增行，排除空行、注释、import、纯标点和声明式白名单数据行。Orca 原件及裁剪不计自写，表中 Orca 路径只计本轮接入与行为差异，差分基线为 `b5acbcc8`。完整来源见 [PROVENANCE.md](PROVENANCE.md)。
+
+| 范围 | 最终有效行 | Super 最终上限 |
+| --- | ---: | ---: |
+| ① Unix WS 登记及进程、端点衔接 | 123 | 123 |
+| ② 模型守卫与持久封禁 | 78 | 78 |
+| ③ 准入、退订及归属 | 123 | 130 |
+| 合计 | 324 | 331 |
+
+复算区间均相对于本包，端点行含在区间内。
+
+| 范围 | 区间与有效行 |
+| --- | --- |
+| ① | src/backend-entry.ts 1–9（6）、src/process-registration.ts 7–32（18）、src/ownership.ts 126–135（7）、src/supervisor.ts 48–57、101–105、111–154、205–209、218–231、261–264（59）、src/host.ts 116–119、132–140、178–199、243–249（23）、src/orca/daemon-endpoint-ownership.ts 232–240（7）、src/orca/codex-app-server-process-tree-kill.ts 15–21（3）。 |
+| ② | src/rpc-policy.ts 9–56（33）、src/supervisor.ts 58–61、80–99（18）、src/host.ts 201–202（1）、src/guard.ts 49、133–159、212、221–226、244–251（26）。 |
+| ③ | src/guard.ts 19–41、46–47、50、70–82、92–101、124、161–211、213、252–273、277–294（106）、src/index.ts 21–47、102–109（11）、src/orca/codex-shared-server-turns.ts 54–67（6）。 |

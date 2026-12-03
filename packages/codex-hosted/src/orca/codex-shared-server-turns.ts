@@ -8,11 +8,6 @@ const MAX_RECENT_COMPLETED_TURNS = 1_024
 export class CodexSharedServerTurns {
   private readonly running = new Map<string, string>()
   private readonly recentlyCompleted = new Set<string>()
-  /** Re-checked on every change; each leaves at its deadline, so retries on a turn that never
-   *  ends hold nothing. */
-  private readonly waiters = new Set<() => void>()
-  /** Per-thread waiters woken only when that thread changes (or the server exits). */
-  private readonly waitersByThread = new Map<string, Set<() => void>>()
   private readonly pendingStarts = new Map<string, Set<Promise<unknown>>>()
   /** Threads whose turn/start timed out unanswered: Codex may still run it, so a Stop stays
    *  unproven until that turn is seen starting or the server exits. */
@@ -27,7 +22,6 @@ export class CodexSharedServerTurns {
       if (pending.size === 0 && this.pendingStarts.get(threadId) === pending) {
         this.pendingStarts.delete(threadId)
       }
-      this.changed(threadId)
     }
     request.then(settle, (error: unknown) => {
       if (error instanceof CodexAppServerTimeoutError) {
@@ -41,7 +35,6 @@ export class CodexSharedServerTurns {
     this.unansweredStarts.delete(threadId)
     if (!this.recentlyCompleted.has(turnId)) {
       this.running.set(threadId, turnId)
-      this.changed(threadId)
     }
   }
 
@@ -58,14 +51,19 @@ export class CodexSharedServerTurns {
     }
   }
 
-  /** A native idle snapshot supersedes an older observed turn. An unanswered start stays uncertain. */
-  noteIdle(threadId: string): void {
+  reconcile(threadId: string, status: unknown): void {
+    if (status !== 'active' && status !== 'idle' && status !== 'notLoaded') return
+    this.unansweredStarts.delete(threadId)
     const running = this.running.get(threadId)
-    if (running) this.complete(threadId, running)
+    if (status !== 'active' && running) this.complete(threadId, running)
   }
 
   runningOn(threadId: string): string | undefined {
     return this.running.get(threadId)
+  }
+
+  awaitingStatus(threadId: string): boolean {
+    return this.unansweredStarts.has(threadId)
   }
 
   anyStartPending(threads: readonly string[]): boolean {
@@ -74,73 +72,11 @@ export class CodexSharedServerTurns {
     )
   }
 
-  /** true once `done()` holds, false at the deadline (none when null); when `threadId` is given,
-   *  only changes on that thread (or server exit) re-check this waiter. */
-  waitUntil(done: () => boolean, ms: number | null, threadId?: string): Promise<boolean> {
-    if (done()) {
-      return Promise.resolve(true)
-    }
-    return new Promise((resolve) => {
-      const finish = (value: boolean): void => {
-        clearTimeout(timer)
-        if (threadId === undefined) {
-          this.waiters.delete(check)
-        } else {
-          const bucket = this.waitersByThread.get(threadId)
-          if (bucket) {
-            bucket.delete(check)
-            if (bucket.size === 0) {
-              this.waitersByThread.delete(threadId)
-            }
-          }
-        }
-        resolve(value)
-      }
-      const check = (): void => {
-        if (done()) {
-          finish(true)
-        }
-      }
-      const timer = ms === null ? undefined : setTimeout(() => finish(done()), ms)
-      if (threadId === undefined) {
-        this.waiters.add(check)
-      } else {
-        let bucket = this.waitersByThread.get(threadId)
-        if (!bucket) {
-          bucket = new Set()
-          this.waitersByThread.set(threadId, bucket)
-        }
-        bucket.add(check)
-      }
-    })
-  }
-
-  changed(threadId?: string): void {
-    for (const check of this.waiters) {
-      check()
-    }
-    if (threadId !== undefined) {
-      const bucket = this.waitersByThread.get(threadId)
-      if (bucket) {
-        for (const check of bucket) {
-          check()
-        }
-      }
-      return
-    }
-    for (const bucket of this.waitersByThread.values()) {
-      for (const check of bucket) {
-        check()
-      }
-    }
-  }
-
   /** The process is gone, so every turn it ran is over. */
   endAll(): void {
     this.running.clear()
     this.pendingStarts.clear()
     this.unansweredStarts.clear()
-    this.changed()
   }
 
   private complete(threadId: string, turnId: string): void {
@@ -154,6 +90,5 @@ export class CodexSharedServerTurns {
         this.recentlyCompleted.delete(oldest.value)
       }
     }
-    this.changed(threadId)
   }
 }

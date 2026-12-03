@@ -228,6 +228,17 @@ export function readDaemonEndpointOwnershipState(
   }
 }
 
+/** Retire only the directory entry still owned by this open listener. */
+export function unlinkOwnedDaemonSocket(path: string, owned: DaemonSocketIdentity | null): void {
+  const entry = readDaemonEndpointEntryIdentity(path)
+  if (!entry || !owned || !isSameInode(entry, owned)) return
+  try {
+    unlinkSync(path)
+  } catch (error) {
+    if (!isMissingFileError(error)) throw error
+  }
+}
+
 function isMissingFileError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT'
 }

@@ -3,11 +3,8 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { request } from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { getDaemonSocketBindPath, readDaemonEndpointOwnershipState } from './orca/daemon-endpoint-ownership.ts';
-import { parseDaemonPidFile, type ParsedDaemonPid } from './orca/daemon-pid-file-parse.ts';
-import { parseLinuxProcessState } from './orca/daemon-incarnation-evidence.ts';
-import { getPsProcessIdentity } from './orca/daemon-process-identity-query.ts';
-import { getProcessStartedAtMs, parseLinuxProcStartTicks } from './orca/daemon-process-start-time.ts';
-import { posixProcessGroupHasLiveLeader, posixProcessGroupQuiet } from './orca/process-tree-termination.ts';
+import { parseDaemonPidFile } from './orca/daemon-pid-file-parse.ts';
+import { registeredGroupIsGone, type ProcessRecord } from './process-registration.ts';
 import { publishFileWithoutOverwrite } from './orca/atomic-file-publication.ts';
 import { explicitLaunchEnvironmentKey } from './orca/codex-shared-server-key.ts';
 
@@ -31,22 +28,12 @@ export interface Generation {
   backendPid: string;
 }
 
-export interface ProcessRecord {
-  pid: number;
-  entryPath?: string | null;
-  launchNonce?: string | null;
-  startedAtMs: number | null;
-  linuxStartTicks: string | null;
-  bootId: string | null;
-}
-
 export interface Owner extends ProcessRecord {
   launchNonce: string;
   configHash: string;
   endpoint?: { dev: string; ino: string };
 }
 
-export const REROUTE_MESSAGE = 'Codex reported a reroute outside the allowed model';
 export const CONTROL_NONCE = 'x-codex-host-incarnation';
 
 export function publishRecord(path: string, value: string | Buffer): boolean {
@@ -122,47 +109,6 @@ export function executable(command: string, path: string | undefined): string {
   throw new Error('Could not find the hosted Codex executable');
 }
 
-export function pidAlive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
-}
-
-export function processRecord(pid: number): (ProcessRecord & { state?: string | null }) | null {
-  try {
-    if (process.platform === 'linux') {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      const ticks = parseLinuxProcStartTicks(stat);
-      const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-      return Number.isSafeInteger(ticks) && bootId
-        ? { pid, startedAtMs: null, linuxStartTicks: String(ticks), bootId, state: parseLinuxProcessState(stat) } : null;
-    }
-    const startedAtMs = getProcessStartedAtMs(pid);
-    return startedAtMs === null ? null : { pid, startedAtMs, linuxStartTicks: null, bootId: null };
-  } catch {
-    return null;
-  }
-}
-
-export function processInstance(record: ParsedDaemonPid | ProcessRecord): 'present' | 'gone' | 'unknown' {
-  if (!pidAlive(record.pid)) return 'gone';
-  const current = processRecord(record.pid);
-  if (current?.state === 'Z') return 'gone';
-  if (!current || (record.startedAtMs === null && (!record.linuxStartTicks || !record.bootId))) return 'unknown';
-  if (current.startedAtMs !== record.startedAtMs || current.linuxStartTicks !== record.linuxStartTicks ||
-      current.bootId !== record.bootId) return 'gone';
-  if (process.platform === 'darwin' && record.launchNonce) {
-    const argv = getPsProcessIdentity(record.pid)?.commandLine;
-    if (!argv) return 'unknown';
-    return argv.includes(record.launchNonce) ? 'present' : 'gone';
-  }
-  return 'present';
-}
-
 export function readOwner(slot: Generation): Owner {
   const text = readFileSync(slot.owner, 'utf8');
   const identity = parseDaemonPidFile(text);
@@ -186,13 +132,6 @@ export async function backendIsGone(slot: Generation): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export async function registeredGroupIsGone(record: ProcessRecord): Promise<boolean> {
-  if (processInstance(record) !== 'gone') return false;
-  if (await posixProcessGroupQuiet(record.pid)) return true;
-  // A different live leader proves that the old process group no longer owns this number.
-  return await posixProcessGroupHasLiveLeader(record.pid) && processInstance(record) === 'gone';
 }
 
 export function control<T>(socketPath: string, path: string, method = 'GET', timeoutMs = 3500, nonce?: string, signal?: AbortSignal): Promise<T> {

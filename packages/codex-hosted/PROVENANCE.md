@@ -1,4 +1,4 @@
-# CODEX-HOSTED-FIX-1 来源和裁剪依据
+# CODEX-HOSTED 来源和裁剪依据
 
 Orca 固定提交 833d887e，授权为 MIT。先从该提交逐文件复制，再裁剪。表内 Git blob 对应裁剪前的原件，可用下列命令复核单文件差异。本包直接运行 TypeScript，参数属性展开为显式字段，ESM 导入使用 .ts 后缀。
 
@@ -19,10 +19,10 @@ Orca 固定提交 833d887e，授权为 MIT。先从该提交逐文件复制，�
 | codex-app-server-frame-size-error.ts | 裁剪 | src/main/codex/app-server/codex-app-server-frame-size-error.ts | a076341e766b9dbf54ae840da72bb887b4a5d6fb | 保留大小错误与 JSONL 拒收类型。移除 UI 诊断依赖。 |
 | codex-app-server-handshake-exit-proof.ts | 裁剪 | src/main/codex/app-server/codex-app-server-handshake-exit-proof.ts | d3090b84946c7c4cc37cfaf2cee91a8815ac8f35 | 保留退出未证实错误。仅依赖 close，监督进程在退出证据不足时保留原代。 |
 | codex-app-server-handshake.ts | 裁剪 | src/main/codex/app-server/codex-app-server-handshake.ts | a5415703d8dfa4225c1b6acd3599c85f783fc85e | 保留 initialize 和 initialized。换成包客户端身份与所需 capabilities，从 native reply 提取版本。 |
-| codex-app-server-process-tree-kill.ts | 裁剪 | src/main/codex/app-server/codex-app-server-process-tree-kill.ts | d618dd39a8b764080baa46bbf3191d0d330bd701 | 保留 spawn 接口。POSIX 分组信号与确认直接调用 Orca process-host 原件，移除 Windows taskkill 和按 shim 父 PID 回收。 |
+| codex-app-server-process-tree-kill.ts | 裁剪 | src/main/codex/app-server/codex-app-server-process-tree-kill.ts | d618dd39a8b764080baa46bbf3191d0d330bd701 | 保留 spawn 接口。POSIX 分组信号与确认直接调用 Orca process-host 原件，移除 Windows taskkill 和按 shim 父 PID 回收。TERM 和 KILL 前通过登记身份重新核验。 |
 | codex-app-server-record-dispatch.ts | 裁剪 | src/main/codex/app-server/codex-app-server-record-dispatch.ts | 95ec221d821b18bd5fb074d9bbfbbe5fca9b5919 | 保留响应、通知、服务器请求与超限分类。裁去 Electron 诊断与未匹配原生错误文本输出。 |
-| codex-item-field-readers.ts | 裁剪 | src/main/codex/app-server/codex-item-field-readers.ts | ff82fa6ed6a6a8e6f1c8d61c582a1cbcdba6bb46 | 保留读取 JSON 对象的基础函数并复用 Orca 的对象检查，供上游复制件及适配层共用。 |
 | codex-app-server-request-error.ts | 裁剪 | src/main/codex/app-server/codex-app-server-request-error.ts | 4361b99df8218e6f6cddbd8768ecc81307fbddb4 | 保留结构化请求失败、未支持和超时类型。移除界面诊断。 |
+| codex-item-field-readers.ts | 裁剪 | src/main/codex/app-server/codex-item-field-readers.ts | ff82fa6ed6a6a8e6f1c8d61c582a1cbcdba6bb46 | 保留读取 JSON 对象的基础函数并复用 Orca 的对象检查，供上游复制件及适配层共用。 |
 | codex-shared-host-process-reading.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-host-process-reading.ts | 90b65fa571cf235c20e0bfb8ce1b87facc2f5b20 | 保留 coalescedReading 供进程组复核。移除用于 Linux 工作负载标记扫描的父子索引。 |
 | codex-shared-lease-host.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-lease-host.ts | 39bf3ba3068725b44f2f81a50ce61d769ba0a6d0 | 保留 quiet detach 的承诺清理。native server 持有线程工作和未答的 server request。 |
 | codex-shared-lease-queue.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-lease-queue.ts | 79052bd8ed3fe8412e808440680f371a57269ca8 | 保留有序队列、分批 drain 与线性清空。接 Unix WS 文本，发送完成前暂停下一帧。 |
@@ -34,15 +34,21 @@ Orca 固定提交 833d887e，授权为 MIT。先从该提交逐文件复制，�
 | codex-shared-server-open-work.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-server-open-work.ts | 45c2ef5b980cfb0f1b1ce70381d9796b49dba781 | 保留受限 native thread/read 快照。删去全局命令目录扫描与 daemon hand-back 状态。 |
 | codex-shared-server-pool.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-server-pool.ts | 7c162f6a322336cea6a2d068554a210645de2120 | 保留按 key 选用 live server、记录停止、保留未证实退出及删除已退休实例。裁掉 Electron、Windows job 与 Orca 空闲回租。 |
 | codex-shared-server-requests.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-server-requests.ts | 62e26e9bf325ba75890bf3e243e37c5abaa97021 | 保留 server request 去重、一次应答和 resolved 识别。各 native socket 自带服务端路由，裁掉跨聊天转让。 |
-| codex-shared-server-turns.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-server-turns.ts | 8370430fafb0492ac71c9eb5760e1b526d056c5f | 保留 running、在途 start、未应答 start、已完成集合及分线程 waiters。接权威 idle 快照并防止旧 started 重放。 |
-| daemon-endpoint-ownership.ts | 裁剪 | src/main/daemon/endpoint/publication/daemon-endpoint-ownership.ts | 1ade6cc52d40833caa24dbf9df53a980e0b7bb45 | 保留私有绑定、硬链接发布、死亡探测后二次复核、设备与 inode 证明。只调整 ESM 导入与 TS strip-only 语法。 |
+| codex-shared-server-turns.ts | 裁剪 | src/main/codex/app-server/shared-servers/codex-shared-server-turns.ts | 8370430fafb0492ac71c9eb5760e1b526d056c5f | 保留 running、在途和未应答 start、已完成集合。用原生状态结算准入，移除未使用的 waiter 和逐输入历史匹配。 |
+| daemon-audit-eligibility.ts | 原样 | src/shared/terminal/daemon/daemon-audit-eligibility.ts | 4a5d28ca740353042fea0dfde02a467c478366d4 | 与上游字节一致。 |
+| daemon-endpoint-ownership.ts | 裁剪 | src/main/daemon/endpoint/publication/daemon-endpoint-ownership.ts | 1ade6cc52d40833caa24dbf9df53a980e0b7bb45 | 保留私有绑定、硬链接发布、死亡探测后二次复核、设备与 inode 证明。正常退出用相同 inode 证据清理本代的路径。 |
 | daemon-endpoint-probe.ts | 原样 | src/main/daemon/endpoint/publication/daemon-endpoint-probe.ts | 6f49163a1564a0deeabfa7a1fa46dac869edf499 | 与上游字节一致。 |
-| daemon-incarnation-evidence.ts | 裁剪 | src/main/daemon/endpoint/identity/daemon-incarnation-evidence.ts | 50bd696425c30cf58432d15baa8d3c08f5a14e62 | 保留 Linux stat 的进程状态解析以识别 zombie。其余 daemon IPC 身份模块由本包的 Unix WS 登记衔接取代。 |
+| daemon-incarnation-evidence-types.ts | 裁剪 | src/main/daemon/endpoint/identity/daemon-incarnation-evidence-types.ts | cd5cda8890d3368598de68bddcac05092ed2c8ef | 保留三态证据与 POSIX 取证接口，移除 Windows，适配已登记的 PID 结构。 |
+| daemon-incarnation-evidence.ts | 裁剪 | src/main/daemon/endpoint/identity/daemon-incarnation-evidence.ts | 50bd696425c30cf58432d15baa8d3c08f5a14e62 | 整文件复制后裁除 Windows。保留 Linux boot ID、start ticks 和 zombie 证据，以及 macOS 参数和启动时间三态裁决。WS 注入相应进程入口与实例标记。 |
 | daemon-pid-file-parse.ts | 裁剪 | src/main/daemon/endpoint/identity/daemon-pid-file-parse.ts | f6be318ae90e96f6e14987e5806f781dd6c5db7e | 保留结构化 PID 和旧整数解析。移除 PTY ceiling 类型并要求正安全整数。 |
+| daemon-pid-identity.ts | 裁剪 | src/main/daemon/endpoint/identity/daemon-pid-identity.ts | 7ddc03500caa9105f12b9ad8716e54cb34504569 | 取原件的进程参数检查，接入 WS 入口名与每代标记。 |
 | daemon-process-identity-query.ts | 裁剪 | src/main/daemon/endpoint/identity/daemon-process-identity-query.ts | a6ba6cc897e8c89308e3d00b3b400de5d4ae5541 | 保留 BSD ps 启动时间解析，使用绝对 /bin/ps 和宽输出。argv 只在内存中与随机标记比对。 |
+| daemon-process-inspection.ts | 裁剪 | src/main/daemon/endpoint/identity/daemon-process-inspection.ts | cc548a1ea2b7de07b6baab017019662b2deb2c93 | 保留 kill(0)、Linux procfs、macOS ps 证据。裁去 Windows 与 Electron 进程表，固定绝对路径、宽输出和 UTC。 |
 | daemon-process-start-time.ts | 裁剪 | src/main/daemon/endpoint/identity/daemon-process-start-time.ts | b62715ab51fae562674615846ad382ec745e62a3 | 保留 Linux stat 起始 tick 与 BSD 启动时间，选择固定 UTC 避免调用环境时区漂移。 |
+| daemon-ready-identity.ts | 裁剪 | src/main/daemon/endpoint/identity/daemon-ready-identity.ts | 519783894d74c154ad2747402356d0f1ba452747 | 复用 Linux PID 的 start ticks 和 boot ID 读取。裁掉 Orca 就绪消息和自身登记。 |
 | json-rpc-record-prefix.ts | 原样 | src/shared/json-stream/json-rpc-record-prefix.ts | 551d41096a6e3ca19e84ea317de75f291e3988d7 | 与上游字节一致。 |
 | main-process-ndjson-framer.ts | 裁剪 | src/shared/json-stream/main-process-ndjson-framer.ts | 824e4a33c476916b12ccbe1df30df594db91b781 | 保留增量分帧、暂停和上限，供 OAR 桥入站流控。调整 ESM 导入和 strip-only 语法。 |
+| managed-hook-owner-identity.ts | 裁剪 | src/main/agent-hooks/installation/locking/managed-hook-owner-identity.ts | bfbfb948fe8450a797cce7fa34f0d43fa795ae76 | 保留上游 Linux start ticks 和 boot ID 读取，裁除 hook 安装和 Windows 逻辑。 |
 | node-websocket-lifecycle.ts | 裁剪 | src/main/runtime/rpc/transports/websocket/node-websocket-lifecycle.ts | 7893702072294019dc56c81bdc4c7b9a92a17c06 | 保留 close 截止和连接收敛，裁去远程鉴权、心跳与容量 UI。接 Orca lease 队列和 Unix WS flush。 |
 | own-retained-string.ts | 裁剪 | src/shared/text/own-retained-string.ts | 6389eec63cb0a267a50541f6bdccfd35f48dfac0 | 只调整 ESM 导入后缀。 |
 | owned-utf16-suffix.ts | 原样 | src/shared/text/owned-utf16-suffix.ts | 19d623db60ef5a1ac56b476b3dd6d02478b3516d | 与上游字节一致。 |
@@ -68,16 +74,16 @@ codex-shared-lease-host.ts、codex-shared-lease-process-scan.ts 和 codex-shared
 
 ## 包接入与批准
 
-Super 于 2026-12-03 经 t46x 按追加 58 批准三块业务代码。① Unix WS 登记与代际衔接，② 模型白名单与持久改路封禁，③ 跨客户端仲裁、退订状态和队列归属。批准采用与 Orca 同版本的 ws@8.23.1，随后明确接受其非最短扩展长度行为，未批准添加校验钩子。
+Super 先按追加 59 批准三块业务代码，FIX-2 复核后批准① 123 行、② 78 行，并将收窄后的③上限定为 130 行。① Unix WS 登记与代际衔接，② 模型白名单与持久改路封禁，③ 跨客户端仲裁、退订状态和队列归属。批准采用与 Orca 同版本的 ws@8.23.1，随后明确接受其非最短扩展长度行为，未批准添加校验钩子。
 
 | 文件 | 分类 | 依据 |
 | --- | --- | --- |
 | src/backend-entry.ts | 获批自写 ① | 承接 native WS 门控，收到 GO 后用原 PID exec。 |
-| src/ownership.ts | 获批自写 ①、胶水 | Orca 提供原子文件、端点、进程组和 PID 解析。本文件连接代文件、宿主身份和 GO 登记。 |
+| src/ownership.ts、src/process-registration.ts | 获批自写 ①、胶水 | 连接代文件、宿主身份和 GO 登记。PID 记录、取证、三态裁决和 POSIX 回收使用 Orca 原件。 |
 | src/supervisor.ts | 获批自写 ①②、胶水 | 组装 Orca 组件。登记后启动、按该代复核退出证据和持久改路封禁。 |
-| src/host.ts | 获批自写 ①③、胶水 | 保留宿主、命名和 TUI 参数入口，接 Orca 所有权与原生 idle 判定。 |
-| src/rpc-policy.ts | 获批自写 ② | 固定 Sol 的 RPC、字段及有效路由白名单，按本机 0.173.0 schema 与离线原生 TUI 的实际报文裁定空字段、关闭 hooks/plugins、只读查询及本地 Bedrock 提示。 |
-| src/guard.ts | 获批自写 ②③、胶水 | 复用 Orca turn、lease、server request 与快照读取，连接独立的 native peer 并匹配原生队列归属。 |
+| src/host.ts | 获批自写 ①②、胶水 | 保留宿主、命名和 TUI 参数入口，接 Orca 所有权和持久改路封禁。原管理实例复用已验证的代际标记。 |
+| src/rpc-policy.ts、src/rpc-policy-data.ts | 获批自写 ②、白名单数据 | 固定 Sol 的 RPC、字段及有效路由白名单，按本机 0.173.0 schema 与离线原生 TUI 的实际报文裁定空字段、关闭 hooks/plugins、只读查询及本地 Bedrock 提示。 |
+| src/guard.ts | 获批自写 ②③、胶水 | 复用 Orca turn、lease、server request 与快照读取，连接独立的 native peer。跨 peer 编辑和确认丢失时归属设为 unknown。 |
 | src/index.ts | 获批自写 ③、胶水 | 复用 OAR 0.130.1 公开 runtime/session、deliver、steerOrQueue、queue、rawEvents 和 runtime registry。只在跨 peer 准入拒绝后补充原生等待或投递，向 L3 暴露 Codex runtime factory。 |
 | src/app-server-client.ts | 胶水 | L2 接入提供 Unix WS 和 JSON 解码给 Orca RPC 连接，L0 连接及快照层无向上导入。 |
 | src/unix-websocket.ts | 胶水 | 接 Orca WebSocket 生命周期和 ws@8.23.1，配置 Unix socket、upgrade 和 flush。删除原自写帧解析及构造。 |

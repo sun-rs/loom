@@ -12,10 +12,10 @@ export type CodexAppServerSpawn = (
 export const spawnCodexAppServerProcess: CodexAppServerSpawn = (program, args, options) =>
   spawn(program, args, options)
 
-export async function killCodexAppServerProcessTree(child: ChildProcess): Promise<boolean> {
+export async function killCodexAppServerProcessTree(child: ChildProcess, canSignal: () => Promise<boolean>): Promise<boolean> {
   if (!child.pid) return true
   if (await posixProcessGroupQuiet(child.pid)) return true
-  if (!await signalProcessTree(child, 'SIGTERM')) return false
+  if (!await canSignal() || !await signalProcessTree(child, 'SIGTERM')) return false
   if (await waitForPosixProcessGroupQuiescence(child.pid, 750)) return true
-  return forceTerminateProcessTree(child)
+  return await canSignal() && forceTerminateProcessTree(child)
 }
