@@ -173,40 +173,54 @@ test('only a publisher replaces a dead canonical endpoint', async (t) => {
   assert.notEqual(next.owner.pid, old.owner.pid)
 })
 
-test('attachOnly reuses PID, incarnation and exact output waterline across disconnect', async (t) => {
-  const f = fixture(t)
-  await f.start()
-  const { client: first } = await f.connect()
-  connectEvents(t, first)
-  const original = await create(first, f.root)
-  await write(first, 'before-reconnect\r')
-  const snapshot = await eventually(() => readScreen(first), (screen) => screen.snapshotAnsi.includes('before-reconnect'))
-  assert.ok(snapshot.outputSequence! > 0)
-  await first.request('detach', { sessionId: id })
-  first.disconnect()
+for (const produceWhileDetached of [false, true]) {
+  test(`attachOnly keeps PID and incarnation with ${produceWhileDetached ? 'detached output' : 'a silent producer'}`, async (t) => {
+    const f = fixture(t)
+    await f.start()
+    const { client: first } = await f.connect()
+    const original = await first.request<DaemonCreateOrAttachResult>('createOrAttach', {
+      sessionId: id, cwd: f.root, cols: 80, rows: 24, shellOverride: '/bin/bash',
+      terminalShellArgs: ['--noprofile', '--norc', '-c', 'stty raw -echo; printf "raw-cat-ready"; exec /bin/cat']
+    })
+    await eventually(() => readScreen(first), (screen) => screen.snapshotAnsi.includes('raw-cat-ready'))
+    await write(first, 'before-reconnect')
+    const before = await eventually(() => readScreen(first), (screen) => screen.snapshotAnsi.includes('before-reconnect'))
+    assert.ok(before.outputSequence! > 0)
+    const producer = produceWhileDetached ? (await f.connect()).client : null
+    if (producer) await attach(producer)
+    await first.request('detach', { sessionId: id })
+    first.disconnect()
 
-  const { client: second } = await f.connect()
-  const events = connectEvents(t, second)
-  const resumed = await attach(second)
-  assert.equal(resumed.isNew, false)
-  assert.equal(resumed.pid, original.pid)
-  assert.equal(resumed.incarnationId, original.incarnationId)
-  assert.equal(resumed.snapshot?.outputSequence, snapshot.outputSequence)
-  await write(second, 'after-reconnect\r')
-  const chunks = () => events.filter((event): event is DataEvent => event.sessionId === id && event.event === 'data')
-  await eventually(chunks, (data) => data.map((entry) => entry.payload.data).join('').includes('after-reconnect'))
-  let waterline = snapshot.outputSequence!
-  for (const { payload } of chunks()) {
-    const count = payload.rawLength ?? payload.data.length
-    if (!count) continue
-    waterline += count
-    assert.equal(payload.seq, waterline)
-  }
-  await second.request('resize', { sessionId: id, cols: 93, rows: 29 })
-  const resized = await readScreen(second)
-  assert.equal(resized.cols, 93)
-  assert.equal(resized.rows, 29)
-})
+    if (producer) {
+      await write(producer, 'during-disconnect')
+      await eventually(() => readScreen(producer), (screen) => screen.snapshotAnsi.includes('during-disconnect'))
+      await producer.request('detach', { sessionId: id })
+    }
+    const { client: second } = await f.connect()
+    const events = connectEvents(t, second)
+    const resumed = await attach(second)
+    assert.equal(resumed.isNew, false)
+    assert.equal(resumed.pid, original.pid)
+    assert.equal(resumed.incarnationId, original.incarnationId)
+    const detachedOutput = produceWhileDetached ? 'during-disconnect' : ''
+    assert.equal(resumed.snapshot?.outputSequence, before.outputSequence! + detachedOutput.length)
+    if (detachedOutput) assert.ok(resumed.snapshot!.snapshotAnsi.includes(detachedOutput))
+    await write(second, 'after-reconnect')
+    const chunks = () => events.filter((event): event is DataEvent => event.sessionId === id && event.event === 'data')
+    await eventually(chunks, (data) => data.map((entry) => entry.payload.data).join('').includes('after-reconnect'))
+    let waterline = resumed.snapshot!.outputSequence!
+    for (const { payload } of chunks()) {
+      const count = payload.rawLength ?? payload.data.length
+      if (!count) continue
+      waterline += count
+      assert.equal(payload.seq, waterline)
+    }
+    await second.request('resize', { sessionId: id, cols: 93, rows: 29 })
+    const resized = await readScreen(second)
+    assert.equal(resized.cols, 93)
+    assert.equal(resized.rows, 29)
+  })
+}
 
 test('a mismatched protocol is rejected without touching the serving endpoint', async (t) => {
   const f = fixture(t)

@@ -2,42 +2,24 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/runtime/terminal/input/terminal-agent-prompt.ts
 
-import type { DraftState, PtyEffect, PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
+import type { HolderAgentPromptPort } from '../../../../../../holder-agent-prompt-port'
 
-type PromptStages = {
-  inspectDraft(expected: PtySnapshot, pastedText?: string): Promise<DraftState>
-  paste(expected: PtySnapshot, text: string): Promise<PtyEffect>
-  submit(expected: PtySnapshot): Promise<PtyEffect>
-  skipWrite(stage: 'paste' | 'submit', reason: string): Promise<unknown>
-}
-
-/** Unix owner delivery uses the same two-stage prompt order and leaves withheld drafts in place. */
 export async function writeTerminalAgentPrompt(
-  writer: PromptStages,
-  text: string,
-  expected: PtySnapshot
+  pastePayload: string,
+  { beforeWrite, writePaste, guardAgentPromptSubmit, writeSubmit, recordSubmitHold }: HolderAgentPromptPort
 ): Promise<void> {
-  const beforeWrite = await writer.inspectDraft(expected)
-  if (beforeWrite !== 'empty') {
-    await writer.skipWrite('paste', 'paste_preflight_failed')
-    await writer.skipWrite('submit', 'paste_not_accepted')
-    return
+  let withheldFor: string | null = null
+  if (!(await beforeWrite())) return
+  // Claude can lose the start of a large bracketed paste split across writes; send the whole frame together.
+  const initialWrite = pastePayload
+  if (!(await writePaste(initialWrite))) return
+  const submitGuard = await guardAgentPromptSubmit()
+  withheldFor = submitGuard.held
+  const checkSubmitHoldNow = submitGuard.checkNow
+  // A withheld Enter leaves the pasted brief for the caller to report, not a failed send.
+  if (!withheldFor) {
+    withheldFor = checkSubmitHoldNow?.() ?? null
+    if (!withheldFor) await writeSubmit()
   }
-
-  // Send the whole bracketed paste frame together through the physical owner.
-  const initialWrite = await writer.paste(expected, text)
-  if (initialWrite.kind !== 'accepted') {
-    if (initialWrite.kind === 'refused') await writer.skipWrite('paste', initialWrite.reason)
-    await writer.skipWrite('submit', 'paste_not_accepted')
-    return
-  }
-
-  // A withheld Enter leaves the pasted text in place. Verify the caught-up composer first.
-  const withheldFor = await writer.inspectDraft(expected, text) !== 'exact'
-  if (withheldFor) {
-    await writer.skipWrite('submit', 'submit_preflight_failed')
-  } else {
-    const submitted = await writer.submit(expected)
-    if (submitted.kind === 'refused') await writer.skipWrite('submit', submitted.reason)
-  }
+  if (withheldFor) await recordSubmitHold(withheldFor)
 }

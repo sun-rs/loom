@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createOwnerInputFactory, createWritePort, ReceiptLedger } from '@loom/pty-holder-write'
+import { createOwnerInputFactory, createWritePort, readActionReceipts, ReceiptLedger } from '@loom/pty-holder-write'
 import type { PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
 import type { OwnerWriteFactory, OwnerWriteSession } from '@loom/pty-holder-protocol/write-port'
 import { DAEMON_EXIT_ENDPOINT_OCCUPIED, DaemonEndpointUnavailableError } from './endpoint/publication/daemon-endpoint-ownership'
@@ -66,7 +66,7 @@ export async function serve(runtimeDir: string, options: HolderServeOptions = {}
     ...(protocolVersion >= PROTOCOL_VERSION && !options.ownerInputFactory ? {
       ownerPrompt: {
         runtimeDir, protocolVersion, launchNonce,
-        lookup: (sessionId, actionId) => getReceipts().lookup(sessionId, actionId)
+        lookup: (sessionId, actionId) => readActionReceipts(() => getReceipts().lookup(sessionId, actionId))
       }
     } : {}),
     disposeOwnerInput: () => {

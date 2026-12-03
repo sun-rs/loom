@@ -12,6 +12,7 @@ import { removeDaemonListener, notifyDaemonAuditListeners } from './observabilit
 import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-client'
 import { writeTerminalAgentPrompt } from './upstream/src/main/runtime/terminal/input/terminal-agent-prompt'
 import { holderSendResult, isMissingWriteReceipt, type HolderSendResult } from './holder-send-result'
+import { createHolderAgentPromptPort } from './holder-agent-prompt-port'
 
 export type OrcaObservationTarget = {
   runtimeDir: string
@@ -182,12 +183,14 @@ export class OrcaPtyHost implements PtyHost {
     }
     this.beginWrite(actionId)
     try {
-      await writeTerminalAgentPrompt({
-        inspectDraft: (expected, pastedText) => this.inspectDraft(expected, pastedText),
-        paste: (expected, prompt) => this.paste(expected, prompt),
-        submit: (expected) => this.submit(expected),
-        skipWrite: (stage, reason) => owner.skipWrite(actionId, stage, reason)
-      }, text, expect)
+      await writeTerminalAgentPrompt(text, createHolderAgentPromptPort(
+        (pastedText) => this.inspectDraft(expect, pastedText),
+        (prompt) => this.paste(expect, prompt),
+        () => this.submit(expect),
+        (stage, reason) => owner.skipWrite(actionId, stage, reason),
+        () => this.writeFenceIsCurrent(expect) ? null : 'submit_preflight_failed',
+        text
+      ))
       return holderSendResult(actionId, owner.lookupReceipt(actionId))
     } finally {
       await this.releaseWrite()

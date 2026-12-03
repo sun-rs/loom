@@ -27,7 +27,6 @@ import type { DaemonRequest } from '@loom/pty-holder-protocol/protocol/daemon-rp
 import { answerDaemonControlRequest } from './daemon-control-request'
 import { OwnerSessionInput } from '../owner-session-input'
 import type { OwnerPromptAccess } from '../owner-input-port'
-import { holderSendResult } from '../holder-send-result'
 import { TERMINAL_SEND_METHOD, TERMINAL_SEND_RECEIPT_METHOD } from '../upstream/src/main/runtime/rpc/methods/terminal/terminal-send-method'
 
 export class DaemonServer {
@@ -224,15 +223,15 @@ export class DaemonServer {
           const prompt = this.ownerPrompt
           if (connection.access !== 'owner' || !prompt) throw new Error('Terminal send is unavailable')
           const payload = 'payload' in request ? request.payload : undefined
-          const holder = {
-            send: (params: Parameters<OwnerSessionInput['send']>[1]) =>
+          const runtime = {
+            sendTerminalAgentPrompt: (params: Parameters<OwnerSessionInput['send']>[1]) =>
               this.ownerInput.send(connection, params, prompt),
-            receipt: (sessionId: string, actionId: string) =>
-              holderSendResult(actionId, prompt.lookup(sessionId, actionId))
+            getTerminalSendReceipt: (sessionId: string, actionId: string) =>
+              this.ownerInput.getSendReceipt(sessionId, actionId, prompt)
           }
           return method === TERMINAL_SEND_METHOD.name
-            ? TERMINAL_SEND_METHOD.handler(payload, holder)
-            : TERMINAL_SEND_RECEIPT_METHOD.handler(payload, holder)
+            ? TERMINAL_SEND_METHOD.handler(TERMINAL_SEND_METHOD.params.parse(payload), { runtime })
+            : TERMINAL_SEND_RECEIPT_METHOD.handler(TERMINAL_SEND_RECEIPT_METHOD.params.parse(payload), { runtime })
         }
         return this.requestRouter.route(clientId, request)
       },

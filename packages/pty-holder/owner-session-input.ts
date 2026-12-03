@@ -8,14 +8,16 @@ import type { Session } from './sessions/session'
 import type { TerminalHost } from './terminal-host/terminal-host'
 import type { TerminalSendParameters } from './upstream/src/main/runtime/rpc/methods/terminal/terminal-send-method'
 import { OrcaPtyHost } from './orca-pty-host'
-import { holderSendResult } from './holder-send-result'
+import { holderSendResult, isMissingWriteReceipt, type HolderSendResult } from './holder-send-result'
+import { AgentPromptSubmissionQueue } from './upstream/src/main/runtime/terminal/input/terminal-agent-status-and-submission'
 
 /** Authenticated v68 requests use the attachment's incarnation, including after queueing. */
 export class OwnerSessionInput {
   private readonly attached = new Map<ConnectedDaemonClient, Map<string, { incarnation: string }>>()
   private readonly leases = new MirrorLeases()
   private readonly ports = new WeakMap<Session, WritePort>()
-  private readonly activeSends = new Set<Session>()
+  private readonly sendQueue = new AgentPromptSubmissionQueue()
+  private readonly activeSends = new Map<string, Promise<HolderSendResult>>()
 
   constructor(
     private readonly host: TerminalHost,
@@ -122,25 +124,47 @@ export class OwnerSessionInput {
     }
     const owner = this.ports.get(session)
     if (!owner) throw new Error('Terminal send owner is unavailable')
-    if (this.activeSends.has(session)) return holderSendResult(actionId, owner.lookupReceipt(actionId))
+    const key = JSON.stringify([terminal, actionId])
+    const inFlight = this.activeSends.get(key)
+    if (inFlight) return inFlight
     const admit = this.captureAdmission(connection, session)
-    const adapter = new OrcaPtyHost({
-      runtimeDir: prompt.runtimeDir, protocolVersion: prompt.protocolVersion, launchNonce: prompt.launchNonce,
-      incarnationId: session.incarnationId, binding: expect.binding
-    }, owner, () => {
+    const admitted = () => {
       try {
         return admit()
       } catch {
         return false
       }
-    })
-    this.activeSends.add(session)
-    try {
-      return await adapter.send(terminal, actionId, text, expect)
-    } finally {
-      this.activeSends.delete(session)
-      await adapter.dispose()
     }
+    const result = this.sendQueue.serializeAgentPromptSubmission(terminal, session.incarnationId, async () => {
+      if (!admitted()) {
+        const prior = owner.lookupReceipt(actionId)
+        if (isMissingWriteReceipt(prior.paste) && isMissingWriteReceipt(prior.submit)) {
+          await owner.skipWrite(actionId, 'paste', 'send_admission_expired')
+          await owner.skipWrite(actionId, 'submit', 'send_admission_expired')
+        }
+        return holderSendResult(actionId, owner.lookupReceipt(actionId))
+      }
+      const adapter = new OrcaPtyHost({
+        runtimeDir: prompt.runtimeDir, protocolVersion: prompt.protocolVersion, launchNonce: prompt.launchNonce,
+        incarnationId: session.incarnationId, binding: expect.binding
+      }, owner, admitted)
+      try {
+        return await adapter.send(terminal, actionId, text, expect)
+      } finally {
+        await adapter.dispose()
+      }
+    })
+    this.activeSends.set(key, result)
+    try {
+      return await result
+    } finally {
+      this.activeSends.delete(key)
+    }
+  }
+
+  async getSendReceipt(terminal: string, actionId: string, prompt: OwnerPromptAccess): Promise<HolderSendResult> {
+    return this.activeSends.get(JSON.stringify([terminal, actionId])) ??
+      holderSendResult(actionId, prompt.lookup(terminal, actionId))
   }
 
   private current(connection: ConnectedDaemonClient, sessionId: string, expected?: Session): Session {

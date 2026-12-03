@@ -80,10 +80,11 @@ export function createOutOfProcessLauncher(
       const probe = await probeSocketConnect(socketPath)
       if (probe === 'connected') {
         const identity = await adopt()
-        if (!(await prepareDaemonReplacement(adoptionClient!, identity, entryPath, socketPath, appVersion))) {
+        if (!(await prepareDaemonReplacement(
+          adoptionClient!, identity, entryPath, socketPath, releaseAdoptionClient, appVersion
+        ))) {
           return await preserveDaemon(identity, true)
         }
-        releaseAdoptionClient()
       } else if (!endpointIsProvenDead(probe)) {
         throw new DaemonEndpointOwnershipError('Holder endpoint liveness is unverified')
       }

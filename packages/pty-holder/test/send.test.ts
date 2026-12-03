@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { setTimeout as delay } from 'node:timers/promises'
+import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-client'
 import { getDaemonSocketPath, getDaemonTokenPath, getMirrorTokenPath } from '../launch/daemon-spawner'
@@ -14,6 +15,8 @@ import type { ListSessionsResult } from '@loom/pty-holder-protocol/protocol/daem
 import type { TerminalSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import type { HolderSendResult } from '../holder-send-result'
 import type { PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
+import type { ActionReceipts, WriteReceipt, WriteStage } from '@loom/pty-holder-protocol/write-receipts'
+import { OwnerSessionInput } from '../owner-session-input'
 
 const service = new URL('../dist/service.js', import.meta.url)
 const runtimeClient = new URL('../dist/index.js', import.meta.url)
@@ -63,6 +66,22 @@ for (const scenario of ['normal', 'popup']) {
       assert.deepEqual(await once(daemon, 'message', { signal: AbortSignal.timeout(5_000) }).then(([message]) => (message as { type: string }).type), 'ready')
       await owner.ensureConnected()
       assert.equal(owner.supportsTerminalSend(), true)
+      if (scenario === 'normal') {
+        const request = { terminal: sessionId, actionId: 'read-fault' }
+        const pathname = join(root, 'write-receipts.sqlite')
+        mkdirSync(pathname)
+        try {
+          const { send } = await owner.request<{ send: HolderSendResult }>('terminal.sendReceipt', request)
+          const unavailable = { outcome: 'unknown', requested: null, written: null, reason: 'receipt_store_unavailable' }
+          assert.deepEqual(send, { actionId: request.actionId, outcome: 'unknown', paste: unavailable, submit: unavailable })
+        } finally {
+          rmSync(pathname, { recursive: true })
+        }
+        const { send } = await owner.request<{ send: HolderSendResult }>('terminal.sendReceipt', request)
+        assert.deepEqual([send.paste, send.submit], Array(2).fill({
+          outcome: 'unknown', requested: null, written: null, reason: 'receipt_missing'
+        }))
+      }
       await observe.ensureConnected()
       assert.equal(observe.supportsTerminalSend(), false)
       await assert.rejects(() => observe.request('terminal.sendReceipt', {
@@ -138,3 +157,91 @@ for (const scenario of ['normal', 'popup']) {
     }
   })
 }
+
+test('invariant idempotency in-flight action shares settlement and later actions serialize', async () => {
+  const root = mkdtempSync('/tmp/lhs-queue-')
+  const session = {
+    sessionId, incarnationId: 'incarnation', pid: 1, createdAt: 1,
+    getCwd: () => root, onParsedOutput() {}, setAutomaticReply() {}
+  }
+  const connection = () => ({ access: 'owner', streamSocket: { destroyed: false } }) as never
+  const original = connection()
+  const other = connection()
+  const awaitingSubmit = Promise.withResolvers<void>()
+  const continueSubmit = Promise.withResolvers<void>()
+  const receipts = new Map<string, Map<WriteStage, WriteReceipt>>()
+  const wrote: string[] = []
+  const record = (id: string, stage: WriteStage, receipt: WriteReceipt) => {
+    const stages = receipts.get(id) ?? new Map<WriteStage, WriteReceipt>()
+    if (!stages.has(stage)) stages.set(stage, receipt)
+    receipts.set(id, stages)
+    return stages.get(stage)!
+  }
+  const missing = { outcome: 'unknown', reason: 'receipt_missing', requested: null, written: null } as const
+  const lookup = (id: string): ActionReceipts => {
+    const stages = receipts.get(id)
+    return { paste: stages?.get('paste') ?? missing, submit: stages?.get('submit') ?? missing }
+  }
+  const write = (id: string, stage: WriteStage) => {
+    wrote.push(`${id}:${stage}`)
+    record(id, stage, { outcome: 'full', requested: 1, written: 1 })
+    return { kind: 'accepted' }
+  }
+  const port = {
+    async inspectDraft(id: string, _expect: unknown, text?: string) {
+      if (text === undefined) return 'empty'
+      if (id === 'A') {
+        awaitingSubmit.resolve()
+        await continueSubmit.promise
+      }
+      return 'exact'
+    },
+    paste: (id: string) => write(id, 'paste'), submit: (id: string) => write(id, 'submit'),
+    releaseWrite() {},
+    skipWrite: (id: string, stage: WriteStage, reason: string) =>
+      record(id, stage, { outcome: 'zero', requested: stage === 'submit' ? 1 : 0, written: 0, reason }),
+    lookupReceipt: lookup
+  }
+  const input = new OwnerSessionInput({ getSession: () => session } as never, (() => port) as never)
+  for (const client of [original, other]) input.attach(client, sessionId, session.incarnationId)
+  const expect: PtySnapshot = { binding: {
+    address: sessionId, coreId: 'holder', createdMs: session.createdAt, pid: session.pid,
+    programEpoch: session.incarnationId, cwd: root, nativeId: sessionId, profile: 'claude'
+  }, connection: 1, seq: 1, turn: 0, state: 'idle' }
+  const prompt = { runtimeDir: root, launchNonce: 'holder', protocolVersion: 68,
+    lookup: (_sessionId: string, actionId: string) => lookup(actionId) }
+  const send = (actionId: string, client = original) => input.send(client, {
+    terminal: sessionId, expectedIncarnationId: session.incarnationId, actionId,
+    text: 'fixture', enter: true, agentPrompt: true, expect
+  }, prompt)
+  const first = send('A')
+  try {
+    await awaitingSubmit.promise
+    const completed: string[] = []
+    const duplicate = send('A', other).then(result => (completed.push('duplicate'), result))
+    const next = send('B').then(result => (completed.push('next'), result))
+    const inFlightReceipt = input.getSendReceipt(sessionId, 'A', prompt).then((result) => {
+      completed.push('receipt')
+      return result
+    })
+    const expired = send('C', other)
+    input.detach(other, sessionId)
+    await flush()
+    assert.deepEqual(completed, [])
+    assert.deepEqual(wrote, ['A:paste'])
+    continueSubmit.resolve()
+    assert.deepEqual(await duplicate, await first)
+    assert.deepEqual(await inFlightReceipt, await first)
+    assert.equal((await next).outcome, 'submitted')
+    const refusal = await expired
+    assert.equal(refusal.outcome, 'zero')
+    assert.deepEqual(await send('C'), refusal)
+    record('D', 'paste', { outcome: 'unknown', reason: 'write_completion_unrecorded', requested: 1, written: null })
+    assert.equal((await send('D')).outcome, 'unknown')
+    assert.deepEqual(wrote, ['A:paste', 'A:submit', 'B:paste', 'B:submit'])
+  } finally {
+    continueSubmit.resolve()
+    await first
+    rmSync(root, { recursive: true })
+  }
+})

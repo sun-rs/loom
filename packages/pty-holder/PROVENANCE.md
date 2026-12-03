@@ -15,6 +15,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `owner-session-input.ts` | 获批自写 | 在复制的 session-input-path 与请求路由上接多镜像角色、会话代、租约与 HOST-2 队列二次入场核验。 |
 | `owner-mirror-leases.ts` | 获批自写（转入原样） | 原为同批 HOST-3 的 owner 镜像租约草稿。按 Super 批准整文件移入 HOLDER，由 owner-session-input 持有唯一实例。HOST-3 删除其源文件。 |
 | `owner-input-port.ts` | 胶水 | holder 的端点身份和回执读取注入配置，写端口在共享契约包。 |
+| `holder-agent-prompt-port.ts` | 获批自写 | 审计返工批复。把 Orca 的送入前置检查、整帧粘贴、Enter 围栏与已批准的 HOST-2 分段回执接在同一 WritePort。物理字节及终态由 HOST-2 结算。 |
 | `holder-send-result.ts` | 胶水 | 从权威两段账本读数装配 send RPC 返回值，不再写账。 |
 | `test/send.test.ts` | 获批自写（验收） | 用两个独立进程验证认证发送、弹窗扣 Enter 和 actionId 回查。 |
 | `fixtures/fake-composer.ts` | 原样 | 从 HOST-2 专项样本复制的假 composer。 |
@@ -28,6 +29,19 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `LICENSE` | 原样 | Orca 上游根 MIT 许可。 |
 | `REPORT.md` | 胶水（交付文档） | 专项验收与缺口。 |
 | `PROVENANCE.md` | 胶水（来源记录） | 逐文件审查定位。 |
+
+## 审计返工批准块
+
+依据 Super 在统一审计 REJECT 后的约 92 行批复。下表列出现行块的物理行范围，包含移入的既有接线和接口声明。Orca 原件裁剪列在后表。
+
+| 批准项 | 标记 | 模块、行数与责任 |
+| --- | --- | --- |
+| R1 在途合并约 25 行 | 获批自写 | `owner-session-input.ts:19–20、127–129、138、156–168` 共 19 行（含块边界）。Orca 提供按代的 Promise tail；holder 以会话和 actionId 复用同一 Promise，并让公开查询等待该请求结算。原 `admit`、适配器创建和清理留在队列回调内。 |
+| R1 失效两段 zero 约 8 行 | 获批自写 | `owner-session-input.ts:139–146` 8 行。只为还没有阶段记录的已受理动作复用 `skipWrite`，旧阶段回执照账本返回。 |
+| R2 读账故障约 10 行 | 获批自写 | `service.ts:5、69` 2 行接入 HOST-2 `8b8833a0` 导出的 `readActionReceipts`。与进程内回查共用 SQLite 打开及读失败的分段 unknown。 |
+| R4 发送入口约 12 行 | 获批自写 | `terminal-send-method.ts:17–21、24–31` 13 行方法适配，包含原返回封套。原 `server/daemon-server.ts:226–234` 的 9 行 RPC 装配改接 `defineMethod` 和局部 schema；`rpc/core.ts:9–15` 为 7 行进程内接口声明。 |
+| R4 提示编排约 25 行 | 获批自写 | `holder-agent-prompt-port.ts` 37 物理行，其中 15–35 的 21 行为阶段适配（含既有拒绝及两段 skip 代码迁出），其余为导入、签名与对象边界。原 `OrcaPtyHost.send` 继续转交相同的 WritePort。阶段内同步复核与物理写仍由 HOST-2 承担。 |
+| R4 陈旧替换约 12 行 | 获批自写 | `launch/daemon-replacement-preflight.ts:18–23、31–32、39、45、47` 11 行，使用已认证 hello 的入口/版本、现有 idle-only cleanup 与端点确认。保留 Orca 原陈旧安装分支、释放 adoption probe 及保留活会话的诊断；launcher 的原 1 行调用展开为 3 行注入回调。 |
 
 ## Orca 逐文件比对
 
@@ -68,7 +82,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `launch/daemon-out-of-process-launcher.ts` | 裁剪 | `src/main/daemon/launch/daemon-out-of-process-launcher.ts` | 去掉桌面包、自带 Rust、launchd/AppImage、软回退及基于 PID 的终止。保留版本化端点的认证认领、竞争赎回和 detached readiness。 |
 | `launch/daemon-protocol-cleanup.ts` | 裁剪 | `src/main/daemon/launch/daemon-protocol-cleanup.ts` | 保留认证 shutdownIfIdle 和上游等待循环，去掉强杀、旧 PID 回收分支；等待采用肯定死亡探活。 |
 | `launch/daemon-recovery-budget.ts` | 原样 | `src/main/daemon/launch/daemon-recovery-budget.ts` | 仅来源头／目录导入。 |
-| `launch/daemon-replacement-preflight.ts` | 裁剪 | `src/main/daemon/launch/daemon-replacement-preflight.ts` | 保留陈旧安装触发 idle-only 替换的判断；去掉桌面 telemetry、AppImage/TCC/DNS、退化本地 PTY 和 PID 终止路径。 |
+| `launch/daemon-replacement-preflight.ts` | 裁剪 | `src/main/daemon/launch/daemon-replacement-preflight.ts` | 恢复原 113–148 行陈旧安装分支，保留 releaseAdoptionClient、替换标签与 idle-only 拒绝/成功诊断。裁去桌面 health/TCC/AppImage/telemetry 与后续 PID 终止。认证 hello 和等待接线按上表。 |
 | `launch/daemon-respawn-throttle.ts` | 原样 | `src/main/daemon/launch/daemon-respawn-throttle.ts` | 仅来源头／目录导入。 |
 | `launch/daemon-spawner.ts` | 裁剪 | `src/main/daemon/launch/daemon-spawner.ts` | 保留认证 PID 记录、端点 artifact 归属操作和关闭前释放认领；版本化路径和镜像 token 路径移至共享包。 |
 | `observability/daemon-file-log.ts` | 原样 | `src/main/daemon/observability/daemon-file-log.ts` | 仅来源头／目录导入。 |
@@ -250,8 +264,13 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/main/pty/shell-startup/zsh-deferred-startup-line-init.ts` | 原样 | `src/main/pty/shell-startup/zsh-deferred-startup-line-init.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/pty/shell-startup/zsh-startup-wrapper-builder.ts` | 原样 | `src/main/pty/shell-startup/zsh-startup-wrapper-builder.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/pty/shell-startup/zsh-wrapper-dir-ownership.ts` | 原样 | `src/main/pty/shell-startup/zsh-wrapper-dir-ownership.ts` | 仅来源头／目录导入。 |
-| `upstream/src/main/runtime/rpc/methods/terminal/terminal-send-method.ts` | 裁剪 | `src/main/runtime/rpc/methods/terminal/terminal-send-method.ts` | 追加 63 批准。保留 Orca terminal.send 方法形状、校验、长度上限与处理器，把功能裁为 holder 端单会话 owner 级阶段写入及回执查询。 |
-| `upstream/src/main/runtime/terminal/input/terminal-agent-prompt.ts` | 裁剪 | `src/main/runtime/terminal/input/terminal-agent-prompt.ts` | 追加 63 批准。保留粘贴、复核、Enter 的顺序；裁去 OMP 单帧、Windows offload、自动重投和等待 turn，接已批准的 HOST-2 写阶段与跳过回执。 |
+| `upstream/src/main/runtime/rpc/core.ts` | 裁剪＋获批自写 | `src/main/runtime/rpc/core.ts` | 取 250–269 的 schema 推导、typed method、defineMethod 及 InvalidArgumentError；以 holder 形状声明局部上下文，裁去桌面权限源、远程 feature 和 streaming。 |
+| `upstream/src/main/runtime/rpc/methods/terminal/terminal-input-delivery.ts` | 裁剪 | `src/main/runtime/rpc/methods/terminal/terminal-input-delivery.ts` | 只保留 46–54 行逐字的可让出执行的字节长度检查及原错误类型。 |
+| `upstream/src/main/runtime/rpc/methods/terminal/terminal-send-method.ts` | 裁剪＋获批自写 | `src/main/runtime/rpc/methods/terminal/terminal-send-method.ts` | 取 47–50、67、230、304 的 defineMethod 注册、schema、长度检查、agent prompt 分支和 send 封套。按 owner 角色保留唯一 agent-prompt 路径；裁去 mobile、唤醒、视口、启动对话框与桌面编排回执。RPC 映射和独立回查见上表。 |
+| `upstream/src/main/runtime/rpc/methods/terminal/terminal-send-pre-wake-refusal.ts` | 裁剪 | `src/main/runtime/rpc/methods/terminal/terminal-send-pre-wake-refusal.ts` | 保留 19–27 行入口及文本长度检查，去掉唤醒、原渲染器 launch draft 和桌面预量测缓存。 |
+| `upstream/src/main/runtime/terminal/input/terminal-agent-prompt-guards.ts` | 裁剪 | `src/main/runtime/terminal/input/terminal-agent-prompt-guards.ts` | 取 196–215 行异步 hold 及临写 checkNow 分支，已追平草稿和同步权限的读取接 holder 端口。去掉桌面专属 activity、等待与重试。 |
+| `upstream/src/main/runtime/terminal/input/terminal-agent-prompt.ts` | 裁剪＋获批自写 | `src/main/runtime/terminal/input/terminal-agent-prompt.ts` | 取 101、128–136、168–195 行前置检查、原整帧粘贴判断、异步 submitGuard 和临写 checkSubmitHoldNow。裁去 OMP 合帧、Windows 文件、渲染器延时、resubmit 与 turn 验证；阶段 write/skip 致密接线见上表。 |
+| `upstream/src/main/runtime/terminal/input/terminal-agent-status-and-submission.ts` | 裁剪 | `src/main/runtime/terminal/input/terminal-agent-status-and-submission.ts` | 逐字保留 20–40 行方法体和 Promise tail 清理，局部类持有原表，generation 改接 holder incarnation 字符串。异步阶段按原串行语义隔离。 |
 | `upstream/src/main/startup/linux-runtime/linux-rttime-limit.ts` | 原样 | `src/main/startup/linux-runtime/linux-rttime-limit.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/windows/bundled-conpty-fallback.ts` | 原样 | `src/main/windows/bundled-conpty-fallback.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/windows/conpty-spawn-time.ts` | 原样 | `src/main/windows/conpty-spawn-time.ts` | 仅来源头／目录导入。 |
