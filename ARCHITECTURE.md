@@ -25,3 +25,13 @@ ACP 路径归 OAR；本仓只做 TUI 路径与 Codex 接入。
 - 写端口接口（WritePort：inspectDraft/paste/submit/releaseWrite/lookupReceipt 等的类型）放在 pty-holder-protocol。
 - pty-holder 的核心模块只依赖 WritePort 接口；pty-holder-write 实现 WritePort，只依赖 pty-holder-protocol。
 - 唯一组合根：pty-holder 的服务入口（service.ts）同时 import pty-holder 与 pty-holder-write，把写实现注入。除组合根外，两包互不 import。
+
+## 信息流与状态（2026-12-03 补，用户裁定追加 88）
+```
+L3.5 packages/cube-hist   唯一写者：订阅 cubeRuntimes 打开的每个 OAR Session 的 records/events，只追加存盘；提供查询接口
+L3.6 packages/cube-state  从 cube-hist 的流（回放+实时尾随）在内存维护每个会话的状态；不直接读 Session，不另存事实
+```
+共同契约（cube-hist 导出，cube-state 只依赖它）：
+- `SessionKey = { runtime: string; nativeId: string; openId?: string }`；每条存盘记录 `HistEntry = { key, cursor: number /*每会话单调*/, at: string, source: 'oar-record'|'oar-event'|'native-pointer', body: unknown /*OAR 原样*/ }`
+- `hist.append(entry)` 仅内部写者调用；`hist.read({key, from?, to?, limit?})`；`hist.subscribe({key|all, fromCursor?}) → AsyncIterable<HistEntry>`（先回放后尾随，断点续读无缺口，有缺口发显式 gap）；`hist.sessions()` 列会话及最新游标。
+- 状态归约优先复用 OAR observe（reduceStatus / observeConversation / observeSessionView），cube-state 只做多会话索引与订阅分发。
