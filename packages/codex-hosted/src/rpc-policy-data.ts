@@ -1,6 +1,10 @@
 import { CODEX_MODEL, type JsonObject } from './protocol.ts';
 
-export const queueAddFields = ['threadId', 'input', 'clientUserMessageId', 'responsesapiClientMetadata'];
+export const openThreadMethods = new Set(['thread/start', 'thread/resume']);
+export const modelThreadMethods = new Set([
+  'thread/settings/update', 'turn/start', 'turn/steer', 'thread/queue/start', 'thread/queue/add',
+  'thread/queue/update', 'thread/queue/delete', 'thread/queue/reorder',
+]);
 
 export const fields = new Map<string, readonly string[]>(Object.entries({
   initialize: ['clientInfo', 'capabilities'],
@@ -41,7 +45,7 @@ export const fields = new Map<string, readonly string[]>(Object.entries({
   'turn/steer': ['threadId', 'input', 'clientUserMessageId', 'expectedTurnId'],
   'turn/interrupt': ['threadId', 'turnId'],
   'thread/queue/list': ['threadId'],
-  'thread/queue/add': queueAddFields,
+  'thread/queue/add': ['threadId', 'input', 'clientUserMessageId', 'responsesapiClientMetadata'],
   'thread/queue/update': ['threadId', 'queuedSubmissionId', 'input', 'responsesapiClientMetadata'],
   'thread/queue/delete': ['threadId', 'queuedSubmissionId'],
   'thread/queue/reorder': ['threadId', 'queuedSubmissionIds'],

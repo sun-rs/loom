@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { RawEvent, Session } from '@botiverse/oar';
-import { AppServerHost, CODEX_MODEL, codexTuiArgs, createCodexHostedRuntime, inputAttribution, type HostedEndpoint } from '../src/index.ts';
+import { AppServerHost, CODEX_MODEL, codexTuiArgs, createCodexHostedRuntime, type HostedEndpoint } from '../src/index.ts';
 import { AppServerClient } from '../src/app-server-client.ts';
 import { object, rpcMessage } from '../src/protocol.ts';
 import { acceptUnixWebSocket, connectUnixWebSocket } from '../src/unix-websocket.ts';
@@ -116,7 +116,7 @@ async function startTui(endpoint: HostedEndpoint, thread: string, prompt?: strin
   const env = ['-i', 'HOME=' + root, 'TERM=xterm-256color', 'PATH=' + (process.env.PATH ?? '/usr/bin:/bin')];
   await hc('run', '--bg', '--no-notify', '--name', terminal, '--cwd', root, '--', '/usr/bin/env',
     ...env, 'CODEX_HOME=' + tuiHome,
-    ...(fixture ? [] : ['CODEX_ROLLOUT_TRACE_ROOT=' + tuiTraces, 'RUST_LOG=off,codex_otel.trace_safe=info']),
+    ...(fixture ? ['RUST_LOG=trace'] : ['CODEX_ROLLOUT_TRACE_ROOT=' + tuiTraces, 'RUST_LOG=off,codex_otel.trace_safe=info']),
     nativeExe, ...args);
   tui = true;
   await screen(text => !/^Error:/m.test(text) && /\? for shortcuts|›/u.test(text), 'ready composer in TUI');
@@ -299,13 +299,12 @@ try {
     after = lastSeq(session);
     await submitFromTui(endpoint, named.threadId, 'reply only 43');
     observeTurn('tui-to-oar', await record(session, after, 'turn/completed', data => object(data.turn).status === 'completed'));
-    const human = session.records().flatMap(raw => inputAttribution(raw) ?? [])
-      .find(value => value.source === 'human');
-    assert.ok(human);
-    assert.ok(session.records().some(raw => raw.kind === 'frame' && raw.body.events.some(event =>
-      event.kind === 'user_message' && event.input === 'reply only 43' && event.inputId === human.clientId &&
-      event.nativeMessageId === human.itemId && event.turnId === human.turnId)));
-    report('native-tui-to-oar', human);
+    const records = session.records();
+    const human = records.flatMap(raw => raw.kind === 'frame' ? raw.body.events : [])
+      .find(event => event.kind === 'user_message' && event.input === 'reply only 43');
+    assert.ok(human && human.kind === 'user_message');
+    assert.ok(!human.inputId || !records.some(raw => raw.kind === 'request' && object(raw.body).inputId === human.inputId));
+    report('native-tui-to-oar', { inputId: human.inputId, itemId: human.nativeMessageId, turnId: human.turnId });
 
     session = await switchScenario('Hosted Codex steer');
     after = lastSeq(session);

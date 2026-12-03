@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -14,7 +15,7 @@ import { isRerouted, rerouteLatch } from './rpc-policy.ts';
 import { REROUTE_MESSAGE } from './rpc-policy-data.ts';
 import { processInstance } from './process-registration.ts';
 import { AppServerClient } from './app-server-client.ts';
-import { CODEX_MODEL, RpcError, object, type HostHealth, type JsonObject } from './protocol.ts';
+import { CODEX_MODEL, RpcError, object, type HostHealth } from './protocol.ts';
 import { codexSharedServerKey } from './orca/codex-shared-server-key.ts';
 
 type Owned = Generation & { identity: Owner };
@@ -42,8 +43,6 @@ export interface HostedEndpoint {
 
 export interface CreateThreadOptions {
   name: string;
-  firstPrompt?: string;
-  firstTurnTimeoutMs?: number;
 }
 
 export interface HostedThread {
@@ -124,9 +123,8 @@ export class AppServerHost {
     await this.ensuring?.catch(() => {});
     const owned = await this.owned();
     if (!owned) return this.ensure();
-    const status = await this.control(owned, '/restart', 'POST', this.config.startupMs + 7500);
-    usable(status);
-    return { socket: owned.port, version: status.version };
+    await this.control(owned, '/restart', 'POST', this.config.startupMs + 7500);
+    return this.ensure();
   }
 
   async recycle(): Promise<void> {
@@ -139,13 +137,9 @@ export class AppServerHost {
     if (await processInstance(owned.identity) !== 'gone') throw new Error('Hosted Codex supervisor did not exit after recycle');
   }
 
-  /** An explicit seed is used only when requested, and must finish before the thread is returned. */
   async createThread(options: CreateThreadOptions): Promise<HostedThread> {
     const name = options.name.trim();
     if (!name || /[\0\r\n]/.test(name)) throw new Error('Expected a single-line Codex thread name');
-    if (options.firstPrompt !== undefined && !options.firstPrompt.trim()) throw new Error('Empty first prompt');
-    const timeoutMs = options.firstTurnTimeoutMs ?? 30_000;
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100) throw new Error('Invalid first turn deadline');
     const endpoint = await this.ensure();
     const { client } = await AppServerClient.connect(endpoint.socket, 'host');
     try {
@@ -156,7 +150,6 @@ export class AppServerHost {
       if (typeof threadId !== 'string') throw new Error('Codex thread/start did not return a thread ID');
       validateThreadId(threadId);
       await client.request('thread/name/set', { threadId, name });
-      if (options.firstPrompt !== undefined) await seed(client, threadId, options.firstPrompt, timeoutMs);
 
       try {
         const resumed = await client.request('thread/resume', { threadId, cwd: this.cwd, excludeTurns: true });
@@ -165,7 +158,7 @@ export class AppServerHost {
         }
         return { threadId, name, resumable: true };
       } catch (error) {
-        if (options.firstPrompt === undefined && error instanceof RpcError && /no rollout found/i.test(error.message)) {
+        if (error instanceof RpcError && /no rollout found/i.test(error.message)) {
           return { threadId, name, resumable: false };
         }
         throw error;
@@ -191,18 +184,11 @@ export class AppServerHost {
     return { ...slot, identity: owner };
   }
 
-  private async control(owned: Owned, path: string, method = 'GET', timeoutMs = 3500, signal?: AbortSignal) {
+  private async control(owned: Owned, path: string, method = 'GET', timeoutMs = 3500) {
     if (!verifiedEndpoint(owned, owned.identity)) throw new Error('Hosted Codex endpoint ownership is unconfirmed');
-    const status = await control<HostHealth>(owned.port, path, method, timeoutMs, owned.identity.launchNonce, signal);
+    const status = await control<HostHealth>(owned.port, path, method, timeoutMs, owned.identity.launchNonce);
     this.managedNonce = owned.identity.launchNonce;
     return status;
-  }
-
-  async registerDeliveryDeadline(inputId: string, expires: number, signal: AbortSignal): Promise<void> {
-    validateThreadId(inputId);
-    const owned = await this.owned();
-    if (!owned) throw new Error('Hosted Codex endpoint is unavailable');
-    await this.control(owned, '/delivery-deadline/' + inputId + '/' + expires, 'POST', 3500, signal);
   }
 
   private async ensureRunning(): Promise<HostedEndpoint> {
@@ -220,10 +206,7 @@ export class AppServerHost {
           const child = spawn(process.execPath, [SUPERVISOR, JSON.stringify(this.config), String(sequence), randomUUID()], {
             detached: true, env: this.env, stdio: 'ignore',
           });
-          await new Promise<void>((resolve, reject) => {
-            child.once('spawn', resolve);
-            child.once('error', reject);
-          });
+          await once(child, 'spawn');
           child.unref();
           elected = sequence;
           attempted = true;
@@ -231,16 +214,9 @@ export class AppServerHost {
       } else {
         let status: HostHealth | undefined;
         try {
-          status = await this.control(owned, '/health');
+          status = await this.control(owned, '/probe');
         } catch {
           // Another caller may have published ownership just before binding.
-        }
-        if (status?.state === 'ready' || status?.state === 'uncertain') {
-          try {
-            status = await this.control(owned, '/probe');
-          } catch {
-            status = undefined;
-          }
         }
         if (status) lastStatus = status;
         if (status?.state === 'ready') {
@@ -250,50 +226,12 @@ export class AppServerHost {
         if (status?.state === 'failed') {
           if (attempted || status.modelReroute || status.exitEpoch === undefined) usable(status);
           attempted = true;
-          status = await this.control(owned, '/recover/' + status.exitEpoch, 'POST', this.config.startupMs + 7500);
-          if (status.state === 'ready') {
-            usable(status);
-            return { socket: owned.port, version: status.version };
-          }
+          await this.control(owned, '/recover', 'POST', this.config.startupMs + 7500);
         }
       }
       await delay(40);
     }
     throw new Error(lastStatus?.error ?? 'Timed out waiting for the hosted Codex supervisor');
-  }
-}
-
-async function seed(client: AppServerClient, threadId: string, input: string, timeoutMs: number): Promise<void> {
-  const ended = new Map<unknown, JsonObject>();
-  let signal = () => {};
-  const unobserve = client.observe(message => {
-    const params = object(message.params);
-    if (message.method === 'turn/completed' && params.threadId === threadId) {
-      const turn = object(params.turn);
-      ended.set(turn.id, turn);
-      signal();
-    }
-  });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const started = await client.request('turn/start', {
-      threadId, clientUserMessageId: randomUUID(),
-      input: [{ type: 'text', text: input, text_elements: [] }],
-    });
-    const turnId = object(started.turn).id;
-    if (typeof turnId !== 'string') throw new Error('Codex seed turn did not report an ID');
-    const turn = await new Promise<JsonObject>((resolve, reject) => {
-      timer = setTimeout(() => reject(new Error('First Codex turn is still unconfirmed for ' + threadId)), timeoutMs);
-      signal = () => {
-        const turn = ended.get(turnId);
-        if (turn) resolve(turn);
-      };
-      signal();
-    });
-    if (turn.status !== 'completed') throw new Error('First Codex turn did not complete for ' + threadId);
-  } finally {
-    clearTimeout(timer);
-    unobserve();
   }
 }
 

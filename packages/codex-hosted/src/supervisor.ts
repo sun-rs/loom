@@ -2,7 +2,6 @@ import type { ChildProcess } from 'node:child_process';
 import { createServer, type ServerResponse } from 'node:http';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setTimeout as delay } from 'node:timers/promises';
 import { ModelGuard } from './guard.ts';
 import {
   CONTROL_NONCE, generation, publishRecord,
@@ -65,7 +64,6 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
   let stoppingWork: Promise<void> | undefined;
   let endpoint: DaemonSocketIdentity | null = null;
   let backend: Backend | undefined;
-  const deliveries: ConstructorParameters<typeof ModelGuard>[1] = { deadlines: new Map(), pending: new Map() };
   let probeWork: Promise<HostHealth> | undefined;
   const pool = new CodexSharedServerPool<Backend>();
   const stopping = () => state === 'stopping';
@@ -78,12 +76,11 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
 
   function launch(): Backend {
     const raw = getDaemonSocketBindPath(slot.upstream);
-    const guard = new ModelGuard(raw, deliveries, () => {
+    const guard = new ModelGuard(raw, () => {
       if (rerouted) return;
       rerouted = true;
       state = 'failed';
       error = REROUTE_MESSAGE;
-      guard.reset();
       try {
         writeFileAtomically(latch, REROUTE_MESSAGE, { mode: 0o600 });
       } finally {
@@ -111,6 +108,7 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
       get draining() { return current.exited || stopping() || rerouted; },
       async stop(): Promise<boolean> {
         if (retired) return true;
+        guard.reset();
         if (!registration) {
           if (child.connected) child.disconnect();
         } else if (!await registeredGroupIsGone(registration)) {
@@ -133,7 +131,7 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
       child.once('close', (code, signal) => {
         current.exited = true;
         guard.reset();
-        if (backend === current && !stopping()) {
+        if (backend === current && !stopping() && !operation) {
           state = 'failed';
           if (!rerouted) error = 'App-server exited (' + (signal ?? code) + ')';
         }
@@ -176,38 +174,18 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
     version = undefined;
     error = undefined;
     if (backend) {
-      backend.guard.reset();
       if (!await pool.stop(backend)) {
         throw new CodexAppServerHandshakeExitUnprovenError({ close: () => pool.stop(backend!) }, error);
       }
     }
     if (stopping() || rerouted) return;
     if (!pool.canStart(owner.configHash)) throw new Error('The prior Codex backend still owns its launch key');
-    const current = backend = launch();
-    const deadline = Date.now() + config.startupMs;
-    while (!stopping() && !current.exited && Date.now() < deadline) {
-      try {
-        const observed = await probe(current);
-        if (!stopping() && !current.exited && !rerouted) {
-          version = observed;
-          state = 'ready';
-        }
-        return;
-      } catch {
-        await delay(50);
-      }
-    }
-    if (!stopping() && !current.exited && !rerouted) {
-      state = 'uncertain';
-      error = 'App-server initialize is unconfirmed after its startup deadline';
-    }
+    backend = launch();
   }
 
-  function restart(expected?: number): Promise<void> {
+  function restart(): Promise<void> {
     if (stopping() || rerouted) return Promise.resolve();
-    if (operation) return operation;
-    if (expected !== undefined && (backend?.epoch !== expected || !backend.exited)) return Promise.resolve();
-    operation = replace().catch(failure => {
+    operation ??= replace().catch(failure => {
       if (!stopping()) {
         state = 'failed';
         error = failure instanceof CodexAppServerHandshakeExitUnprovenError ? failure.message : 'Hosted Codex could not restart';
@@ -218,7 +196,6 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
 
   function stop(): Promise<void> {
     state = 'stopping';
-    backend?.guard.reset();
     stoppingWork ??= (async () => {
       if (backend && !await pool.stop(backend)) throw new Error('App-server process group exit is unconfirmed');
       await operation;
@@ -234,9 +211,9 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
 
   function healthProbe(): Promise<HostHealth> {
     const current = backend;
-    if (!current || (state !== 'ready' && state !== 'uncertain')) return Promise.resolve(status());
+    if (!current || stopping() || state === 'failed' || operation) return Promise.resolve(status());
     probeWork ??= probe(current).then(observed => {
-      if (backend === current && state === 'uncertain') {
+      if (backend === current && !stopping() && state !== 'failed' && !operation) {
         state = 'ready';
         version = observed;
         error = undefined;
@@ -250,22 +227,12 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
 
   const ownsEndpoint = () => readDaemonEndpointOwnershipState(slot.port, endpoint) === 'owned';
   const server = createServer(async (req, res) => {
-    const deadline = req.method === 'POST' && req.url?.match(/^\/delivery-deadline\/([0-9a-f-]{36})\/(\d{1,15})$/i);
     if (!ownsEndpoint() || req.headers[CONTROL_NONCE] !== launchNonce) {
       respond(res, { error: 'Hosted Codex endpoint ownership is unconfirmed' }, 409);
-    } else if (deadline) {
-      if (!deliveries.deadlines.has(deadline[1])) deliveries.deadlines.set(deadline[1], Number(deadline[2]));
-      respond(res, status());
-    } else if (req.method === 'GET' && req.url === '/health') {
-      respond(res, status());
     } else if (req.method === 'GET' && req.url === '/probe') {
       respond(res, await healthProbe());
-    } else if (req.method === 'POST' && req.url === '/restart') {
-      await restart();
-      respond(res, status());
-    } else if (req.method === 'POST' && req.url?.startsWith('/recover/')) {
-      const expected = Number(req.url.slice('/recover/'.length));
-      if (Number.isSafeInteger(expected) && expected > 0) await restart(expected);
+    } else if (req.method === 'POST' && (req.url === '/restart' || req.url === '/recover')) {
+      if (req.url === '/restart' || backend?.exited) await restart();
       respond(res, status());
     } else if (req.method === 'POST' && req.url === '/stop') {
       try {

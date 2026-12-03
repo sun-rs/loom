@@ -198,3 +198,22 @@ FIX-1 真机记录独立提交为 `b5acbcc8`。本轮在相同 Orca、OAR 和 ws
 | ① | host 116–119、132–140、178–199、250–256，supervisor 48–57、102–106、112–155、206–210、219–232、266–269。其余沿用 FIX-2 区间。 |
 | ② | host 208–209，supervisor 58–61、81–100，guard 51、137–163、223、232–237、256–263。rpc-policy 区间沿用 FIX-2。 |
 | ③ | guard 20–43、48–49、52–53、57–59、74–86、96–105、128、165–222、224、253、264–285、289–307（118），index 21–58、94、113–120（20），host 201–205（5），supervisor 68、253、256–258（5），protocol 33（1），Orca turns 沿用 FIX-3 区间（7）。 |
+
+## SIMPLIFY-1
+
+按追加 70、71 收口。FIX-5 作废。宿主继续管理 app-server 的启动、发现、健康、重启和回收，端点与 PID 判定使用 Orca 原件。宿主创建线程并立即命名，TUI 仍用原生 `codex resume --remote unix://<sock> -m gpt-6.2-sol <thread>`。stdio 通过现有桥接和 ws@8.23.1 接入 Unix WS，公开 runtime 直接返回 `codexRuntime.session`。
+
+删除两客户端准入、未确认 start 与去重、投递截止和 nonce 开票、退订冲突缓存、队列编辑归属、来源账本及 OAR `deliver/when_idle` 包装。清理八份失去调用方的 Orca 复制件，宿主也移除了代发首轮的可选参数和重复启动探测。模型守卫保留 RPC、字段、模型和保存路由的检查，以及跨宿主代生效的改路封禁。
+
+两路同时输入交给 app-server 原生处理。专项模拟通过两次原生 `turn/start` 验证输入进入同一活跃回合。OAR 已观察到活跃回合时，按其原生语义 steer 或排队。端到端 exactly-once 取决于原生协议和调用端的投递语义。对 OAR `user_message`，对照本会话的请求 inputId 判定外部输入。
+
+`npm test` 12 项通过，覆盖宿主生命周期、OAR 和 TUI 共连、原生 steer、双向中断、OAR 重连、后端重启恢复、非 Sol 拒绝和改路封禁。严格 TypeScript 检查通过，未加 `skipLibCheck`。`node test/hosted-live.ts --mock-native` 使用模拟后端与 Codex 0.173.0 原生 TUI，确认 OAR 投递和后端重启后的同线程历史恢复。本轮未用真实账号推理。
+
+### 行数
+
+相对 `ca3fa0d0`，生产文件增 79 行、删 868 行，净删 789 行。沿用前轮审计基线和有效行排除规则，剩余自写及对应接入为宿主 115 行、模型守卫 85 行，共 **200 行**，高于 150 行目标。跨端交付仲裁计数为 0。继续保留已验证的端点、进程回收和模型路由检查。
+
+| 范围 | 审计闭区间 |
+| --- | --- |
+| 宿主（115） | backend-entry 1–9、process-registration 7–32、ownership 126–135、supervisor 47–56、99–103、109–152、186–193、197–209、234–236，host 114–117、129–137、170–191、228–231，Orca endpoint-ownership 232–240、process-tree-kill 15–21。 |
+| 模型守卫（85） | rpc-policy 9–56、supervisor 57–60、79–97、host 193–194、guard 13–14、32–41、54–69、73–78、81–89。 |

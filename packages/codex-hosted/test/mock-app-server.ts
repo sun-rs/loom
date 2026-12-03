@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -36,13 +35,6 @@ try {
 }
 const received: { method: string; params: JsonObject }[] = [];
 const peers = new Map<UnixWebSocket, Set<string>>();
-let held: (() => void) | undefined;
-let hold = false;
-let withholdThreadRead = false;
-let deferredThreadRead: unknown;
-let replyToDeferredRead: (() => void) | undefined;
-let readThenFail: { threadId: unknown; remaining: number } | undefined;
-let slowInitialize = false;
 
 function threadView(thread: Thread, includeTurns = false): JsonObject {
   return {
@@ -107,7 +99,7 @@ function start(thread: Thread, params: JsonObject, reply: (result: JsonObject) =
   }
 }
 
-function complete(thread: Thread, status: string, notify = true): void {
+function complete(thread: Thread, status: string): void {
   assert.ok(thread.turn);
   const turn = { ...thread.turn, status };
   thread.turn = undefined;
@@ -123,10 +115,8 @@ function complete(thread: Thread, status: string, notify = true): void {
   }
   (thread.history ??= []).push(turn);
   save();
-  if (notify) {
-    broadcast('turn/completed', thread.id, { turn });
-    broadcast('thread/status/changed', thread.id, { status: { type: 'idle' } });
-  }
+  broadcast('turn/completed', thread.id, { turn });
+  broadcast('thread/status/changed', thread.id, { status: { type: 'idle' } });
   if (status === 'completed' && thread.queue.length) start(thread, thread.queue.shift()!, () => {});
 }
 
@@ -151,10 +141,7 @@ server.on('upgrade', (req, socket, head) => {
     if (!method.startsWith('test/')) received.push({ method, params });
 
     if (method === 'initialize') {
-      if (slowInitialize) {
-        slowInitialize = false;
-        setTimeout(() => reply(initialized), 2300);
-      } else reply(initialized);
+      reply(initialized);
       return;
     }
     if (method === 'initialized') return;
@@ -190,16 +177,6 @@ server.on('upgrade', (req, socket, head) => {
       reply(opened(thread, params));
       return;
     }
-    if (method === 'test/slow-initialize') {
-      slowInitialize = true;
-      reply({});
-      return;
-    }
-    if (method === 'test/descendant') {
-      const child = spawn(process.execPath, ['-e', 'process.on("SIGTERM",()=>{}); console.log("ready"); setInterval(()=>{},1000)'], { stdio: ['ignore', 'pipe', 'ignore'] });
-      child.stdout.once('data', () => reply({ pid: child.pid }));
-      return;
-    }
     if (method === 'test/foreign-thread') {
       const thread: Thread = {
         id: randomUUID(), name: 'Foreign thread fixture', model: CODEX_MODEL,
@@ -214,50 +191,9 @@ server.on('upgrade', (req, socket, head) => {
       reply({ received });
       return;
     }
-    if (method === 'test/hold-start') {
-      hold = true;
-      reply({});
-      return;
-    }
-    if (method === 'test/defer-read') {
-      deferredThreadRead = params.threadId;
-      reply({});
-      return;
-    }
-    if (method === 'test/read-held') {
-      reply({ held: replyToDeferredRead !== undefined });
-      return;
-    }
-    if (method === 'test/release-read') {
-      replyToDeferredRead?.();
-      replyToDeferredRead = undefined;
-      reply({});
-      return;
-    }
-    if (method === 'test/read-then-fail') {
-      readThenFail = { threadId: params.threadId, remaining: 1 };
-      reply({});
-      return;
-    }
-    if (method === 'test/withhold-thread-read') {
-      withholdThreadRead = true;
-      reply({});
-      return;
-    }
-    if (method === 'test/discard-start') {
-      held = undefined;
-      reply({});
-      return;
-    }
     if (method === 'test/withhold-process-identity') {
       process.title = 'fixture-withheld';
       reply({ pid: process.pid });
-      return;
-    }
-    if (method === 'test/release-start') {
-      held?.();
-      held = undefined;
-      reply({});
       return;
     }
     if (method === 'thread/list') { reply({ data: [...threads.values()].map(thread => threadView(thread)),
@@ -271,7 +207,7 @@ server.on('upgrade', (req, socket, head) => {
     switch (method) {
       case 'thread/name/set':
         thread.name = String(params.name);
-        thread.durable ||= process.env.MOCK_NEEDS_SEED !== 'yes';
+        thread.durable = true;
         save();
         reply({});
         break;
@@ -279,16 +215,7 @@ server.on('upgrade', (req, socket, head) => {
         reply({ goal: null });
         break;
       case 'thread/read':
-        if (deferredThreadRead === thread.id) {
-          deferredThreadRead = undefined;
-          replyToDeferredRead = () => reply({ thread: threadView(thread), readState: null });
-          break;
-        }
-        if (readThenFail && readThenFail.threadId === thread.id && readThenFail.remaining-- <= 0) {
-          error('fixture thread/read failed');
-          break;
-        }
-        if (!withholdThreadRead) reply({ thread: threadView(thread, params.includeTurns === true), readState: null });
+        reply({ thread: threadView(thread, params.includeTurns === true), readState: null });
         break;
       case 'thread/unsubscribe':
         reply({ status: subscriptions.delete(thread.id) ? 'unsubscribed' : 'notSubscribed' });
@@ -311,10 +238,7 @@ server.on('upgrade', (req, socket, head) => {
         reply({ queuedSubmissions: thread.queue, queueState: 'running' });
         break;
       case 'turn/start':
-        if (hold) {
-          hold = false;
-          held = () => start(thread, params, reply);
-        } else start(thread, params, reply);
+        start(thread, params, reply);
         break;
       case 'turn/steer':
         if (!thread.turn || params.expectedTurnId !== thread.turn.id) {
@@ -347,11 +271,7 @@ server.on('upgrade', (req, socket, head) => {
         complete(thread, 'interrupted');
         break;
       case 'test/finish':
-        complete(thread, 'completed', params.notify !== false);
-        reply({});
-        break;
-      case 'test/idle-notice':
-        broadcast('thread/status/changed', thread.id, { status: { type: 'idle' } });
+        complete(thread, 'completed');
         reply({});
         break;
       case 'test/reroute':

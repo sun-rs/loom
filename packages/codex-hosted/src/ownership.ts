@@ -134,9 +134,9 @@ export async function backendIsGone(slot: Generation): Promise<boolean> {
   }
 }
 
-export function control<T>(socketPath: string, path: string, method = 'GET', timeoutMs = 3500, nonce?: string, signal?: AbortSignal): Promise<T> {
+export function control<T>(socketPath: string, path: string, method = 'GET', timeoutMs = 3500, nonce?: string): Promise<T> {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path, method, agent: false, signal, headers: nonce ? { [CONTROL_NONCE]: nonce } : {} }, response => {
+    const req = request({ socketPath, path, method, agent: false, headers: nonce ? { [CONTROL_NONCE]: nonce } : {} }, response => {
       response.setEncoding('utf8');
       let text = '';
       response.on('data', (chunk: string) => { text += chunk; });
