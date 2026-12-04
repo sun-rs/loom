@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -61,4 +62,62 @@ test('opt-in delivery binds and unbinds the registry Session with shared Hist', 
   await delivery.close();
   const reopened = await runtime.session(installed, { cwd, resume: threadId });
   await reopened.dispose();
+});
+
+test('host restart stays quiet and a killed bridge sends one incident', { timeout: 15_000 }, async t => {
+  const cwd = realpathSync(mkdtempSync('/tmp/orch-incidents-'));
+  const codex = host(cwd);
+  const histPath = join(cwd, 'hist.sqlite');
+  const address = (nativeId: string) => ({ runtime: 'codex-hosted', nativeId });
+  t.after(async () => {
+    await codex.recycle();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const owner = address((await codex.createThread({ name: 'Coordinator' })).threadId);
+  const worker = address((await codex.createThread({ name: 'Worker' })).threadId);
+  function open() {
+    const history = openHist(histPath);
+    const cube = cubeRuntimes({ codex, history });
+    const orch = createOrchestrator({ cube, history, delivery: { db: join(cwd, 'orch.sqlite') }, oa: {
+      directory: cwd, sender: owner, incidents: { ownerFor: () => owner, escalation: () => [] },
+    } });
+    const runtime = cube.require(worker.runtime);
+    return { ...orch, history, reopen: async (nativeId: string) => runtime.session(await runtime.installation!(), { cwd, resume: nativeId }) };
+  }
+
+  const first = open();
+  const firstOwner = await first.reopen(owner.nativeId);
+  const firstWorker = await first.reopen(worker.nativeId);
+  await first.delivery!.close();
+  await Promise.all([firstOwner.dispose(), firstWorker.dispose()]);
+  first.history.close();
+
+  const second = open();
+  const secondOwner = await second.reopen(owner.nativeId);
+  const bridgePids = () => execFileSync('pgrep', ['-P', String(process.pid), '-f', '/codex-hosted/src/bridge.ts'], { encoding: 'utf8' })
+    .trim().split(/\s+/).map(Number);
+  const before = new Set(bridgePids());
+  const secondWorker = await second.reopen(worker.nativeId);
+  const coordinatorWrites = () => JSON.parse(readFileSync(join(cwd, 'codex/mock-rollouts.json'), 'utf8'))
+    .find((row: { id: string }) => row.id === owner.nativeId).history ?? [];
+  try {
+    assert.deepEqual(second.oa!.incidents!.list(), []);
+    assert.equal(second.core!.getRun(`oa:${dispatchSessionAddress(owner)}`), undefined);
+    assert.equal(coordinatorWrites().length, 0);
+
+    const killed = bridgePids().filter(pid => !before.has(pid));
+    assert.equal(killed.length, 1);
+    process.kill(killed[0], 'SIGKILL');
+    const db = second.core!;
+    const completions = () => db.events.read().filter(event => event.type === 'turn.completed');
+    while (!completions().length) await delay(10, undefined, { signal: t.signal });
+    const incidents = second.oa!.incidents!.list();
+    assert.deepEqual(incidents.map(row => [row.kind, row.subject]), [['exited', dispatchSessionAddress(worker)]]);
+    assert.deepEqual(completions().map(event => event.objectId), [incidents[0].notices[0].id]);
+    assert.equal(coordinatorWrites().length, 1);
+  } finally {
+    await second.delivery!.close();
+    await Promise.all([secondOwner.dispose(), secondWorker.dispose()]);
+    second.history.close();
+  }
 });

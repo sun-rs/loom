@@ -223,6 +223,17 @@ test('空闲和普通待批没有健康告警，原生超阈值与进程退出�
   assert.deepEqual(incidents.list().filter(row => row.state === 'open').map(row => row.kind), ['exited']);
 });
 
+for (const [code, openId] of [[0, 'new-open'], [1, key.openId]]) test(`退出码 ${code}、代次 ${openId} 仍触发事故`, async t => {
+  const f = fixture(t, { incidents: incidentOptions });
+  f.row('idle', {}, true, { kind: 'request', direction: 'toRuntime', id: 'dispose', agentPath: [], body: { kind: 'dispose' } });
+  f.row('exited', { openId, nativeFault: { kind: 'exited', since: Date.now(), cursor: 2 } }, true,
+    { kind: 'response', requestId: 'dispose', agentPath: [], body: { kind: 'exited', code } });
+  const reminders = f.open();
+  await flush();
+  assert.deepEqual(reminders.incidents.list().map(row => row.kind), ['exited']);
+  assert.equal(f.sent.length, 1);
+});
+
 for (const kind of ['blocked', 'exited']) test(`已确认的 ${kind} 复发后独立首报及升级`, async t => {
   const f = fixture(t, { incidents: incidentOptions });
   let reminders = f.open();

@@ -14,9 +14,27 @@ export function createIncidents({ store, sources, history, sendNotice, sender, o
   } });
   const rows = store.incidents;
 
+  function closedNormally(row) {
+    if (row.status === 'released') return true;
+    if (row.nativeFault?.kind !== 'exited') return false;
+    const { cursor } = row.nativeFault;
+    const rootRecord = ({ key, source, body }) => key.openId === row.openId && source === 'oar-record' &&
+      body.sessionId === row.nativeId && body.agentPath?.length === 0 && body;
+    const [entry] = history.read({ key: row, from: cursor, to: cursor });
+    const exit = entry && rootRecord(entry);
+    if (exit?.kind !== 'response' || exit.body.kind !== 'exited' || exit.body.code !== 0 || !exit.requestId) return false;
+    // An owned process can answer dispose with its exit record instead of a release response.
+    for (const entry of history.read({ key: row, to: cursor - 1 })) {
+      const request = rootRecord(entry);
+      if (request?.kind === 'request' && request.direction === 'toRuntime' &&
+          request.body.kind === 'dispose' && request.id === exit.requestId) return true;
+    }
+    return false;
+  }
+
   function reconcile(now, snapshot) {
     const { changes, notifications, next } = rules.proposals({ faults: sources.faults(), incidents: rows.all(),
-      status: new Map(snapshot.map(row => [addressOf(row), row])),
+      status: new Map(snapshot.map(row => [addressOf(row), closedNormally(row) ? { ...row, nativeFault: undefined } : row])),
       todos: new Map(store.todos('open').map(todo => [todo.id, todo])),
       recoveredBetween(row, cursor) {
         for (const { source, body: record } of history.read({ key: row, from: cursor + 1, to: row.nativeFault.cursor - 1 })) {
