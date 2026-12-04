@@ -19,7 +19,7 @@ const UUID = /^[a-f0-9-]{36}$/i
 export function createManagedState(runtimeDir: string, coreId: string,
   readClaudeScreen: (screen: TerminalVisibleProjectionSnapshot) => 'idle' | 'blocked' | undefined,
   readAgyApproval: (screen: TerminalVisibleProjectionSnapshot) => string | undefined) {
-  const states = new WeakMap<Session, { rows: number; history?: AgentHistory; agyStart?: number; approval?: string; screen?: { seq: number; since: number } }>()
+  const states = new WeakMap<Session, { rows: number; history?: AgentHistory; agyStart?: number; approval?: PtySnapshot['approval']; screen?: { seq: number; since: number } }>()
   const agyWork = { antigravityChildWorkByPaneKey: new Map<string, { commands?: Set<string> }>() }
   return (session: Session): AgentHistory | undefined => {
     const address = session.sessionId
@@ -69,7 +69,8 @@ export function createManagedState(runtimeDir: string, coreId: string,
       if (config.agent === 'agy') trackAntigravityBackgroundCommand(agyWork, address, event, nativeId, payload)
       if (event === 'PermissionRequest' && config.agent === 'claude') {
         const input = payload.tool_input as Record<string, unknown> | undefined
-        state.approval = readFirstString(input ?? {}, ['command']) ?? readFirstString(payload, ['tool_name'])
+        const summary = readFirstString(input ?? {}, ['command']) ?? readFirstString(payload, ['tool_name'])
+        state.approval = summary ? { summary, requestId: readFirstString(payload, ['tool_use_id', 'toolUseId']) } : undefined
       }
       if (event === 'PostToolUse' || event === 'PostToolUseFailure' || event === 'UserPromptSubmit') state.approval = undefined
       if (event === 'PreInvocation') state.agyStart = Number.isSafeInteger(payload.initialNumSteps) ? Number(payload.initialNumSteps) : undefined
@@ -112,11 +113,13 @@ export function createManagedState(runtimeDir: string, coreId: string,
       const view = session.readOwnerWriteScreen()
       const screen = view.screen?.outputSequence === view.observedOutputSequence ? view.screen : undefined
       const summary = screen && (config.agent === 'agy' ? readAgyApproval(screen) :
-        readClaudeScreen(screen) === 'blocked' ? state.approval : undefined)
-      if (screen && (summary || undefined)?.slice(0, 240) !== prior.approval?.summary) {
+        readClaudeScreen(screen) === 'blocked' ? state.approval?.summary : undefined)
+      const requestId = summary ? state.approval?.requestId : undefined
+      if (screen && (summary?.slice(0, 240) !== prior.approval?.summary || requestId !== prior.approval?.requestId)) {
         history.snapshots.push({ ...prior, seq: prior.seq + 1, observedAt: Date.now(),
           turn: prior.turn + Number(!summary), state: summary ? 'blocked' : 'working',
-          approval: summary ? { summary: summary.slice(0, 240) } : undefined })
+          approval: summary ? { requestId, summary: summary.slice(0, 240) } : undefined })
+        if (summary) return history
         if (!summary) state.approval = undefined
       }
     }

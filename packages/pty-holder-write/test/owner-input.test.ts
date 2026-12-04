@@ -574,6 +574,16 @@ test('an agy permission frame revokes a ticket even after the frame is dismissed
   assert.equal(f.writes.length, 1)
 })
 
+test('screen=permission refuses a delivery before writing any PTY bytes', async t => {
+  const f = await fakeOwner(t, 'permission', 'agy')
+  await f.waitForPaint('Run this command?')
+  assert.equal(await inspectDraft(f.owner, fixtureAction, f.status), 'blocked')
+  assert.equal((await f.owner.paste(fixtureAction, f.status, fixtureText)).written, 0)
+  assert.equal((await f.owner.submit(fixtureAction, f.status)).written, 0)
+  assert.equal(f.writes.length, 0)
+  assert.equal(f.screenContains('Enter count 0'), true)
+})
+
 test('the factory passes authorized keys and resize to the same owner', async (t) => {
   const f = await fakeOwner(t)
   const ledger = new ReceiptLedger(f.path)

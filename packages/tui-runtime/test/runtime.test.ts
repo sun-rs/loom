@@ -95,6 +95,31 @@ test('registry exposes the native OAR Session, ordered cursor replay and borrow-
   assert.equal((await s.session.prompt(body)).kind, 'rejected');
 });
 
+for (const profile of ['claude', 'agy', 'codex']) {
+  test(`${profile} TUI replays a pending approval and refuses delivery with zero writes`, async t => {
+    const host = new MockPtyHost({ ...binding, profile }, null, {
+      state: 'blocked', turn: 4, approval: { summary: 'git status --short' },
+    });
+    const session = createTuiSession(host, { id: profile, decode: () => null });
+    t.after(() => session.dispose());
+    const approval = session.nativeStatus().approval;
+    assert.deepEqual(approval, { state: 'blocked', reason: 'approval', nativeId: binding.nativeId,
+      rootTurnId: 1, requestId: `${session.openId}:1:0`, summary: 'git status --short' });
+    assert.equal((await session.promptVerified(body)).kind, 'rejected');
+    assert.deepEqual(host.writes, []);
+    host.advance('blocked');
+    assert.equal(session.nativeStatus().approval?.requestId, approval?.requestId);
+    host.advance('blocked', { approval: { requestId: 'second-native-request', summary: 'git status --short' } });
+    assert.notEqual(session.nativeStatus().approval?.requestId, approval?.requestId);
+    assert.equal(session.nativeStatus().approval?.rootTurnId, approval?.rootTurnId);
+    host.advance('working', { turn: 5, approval: undefined });
+    assert.equal(session.nativeStatus().approval, undefined);
+    const records = session.records().filter(e => e.kind === 'frame' && e.body.type.startsWith('tui/approval'));
+    assert.deepEqual(records.map(e => e.kind === 'frame' && e.body.type),
+      ['tui/approval', 'tui/approval-closed', 'tui/approval', 'tui/approval-closed']);
+  });
+}
+
 test('existing fixture-lab Claude JSONL distinguishes root input, tools, end_turn, interrupt and compact', async () => {
   const rows = await readTranscript(fixturePath.pathname, {
     ...binding, nativeId: fixture[0].sessionId, cwd: fixture[0].cwd,

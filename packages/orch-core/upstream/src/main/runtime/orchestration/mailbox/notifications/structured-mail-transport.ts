@@ -11,11 +11,12 @@ export type MailBaseline = { openId: string; cursor: number; durable: boolean }
 export type MailAttempt = { inputId: string; prompt: string; baseline: MailBaseline }
 export type MailReceipt = { at: number; inputId: string; openId: string; cursor?: number; seq?: number }
 type Absent = { kind: 'absent'; reason: string; retryable: boolean }
-export type MailWrite = { kind: 'accepted' | 'unknown'; reason?: string } | Absent
+export type MailWrite = { kind: 'accepted' | 'unknown'; reason?: string } | { kind: 'unknown'; reason: string; stalled: true } | Absent
 export type MailEvidence = {
   accepted?: MailReceipt; observed?: MailReceipt; started?: MailReceipt
   completion?: MailReceipt & { outcome: { kind: string }; finalAnswer?: string }
   refusal?: Absent & { drop?: MailReceipt }; gap: boolean; replaced: boolean
+  stalled?: string
 }
 
 export interface StructuredMailTransport {
@@ -69,7 +70,7 @@ function reconcile(db: OrchestrationDb, row: StructuredMailSendRow, frozen: Froz
       const event: OrchEventInput & { evidence: MailReceipt } = {
         eventId: eventId(type), type, objectId: id, at: proof.at, runId: message.run_id,
         dispatchId, taskId, generation: frozen.generation, openId: frozen.baseline.openId, cursor: proof.cursor,
-        attemptId: inputId, to, from, status: proof.outcome?.kind, reason: proof.reason,
+        attemptId: inputId, to, from, status: type === 'mail.stalled' ? 'stalled' : proof.outcome?.kind, reason: proof.reason,
         evidence: proof
       }
       db.events.append(event)
@@ -102,7 +103,7 @@ function reconcile(db: OrchestrationDb, row: StructuredMailSendRow, frozen: Froz
     }
     if (seen('mail.stalled')) return
     const started = seen('turn.started')
-    const reason = refusal?.reason ?? (write?.kind === 'unknown' ? write.reason ?? 'write_unconfirmed' : undefined) ??
+    const reason = refusal?.reason ?? evidence.stalled ?? (write?.kind === 'unknown' ? write.reason ?? 'write_unconfirmed' : undefined) ??
       (evidence.gap ? 'history_gap' : evidence.replaced ? 'incarnation_replaced' : !current ? 'consumer_changed' :
         !started && proof.at >= row.minted_at_ms + confirmMs ? 'confirmation_timeout' : undefined)
     if (reason) emit('mail.stalled', { ...proof, reason })
@@ -147,6 +148,12 @@ export function connectStructuredMail(db: OrchestrationDb, transport: Structured
     if (retryAt > Date.now()) next = Math.min(next, retryAt)
     else if (!pending && transport.available()) {
       const reserved = db.transaction(() => {
+        // Released retries have no hold. A stalled hold parks admission for this recipient until reconciliation.
+        if (db.db.prepare(`SELECT 1 FROM structured_mail_sends AS send
+          JOIN orch_events AS stalled ON stalled.event_id = json_array('mail.stalled', send.message_id, send.operation_id)
+          WHERE send.session_id = ? AND send.binding IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM orch_events WHERE event_id = json_array('turn.completed', send.message_id, send.operation_id)
+          ) LIMIT 1`).get(sessionId)) return
         for (const mailbox of db.getUndeliveredUnreadMailboxHandles()) {
           const recipient = owner(db, mailbox, sessionId, baseline.openId)
           if (!recipient) continue

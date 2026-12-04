@@ -80,7 +80,7 @@ function snapshotFence(value: PtySnapshot): PtySnapshot {
 }
 
 function matchesFence(view: OwnerView, expected: PtySnapshot): boolean {
-  return view.focused && view.status.state === 'idle' && sameFence(view.status, expected)
+  return view.focused && view.status.state === 'idle' && !view.status.approval && sameFence(view.status, expected)
 }
 
 function matchesScreen(view: CompleteView, ticket?: Ticket): boolean {

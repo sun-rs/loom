@@ -6,7 +6,7 @@ const rule = '────────────────────'
 const prompt = profile === 'agy' ? '> ' : '❯ '
 let pending = ''
 let draft = ''
-let modal = false
+let modal = scenario === 'permission'
 let busy = false
 let enters = 0
 let pastedBytes = 0
