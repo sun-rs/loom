@@ -46,7 +46,7 @@ const AppServerClient = {
 
 async function setup(t: TestContext, env?: NodeJS.ProcessEnv) {
   const root = await mkdtemp('/tmp/cxh-test-');
-  const opts = { project: 'alpha', cwd: root, codexHome: join(root, 'home'), stateDir: root, command: mock, env };
+  const opts = { scope: 'alpha', cwd: root, codexHome: join(root, 'home'), stateDir: root, command: mock, env };
   const host = new AppServerHost(opts);
   const hosts = [host];
   t.after(async () => {
@@ -80,7 +80,7 @@ function messages(input: string, threadId: string) {
   return { threadId, input: [{ type: 'text', text: input }], clientUserMessageId: randomUUID() };
 }
 
-test('detached ownership is atomic across parents, keyed by project and home, and a crashed backend restarts', async t => {
+test('detached ownership is atomic across parents, keyed by scope and home, and a crashed backend restarts', async t => {
   const { host, opts, hosts } = await setup(t);
   const start = 'const { AppServerHost } = await import("./src/index.ts");\n' +
     'console.log(JSON.stringify(await new AppServerHost(JSON.parse(process.argv[1])).ensure()));';
@@ -90,10 +90,10 @@ test('detached ownership is atomic across parents, keyed by project and home, an
   for (const result of results) assert.deepEqual(JSON.parse(result.stdout), recovered);
   const before = await host.health();
   const secondAccount = new AppServerHost({ ...opts, codexHome: join(opts.cwd, 'second') });
-  const secondProject = new AppServerHost({ ...opts, project: 'beta' });
-  hosts.push(secondAccount, secondProject);
+  const secondScope = new AppServerHost({ ...opts, scope: 'beta' });
+  hosts.push(secondAccount, secondScope);
   assert.notEqual((await secondAccount.ensure()).socket, recovered.socket);
-  assert.notEqual((await secondProject.ensure()).socket, recovered.socket);
+  assert.notEqual((await secondScope.ensure()).socket, recovered.socket);
   assert.ok(before?.backendPid);
   process.kill(before.backendPid, 'SIGKILL');
   await until(() => {

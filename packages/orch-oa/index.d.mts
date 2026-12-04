@@ -1,4 +1,4 @@
-import type { Address, Binding, DeliveryController, DeliveryEvent, Receipt } from '@loom/cube-delivery';
+import type { Address, Binding, DeliveryController, DeliveryEvent, Receipt } from '@loom/orch-delivery';
 import type { HistReader } from '@loom/cube-hist';
 import type { createCubeState } from '@loom/cube-state';
 

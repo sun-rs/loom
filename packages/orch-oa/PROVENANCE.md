@@ -27,8 +27,8 @@
 | `cards.mjs` 两类 SLA 的到期和撤销 | 16 |
 | `card-list.mjs` 分页、地址呈现和 UTF-8 字节限制 | 21 |
 | `index.mjs` OA 配置、事件事务、公开 API 和旧待办查询 | 12 |
-| `../cube-delivery/contract.ts` 信封、校验、持久载荷与冲突 | 4 |
-| `../cube/src/index.ts` 沿用提醒配置透传 | 0 |
+| `../orch-delivery/contract.ts` 信封、校验、持久载荷与冲突 | 4 |
+| `../orch/src/index.ts` 沿用提醒配置透传 | 0 |
 | **合计** | **100** |
 
 ## CUBE-INCIDENT-FIX-1
@@ -52,12 +52,12 @@
 | `index.mjs` 的模式接线 | 23 | 校验可选配置，等 State 回放就绪，复用定时器和两类 outbox 分支，事故模式下由事故链负责到期通知。 |
 | `store.mjs` 的事故表 | 4 | 沿用现有 SQLite 事务和通用 JSON 表读写，将事故与待办同库持久化。 |
 | `../cube-state/src/project.ts` 的真实信号 | 8 | 从已提交 OAR 事件提取退出及原生故障，保留重复信号的周期标识，覆盖不明后重新计连续故障时间。 |
-| `../cube/src/index.ts` 的组合根 | 0 | 沿用现有 `reminders` 配置透传、State 和 Delivery 生命周期，以及 registry API。 |
+| `../orch/src/index.ts` 的组合根 | 0 | 沿用现有 `oa` 配置透传、State 和 Delivery 生命周期，以及 registry API。 |
 | 合计 | **100** | 含 State、outbox 对账和用户档接口。 |
 
 ## CUBE-REMINDERS-1
 
-Loom 原件取自任务卡指定的 `/Users/sun/Code/exp-relay/agent-reminders`，五个文件逐字节对应 Loom 提交 `6391f649629c43b54abd3252fa8d33b6138c154f` 的 `lib/agent-reminders/`。`index.mjs` 和 `store.mjs` 以卡面原件实际字节为准，SHA-256 分别为 `c1ab580d5e8549e4790f725205373aa7505ee36952b13ec01fdcc8530247ec37` 和 `f5113fd10f06932622bdd3c264c8b4998e4100a9b01ba23f83f80af998b40af5`。Cube 接线基线为 `610dce2e`，投递信封、阶段回执和显式回复见 [cube-delivery](../cube-delivery/PROVENANCE.md)。
+Loom 原件取自任务卡指定的 `/Users/sun/Code/exp-relay/agent-reminders`，五个文件逐字节对应 Loom 提交 `6391f649629c43b54abd3252fa8d33b6138c154f` 的 `lib/agent-reminders/`。`index.mjs` 和 `store.mjs` 以卡面原件实际字节为准，SHA-256 分别为 `c1ab580d5e8549e4790f725205373aa7505ee36952b13ec01fdcc8530247ec37` 和 `f5113fd10f06932622bdd3c264c8b4998e4100a9b01ba23f83f80af998b40af5`。Cube 接线基线为 `610dce2e`，投递信封、阶段回执和显式回复见 [orch-delivery](../orch-delivery/PROVENANCE.md)。
 
 | 移植文件 | 原件／成品／逐字保留行 | 沿用与裁剪 |
 | --- | ---: | --- |
@@ -75,7 +75,7 @@ Loom 原件取自任务卡指定的 `/Users/sun/Code/exp-relay/agent-reminders`�
 | `sources.mjs` 的投递与结果阶段映射 | 50 | 把去重从旧投递类别和正文匹配换成投递 ID、尝试及显式 `replyTo`。消费受理、开工、结束、失败和人工处置凭据。识别受理后独立写入的观测回执，保留缺口原因。 |
 | `monitor.mjs` 的 State 与阶段 watch | 49 | 用会话绑定、水位及 `openId` 判定当前证据，取 Hist 中请求或回合开端，区分同会话多个请求。缺口或断开保留 watch 和待办，满足恢复条件后才继续。 |
 | `index.mjs` 的输入与通知对账 | 26 | 串起 State 快照、订阅和投递事件事务，暂停缺证待办。已入队通知 ID 回写待办，入队后结案的事项也可追溯。 |
-| `../cube/src/index.ts` 的组合根 | 25 | 可选建立 State，OA 事务提交后再返回投递事件回调，沿用 Hist 附着入口和 Session 生命周期，关闭时回收服务。 |
+| `../orch/src/index.ts` 的组合根 | 25 | 可选建立 State，OA 事务提交后再返回投递事件回调，沿用 Hist 附着入口和 Session 生命周期，关闭时回收服务。 |
 | 合计 | 150 | 以业务逻辑计。 |
 
 ## FIX-1 增量
@@ -101,4 +101,4 @@ Loom 原件取自任务卡指定的 `/Users/sun/Code/exp-relay/agent-reminders`�
 | `monitor.mjs` | 17 | 6 | 11 |
 | `sources.mjs` | 6 | 2 | 4 |
 
-`index.d.mts` 复用 Cube State、Hist 和 Delivery 类型，公开统一待办 API。`package.json` 与锁文件沿用 Cube 的私有 Node ESM 包约定。`../cube/tsconfig.json` 仅检查组合根及其类型依赖，holder 运行时仍从现有 bundle 导入，类型检查解析到工作区内对应源码。组合根测试复用 `cube-delivery/test/scripted.ts` 的显式输入和回合证据。
+`index.d.mts` 复用 Cube State、Hist 和 Delivery 类型，公开统一待办 API。`package.json` 与锁文件沿用 Cube 的私有 Node ESM 包约定。组合根的公开声明由 `../orch/build-types.mjs` 生成。组合根测试复用 `../orch-delivery/test/scripted.ts` 的显式输入和回合证据。

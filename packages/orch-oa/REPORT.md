@@ -2,7 +2,7 @@ CUBE-CARDS-1 将任务卡接入同一份 OA 账本，由投递回执推进状态
 
 ## CUBE-CARDS-1
 
-用 `cubeRuntimes({ delivery, reminders: { ...options, cards: {} } })` 开启，在 `registry.reminders.cards` 调用 `add({ id, title, taskPath, owner })`、`note(id, text)`、`close(id, 'accepted' | 'dropped')`。卡保存在现有待办表，正文由路径引用，备注只保留最新一条，最多 200 个 Unicode 字符。
+用 `createOrchestrator({ cube, history, delivery, oa: { ...options, cards: {} } })` 开启，在 `orch.oa.cards` 调用 `add({ id, title, taskPath, owner })`、`note(id, text)`、`close(id, 'accepted' | 'dropped')`。卡保存在现有待办表，正文由路径引用，备注只保留最新一条，最多 200 个 Unicode 字符。
 
 - `delivery.send({ ...message, card: id })` 通过 Delivery 原有账本和事件队列。受理、开轮或完成的凭据可将卡推进到 `active`。来自当前 worker、沿同一次派发的 `replyTo` 链回到 owner 的 `completed` 事件将卡推进到 `review`。新派发被受理后回到 `active`，旧派发的迟到事件只更新活动时间。
 - `list()` 按建卡顺序列开放卡，每页最多十行和 1 KiB。长字段以省略号收束。`list({ json: true, offset })` 返回总数和本页完整 ID。`show(id)` 可查完整字段及闭卡。
@@ -27,7 +27,7 @@ CUBE-CARDS-1 将任务卡接入同一份 OA 账本，由投递回执推进状态
 
 CUBE-INCIDENT-1 已实现默认关闭的 OA 事故确认、固定升级链和持久去重。
 
-配置 `cubeRuntimes({ delivery, reminders: { ...options, incidents: { peer, super: supervisor } } })` 启用。默认链依次为负责人、同项目另一高级、Super、用户。用 `route(owner)` 可指定负责人之后的各档。通过 `registry.reminders.incidents.list()` 读取事故、通知 ID 和时限，当前办理人调用 `ack(id, by)` 停止升级，也可调用 `resolve(id, reason)` 人工结案。
+配置 `createOrchestrator({ cube, history, delivery, oa: { ...options, incidents: { peer, super: supervisor } } })` 启用。默认链依次为负责人、同项目另一高级、Super、用户。用 `route(owner)` 可指定负责人之后的各档。通过 `orch.oa.incidents.list()` 读取事故、通知 ID 和时限，当前办理人调用 `ack(id, by)` 停止升级，也可调用 `resolve(id, reason)` 人工结案。
 
 - 进程退出即时触发。原生 `error` 或 `blocked` 持续 5 分钟时触发，可用 `healthAfter` 修改门槛，用 `ownerFor` 指定健康事故负责人。投递 `stalled/failed` 和到期未处理的 OA 待办同样触发。
 - 每档默认给 1 分钟送达窗口。取得原生观察或回合回执后，按回执时间起算 5 分钟确认窗口。超时推进一档。同一原生故障周期的重复信号合并，明确恢复后的复发和独立进程的退出使用新 ID。
@@ -60,7 +60,7 @@ OA 重启回放时，Hist 中的明确恢复可区分当前持续的原生故障
 
 Cube OA 修复了同一请求 ID 复用后旧获答或撤回误结新待办，以及回复监视在首报前断线、重启后误发通知的问题。
 
-配置 `cubeRuntimes({ delivery, reminders })` 启用。两者各接收账本目录，提醒配置还接收 `sender: { runtime, nativeId }`。通过 `registry.reminders` 使用 `add/done/list/show/history`，组合根统一由 `registry.delivery.close()` 关闭。审批、提问和工作可通过 `ownerFor` 指定处理人或负责人，默认使用目标会话。工作可设置一个 `escalateTo`。通知 IDs 落在 `show(id).notificationIds`，用这些 ID 调用 `registry.delivery.query({ id })` 可看投递状态和原因。
+配置 `createOrchestrator({ cube, history, delivery, oa })` 启用。两者各接收账本目录，提醒配置还接收 `sender: { runtime, nativeId }`。通过 `orch.oa` 使用 `add/done/list/show/history`，组合根统一由 `orch.delivery.close()` 关闭。审批、提问和工作可通过 `ownerFor` 指定处理人或负责人，默认使用目标会话。工作可设置一个 `escalateTo`。通知 IDs 落在 `show(id).notificationIds`，用这些 ID 调用 `orch.delivery.query({ id })` 可看投递状态和原因。
 
 | 规则 | 默认首报 | 结案依据 |
 | --- | --- | --- |

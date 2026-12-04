@@ -2,7 +2,7 @@ Cube 持久投递和显式回复已接入可选组合根，脚本验证了无重
 
 ## 使用
 
-通过 `cubeRuntimes({ history, delivery: { directory, onEvent } })` 启用，在 `registry.delivery` 调用 `send` 与 `query`。省略 `delivery` 即保持默认行为。组合根用同一个 Hist 先附着再登记 Session，释放 Session 时撤销登记。应用退出时先关闭 `registry.delivery`，再关闭应用管理的 Hist。
+通过 `createOrchestrator({ cube, history, delivery: { directory, onEvent } })` 启用，在 `orch.delivery` 调用 `send` 与 `query`。省略 `delivery` 即保持默认行为。组合根用同一个 Hist 先附着再登记 Session，释放 Session 时撤销登记。应用退出时先关闭 `orch.delivery`，再关闭应用管理的 Hist。
 
 `send({ id, from, to, text, replyTo?, expectsReply? })` 持久入队。地址由 `runtime` 和 `nativeId` 组成，一个业务 ID 仅绑定一份信封。同载荷返回原单，变更返回 `delivery_conflict`。B 向 A 发送回复时填入 A→B 原单 ID，`query({ replyTo })` 可查反向投递。宿主也可用 `source: { openId, cursor }` 代替 `text`，从发件会话的已完成根回合冻结文本。调用方负责授权可读、可写的会话地址。
 

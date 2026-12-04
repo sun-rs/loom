@@ -20,7 +20,7 @@ async function main() {
   const runtimeDir = process.env.CUBE_HOLDER_DIR;
   if (agent && !runtimeDir) throw new Error('Set CUBE_HOLDER_DIR to the running holder runtime directory');
   const codex = values.runtime === 'codex-hosted'
-    ? new AppServerHost({ project: process.env.CUBE_CODEX_PROJECT ?? cwd, cwd, stateDir: process.env.CUBE_CODEX_STATE_DIR })
+    ? new AppServerHost({ scope: process.env.CUBE_CODEX_SCOPE ?? process.env.CUBE_CODEX_PROJECT ?? cwd, cwd, stateDir: process.env.CUBE_CODEX_STATE_DIR })
     : undefined;
   const runtime = cubeRuntimes({ codex, tui: agent && runtimeDir ? () => ({ agent, runtimeDir }) : undefined })
     .require(agent ? 'tui' : values.runtime);

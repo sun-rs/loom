@@ -46,7 +46,7 @@ if (!fixture) {
   ].join('\n'), { mode: 0o700 });
 }
 const options = {
-  project: 'live-acceptance', cwd: root, stateDir: root, codexHome,
+  scope: 'live-acceptance', cwd: root, stateDir: root, codexHome,
   sandbox: 'read-only' as const, effort: 'low' as const,
   disabledFeatures: ['hooks', 'plugins'], disableWebSearch: true,
   command: fixture ? fileURLToPath(new URL('./mock-app-server.ts', import.meta.url)) : launcher,

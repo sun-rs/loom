@@ -46,7 +46,7 @@ function promptInputId(body: RequestBody) {
 
 async function setup(t: TestContext) {
   const cwd = await realpath(await mkdtemp('/tmp/cube-'));
-  const codex = new AppServerHost({ project: 'cube', cwd, codexHome: join(cwd, 'coder'),
+  const codex = new AppServerHost({ scope: 'cube', cwd, codexHome: join(cwd, 'coder'),
     stateDir: cwd, command: codexFixture });
   t.after(async () => { await codex.recycle(); await rm(cwd, { recursive: true, force: true }); });
   return { cwd, codex };
@@ -303,7 +303,7 @@ test('registry Codex uses the native app-server prompt, steer and interrupt', { 
 test('new Codex client interrupts the active native turn it did not start', { timeout: 15000 }, async t => {
   const { cwd, codex } = await setup(t);
   const thread = await codex.createThread({ name: 'Active Codex takeover' });
-  const config = { project: 'cube', cwd, codexHome: codex.codexHome, stateDir: cwd, command: codexFixture };
+  const config = { scope: 'cube', cwd, codexHome: codex.codexHome, stateDir: cwd, command: codexFixture };
   const child = fileURLToPath(new URL('./codex-takeover-client.ts', import.meta.url));
   const env = { ...process.env, CUBE_HIST_PATH: join(cwd, 'takeover.sqlite') };
   const run = async (phase: string) => JSON.parse((await exec(process.execPath, [

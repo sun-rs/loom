@@ -47,7 +47,7 @@ export function createCodexHostedRuntime(host?: AppServerHost): HostedRuntime {
       }
       validateThreadId(options.resume);
       if (realpathSync(options.cwd) !== host.cwd) {
-        throw new UnsupportedOptionError('cwd', 'The session must use the app-server project directory');
+        throw new UnsupportedOptionError('cwd', 'The session must use the app-server working directory');
       }
       if (installation.via !== 'executable' || installation.command !== BRIDGE) {
         throw new Error('Expected the codex-hosted bridge installation');

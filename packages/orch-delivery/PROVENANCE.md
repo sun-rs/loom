@@ -15,6 +15,6 @@ Loom 原件取自卡面 `/Users/sun/Code/exp-relay/agent-delivery`。投递源�
 | `test/delivery.test.ts` | 裁剪、胶水 | Loom `lib/agent-delivery/test/delivery.test.mjs` 的迟到回执、SIGKILL、长排队、重试上限及 `held-queue.test.mjs` 的旧尝试和重投围栏，改为 scripted Session 和临时 Hist。长文往返使用现有 TUI runtime、Claude 转录格式和 `MockPtyHost`。人工处置夹具覆盖事件重放、队尾期限和迟到回执。 |
 | `test/scripted.ts` | 胶水 | OAR 0.143.0 的公开 kernel 和 sealSession，用脚本记录实际写入，生成确定性的控制和根回合证据。 |
 | `REPORT.md`、`PROVENANCE.md` | 胶水 | 卡面交付记录和来源登记。 |
-| `../cube/src/index.ts`、`../cube/package.json`、`../cube/package-lock.json` | 胶水 | 当前 Cube 组合根加可选投递配置和生命周期绑定，复用已有 Hist 附着入口。 |
-| `../cube/test/delivery.test.ts` | 胶水 | 复用当前 Cube 的假 Codex app-server，核对真实组合根走一次底层写入及 Session 释放后入队。 |
+| `../orch/src/index.ts`、`../orch/package.json`、`../orch/package-lock.json` | 胶水 | Orch 组合根提供可选投递配置和生命周期绑定，复用已有 Hist 附着入口。 |
+| `../orch/test/delivery.test.ts` | 胶水 | 复用当前 Cube 的假 Codex app-server，核对真实组合根走一次底层写入及 Session 释放后入队。 |
 | `../../UPSTREAM.json` | 胶水 | 现有上游摘要增加本包来源路径。 |

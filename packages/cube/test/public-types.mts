@@ -1,9 +1,4 @@
-export { cubeRuntimes } from '@loom/cube';
-export { openHist } from '@loom/cube-hist';
+export { AppServerHost, cubeRuntimes, isTuiSession, openHist, upstreamVersions, type CubeOptions, type CubeRegistry } from '@loom/cube';
 export { createCubeState } from '@loom/cube-state';
-export { createMemory } from 'agent-memory';
-export { createCubeMemory } from 'agent-memory/cube';
-export { createCubeDelivery } from '@loom/cube-delivery';
-export { createCubeReminders } from '@loom/cube-reminders';
 export { openManagedTui } from '@loom/pty-holder';
 export { serve } from '@loom/pty-holder/service';

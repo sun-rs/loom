@@ -12,7 +12,7 @@ import { cubeRuntimes } from '../src/index.ts';
 const [cwd, agent, phase, inputId, resume, mode] = process.argv.slice(2);
 assert.ok(agent === 'claude' || agent === 'agy');
 const fixture = fileURLToPath(new URL('./fake-tui.ts', import.meta.url));
-const codex = new AppServerHost({ project: 'takeover', cwd, codexHome: join(cwd, 'codex'), stateDir: cwd });
+const codex = new AppServerHost({ scope: 'takeover', cwd, codexHome: join(cwd, 'codex'), stateDir: cwd });
 const hist = mode === 'screen-history' ? openHist(join(cwd, 'history.sqlite')) : undefined;
 const state = hist && phase === 'abort' ? createCubeState(hist) : undefined;
 const runtime = cubeRuntimes({ codex, history: hist, tui: () => ({

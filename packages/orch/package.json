@@ -1,0 +1,22 @@
+{
+  "name": "@loom/orch",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=24" },
+  "exports": { ".": { "types": "./dist/types/src/index.d.ts", "default": "./src/index.ts" } },
+  "scripts": {
+    "build": "node build-types.mjs",
+    "test": "npm run build && npm run check:consumer && node --test test/*.test.ts",
+    "check:consumer": "tsc --noEmit --module NodeNext --moduleResolution NodeNext --strict --allowJs false --skipLibCheck false test/public-types.mts"
+  },
+  "devDependencies": { "@botiverse/oar": "0.143.0", "@types/node": "24.10.1", "typescript": "5.9.3" },
+  "dependencies": {
+    "@loom/cube": "file:../cube",
+    "@loom/cube-hist": "file:../cube-hist",
+    "@loom/cube-state": "file:../cube-state",
+    "@loom/orch-delivery": "file:../orch-delivery",
+    "@loom/orch-memory": "file:../orch-memory",
+    "@loom/orch-oa": "file:../orch-oa"
+  }
+}

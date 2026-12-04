@@ -17,7 +17,7 @@ Cube Chat 默认将历史写入 `${XDG_STATE_HOME:-~/.local/state}/cube/hist.sql
 
 - OAR runtime 使用注册表 ID。原生会话 ID 从状态行或退出时的输出取得。
 - `claude-holder`（也可用 `tui`）和 `agy-holder` 要求 `CUBE_HOLDER_DIR` 指向运行中的 Cube PTY holder 目录。重接使用同一个 holder、runtime 和工作目录。
-- `codex-hosted` 新建时预命名线程为 `Cube Chat`。接回已有托管线程时传 `--resume`，并沿用原 project、cwd 和 state root。project 默认使用实际工作目录，已有宿主可通过 `CUBE_CODEX_PROJECT` 和 `CUBE_CODEX_STATE_DIR` 指定。
+- `codex-hosted` 新建时预命名线程为 `Cube Chat`。接回已有托管线程时传 `--resume`，并沿用原宿主 scope、cwd 和状态目录。scope 默认使用实际工作目录，可用 `CUBE_CODEX_SCOPE`（兼容 `CUBE_CODEX_PROJECT`）和 `CUBE_CODEX_STATE_DIR` 指定宿主。
 
 Enter 发送，Ctrl+J 换行，Esc 中断当前回合，Ctrl+C 退出。PageUp、PageDown 浏览对话。忙时优先由 runtime steer，或进入队列。holder 的待发送队列在本次界面内存中。
 

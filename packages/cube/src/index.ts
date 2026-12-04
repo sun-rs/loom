@@ -2,28 +2,23 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { createRuntimeRegistry, defaultRuntimes, type ControlOutcome, type DeliverResult, type RawEvent, type RequestRecord, type Runtime } from '@botiverse/oar';
+import { createRuntimeRegistry, defaultRuntimes, type ControlOutcome, type DeliverResult, type RawEvent, type RequestRecord, type Runtime, type Session } from '@botiverse/oar';
 import { openHist, type HistWriter, type SessionKey } from '@loom/cube-hist';
-import { createCubeDelivery, type DeliveryOptions } from '@loom/cube-delivery';
-import { createCubeReminders, type RemindersOptions } from '@loom/cube-reminders';
-import { createCubeState } from '@loom/cube-state';
 import { openManagedTui, type ManagedTuiOptions } from '@loom/pty-holder';
 import { createCodexHostedRuntime, type AppServerHost } from 'agent-codex-host';
-import { createCubeMemory, type CubeMemoryOptions } from 'agent-memory/cube';
 import { claudeProfile, createTuiRuntime, isTuiSession, type TuiResolver } from 'agent-tui-runtime';
 import { agyProfile } from 'agent-tui-runtime-agy';
 
 export { AppServerHost } from 'agent-codex-host';
+export { openHist };
 export { isTuiSession };
-export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from 'agent-memory/cube';
+
+type SessionListener = (key: Required<SessionKey>, session: Session, cursor: number | undefined) => () => void;
 
 export type CubeOptions = {
   codex?: AppServerHost;
   tui?: (session: Parameters<TuiResolver>[0]) => Omit<ManagedTuiOptions, 'cwd' | 'resume'>;
   history?: HistWriter | false;
-  memory?: CubeMemoryOptions | false;
-  delivery?: Omit<DeliveryOptions, 'history'>;
-  reminders?: RemindersOptions | false;
 };
 const defaultHistories = new Map<string, HistWriter>();
 function defaultHistory() {
@@ -56,35 +51,28 @@ function priorDelivery(history: HistWriter, key: SessionKey, inputId: string): D
   return previous;
 }
 
-type Delivery = ReturnType<typeof createCubeDelivery>;
-type Reminders = ReturnType<typeof createCubeReminders>;
-
-const recordRuntime = (runtime: Runtime, configuredHistory?: HistWriter, delivery?: Delivery, reminders?: Reminders): Runtime => ({
+const recordRuntime = (runtime: Runtime, configuredHistory: HistWriter | undefined, listeners: Set<SessionListener>): Runtime => ({
   ...runtime,
-  withPlacement: placement => recordRuntime(runtime.withPlacement(placement), configuredHistory, delivery, reminders),
+  withPlacement: placement => recordRuntime(runtime.withPlacement(placement), configuredHistory, listeners),
   async session(...args) {
     const history = configuredHistory ?? defaultHistory();
     const session = await runtime.session(...args);
     try {
-      const key = { runtime: runtime.id, nativeId: session.id, ...(delivery && {
-        openId: isTuiSession(session) ? session.openId : randomUUID(),
-      }) };
-      const cursor = reminders ? history.sessions().find(row => row.key.runtime === key.runtime &&
+      const key = { runtime: runtime.id, nativeId: session.id };
+      const observers = [...listeners];
+      const binding = observers.length ? { ...key, openId: isTuiSession(session) ? session.openId : randomUUID() } : undefined;
+      const cursor = binding ? history.sessions().find(row => row.key.runtime === key.runtime &&
         row.key.nativeId === key.nativeId)?.lastCursor : undefined;
-      const detach = await history.attach(session, key);
-      let unbind: (() => void) | undefined;
-      let stopMonitoring: (() => void) | undefined;
+      const detach = await history.attach(session, binding ?? key);
+      const releases = new DisposableStack();
       try {
-        if (delivery && key.openId) {
-          const binding = { ...key, openId: key.openId };
-          unbind = delivery.bind(binding, session);
-          stopMonitoring = reminders?.bind(binding, cursor);
+        for (const observe of observers) {
+          if (binding && listeners.has(observe)) releases.defer(observe(binding, session, cursor));
         }
-      } catch (error) { unbind?.(); detach(); throw error; }
+      } catch (error) { try { releases.dispose(); } finally { detach(); } throw error; }
       const recorded = { ...session, async dispose() {
-        stopMonitoring?.();
-        unbind?.();
-        try { await session.dispose(); } finally { detach(); }
+        try { releases.dispose(); }
+        finally { try { await session.dispose(); } finally { detach(); } }
       } };
       if (runtime.id === 'tui') return recorded;
       const pending = new Map<string, Promise<unknown>>();
@@ -106,32 +94,11 @@ const recordRuntime = (runtime: Runtime, configuredHistory?: HistWriter, deliver
   },
 });
 
-type CubeRegistry = ReturnType<typeof createRuntimeRegistry> & {
-  memory?: ReturnType<typeof createCubeMemory>; delivery?: Delivery;
-  reminders?: Omit<Reminders, 'bind' | 'close' | 'onDeliveryEvent'>;
+export type CubeRegistry = ReturnType<typeof createRuntimeRegistry> & {
+  onSession(history: HistWriter, listener: SessionListener): () => void;
 };
 
-export function cubeRuntimes({ codex, tui, history, memory, delivery: deliveryOptions, reminders: remindersOptions }: CubeOptions = {}): CubeRegistry {
-  if (deliveryOptions && history === false) throw new Error('Cube delivery requires history');
-  if (remindersOptions && !deliveryOptions) throw new Error('Cube reminders require delivery');
-  const sharedHistory = history || (deliveryOptions && defaultHistory());
-  let reminders: Reminders | undefined;
-  const delivery = deliveryOptions && sharedHistory ? createCubeDelivery({ ...deliveryOptions, history: sharedHistory,
-    onEvent: remindersOptions ? event => {
-      reminders?.onDeliveryEvent(event);
-      return deliveryOptions.onEvent?.(event);
-    } : deliveryOptions.onEvent }) : undefined;
-  if (remindersOptions && sharedHistory && delivery) {
-    const state = createCubeState(sharedHistory);
-    const closeDelivery = delivery.close;
-    try { reminders = createCubeReminders({ ...remindersOptions, state, history: sharedHistory, delivery }); }
-    catch (error) { void Promise.allSettled([closeDelivery(), state.close()]); throw error; }
-    const closeReminders = reminders.close;
-    let closing: Promise<void> | undefined;
-    delivery.close = () => closing ??= (async () => {
-      try { closeReminders(); } finally { await Promise.all([closeDelivery(), state.close()]); }
-    })();
-  }
+export function cubeRuntimes({ codex, tui, history }: CubeOptions = {}): CubeRegistry {
   const runtimes = [
     ...defaultRuntimes.list(),
     createCodexHostedRuntime(codex),
@@ -140,12 +107,13 @@ export function cubeRuntimes({ codex, tui, history, memory, delivery: deliveryOp
       return { host, profile: host.binding.profile === 'agy' ? agyProfile : claudeProfile };
     })),
   ];
-  const registry: CubeRegistry =
-    createRuntimeRegistry(history === false ? runtimes : runtimes.map(runtime => recordRuntime(runtime, sharedHistory, delivery, reminders)));
-  if (delivery) registry.delivery = delivery;
-  if (reminders) registry.reminders = reminders;
-  if (memory) registry.memory = createCubeMemory(memory, () => history === false ? undefined : sharedHistory || defaultHistory());
-  return registry;
+  const listeners = new Set<SessionListener>();
+  const registry = createRuntimeRegistry(history === false ? runtimes : runtimes.map(runtime => recordRuntime(runtime, history, listeners)));
+  return Object.assign(registry, { onSession(writer: HistWriter, listener: SessionListener) {
+    if (writer !== (history ?? defaultHistory())) throw new Error("Session observers require the registry's history writer");
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  } });
 }
 
 export function upstreamVersions(): { oar: string; orca: string; syncedAt: string; packages: Record<string, string> } {

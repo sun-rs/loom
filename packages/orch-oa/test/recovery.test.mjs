@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createCubeDelivery } from '@loom/cube-delivery';
+import { createCubeDelivery } from '@loom/orch-delivery';
 import { createCubeReminders } from '../index.mjs';
 
 const state = { ready: Promise.resolve(), snapshot: () => [], get: () => undefined, subscribe: () => () => {} };

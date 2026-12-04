@@ -23,7 +23,7 @@ type Owned = Generation & { identity: Owner };
 const SUPERVISOR = fileURLToPath(new URL('./supervisor.ts', import.meta.url));
 
 export interface AppServerHostOptions {
-  project: string;
+  scope: string;
   cwd: string;
   codexHome?: string;
   stateDir?: string;
@@ -63,7 +63,7 @@ function usable(status: HostHealth): asserts status is HostHealth & { version: s
   }
 }
 
-/** A client of the per-project/account supervisor. Instances own no server process. */
+/** A client of the supervisor keyed by host scope and Codex home. */
 export class AppServerHost {
   readonly cwd: string;
   readonly codexHome: string;
@@ -73,8 +73,8 @@ export class AppServerHost {
   private managedNonce?: string;
 
   constructor(options: AppServerHostOptions) {
-    if (!process.getuid || !options.project.trim() || options.project.includes('\0')) {
-      throw new Error('A project and a Unix host are required');
+    if (!process.getuid || !options.scope?.trim() || options.scope.includes('\0')) {
+      throw new Error('A host scope and a Unix host are required');
     }
     this.env = { ...process.env, ...options.env };
     this.cwd = realpathSync(absolutePath(options.cwd));
@@ -82,7 +82,7 @@ export class AppServerHost {
       options.codexHome ?? (this.env.CODEX_HOME || join(homedir(), '.codex')),
     ));
     const root = absolutePath(options.stateDir ?? '/tmp/loom-codex-' + process.getuid());
-    const key = createHash('sha256').update(JSON.stringify([options.project, this.codexHome])).digest('hex').slice(0, 24);
+    const key = createHash('sha256').update(JSON.stringify([options.scope, this.codexHome])).digest('hex').slice(0, 24);
     const directory = join(root, key);
     generation(directory, 1);
     privateDirectory(root);
@@ -179,7 +179,7 @@ export class AppServerHost {
       return null;
     }
     if (!(managing && this.managedNonce === owner.launchNonce) && owner.configHash !== codexSharedServerKey(this.config)) {
-      throw new Error('This project and CODEX_HOME already have a host with different launch settings');
+      throw new Error('This scope and CODEX_HOME already have a host with different launch settings');
     }
     return { ...slot, identity: owner };
   }
