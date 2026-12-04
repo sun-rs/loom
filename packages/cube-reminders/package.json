@@ -1,0 +1,14 @@
+{
+  "name": "@loom/cube-reminders",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=24" },
+  "exports": { ".": "./index.mjs" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "dependencies": {
+    "@loom/cube-delivery": "file:../cube-delivery",
+    "@loom/cube-hist": "file:../cube-hist",
+    "@loom/cube-state": "file:../cube-state"
+  }
+}

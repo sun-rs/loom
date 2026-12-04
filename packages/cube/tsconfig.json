@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "target": "ESNext",
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "types": ["node"],
+    "paths": {
+      "@loom/pty-holder": ["../pty-holder/index.ts"],
+      "@loom/pty-holder-write": ["../pty-holder-write/index.ts"]
+    }
+  },
+  "include": ["src/index.ts"]
+}

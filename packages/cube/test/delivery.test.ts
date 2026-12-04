@@ -11,6 +11,7 @@ import { defaultRuntimes } from '@botiverse/oar';
 import { awaitIdle } from '@botiverse/oar/observe';
 import { scriptedRuntime } from '@botiverse/oar/testing';
 import { openHist } from '@loom/cube-hist';
+import { scriptedSession } from '../../cube-delivery/test/scripted.ts';
 import { AppServerHost, cubeRuntimes } from '../src/index.ts';
 
 const host = (cwd: string) => new AppServerHost({ cwd, project: 'lost-ack', codexHome: join(cwd, 'codex'), stateDir: cwd,
@@ -95,4 +96,52 @@ if (!phase) test('opt-in delivery binds and unbinds the registry Session with sh
   delivery.send({ id: 'offline', from, to, text: 'Queued after dispose' });
   await delay(30, undefined, { signal: t.signal });
   assert.deepEqual(delivery.query({ id: 'offline' })[0].attempts, []);
+});
+
+if (!phase) test('opt-in reminders follows State and delivery through the Cube registry', { timeout: 5_000 }, async t => {
+  const cwd = mkdtempSync('/tmp/cube-oa-host-');
+  const history = openHist(join(cwd, 'hist.sqlite'));
+  const agentSession = scriptedSession('recipient');
+  const scripted = {
+    ...scriptedRuntime({ id: 'oa-fixture', turn() {} }),
+    session: async () => agentSession.session,
+  };
+  const previousList = defaultRuntimes.list;
+  const from = { runtime: 'fixture', nativeId: 'sender' };
+  const sender = { runtime: 'fixture', nativeId: 'OA' };
+  assert.equal(cubeRuntimes({ history: false }).reminders, undefined);
+  assert.throws(() => cubeRuntimes({ history, reminders: { directory: cwd, sender } }), /require delivery/);
+  defaultRuntimes.list = () => [scripted];
+  const registry = (() => {
+    try {
+      return cubeRuntimes({ history, delivery: { directory: cwd },
+        reminders: { directory: cwd, sender, ownerFor: () => from, workingMs: 1, resultMs: 1, repeatMs: [] } });
+    } finally { defaultRuntimes.list = previousList; }
+  })();
+  const { delivery, reminders } = registry;
+  assert.ok(delivery && reminders);
+  const runtime = registry.require(scripted.id);
+  const installed = await runtime.installation?.();
+  assert.ok(installed?.kind === 'available');
+  const session = await runtime.session(installed, { cwd });
+  t.after(async () => {
+    await session.dispose();
+    await delivery.close();
+    history.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  delivery.send({ id: 'request', from, to: { runtime: runtime.id, nativeId: session.id }, text: 'work', expectsReply: true });
+  while (!agentSession.writes.length) await delay(10, undefined, { signal: t.signal });
+  const [{ inputId, input }] = agentSession.writes;
+  agentSession.start(inputId);
+  agentSession.echo(inputId, input);
+  while (!reminders.list().items.some(todo => todo.type === 'monitor-working')) await delay(10, undefined, { signal: t.signal });
+  const [working] = reminders.list().items;
+  assert.equal(reminders.show(working.id)?.deliveryId, 'request');
+  agentSession.finish(inputId);
+  while (!reminders.list().items.some(todo => todo.type === 'reply-waiting')) await delay(10, undefined, { signal: t.signal });
+  assert.equal(reminders.show(working.id)?.status, 'done');
+  const [waiting] = reminders.list().items;
+  const [notice] = reminders.show(waiting.id)?.notificationIds ?? [];
+  assert.deepEqual(delivery.query({ id: notice })[0]?.to, from);
 });

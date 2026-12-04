@@ -8,6 +8,7 @@
     "cube-delivery": "packages/cube-delivery/PROVENANCE.md",
     "cube-chat": "packages/cube-chat/PROVENANCE.md",
     "cube-hist": "packages/cube-hist/PROVENANCE.md",
+    "cube-reminders": "packages/cube-reminders/PROVENANCE.md",
     "cube-switch": "packages/cube-switch/PROVENANCE.md",
     "pty-holder-mirror": "packages/pty-holder-mirror/PROVENANCE.md",
     "pty-holder-protocol": "packages/pty-holder-protocol/PROVENANCE.md",
