@@ -51,9 +51,9 @@ export class Coordinator {
       return
     }
 
-    if (listAvailableWorkers(this.db, this.runtime, runId).length === 0) {
+    if (this.runtime.createWorker && readyTasks.every(task => listAvailableWorkers(this.db, this.runtime, runId, task.id).length === 0)) {
       // Create at most one session per tick. A fresh census must see it bound before use.
-      await this.runtime.createWorker?.(runId)
+      await this.runtime.createWorker(runId)
     }
 
     for (const task of readyTasks) {
@@ -67,7 +67,7 @@ export class Coordinator {
         })) return
         const gates = this.db.listGates({ taskId: task.id })
         if (gates.some((gate) => gate.status === 'pending')) return
-        const [target] = listAvailableWorkers(this.db, this.runtime, runId)
+        const [target] = listAvailableWorkers(this.db, this.runtime, runId, task.id)
         if (!target) return
         const inputId = crypto.randomUUID()
         const { dispatch } = this.db.createStartingWorkerDispatch({

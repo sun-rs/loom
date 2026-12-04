@@ -10,5 +10,6 @@ export function openApp(options: LoomAppOptions, slot: RoleSlot) {
   const send = async (id: string, target: string, body: string) =>
     (await app.mail(undefined)('send', { id, target, body })).status;
   const reads: ReadPorts = app.readPorts;
-  return { app, shown, admitted, taskStatus, send, status: runCli(['status'], reads) };
+  const startResearch = (runId: string, taskId: string) => app.roles.start({ id: 'research', role: 'worker', runId }, { taskId });
+  return { app, shown, admitted, taskStatus, send, startResearch, status: runCli(['status'], reads) };
 }

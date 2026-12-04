@@ -50,7 +50,7 @@ test('managed TUI launch pins Claude, preserves agy argv and verifies the native
   await assert.rejects(app.roles.start(audit, { cwd, ...override }), /startup configuration/);
   await assert.rejects(app.roles.start(audit, { cwd, resume: 'unregistered' }), /recovery source/);
   assert.equal(requests.length, 0);
-  const caller = await app.roles.start(audit, { cwd });
+  const caller = await app.roles.start(audit, { cwd }, 'Review the approved fixture');
   const nativeId = caller.key.nativeId;
   assert.equal(requests[0].args.shellOverride, entry);
   assert.deepEqual(requests[0].args.terminalShellArgs, ['--session-id', nativeId]);

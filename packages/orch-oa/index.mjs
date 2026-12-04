@@ -90,10 +90,10 @@ export function createCubeReminders({
     return runId;
   }
 
-  function sendNotice({ id, from, to, text }) {
+  function sendNotice({ id, from, to, text, type }) {
     if (core.getMessageById(id)) return;
     const runId = core.transaction(() => personalRun(addressOf(to)));
-    core.insertMessage({ id, runId, from: addressOf(from), to: `run:${runId}`, subject: 'OA', body: text });
+    core.insertMessage({ id, runId, from: addressOf(from), to: `run:${runId}`, subject: 'OA', body: text, type });
   }
 
   function recoverDispatchNotices() {

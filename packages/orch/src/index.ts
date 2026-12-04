@@ -1,7 +1,7 @@
 import type { CubeRegistry } from '@loom/cube';
 import type { HistWriter } from '@loom/cube-hist';
 import { createCubeState } from '@loom/cube-state';
-import { connectStructuredMail, Coordinator, dispatchSessionAddress, OrchestrationDb, waitForQuestionAnswer, type CoordinatorOptions, type CoordinatorRuntime } from '@loom/orch-core';
+import { connectStructuredMail, Coordinator, dispatchSessionAddress, OrchestrationDb, waitForQuestionAnswer, type CoordinatorOptions, type CoordinatorRuntime, type MessageRow, type WorkerStart } from '@loom/orch-core';
 import { cubeMailTransport } from '@loom/orch-delivery';
 import { createSessionRoster, type SessionRoster } from '@loom/orch-session';
 import { createCubeReminders, type RemindersOptions } from '@loom/orch-oa';
@@ -21,6 +21,8 @@ export function awaitQuestionAnswer(core: OrchestrationDb, questionId: string, t
   });
 }
 
+type ObservedKey = Parameters<Parameters<CubeRegistry['onSession']>[1]>[0];
+export type DeliveryInput = { kind: 'mail'; message: Readonly<MessageRow> } | { kind: 'task'; start: WorkerStart };
 export type OrchestratorOptions = {
   cube: CubeRegistry;
   history: HistWriter | false;
@@ -32,7 +34,9 @@ export type OrchestratorOptions = {
     transportTimeoutMs?: number;
     onError?: (error: unknown) => void;
     /** Optionally hold delivery until the host has finished initializing this exact open. */
-    readyForDelivery?: (key: Parameters<Parameters<CubeRegistry['onSession']>[1]>[0]) => Promise<boolean> | undefined;
+    readyForDelivery?: (key: ObservedKey) => Promise<boolean> | undefined;
+    formatInput?: (key: ObservedKey, prompt: string, inputId: string, event: DeliveryInput) => string;
+    onInputRefused?: (key: ObservedKey, inputId: string) => void;
   };
   oa?: RemindersOptions | false;
 };
@@ -73,13 +77,18 @@ export function createOrchestrator({ cube, history, delivery: options, oa: remin
           dispatchSessionAddress(row) === dispatch.assignee_handle);
         if (current?.status === 'exited') return current.lastError?.reason ?? 'Worker process exited';
       },
-      async startWorker({ dispatch, task, target, gate, inputId }) {
+      async startWorker(start) {
+        const { dispatch, task, target, gate, inputId } = start;
         const resolved = sessions.resolveTarget(target, { openId: target.openId });
         if (resolved.kind !== 'live') return 'refused';
         const channel = transport(resolved.target);
         if (!channel.available()) return 'refused';
         const context = JSON.stringify({ runId: dispatch.run_id, taskId: task.id, dispatchId: dispatch.id, decision: gate?.resolution });
-        const write = await channel.send({ inputId, baseline: channel.baseline(), prompt: `[Orca task ${context}]\n${task.spec}` });
+        const body = `[Orca task ${context}]\n${task.spec}`;
+        const { key } = resolved.target;
+        const prompt = options.formatInput?.(key, body, inputId, { kind: 'task', start }) ?? body;
+        const write = await channel.send({ inputId, baseline: channel.baseline(), prompt });
+        if (write.kind === 'absent') options.onInputRefused?.(key, inputId);
         return write.kind === 'absent' ? 'refused' : write.kind;
       },
     }, options.scheduling);
@@ -101,7 +110,10 @@ export function createOrchestrator({ cube, history, delivery: options, oa: remin
           stopMonitoring = oa?.bind(key, cursor);
           const channel = transport({ key, session });
           stopMail = connectStructuredMail(db, { ...channel, available: () =>
-            sessions.generation(key, key.openId) === 'current' && channel.available() }, options);
+            sessions.generation(key, key.openId) === 'current' && channel.available() }, { ...options,
+            format: (prompt, inputId, message) => options.formatInput?.(key, prompt, inputId, { kind: 'mail', message }) ?? prompt,
+            onRefused: inputId => options.onInputRefused?.(key, inputId),
+          });
         } catch (error) { unbind(); throw error; }
       };
       attached.add(unbind);

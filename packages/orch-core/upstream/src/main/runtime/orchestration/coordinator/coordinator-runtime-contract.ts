@@ -12,7 +12,7 @@ export type WorkerStart = Readonly<{
 export type CoordinatorRuntime = {
   /** Use orch-session's census of bound, writable observations. */
   candidates(): readonly Readonly<{ key: DispatchSessionKey }>[]
-  permitsWorker(runId: string, target: Readonly<DispatchSessionKey>): boolean
+  permitsWorker(runId: string, target: Readonly<DispatchSessionKey>, taskId?: string): boolean
   /** Optionally open a worker and admit its exact observation through the trusted roster. */
   createWorker?(runId: string): Promise<void>
   /** Submit with the reserved inputId; refusal requires proof of zero writes. */

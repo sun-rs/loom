@@ -73,7 +73,7 @@ export function createIncidents({ store, sources, history, sendNotice, sender, o
         }
       } else {
         const subject = incident.evidence.subject ?? incident.subject;
-        sendNotice({ id, from: sender, to: recipient, text: `OA 事故 ${incidentId} · ${incident.kind} · ${subject}\n请显式确认。` });
+        sendNotice({ id, from: sender, to: recipient, type: 'escalation', text: `OA 事故 ${incidentId} · ${incident.kind} · ${subject}\n请显式确认。` });
       }
     } catch (error) {
       store.outbox.save({ ...batch, retryAt: now + sendRetryMs });

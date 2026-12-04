@@ -75,7 +75,7 @@ Orca 的业务事务同时写 outbox。OA 分页续读并在一次 OA SQLite 提
 
 `@loom/app-roles/orchestrator` 的 `createAppOrchestrator({ cube, history, delivery?, oa?, memory? })` 组合 Orch 和记忆。记忆用同一 Hist 读取已完成的根轮，经 Orch 公开的 `core.events.read` 与 `getMessageById` 将 `turn.completed` 关联到 `taskId/messageId`，保留打开段与游标回链。读取、提取与事件重放均在本地完成。详见 [Cube v2](CUBE-V2.md)。
 
-同一入口的 `createLoomApp` 每个实例受一个项目配置约束。可信宿主用 `roles.start` 打开指定角色槽位，使用同一 Cube 注册表的会话事件确认本次 `openId`。Orch 等待核心提示获得受理，再启动该会话的邮件投递和 OA 监控。CLI 处理器应从可信宿主取得 `roles.start` 返回的会话凭据。`roles.show` 中的会话位置、代次和命令参数仅用于展示和定位。
+同一入口的 `createLoomApp` 每个实例受一个项目配置约束。可信宿主用 `roles.start` 打开指定角色槽位，使用同一 Cube 注册表的会话事件确认本次 `openId`。Orch 在角色绑定后启用邮件投递和 OA 监控。App 把核心附在每个原生会话的首个业务输入，并按事件附送至多两个情境模块。CLI 处理器应从可信宿主取得 `roles.start` 返回的会话凭据。`roles.show` 中的会话位置、代次和命令参数仅用于展示和定位。
 
 `roles.authorize` 分别校验 Super 裁决、Auditor 复核、Leader 派发和 Worker 汇报。Leader 与 Worker 绑定到 Run，Worker 回执同时校验当前 Task、Dispatch 和派发会话。`roles.dispatch` 和 `roles.report` 在调用 Orch 前检查这些权限。角色绑定只在当前宿主进程有效，重开时从同一库回放业务事件，重新取得身份。`app.close()` 关闭 Orch 和受管会话，Hist 由提供它的宿主关闭。
 
