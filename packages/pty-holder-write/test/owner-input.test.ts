@@ -304,6 +304,14 @@ test('Enter stays withheld when the composer adds a trailing space to the staged
   assert.equal(f.writes.length, 1)
 })
 
+test('Codex replays the framed composer and separate shortcut footer with one Enter', async (t) => {
+  const f = await fakeOwner(t, 'normal', 'codex')
+  await stage(f)
+  assert.deepEqual(await submit(f.owner, fixtureAction, f.status), { kind: 'accepted' })
+  await f.waitForPaint('Enter count 1')
+  assert.deepEqual(f.writes.map(String), ['\x1b[200~' + fixtureText + '\x1b[201~', '\r'])
+})
+
 test('Codex preserves written draft evidence when final submit preflight fails', async (t) => {
   const f = await fakeOwner(t, 'normal', 'codex')
   await stage(f)

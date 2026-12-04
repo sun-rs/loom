@@ -10,15 +10,17 @@ export class ModelGuard {
   private readonly backend: string;
   private readonly onReroute: () => void;
   private readonly permissionProfile?: string;
+  private readonly effort?: string;
   private readonly peers = new Set<UnixWebSocket>();
   private readonly verifiedThreads = new Set<string>();
   private readonly attempts: ModelRejection[] = [];
   private closed = false;
 
-  constructor(backend: string, onReroute: () => void, permissionProfile?: string) {
+  constructor(backend: string, onReroute: () => void, permissionProfile?: string, effort?: string) {
     this.backend = backend;
     this.onReroute = onReroute;
     this.permissionProfile = permissionProfile;
+    this.effort = effort;
   }
 
   rejections() {
@@ -61,8 +63,9 @@ export class ModelGuard {
         const params = object(message.params);
         const threadId = typeof params.threadId === 'string' ? params.threadId : '';
         const verified = this.verifiedThreads.has(threadId);
+        const resumeEffort = verified && role === 'tui' && method === 'thread/resume' ? this.effort : undefined;
         if ((message.params != null && params !== message.params) ||
-            !permitted(method, params, role) || modelThreadMethods.has(method) && !verified ||
+            !permitted(method, params, role, resumeEffort) || modelThreadMethods.has(method) && !verified ||
             method === 'thread/resume' && !verified && (this.permissionProfile || !await this.approvedThread(threadId).catch(() => false)) ||
             this.permissionProfile && (params.sandboxPolicy != null || params.sandbox != null || method === 'thread/settings/update')) {
           const model = typeof params.model === 'string' && /^[\w.-]{1,80}$/.test(params.model) ? params.model : undefined;

@@ -42,7 +42,7 @@ export const fields = new Map<string, readonly string[]>(Object.entries({
   'turn/start': ['threadId', 'input', 'clientUserMessageId', 'model', 'effort', 'summary', 'personality',
     'cwd', 'approvalPolicy', 'sandboxPolicy', 'serviceTier', 'serviceTierForTurn', 'disabledPluginIds',
     'approvalsReviewer', 'collaborationMode', 'multiAgentMode', 'turnTrigger',
-    'outputSchema', 'responsesapiClientMetadata', 'responsesapiClientMetadataPatch'],
+    'outputSchema', 'responsesapiClientMetadata', 'responsesapiClientMetadataPatch', 'cyberAccessProgram'],
   'turn/steer': ['threadId', 'input', 'clientUserMessageId', 'expectedTurnId'],
   'turn/interrupt': ['threadId', 'turnId'],
   'thread/queue/list': ['threadId'],
@@ -56,7 +56,7 @@ export const fields = new Map<string, readonly string[]>(Object.entries({
 export const nullOnly = new Map<string, readonly string[]>([
   ['thread/resume', ['baseInstructions', 'developerInstructions', 'permissions', 'runtimeWorkspaceRoots']],
   ['turn/start', ['parentTurnId', 'rootTurnId', 'toolOutput', 'additionalContext', 'environments',
-    'runtimeWorkspaceRoots', 'permissions', 'cyberAccessProgram']],
+    'runtimeWorkspaceRoots', 'permissions']],
 ]);
 
 export const pinnedRoute = { model: CODEX_MODEL, modelProvider: 'openai' };
@@ -74,6 +74,7 @@ export const optionalValues: JsonObject = {
   approvalPolicy: 'never',
   approvalsReviewer: 'user',
   turnTrigger: 'user',
+  cyberAccessProgram: 'standard',
   path: '',
 };
 

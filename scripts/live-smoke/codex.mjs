@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pty from '../../packages/pty-holder/node_modules/node-pty/lib/index.js';
 import xterm from '../../packages/pty-holder/node_modules/@xterm/headless/lib-headless/xterm-headless.js';
@@ -15,7 +15,7 @@ const directory = directoryArg;
 assert.ok(directory);
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 const base = baseArg ?? mkdtempSync(join(directory, 'cx-'));
-const host = codexHost(base, 'cube');
+const host = codexHost(base, 'cube', { inMemory: mode === 'tui' });
 const historyPath = join(directory, 'hist.sqlite');
 let hist = openHist(historyPath);
 const open = async thread => {
@@ -75,12 +75,12 @@ async function startTui(threadId) {
   const tuiLog = join(base, 'tui-trace');
   mkdirSync(tuiHome);
   mkdirSync(tuiLog);
-  writeFileSync(join(tuiHome, 'config.toml'), 'daybreak = false\ninclude_collaboration_mode_instructions = false\n[features]\ncli_daybreak = false\ncollaboration_modes = false\n');
   const terminal = new xterm.Terminal({ cols: 140, rows: 30, scrollback: 300 });
   const args = codexTuiArgs(await host.ensure(), threadId);
-  args.splice(-1, 0, '-c', 'log_dir=' + JSON.stringify(tuiLog), '--disable', 'hooks', '--disable', 'plugins');
+  args.splice(-1, 0, '-c', 'log_dir=' + JSON.stringify(tuiLog), '-c', 'daybreak=false',
+    '-c', 'include_collaboration_mode_instructions=false', '--disable', 'hooks', '--disable', 'plugins');
   const proc = pty.spawn(codexExe, args, { name: 'xterm-256color', cols: 140, rows: 30,
-    cwd: host.cwd, env: { HOME: tuiHome, CODEX_HOME: tuiHome, PATH: process.env.PATH, TERM: 'xterm-256color', RUST_LOG: 'trace' } });
+    cwd: host.cwd, env: { HOME: tuiHome, CODEX_HOME: tuiHome, PATH: process.env.PATH, TERM: 'xterm-256color', RUST_LOG: 'off' } });
   proc.onData(data => terminal.write(data));
   let exit;
   proc.onExit(value => { exit = value; });
@@ -109,6 +109,12 @@ let state;
 let session;
 let nativeTui;
 try {
+  if (mode === 'tui') {
+    // Initialize the private SQLite index against an empty home before using the default seat.
+    const seed = codexHost(base, 'tui-sqlite-seed', { inMemory: true, seed: true });
+    try { await seed.ensure(); }
+    finally { await seed.recycle(); }
+  }
   await preflight(host);
   state = createCubeState(hist);
   await state.ready;
@@ -116,7 +122,7 @@ try {
   session = await open(mainId);
   await check('codex.remote-connect', async () => {
     nativeTui = await startTui(mainId);
-    await until('TUI composer', async () => /›|\? for shortcuts/u.test(await nativeTui.screen()), 11000);
+    await until('TUI composer', async () => /^\s*›[ \t]/mu.test(await nativeTui.screen()), 11000);
     return { threadId: mainId };
   });
   const short = await check('codex.short.1', async () => {

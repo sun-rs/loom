@@ -24,7 +24,8 @@ function paint(): void {
     rule,
     ...draftRows.map((row, index) => profile === 'codex' && index === 0 ? '\x1b[1m›\x1b[22m' + row.slice(1) : row),
     rule,
-    profile === 'agy' ? '? for shortcuts' : profile === 'codex' ? 'gpt-6.2-sol medium · ~/fixture' : ''
+    ...(profile === 'codex' ? ['  gpt-6.2-sol medium · ~/fixture · Protected thread', '  ← for agents · ? for shortcuts'] :
+      [profile === 'agy' ? '? for shortcuts' : ''])
   ]
   if (busy) body.push('BUSY')
   if (modal) {

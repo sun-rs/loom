@@ -226,6 +226,36 @@ test('Codex 0.174.0 TUI can list providers with empty params while provider writ
     [{ method: 'modelProvider/list', params: {} }]);
 });
 
+test('a protected native resume admits only the registered route and hosted effort', async t => {
+  const { host: fixture, opts, hosts } = await setup(t);
+  const host = new AppServerHost({ ...opts, codexHome: join(fixture.cwd, '.codex'),
+    env: { HOME: fixture.cwd }, effort: 'medium', permissionProfile: { id: 'fixture', args: ['-c', 'default_permissions="fixture"'] } });
+  hosts.push(host);
+  const { threadId } = await host.createThread({ name: 'Protected native TUI' });
+  const { client } = await AppServerClient.connect((await host.ensure()).socket);
+  t.after(() => client.close());
+  const params = { threadId, model: CODEX_MODEL, modelProvider: null, sandbox: null, permissions: null,
+    config: { model_reasoning_effort: 'medium', features: { hooks: false, plugins: false } }, excludeTurns: false };
+  const opened = await client.request('thread/resume', params);
+  assert.equal(object(opened.thread).id, threadId);
+  assert.equal(object(opened.activePermissionProfile).id, 'fixture');
+  const blocked = (error: unknown) => error instanceof RpcError && error.code === -32602;
+  for (const override of [{ model: 'gpt-5.6-luna' }, { modelProvider: 'foreign' }, { sandbox: 'read-only' },
+    { threadId: randomUUID() }, { config: { model_reasoning_effort: 'high' } },
+    { config: { model_reasoning_effort: 'medium', model_provider: 'foreign' } }]) {
+    await assert.rejects(client.request('thread/resume', { ...params, ...override }), blocked);
+  }
+  const resumes = (await wireLog(client)).filter(row => row.method === 'thread/resume');
+  assert.equal(resumes.length, 2);
+  assert.equal(resumes[1]?.params.modelProvider, 'openai');
+  const input = messages('Native TUI standard turn', threadId);
+  await assert.rejects(client.request('turn/start', { ...input, cyberAccessProgram: 'other' }), blocked);
+  await client.request('turn/start', { ...input, cyberAccessProgram: 'standard' });
+  const turns = (await wireLog(client)).filter(row => row.method === 'turn/start');
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0]?.params.cyberAccessProgram, 'standard');
+});
+
 test('a supervisor never controls or removes another listener at its old socket', async t => {
   const { host } = await setup(t);
   const { socket } = await host.ensure();

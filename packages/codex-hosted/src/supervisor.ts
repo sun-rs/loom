@@ -86,7 +86,7 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
       } finally {
         if (backend) void pool.stop(backend);
       }
-    }, config.permissionProfile?.id);
+    }, config.permissionProfile?.id, config.effort);
     const args = [
       'app-server', '--listen', 'unix://' + raw,
       ...nativeModelFlags, ...(config.permissionProfile?.args ?? ['-c', 'sandbox_mode="' + config.sandbox + '"']),

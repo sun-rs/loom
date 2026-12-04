@@ -118,3 +118,5 @@ CUBE-CLAUDE-FIX-3 采用 Orca `833d887e` 的 `runtime-worktree-startup-readiness
 `screen-draft.ts`、`index.ts` 使用 Orca 已复制的 agy 权限框判定。 `owner-input.ts` 将已有 Claude 清稿和空 composer 复核接到 agy。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)
 
 SOLARS-PILOT-2 将复制的 Codex composer 检查接入 `screen-draft.ts`，并复用精确游标前文本读取。测试夹具验证 Paste 已写且 Enter 被拒的收据。
+
+PILOT2-FIX-1 新增 3 行生产胶水，补齐 Codex 0.174.0 下框之后依次出现模型状态行和快捷键提示的布局。继续复用 Orca 的提示符、光标与精确草稿判定。回放分别核对一次正常提交和一次 Paste 已写、Enter 为零的拒绝。
