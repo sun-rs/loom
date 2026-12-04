@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { displayWidth, parseInvocation, renderOutput, renderSkillIndex } from '../src/index.mjs';
-import { loomManifest as manifest } from '../src/loom-manifest.mjs';
+import { loomManifest as manifest } from './fixtures/legacy-manifest.mjs';
 
 const before = JSON.parse(readFileSync(new URL('./fixtures/audit.json', import.meta.url), 'utf8'));
 const todo = JSON.parse(before['json-todo'].stdout).todos[0];

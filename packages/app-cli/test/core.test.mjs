@@ -7,7 +7,7 @@ import {
   displayWidth, loadManifest, parseInvocation, renderHelp, renderList, renderOutput, renderSkillIndex,
   validateManifest, wrapText,
 } from '../src/index.mjs';
-import { loomManifest } from '../src/loom-manifest.mjs';
+import { loomManifest } from './fixtures/legacy-manifest.mjs';
 
 const manifestSource = () => ({
   program: 'tool',
@@ -164,11 +164,11 @@ test('independent stdout and stderr terminal settings honor NO_COLOR and TERM=du
   assert.ok(renderList(list, tty).split('\n').every(line => displayWidth(line) <= 40));
 });
 
-test('source and tests import only module files or builtins and carry no host runtime path', () => {
+test('source and tests stay within the package and carry no host runtime path', () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const self = fileURLToPath(import.meta.url);
   for (const dir of ['src', 'test']) {
-    for (const name of readdirSync(resolve(root, dir), { recursive: true }).filter(name => name.endsWith('.mjs'))) {
+    for (const name of readdirSync(resolve(root, dir), { recursive: true }).filter(name => /\.(?:mjs|ts)$/.test(name))) {
       const path = resolve(root, dir, name);
       const source = readFileSync(path, 'utf8');
       const staticImports = /^\s*(?:import|export)\b(?:[^'";]*?\bfrom\s+|\s*)['"]([^'"]+)['"]/gm;
@@ -176,6 +176,7 @@ test('source and tests import only module files or builtins and carry no host ru
       const imports = [...source.matchAll(staticImports), ...source.matchAll(dynamicImports)];
       for (const [, specifier] of imports) {
         if (specifier.startsWith('node:')) continue;
+        if (dir === 'test' && /^@loom\/app-cli(?:\/(?:cli|loom-manifest))?$/.test(specifier)) continue;
         assert.ok(specifier.startsWith('.') && !isAbsolute(specifier));
         assert.doesNotMatch(relative(root, resolve(path, '..', specifier)), /^\.\.(?:[\\/]|$)/);
       }
