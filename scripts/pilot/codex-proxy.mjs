@@ -25,8 +25,8 @@ function ledger(event) {
   writeFileSync(join(cwd, '.native-evidence.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n', { flag: 'a', mode: 0o600 });
 }
 function book() {
-  // OAR backend processes do not share memory. The host reserves a distinct
-  // global range per card before spawn. A proxy may consume only its allocation.
+  // App admission accounts for the shared limit. The proxy also checks
+  // its own native starts and the deadline before sending a turn.
   if (Date.now() >= state.deadline || used >= state.turns || state.turns > limits.codex) return false;
   const fd = openSync(join(cwd, `.turn-${++used}`), 'wx', 0o600);
   closeSync(fd);

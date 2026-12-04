@@ -149,7 +149,7 @@ async function refresh() {
   for (let rows; (rows = app.core.events.read(eventCursor)).length; eventCursor = rows.at(-1).sequence) {
     for (const row of rows) {
       log('orch.' + row.type, { sequence: row.sequence, id: row.objectId,
-        status: row.status, task: row.taskId, dispatch: row.dispatchId, from: row.from, to: row.to });
+        status: row.status, reason: row.reason, task: row.taskId, dispatch: row.dispatchId, from: row.from, to: row.to });
       settled ||= row.type === 'turn.completed' || row.type === 'dispatch.settled';
     }
   }
@@ -224,12 +224,9 @@ async function startWorker(task, directory) {
   const id = task.id;
   if (bindings.has(id)) return;
   if (used.codex + turns.codex.size >= limits.codex || Date.now() >= deadline) throw new Error('Codex pilot budget exhausted');
-  // First dispatches have one native turn. The active dispatch's tools and
-  // completion all run within that turn. Disable extra native starts per card.
-  if (used.codex + app.core.listTasks({ runId }).length > limits.codex) throw new Error('Codex pilot allocation exhausted');
   const auth = join(directory, 'auth.json');
   symlinkSync(join(defaultCodexHome, 'auth.json'), auth);
-  writeFileSync(join(directory, '.pilot-worker.json'), JSON.stringify({ deadline, turns: 1 }), { flag: 'wx' });
+  writeFileSync(join(directory, '.pilot-worker.json'), JSON.stringify({ deadline, turns: limits.codex - used.codex }), { flag: 'wx' });
   const inbox = join(directory, '.rpc');
   openInbox(id, 'worker', inbox);
   const caller = await app.roles.start({ id, role: 'worker', runId }, { taskId: id });
