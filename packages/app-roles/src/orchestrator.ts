@@ -55,7 +55,13 @@ export type Role = keyof typeof actions;
 export type RoleAction = typeof actions[Role];
 type PilotRole = Exclude<Role, 'super'>;
 const runtimeIds = { codex: 'codex', agy: 'antigravity', claude: 'claude', opencode: 'opencode', kimi: 'kimi' } as const;
-type RoleRuntime = Readonly<{ runtime: keyof typeof runtimeIds; mode: 'headless' | 'tui' }>;
+type PermissionMode = 'native' | 'auto' | 'dangerously-skip-permissions';
+type RoleRuntime = Readonly<{ runtime: keyof typeof runtimeIds; mode: 'headless' | 'tui'; permissionMode?: PermissionMode }>;
+const agyPermissions = {
+  native: [],
+  auto: ['--mode', 'auto'],
+  'dangerously-skip-permissions': ['--dangerously-skip-permissions'],
+} as const;
 export const appP1Candidate = Object.freeze({
   integration: '627b3a7bc5dafa965b5a2523b51cbf02b19dfdb2',
   app: '0ac9df7658fc3c4762723fe7b61bae4d5073f20b',
@@ -125,7 +131,7 @@ export type LoomAppOptions = {
   workerCheckout?: (binding: RoleBinding) => Checkout | undefined;
   beforePrompt?: (binding: Pick<RoleSlot, 'id' | 'role'>, inputId: string) => void;
 };
-type AgyLaunch = Pick<TuiOptions, 'agyDataDir' | 'onAgyReady'> & { executable: NonNullable<TuiOptions['executable']> };
+type AgyLaunch = Pick<TuiOptions, 'agyDataDir' | 'onAgyReady' | 'beforeObserve'> & { executable: NonNullable<TuiOptions['executable']> };
 const freezeAgyLaunch = (launch: AgyLaunch) => ({
   ...launch, executable: [...launch.executable] as NonNullable<TuiOptions['executable']>,
 });
@@ -174,7 +180,12 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     if (!selection || !Object.hasOwn(runtimeIds, selection.runtime) ||
         (selection.mode !== (['agy', 'claude'].includes(selection.runtime) ? 'tui' : 'headless')))
       throw new Error('Unknown runtime capability');
-    configured[role as PilotRole] = { runtime: selection.runtime, mode: selection.mode };
+    const agySenior = selection.runtime === 'agy' && role !== 'worker';
+    const permissionMode = selection.permissionMode ?? (agySenior ? 'auto' : undefined);
+    if (permissionMode !== undefined && (!agySenior || !Object.hasOwn(agyPermissions, permissionMode)))
+      throw new Error('Unsupported role permission mode');
+    configured[role as PilotRole] = { runtime: selection.runtime, mode: selection.mode,
+      ...(permissionMode !== undefined && { permissionMode }) };
   }
   for (const selection of Object.values(configured)) {
     const id = selection.mode === 'tui' ? 'tui' : runtimeIds[selection.runtime];
@@ -297,6 +308,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       assertReleasable(prior);
       const agent = selection.runtime === 'claude' || selection.runtime === 'agy' ? selection.runtime : undefined;
       const agyLaunch = agent === 'agy' ? (typeof agy === 'function' ? freezeAgyLaunch(agy(slot)) : agy) : undefined;
+      const permissionArgs = selection.permissionMode === undefined ? [] : agyPermissions[selection.permissionMode];
       const customOpen = typeof open === 'function';
       let research: Research | undefined;
       if (role === 'worker' && readOnlyResearch) {
@@ -322,7 +334,8 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       if (launch?.resume !== undefined && (prior || source?.scope !== scope || source.nativeId !== launch.resume)) throw new Error('Unverified TUI recovery source');
       const generation = randomUUID();
       const pending: Pending = { keys: [], ready: Promise.withResolvers<boolean>(), launch: agent && runtimeDir ?
-        { runtimeDir, agent, ...(agent === 'claude' ? { executable: ['/Users/sun/.local/bin/claude'] } : agyLaunch) } : undefined };
+        { runtimeDir, agent, ...(agyLaunch ? { ...agyLaunch, executable: [...agyLaunch.executable, ...permissionArgs] } :
+          { executable: ['/Users/sun/.local/bin/claude'] }) } : undefined };
       if (research && pending.launch) Object.assign(pending.launch, { launchPrefix: research.prefix, agyDataDir: research.artifacts });
       let session: Session | undefined;
       try {

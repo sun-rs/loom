@@ -30,19 +30,29 @@ if (!['start', 'boot-check'].includes(mode)) throw new Error('Usage: pilot.mjs s
 process.umask(0o077);
 mkdirSync(workspace, { recursive: true, mode: 0o700 });
 if (realpathSync(workspace) !== workspace || realpathSync(target) !== target) throw new Error('Pilot paths must be canonical');
+const projectConfig = JSON.parse(readFileSync(process.env.PILOT_PROJECT_CONFIG ?? join(pilot, 'project.json'), 'utf8'));
+const permissionMode = Object.fromEntries(['leader', 'auditor'].map(role =>
+  [role, projectConfig[role]?.permissionMode ?? 'auto']));
+const used = {
+  agy: Number(process.env.PILOT_AGY_USED ?? 0), codex: Number(process.env.PILOT_CODEX_USED ?? 0),
+};
+if (Object.entries(used).some(([runtime, count]) => !Number.isSafeInteger(count) || count < 0 || count >= limits[runtime]))
+  throw new Error('Invalid remaining pilot turn budget');
+const started = Date.now();
+const deadline = Math.min(started + limits.wallMs, Number(process.env.PILOT_DEADLINE ?? Infinity));
+if (!Number.isSafeInteger(deadline) || deadline <= started) throw new Error('Pilot wall-clock budget exhausted');
 mkdirSync(root, { mode: 0o700 });
 const scratch = realpathSync(mkdtempSync('/tmp/solars-pilot-'));
 const runtimeDir = join(scratch, 'h');
 mkdirSync(runtimeDir, { mode: 0o700 });
-const started = Date.now();
-const deadline = started + limits.wallMs;
 const logPath = join(root, 'events.jsonl');
 const charter = join(root, 'charter.md');
 const snapshot = value => createHash('sha256').update(value).digest('hex');
 const git = (...args) => execFileSync('/usr/bin/git', ['--no-optional-locks', '-C', target, ...args],
   { env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8', timeout: 5000 }).trimEnd();
 const base = git('rev-parse', 'HEAD');
-const originalStatus = git('status', '--porcelain=v1', '--untracked-files=normal');
+const originalStatus = git('status', '--porcelain=v1', '--untracked-files=all');
+if (originalStatus) throw new Error('Solars is not clean at launch');
 const charterBody = `# ${project}\n\n${goal}\n\n- 固定目标 ${target} @ ${base}\n- 目标仓及现有会话只读，所有制品写到 ${workspace}\n- Leader / Auditor 用受管 agy，Worker 用受管 Codex Sol medium\n- WIP 常态 3，硬上限 5；无人工作为 Super\n`;
 writeFileSync(charter, charterBody, { flag: 'wx' });
 const log = (label, evidence = {}) => writeFileSync(logPath,
@@ -60,13 +70,13 @@ function stop(reason) {
   log('app.stop', { reason });
   finished.resolve();
 }
-const wall = setTimeout(() => stop('wall-clock limit'), limits.wallMs);
+const wall = setTimeout(() => stop('wall-clock limit'), deadline - started);
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => stop(signal));
 const turns = { agy: new Set(), codex: new Set() };
 function book(runtime, slot, input) {
   const key = JSON.stringify([slot, input]);
   if (turns[runtime].has(key)) return;
-  if (Date.now() >= deadline || turns[runtime].size >= limits[runtime]) {
+  if (Date.now() >= deadline || used[runtime] + turns[runtime].size >= limits[runtime]) {
     stop(runtime + ' turn limit');
     throw new Error('Pilot turn limit reached');
   }
@@ -83,7 +93,8 @@ const db = join(root, 'orch.sqlite');
 const app = createLoomApp({
   project, history, currentCharterSha256: () => snapshot(readFileSync(charter)),
   approval: { candidate: appP1Candidate, project, charterSha256: snapshot(charterBody),
-    runtimes: { leader: { runtime: 'agy', mode: 'tui' }, auditor: { runtime: 'agy', mode: 'tui' } },
+    runtimes: Object.fromEntries(Object.entries(permissionMode).map(([role, value]) =>
+      [role, { runtime: 'agy', mode: 'tui', permissionMode: value }])),
     readOnlyResearch: { executable: { command: join(pilot, 'codex-proxy.mjs'), version },
       codex: { model: codexModel, effort: 'medium', artifactCwd: true } } },
   tui: { runtimeDir, agy: slot => senior.options(slot.role, join(runtimeDir, slot.role, '.gemini', 'antigravity-cli')) },
@@ -120,14 +131,29 @@ function summarize() {
 }
 let lastStatus = { stdout: '' };
 let capture;
+function verifyTarget() {
+  const finalStatus = git('status', '--porcelain=v1', '--untracked-files=all');
+  const finalBase = git('rev-parse', 'HEAD');
+  log('solars.git-check', { clean: finalStatus === '', baseUnchanged: finalBase === base });
+  if (finalStatus || finalBase !== base) {
+    process.exitCode = 1;
+    stop('Solars Git state changed');
+  }
+  return { finalStatus, finalBase };
+}
 async function refresh() {
   lastStatus = await runCli(['status', '--project', project], app.readPorts);
   const { info, usage } = summarize();
   const before = eventCursor;
+  let settled = false;
   for (let rows; (rows = app.core.events.read(eventCursor)).length; eventCursor = rows.at(-1).sequence) {
-    for (const row of rows) log('orch.' + row.type, { sequence: row.sequence, id: row.objectId,
-      status: row.status, task: row.taskId, dispatch: row.dispatchId, from: row.from, to: row.to });
+    for (const row of rows) {
+      log('orch.' + row.type, { sequence: row.sequence, id: row.objectId,
+        status: row.status, task: row.taskId, dispatch: row.dispatchId, from: row.from, to: row.to });
+      settled ||= row.type === 'turn.completed' || row.type === 'dispatch.settled';
+    }
   }
+  if (settled) verifyTarget();
   if (eventCursor !== before && !stopping) {
     void memory.tick();
     for (const item of app.oa.list({ filter: item => item.owner === 'user' && item.type === 'decision' }).items) {
@@ -197,10 +223,10 @@ function openInbox(id, role, directory) {
 async function startWorker(task, directory) {
   const id = task.id;
   if (bindings.has(id)) return;
-  if (turns.codex.size >= limits.codex || Date.now() >= deadline) throw new Error('Codex pilot budget exhausted');
+  if (used.codex + turns.codex.size >= limits.codex || Date.now() >= deadline) throw new Error('Codex pilot budget exhausted');
   // First dispatches have one native turn. The active dispatch's tools and
   // completion all run within that turn. Disable extra native starts per card.
-  if (app.core.listTasks({ runId }).length > limits.codex) throw new Error('Codex pilot allocation exhausted');
+  if (used.codex + app.core.listTasks({ runId }).length > limits.codex) throw new Error('Codex pilot allocation exhausted');
   const auth = join(directory, 'auth.json');
   symlinkSync(join(defaultCodexHome, 'auth.json'), auth);
   writeFileSync(join(directory, '.pilot-worker.json'), JSON.stringify({ deadline, turns: 1 }), { flag: 'wx' });
@@ -348,7 +374,7 @@ Worker 只读目录和卡制品路径写进卡面。卡面字段 goal, permissio
 
 let heartbeat;
 try {
-  log('app.start', { pid: process.pid, base, runtimeDir, runId, deadline, mode });
+  log('app.start', { pid: process.pid, base, runtimeDir, runId, deadline, mode, permissionMode, used });
   await refresh();
   if (mode === 'start') tab('Status', [node, join(pilot, 'pilot.mjs'), 'status', '--live']);
   await openSenior('auditor');
@@ -369,8 +395,7 @@ try {
   for (const watcher of watchers) watcher.close();
   try {
     await refresh();
-    putFile(join(root, 'final.json'), { ...capture, base, originalStatus,
-      finalStatus: git('status', '--porcelain=v1', '--untracked-files=normal'), finalBase: git('rev-parse', 'HEAD'),
+    putFile(join(root, 'final.json'), { ...capture, base, originalStatus, ...verifyTarget(), permissionMode, used,
       memory: await memory.close(), started, ended: Date.now() });
   } catch (error) { fault(error); process.exitCode = 1; }
   await app.close();

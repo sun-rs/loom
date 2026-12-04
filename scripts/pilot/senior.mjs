@@ -9,27 +9,57 @@ const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
 export function seniorLauncher(root, runtimeDir, ledger, stop) {
   const path = join(root, 'launch-agy');
+  const subpath = path => `(subpath ${JSON.stringify(path)})`;
+  const literal = path => `(literal ${JSON.stringify(path)})`;
+  const profile = (role, outputs) => `(version 1) (allow default)
+    (deny file-write*) (allow file-write* ${subpath(runtimeDir)} ${subpath(join(workspace, '.pilot', 'rpc-' + role))} ${outputs} ${literal('/dev/tty')})
+    (allow file-write-data ${literal('/dev/null')})
+    (deny file-read* ${subpath('/Users/sun/.codex')} ${subpath('/Users/sun/.claude')})
+    (deny signal (target others))
+    (deny network-outbound) (allow network-outbound (remote tcp "localhost:3425"))`;
+  const leaderProfile = profile('leader', [
+    subpath(join(workspace, 'cards')), subpath(join(workspace, 'candidates')), literal(join(workspace, 'RESEARCH.md')),
+  ].join(' '));
+  const auditorProfile = profile('auditor', literal(join(workspace, 'AUDIT.md')));
   // The wrapper for the holder's hook flags leaves the approved native command
   // intact. Each holder session has its own HOME and hook configuration.
   writeFileSync(path, `#!/bin/sh
 set -eu
-test "$#" = 8
+test "$#" -ge 8
 test "$1" = --settings
 test "$2" = ${shell(settings)}
 test "$3" = --model
 test "$4" = ${shell(agyModel)}
-test "$5" = --gemini-dir
-test "$7" = --app-data-dir
-case "$6" in ${shell(runtimeDir)}/*/gemini) ;; *) exit 64 ;; esac
-data="$8"
+shift 4
+mode=native
+case "$1" in
+  --mode) test "$2" = auto; mode=auto; shift 2 ;;
+  --dangerously-skip-permissions) mode=skip; shift ;;
+esac
+test "$#" = 4
+test "$1" = --gemini-dir
+test "$3" = --app-data-dir
+case "$2" in ${shell(runtimeDir)}/*/gemini) ;; *) exit 64 ;; esac
+data="$4"
 home="${'${data%/.gemini/antigravity-cli}'}"
+case "$home" in
+  ${shell(join(runtimeDir, 'leader'))}) profile=${shell(leaderProfile)} ;;
+  ${shell(join(runtimeDir, 'auditor'))}) profile=${shell(auditorProfile)} ;;
+  *) exit 64 ;;
+esac
 export HOME="$home" GEMINI_HOME="$home/.gemini" TMPDIR="$home/tmp"
 export PATH=${shell(process.env.PATH)}
 export GEMINI_API_KEY=magpie-agy GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:3425
+export GIT_OPTIONAL_LOCKS=0
 unset GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS GEMINI_API_KEY_FILE
 /bin/mkdir -p "$GEMINI_HOME/config" "$TMPDIR"
-/bin/ln -s "$6/config/hooks.json" "$GEMINI_HOME/config/hooks.json"
-exec /usr/bin/sandbox-exec -p ${shell(`(version 1) (allow default) (deny file-write*) (allow file-write* (subpath ${JSON.stringify(workspace)}) (subpath ${JSON.stringify(runtimeDir)}) (literal "/dev/tty")) (allow file-write-data (literal "/dev/null")) (deny file-read* (subpath "/Users/sun/.codex") (subpath "/Users/sun/.claude"))`)} /Users/sun/.local/bin/agy "$1" "$2" "$3" "$4"
+/bin/ln -s "$2/config/hooks.json" "$GEMINI_HOME/config/hooks.json"
+set --
+case "$mode" in
+  auto) set -- --mode auto ;;
+  skip) set -- --dangerously-skip-permissions ;;
+esac
+exec /usr/bin/sandbox-exec -p "$profile" /Users/sun/.local/bin/agy --settings ${shell(settings)} --model ${shell(agyModel)} "$@"
 `, { mode: 0o700 });
   const client = new DaemonClient({ socketPath: getDaemonSocketPath(runtimeDir), tokenPath: getDaemonTokenPath(runtimeDir) });
   const sessions = new Map();
@@ -38,7 +68,19 @@ exec /usr/bin/sandbox-exec -p ${shell(`(version 1) (allow default) (deny file-wr
     options(role, data) {
       mkdirSync(data, { recursive: true, mode: 0o700 });
       return { executable: [path, '--settings', settings, '--model', agyModel], agyDataDir: data,
-        onAgyReady: address => { sessions.set(role, address); } };
+        onAgyReady: address => { sessions.set(role, address); },
+        async beforeObserve() {
+          const sessionId = sessions.get(role), deadline = Date.now() + 15_000;
+          while (sessionId && !stop.aborted && Date.now() < deadline) {
+            const { agent } = await client.request('getSnapshot', { sessionId, scrollbackRows: 0 });
+            if (agent?.snapshots.at(-1)?.state === 'idle' && agent.snapshots.some(snapshot => snapshot.state === 'done')) {
+              ledger('agy.bootstrap.completed', { role, sessionId });
+              return;
+            }
+            await delay(100);
+          }
+          throw new Error('Native agy bootstrap did not reach a completed, idle state');
+        } };
     },
     async bootstrap(role, opening, book) {
       await client.ensureConnected();

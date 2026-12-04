@@ -39,7 +39,9 @@ test('managed TUI launch pins Claude, preserves agy argv and verifies the native
   const history = openHist(':memory:');
   const charterSha256 = 'b'.repeat(64), project = 'managed';
   const command = ['/usr/bin/env', 'FIXTURE_ROUTE=magpie', 'agy', '--model', 'fixture'] as const;
-  const approval = { project, charterSha256, candidate: appP1Candidate, runtimes: { worker: { runtime: 'agy', mode: 'tui' } } } as const;
+  const approval = { project, charterSha256, candidate: appP1Candidate, runtimes: {
+    worker: { runtime: 'agy', mode: 'tui' }, leader: { runtime: 'agy', mode: 'tui' },
+  } } as const;
   const tui = { runtimeDir: cwd, agy: { executable: command, agyDataDir: cwd } };
   const options = { project, approval, currentCharterSha256: () => charterSha256, history, tui, delivery: { db: ':memory:' } };
   const override = { executable: ['claude-alias', '--resume'] };
@@ -68,4 +70,8 @@ test('managed TUI launch pins Claude, preserves agy argv and verifies the native
   assert.equal(starts.length, 2);
   assert.equal(starts[1].args.shellOverride, command[0]);
   assert.deepEqual(starts[1].args.terminalShellArgs.slice(0, command.length - 1), command.slice(1));
+  await app.roles.start({ id: 'leader', role: 'leader', runId }, { cwd });
+  const leaderStart = requests.filter(({ method }) => method === 'createOrAttach').at(-1)!;
+  assert.deepEqual(leaderStart.args.terminalShellArgs.slice(0, command.length + 1),
+    [...command.slice(1), '--mode', 'auto']);
 });

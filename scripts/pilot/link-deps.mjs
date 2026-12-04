@@ -33,7 +33,7 @@ for (const pkg of readdirSync(packages)) {
   const source = join(packages, pkg), local = join(worktree, 'packages', pkg);
   if (!existsSync(local)) continue;
   if (existsSync(join(source, 'node_modules'))) deps(join(source, 'node_modules'), join(local, 'node_modules'));
-  if (!['app-roles', 'app-memory'].includes(pkg) && existsSync(join(source, 'dist'))) {
+  if (!['app-roles', 'app-memory', 'cube'].includes(pkg) && existsSync(join(source, 'dist'))) {
     for (const entry of readdirSync(join(source, 'dist'))) link(join(source, 'dist', entry), join(local, 'dist', entry));
   }
 }
