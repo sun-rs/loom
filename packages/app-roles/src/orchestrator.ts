@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { createCubeMemory, type CubeMemoryOptions } from '@loom/app-memory/cube';
 import { cubeRuntimes, isTuiSession, type CubeOptions, type CubeRegistry } from '@loom/cube';
 import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
@@ -13,7 +13,7 @@ import { businessInput, cardError, parseCardTemplate } from './business-input.ts
 import { cardCheckPrefix, mailCommands } from './mail.ts';
 import { projectStatus } from './status.ts';
 import { createUsageMeter, type UsageProvider } from './usage.ts';
-import { researchSandbox, roleSandbox, sandboxExecutable } from './worker-sandbox.ts';
+import { codexRoleConfig, researchSandbox, roleSandbox, sandboxExecutable } from './worker-sandbox.ts';
 
 export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from '@loom/app-memory/cube';
 
@@ -77,7 +77,7 @@ export type ProjectApproval = Readonly<{
   readOnlyResearch?: Readonly<{
     runtimeDir?: string;
     executable?: Readonly<{ command: string; version: string }>;
-    codex?: Readonly<{ model: string; effort: 'medium'; artifactCwd?: boolean }>;
+    codex?: Readonly<{ model: string; effort: 'medium'; artifactCwd?: boolean; backend?: string }>;
   }>;
 }>;
 export type RoleSlot = { id: string } & ({ role: 'super' | 'auditor'; runId?: string } |
@@ -127,8 +127,9 @@ export type LoomAppOptions = {
   approval: ProjectApproval;
   currentCharterSha256: () => string | undefined;
   cube?: CubeRegistry;
+  codexHost?: CubeOptions['codex'];
   tui?: Pick<TuiOptions, 'runtimeDir'> & { agy?: AgyLaunch | ((slot: RoleSlot) => AgyLaunch);
-    agySandbox?: (slot: RoleSlot) => { settings: string; writePaths: readonly string[]; files?: readonly string[]; port?: number } };
+    agySandbox?: (slot: RoleSlot) => { settings: string; writePaths: readonly string[]; files?: readonly string[]; port?: number; denyRead?: readonly string[] } };
   history: Exclude<AppOrchestratorOptions['history'], false>;
   delivery: Omit<NonNullable<AppOrchestratorOptions['delivery']>, 'readyForDelivery' | 'formatInput' | 'onInputRefused'>;
   memory?: Omit<CubeMemoryOptions, 'bindingFor' | 'project'> | false;
@@ -136,11 +137,12 @@ export type LoomAppOptions = {
   usageProviders?: Partial<Record<Role, UsageProvider>>;
   decisions?: { autoResolveDefaults?: boolean };
   notifySuper?: ExternalIncident;
+  businessAuditor?: string;
   prepareResearchWorker?: (slot: RoleSlot, directory: string) => void;
   workerCheckout?: (binding: RoleBinding) => Checkout | undefined;
   beforePrompt?: (binding: Pick<RoleSlot, 'id' | 'role'>, inputId: string) => void;
 };
-type AgyLaunch = Pick<TuiOptions, 'agyDataDir' | 'onAgyReady' | 'beforeObserve'> & { executable: NonNullable<TuiOptions['executable']> };
+type AgyLaunch = Pick<TuiOptions, 'agyDataDir' | 'hookEndpointDir' | 'onAgyReady' | 'beforeObserve'> & { executable: NonNullable<TuiOptions['executable']> };
 const freezeAgyLaunch = (launch: AgyLaunch) => ({
   ...launch, executable: [...launch.executable] as NonNullable<TuiOptions['executable']>,
 });
@@ -158,10 +160,10 @@ async function awaitNativeIdle(session: Session) {
   if (session.nativeStatus().state !== 'idle') throw new Error('Role startup requires native idle');
 }
 
-export function createLoomApp({ project, approval, currentCharterSha256, history, cube: suppliedCube, tui, delivery, oa, memory, decisions: decisionOptions, notifySuper, usageProviders, prepareResearchWorker, workerCheckout, beforePrompt }: LoomAppOptions) {
+export function createLoomApp({ project, approval, currentCharterSha256, history, cube: suppliedCube, codexHost, tui, delivery, oa, memory, decisions: decisionOptions, notifySuper, businessAuditor, usageProviders, prepareResearchWorker, workerCheckout, beforePrompt }: LoomAppOptions) {
   if (tui && Object.keys(tui).some(key => !['runtimeDir', 'agy', 'agySandbox'].includes(key))) throw new Error('Unsupported TUI startup configuration');
   const opening = new AsyncLocalStorage<Pending>();
-  const cube = suppliedCube ?? cubeRuntimes({ history, tui() {
+  const cube = suppliedCube ?? cubeRuntimes({ history, codex: codexHost, tui() {
     const pending = opening.getStore();
     if (!pending?.launch) throw new Error('TUI startup requires an admitted role');
     const { launch } = pending;
@@ -282,8 +284,12 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
   function escalationOf(owner: Address, fallback = true): Address[] {
     const roster = show();
     const origin = roster.find(({ key }) => dispatchSessionAddress(key) === dispatchSessionAddress(owner));
-    const candidates = roster.filter(actor => actor !== origin && (!origin?.runId || !actor.runId || actor.runId === origin.runId));
-    const peer = candidates.find(({ role }) => role === 'auditor') ?? (fallback && candidates.find(({ role }) => role === 'leader'));
+    const candidates = roster.filter(actor => actor !== origin);
+    const sameRun = (actor: RoleBinding) => !origin?.runId || !actor.runId || actor.runId === origin.runId;
+    const auditors = candidates.filter(({ role }) => role === 'auditor');
+    const auditor = businessAuditor ? auditors.find(({ id }) => id === businessAuditor) :
+      auditors.find(sameRun) ?? (auditors.length === 1 ? auditors[0] : undefined);
+    const peer = auditor ?? (fallback && candidates.find(actor => actor.role === 'leader' && sameRun(actor)));
     return peer ? [{ runtime: peer.key.runtime, nativeId: peer.key.nativeId }] : [];
   }
   function assertReleasable(entry?: Active) {
@@ -329,6 +335,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       const launchPrefix = sandbox ? ['/usr/bin/sandbox-exec', '-p', roleSandbox(sandbox.writePaths, sandbox)] as const : undefined;
       const permissionArgs = selection.permissionMode === undefined ? [] : agyPermissions[selection.permissionMode];
       const customOpen = typeof open === 'function';
+      const hosted = role === 'leader' && selection.runtime === 'codex' ? codexHost : undefined;
       let research: Research | undefined;
       if (role === 'worker' && readOnlyResearch) {
         if (customOpen || !('taskId' in open) || Object.keys(open).length !== 1 || input.trim()) {
@@ -359,7 +366,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         } catch (error) { close(); throw error; }
       }
       if (agent ? customOpen || suppliedCube || !runtimeDir || (agent === 'agy' && !agyLaunch?.executable[0]) ||
-          (selection.permissionMode === 'dangerously-skip-permissions' && !launchPrefix) : !customOpen && !research) {
+          (selection.permissionMode === 'dangerously-skip-permissions' && !launchPrefix) : !customOpen && !research && !hosted) {
         research?.close();
         throw new Error('Role requires its approved startup path');
       }
@@ -379,15 +386,29 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       try {
         session = await opening.run(pending, async () => {
           if (typeof open === 'function') return open(selection);
+          if (hosted && launch?.cwd === hosted.cwd) {
+            const runtime = cube.require('codex-hosted');
+            const installation = await runtime.installation?.();
+            if (installation?.kind !== 'available') throw new Error('Hosted Codex unavailable');
+            const { threadId } = await hosted.createThread({ name: `${project} ${role}` });
+            return runtime.session(installation, { cwd: launch.cwd, resume: threadId });
+          }
           if (research && !agent) {
             const runtime = cube.require(runtimeIds[selection.runtime]);
             const installation = readOnlyResearch?.executable;
             if (!installation?.version.trim()) throw new Error('Research runtime needs an approved executable and version');
-            const launcher = sandboxExecutable(research, installation.command);
+            const codex = selection.runtime === 'codex' ? readOnlyResearch?.codex : undefined;
+            if (codex?.backend && (!isAbsolute(codex.backend) || !isAbsolute(installation.command)))
+              throw new Error('Native research requires absolute executables');
+            const native = codex?.backend && codexRoleConfig(research.state, [research.state], research.files ?? [], runtimeDir ? [runtimeDir] : []);
+            if (native && !research.files?.length) throw new Error('Native research requires declared artifacts');
+            const launcher = native ? { executable: installation.command, close() {} } : sandboxExecutable(research, installation.command);
             try {
-              const codex = selection.runtime === 'codex' ? readOnlyResearch?.codex : undefined;
               const opened = await runtime.session({ kind: 'available', via: 'executable', version: installation.version, command: launcher.executable },
                 { cwd: codex?.artifactCwd ? research.artifacts : research.cwd, env: research.env,
+                  ...(native && { nativePermissions: 'inherit' as const, launchArgs: native.args,
+                    env: { TMPDIR: research.state, LOOM_WORKER_RUNTIME: research.state,
+                      LOOM_CODEX_PROFILE: native.profile, LOOM_CODEX_BACKEND: codex.backend } }),
                   ...(codex && { model: codex.model, effort: codex.effort }) });
               return { ...opened, async dispose() { try { await opened.dispose(); } finally { launcher.close(); } } };
             } catch (error) { launcher.close(); throw error; }

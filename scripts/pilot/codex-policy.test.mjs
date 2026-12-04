@@ -10,6 +10,7 @@ test('recorded Worker OA notice uses the pinned Codex queue and consumes one bud
   assert.match(pilotRpcRefusal({ ...row, params: { ...row.params, threadId: 'foreign' } }, context), /thread/);
   assert.equal(pilotRpcRefusal({ ...row, method: 'thread/queue/list' }, context), undefined);
   assert.match(pilotRpcRefusal({ ...row, method: 'thread/queue/reorder' }, context), /allowlist/);
+  assert.match(pilotRpcRefusal({ ...row, method: 'turn/start', params: { ...row.params, permissions: ':danger-full-access' } }, context), /permission/);
   assert.equal(remaining, 1);
   assert.equal(pilotRpcRefusal(row, context), undefined);
   assert.match(pilotRpcRefusal(row, context), /budget/);

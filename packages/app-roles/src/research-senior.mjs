@@ -6,10 +6,10 @@ import { classifyAgyScreen } from '../../tui-runtime-agy/src/agy/screen.ts';
 
 const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
-export function seniorLauncher(root, runtimeDir, ledger, stop, { agyModel, settings, workspace }) {
+export function seniorLauncher(root, runtimeDir, ledger, stop, { agyModel, settings, workspace, agyExecutable = '/Users/sun/.local/bin/agy' }) {
   const path = join(root, 'launch-agy');
   // The wrapper for the holder's hook flags leaves the approved native command
-  // intact. Each holder session has its own HOME and hook configuration.
+  // intact. Repoint the role's hook config to the current holder session.
   writeFileSync(path, `#!/bin/sh
 set -eu
 test "$#" -ge 8
@@ -39,26 +39,27 @@ export GEMINI_API_KEY=magpie-agy GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:3425
 export GIT_OPTIONAL_LOCKS=0
 unset GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS GEMINI_API_KEY_FILE
 /bin/mkdir -p "$GEMINI_HOME/config" "$TMPDIR"
-/bin/ln -s "$2/config/hooks.json" "$GEMINI_HOME/config/hooks.json"
+/bin/ln -sfn "$2/config/hooks.json" "$GEMINI_HOME/config/hooks.json"
 set --
 case "$mode" in
   auto) set -- --mode auto ;;
   skip) set -- --dangerously-skip-permissions ;;
 esac
-exec /Users/sun/.local/bin/agy --settings ${shell(settings)} --model ${shell(agyModel)} "$@"
+exec ${shell(agyExecutable)} --settings ${shell(settings)} --model ${shell(agyModel)} "$@"
 `, { mode: 0o700 });
   const client = new DaemonClient({ socketPath: getDaemonSocketPath(runtimeDir), tokenPath: getDaemonTokenPath(runtimeDir) });
   const sessions = new Map();
   return {
     client, sessions,
     sandbox(role, inbox) {
-      return { settings, port: 3425, writePaths: [runtimeDir, inbox,
+      return { settings, port: 3425, denyRead: [getDaemonTokenPath(runtimeDir)], writePaths: [join(runtimeDir, role), inbox,
         ...(role === 'leader' ? [join(workspace, 'cards'), join(workspace, 'candidates')] : [join(workspace, 'audit-cards')])],
         files: [join(workspace, role === 'leader' ? 'RESEARCH.md' : 'AUDIT.md')] };
     },
     options(role, data) {
       mkdirSync(data, { recursive: true, mode: 0o700 });
       return { executable: [path, '--settings', settings, '--model', agyModel], agyDataDir: data,
+        hookEndpointDir: join(runtimeDir, role, 'hooks'),
         onAgyReady: address => { sessions.set(role, address); },
         async beforeObserve() {
           const sessionId = sessions.get(role), deadline = Date.now() + 15_000;

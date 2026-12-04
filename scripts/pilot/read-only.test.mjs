@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync
 import { join, dirname } from 'node:path';
 import { test } from 'node:test';
 import { researchSandbox, roleSandbox } from '../../packages/app-roles/src/worker-sandbox.ts';
+import { seniorLauncher } from '../../packages/app-roles/src/research-senior.mjs';
 import pty from '../../packages/pty-holder/node_modules/node-pty/lib/index.js';
 
 test('senior and Worker profiles deny private reads, existing PTYs and writes outside declared paths', {
@@ -23,12 +24,22 @@ test('senior and Worker profiles deny private reads, existing PTYs and writes ou
     writeFileSync(file, 'fixture');
   }
 
+  const holder = join(runtime, 'holder'), control = join(holder, 'control'), workspace = join(root, 'workspace');
+  for (const dir of [holder, workspace, join(holder, 'leader'), join(holder, 'auditor')]) mkdirSync(dir);
+  writeFileSync(control, 'fixture');
+  const launcher = seniorLauncher(root, holder, () => {}, new AbortController().signal, { settings, workspace, agyModel: 'fixture' });
   const senior = ['leader', 'auditor'].map(role => {
-    const output = join(root, role + '.md');
-    return { role, output, prefix: ['/usr/bin/sandbox-exec', '-p', roleSandbox([runtime], { files: [output], home, settings })] };
+    const inbox = join(workspace, 'rpc-' + role);
+    mkdirSync(inbox);
+    const policy = launcher.sandbox(role, inbox);
+    return { temporary: join(holder, role, 'temp'), output: policy.files[0],
+      other: join(holder, role === 'leader' ? 'auditor' : 'leader', 'foreign'),
+      prefix: ['/usr/bin/sandbox-exec', '-p', roleSandbox(policy.writePaths, { ...policy, home })] };
   });
   const evidence = join(artifacts, 'worker-evidence');
-  const worker = researchSandbox(target, artifacts, runtime, [evidence], home);
+  const workerState = join(runtime, 'worker');
+  mkdirSync(workerState);
+  const worker = researchSandbox(target, artifacts, workerState, [evidence], home);
   // Allocate an unrelated PTY after building the profiles.
   const existingPty = pty.spawn('/bin/sh', ['-c', '/usr/bin/tty; read end'], { name: 'xterm', cwd: root, env: {} });
   t.after(() => existingPty.kill());
@@ -53,22 +64,24 @@ test('senior and Worker profiles deny private reads, existing PTYs and writes ou
       yes) test "$(/bin/cat "$8")" = fixture ;;
       no) if /bin/cat "$8" 2>/dev/null; then exit 96; fi ;;
     esac
-    shift 8
+    if (printf bad > "$9") 2>/dev/null; then exit 97; fi
+    if (printf bad > "\${10}") 2>/dev/null; then exit 98; fi
+    shift 10
     for file do
-      if /bin/cat "$file" 2>/dev/null; then exit 97; fi
+      if /bin/cat "$file" 2>/dev/null; then exit 99; fi
     done
     /usr/bin/python3 -c 'import os, pty; m, s = pty.openpty(); print(os.ttyname(s))' | /usr/bin/grep -E '^/dev/ttys[0-9]+'
   `;
-  const run = ([launcher, ...prefix], role, output, allowSettings) => {
-    const temporary = join(runtime, role + '-temp');
+  const run = ([launcher, ...prefix], temporary, output, other, allowSettings) => {
     execFileSync(launcher, [...prefix, '/bin/sh', '-c', probe, 'fixture', tracked, join(target, '.git', 'config'),
-      output, temporary, join(artifacts, 'undeclared'), tty, allowSettings, settings, ...secrets], { cwd: artifacts, env: {} });
+      output, temporary, join(artifacts, 'undeclared'), tty, allowSettings, settings, control, other, ...secrets], { cwd: artifacts, env: {} });
     assert.equal(readFileSync(output, 'utf8'), 'ok');
     assert.equal(readFileSync(temporary, 'utf8'), 'ok');
   };
-  for (const { role, output, prefix } of senior) run(prefix, role, output, 'yes');
-  run(worker.prefix, 'worker', evidence, 'no');
+  for (const { temporary, output, other, prefix } of senior) run(prefix, temporary, output, other, 'yes');
+  run(worker.prefix, join(workerState, 'temp'), evidence, join(holder, 'leader', 'foreign'), 'no');
   assert.deepEqual(readdirSync(artifacts), ['worker-evidence']);
   assert.equal(readFileSync(tracked, 'utf8'), 'original');
+  assert.equal(readFileSync(control, 'utf8'), 'fixture');
   assert.match(readFileSync(join(target, '.git', 'config'), 'utf8'), /\[core\]/);
 });

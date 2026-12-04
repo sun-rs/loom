@@ -3,24 +3,23 @@ import { spawn } from 'node:child_process';
 import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { codex, codexModel, limits } from './config.mjs';
+import { codexModel, defaultCodexHome, limits } from './config.mjs';
 import { pilotRpcRefusal } from './codex-policy.mjs';
 
 const cwd = process.cwd();
-const runtime = process.env.CODEX_HOME;
+const runtime = process.env.LOOM_WORKER_RUNTIME, profile = process.env.LOOM_CODEX_PROFILE;
+const codex = process.env.LOOM_CODEX_BACKEND;
+if (!runtime || !profile || !codex) throw new Error('Missing managed Worker policy');
 const state = JSON.parse(readFileSync(join(runtime, '.pilot-worker.json'), 'utf8'));
-const env = { ...process.env, CODEX_SQLITE_HOME: runtime, RUST_LOG: 'off' };
+const env = { ...process.env, CODEX_HOME: defaultCodexHome, CODEX_SQLITE_HOME: runtime, RUST_LOG: 'off' };
 for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY', 'CODEX_ACCOUNT', 'NODE_OPTIONS']) delete env[key];
 
-// The managed research launcher already confines this process and its tools
-// to card artifacts. macOS rejects a second Seatbelt sandbox for tool startup.
 const backend = spawn(codex, [
   ...process.argv.slice(2), '-c', 'model=' + JSON.stringify(codexModel), '-c', 'model_provider="openai"',
-  '-c', 'cli_auth_credentials_store="file"', '-c', 'web_search="disabled"',
+  '-c', 'web_search="disabled"',
   '-c', 'model_reasoning_effort="medium"',
   '-c', 'otel.exporter="none"',
   '-c', 'otel.log_user_prompt=false',
-  '--disable', 'hooks', '--disable', 'plugins',
 ], { env, stdio: ['pipe', 'pipe', 'ignore'] });
 
 function ledger(event) {
@@ -38,8 +37,9 @@ function book() {
 const send = row => backend.stdin.write(JSON.stringify(row) + '\n');
 const emit = row => process.stdout.write(JSON.stringify(row) + '\n');
 const refusal = (id, message) => emit({ id, error: { code: -32602, message } });
-let verified = false, used = 0, openId, thread;
+let verified = false, used = 0, openId, thread, opening;
 const accountId = 'pilot-account-admission';
+const toolsId = 'pilot-tool-admission';
 const held = [];
 const timer = setTimeout(() => backend.kill(), Math.max(1, state.deadline - Date.now()));
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => backend.kill());
@@ -52,7 +52,10 @@ function admit(row) {
   if (method === undefined) return;
   const error = pilotRpcRefusal(row, { thread, opened: openId !== undefined, cwd, model: codexModel, book });
   if (error) return id === undefined ? undefined : refusal(id, error);
-  if (method === 'thread/start') openId = id;
+  if (method === 'thread/start') {
+    openId = id;
+    row.params = { cwd, model: codexModel, permissions: profile, approvalPolicy: 'never', ephemeral: true, experimentalRawEvents: true };
+  }
   send(row);
 }
 const input = createInterface({ input: process.stdin });
@@ -69,6 +72,11 @@ input.on('line', line => {
 });
 createInterface({ input: backend.stdout }).on('line', line => {
   const row = JSON.parse(line);
+  if (row.id === toolsId) {
+    if (!Array.isArray(row.result?.data) || row.result.data.length || row.result.nextCursor) return refusal(openId, 'Native Codex has external MCP servers');
+    thread = opening.result.thread?.id;
+    return emit(opening);
+  }
   if (row.id === accountId) {
     const account = row.result?.account;
     verified = account?.type === 'chatgpt' && account?.planType === 'pro' &&
@@ -79,12 +87,13 @@ createInterface({ input: backend.stdout }).on('line', line => {
   }
   if (openId !== undefined && row.id === openId && row.result) {
     const { model, reasoningEffort } = row.result;
-    if (model !== codexModel || reasoningEffort !== 'medium') {
-      refusal(openId, 'Native Codex did not confirm Sol medium');
+    if (model !== codexModel || reasoningEffort !== 'medium' || row.result.activePermissionProfile?.id !== profile || row.result.approvalPolicy !== 'never') {
+      refusal(openId, 'Native Codex did not confirm the Worker model and permissions');
       return;
     }
-    thread = row.result.thread?.id;
     ledger({ label: 'codex.thread', model, effort: reasoningEffort });
+    opening = row;
+    return send({ id: toolsId, method: 'mcpServerStatus/list', params: { threadId: row.result.thread?.id, limit: 1, detail: 'toolsAndAuthOnly' } });
   }
   if (row.method === 'model/rerouted' && row.params?.toModel !== codexModel) {
     ledger({ label: 'codex.reroute' });

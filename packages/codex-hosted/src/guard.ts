@@ -9,14 +9,16 @@ import { readCodexSharedThread } from './orca/codex-shared-server-open-work.ts';
 export class ModelGuard {
   private readonly backend: string;
   private readonly onReroute: () => void;
+  private readonly permissionProfile?: string;
   private readonly peers = new Set<UnixWebSocket>();
   private readonly verifiedThreads = new Set<string>();
   private readonly attempts: ModelRejection[] = [];
   private closed = false;
 
-  constructor(backend: string, onReroute: () => void) {
+  constructor(backend: string, onReroute: () => void, permissionProfile?: string) {
     this.backend = backend;
     this.onReroute = onReroute;
+    this.permissionProfile = permissionProfile;
   }
 
   rejections() {
@@ -61,7 +63,8 @@ export class ModelGuard {
         const verified = this.verifiedThreads.has(threadId);
         if ((message.params != null && params !== message.params) ||
             !permitted(method, params, role) || modelThreadMethods.has(method) && !verified ||
-            method === 'thread/resume' && !verified && !await this.approvedThread(threadId).catch(() => false)) {
+            method === 'thread/resume' && !verified && (this.permissionProfile || !await this.approvedThread(threadId).catch(() => false)) ||
+            this.permissionProfile && (params.sandboxPolicy != null || params.sandbox != null || method === 'thread/settings/update')) {
           const model = typeof params.model === 'string' && /^[\w.-]{1,80}$/.test(params.model) ? params.model : undefined;
           this.attempts.push({ role, method: method.slice(0, 100), ...(model === undefined ? {} : { model }) });
           if (this.attempts.length > 40) this.attempts.shift();
@@ -73,7 +76,10 @@ export class ModelGuard {
         const local = localReplies.get(method);
         if (local) return send({ id, result: local });
         if (!front.alive || this.closed) return;
-        if (openThreadMethods.has(method)) opens.add(id);
+        if (openThreadMethods.has(method)) {
+          opens.add(id);
+          if (this.permissionProfile) Object.assign(params, { permissions: this.permissionProfile, approvalPolicy: 'never' });
+        }
         pinModel(method, params);
         return upstream.send(JSON.stringify({ ...message, params }));
       });
@@ -85,6 +91,8 @@ export class ModelGuard {
             method === 'thread/settings/updated' && !approvedRoute(object(params.threadSettings))) return this.onReroute();
         if (method === undefined && rpcId(id) && opens.delete(id) && error === undefined) {
           if (!approvedRoute(object(result))) return this.onReroute();
+          if (this.permissionProfile && object(object(result).activePermissionProfile).id !== this.permissionProfile)
+            return send({ id, error: { code: -32602, message: 'Hosted Codex did not confirm the role permissions' } });
           const threadId = codexOpenedThreadId(result);
           if (threadId) this.verifiedThreads.add(threadId);
         }

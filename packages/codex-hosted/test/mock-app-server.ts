@@ -14,6 +14,8 @@ assert.ok(args.includes('model="' + CODEX_MODEL + '"'));
 const home = process.env.CODEX_HOME!;
 mkdirSync(home, { recursive: true });
 const storage = join(home, 'mock-rollouts.json');
+const effort = args.find(arg => arg.startsWith('model_reasoning_effort='))?.split('"')[1] ?? 'low';
+const profile = args.find(arg => arg.startsWith('default_permissions='))?.split('"')[1];
 interface Turn { id: string; rootTurnId: string; status: string; items: JsonObject[]; itemsView: 'full'; error: null }
 interface Thread {
   id: string;
@@ -51,7 +53,7 @@ function opened(thread: Thread, params: JsonObject): JsonObject {
     thread: threadView(thread, params.excludeTurns !== true), model: thread.model, modelProvider: thread.modelProvider,
     cwd: process.cwd(), approvalPolicy: 'never', approvalsReviewer: 'user',
     sandbox: { type: 'readOnly', networkAccess: false }, multiAgentMode: 'explicitRequestOnly',
-    reasoningEffort: 'low', disabledPluginIds: [], runtimeWorkspaceRoots: [], instructionSources: [],
+    reasoningEffort: effort, activePermissionProfile: profile && { id: profile }, disabledPluginIds: [], runtimeWorkspaceRoots: [], instructionSources: [],
     initialTurnsPage: params.initialTurnsPage ? { data: thread.history ?? [], nextCursor: null, backwardsCursor: null } : null,
   };
 }
@@ -177,6 +179,7 @@ server.on('upgrade', (req, socket, head) => {
     }
     if (method === 'config/requirements/read' || method === 'configRequirements/read') { reply({ requirements: null }); return; }
     if (method === 'thread/start') {
+      if (profile) assert.deepEqual([params.permissions, params.approvalPolicy, home], [profile, 'never', join(process.env.HOME!, '.codex')]);
       const thread = { id: randomUUID(), name: null, model: CODEX_MODEL, modelProvider: 'openai', durable: false, queue: [] };
       threads.set(thread.id, thread);
       subscriptions.add(thread.id);

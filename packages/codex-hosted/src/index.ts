@@ -54,7 +54,7 @@ export function createCodexHostedRuntime(host?: AppServerHost): HostedRuntime {
       }
       const endpoint = await host.ensure();
       return codexRuntime.session({ ...installation, version: endpoint.version }, {
-        ...options, cwd: host.cwd, model: CODEX_MODEL,
+        ...options, cwd: host.cwd, model: CODEX_MODEL, nativePermissions: 'inherit',
         env: { CODEX_HOME: host.codexHome, [BRIDGE_SOCKET_ENV]: endpoint.socket },
       });
     },

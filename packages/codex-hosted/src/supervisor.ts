@@ -86,10 +86,10 @@ async function supervise(config: HostConfig, sequence: number, launchNonce: stri
       } finally {
         if (backend) void pool.stop(backend);
       }
-    });
+    }, config.permissionProfile?.id);
     const args = [
       'app-server', '--listen', 'unix://' + raw,
-      ...nativeModelFlags, '-c', 'sandbox_mode="' + config.sandbox + '"',
+      ...nativeModelFlags, ...(config.permissionProfile?.args ?? ['-c', 'sandbox_mode="' + config.sandbox + '"']),
       ...[...new Set([...disabledFeatures, ...config.disabledFeatures])]
         .flatMap(feature => ['--disable', feature]),
     ];

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
@@ -13,10 +14,12 @@ import { dispatchSessionAddress } from '@loom/orch';
 import { serve } from '../../pty-holder/dist/service.js';
 import { seniorLauncher } from './research-senior.mjs';
 import { createResearchMemory } from './research-memory.mjs';
+import { AppServerHost, CODEX_MODEL } from '../../codex-hosted/src/index.ts';
+import { codexRoleConfig } from './worker-sandbox.ts';
 
-export async function startResearch({ mode = 'start', live, defaultProjectConfig, createMemoryProvider, prepareWorker, usageProviders, proxy, launchCommand,
+export async function startResearch({ mode = 'start', live, defaultProjectConfig, createMemoryProvider, usageProviders, proxy, launchCommand,
   codex, codexModel, goal, limits, project, target, workspace, settings, agyModel,
-  gateTaskId, expectedGitDirectory, showTabs = true }, terminal = { serve, seniorLauncher }) {
+  agyExecutable, gateTaskId, expectedGitDirectory, showTabs = true }, terminal = { serve }) {
   const root = join(workspace, '.pilot');
   const statusPath = join(root, 'status.txt');
   if (mode === 'status') {
@@ -35,7 +38,9 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
   mkdirSync(workspace, { recursive: true, mode: 0o700 });
   if (realpathSync(workspace) !== workspace || realpathSync(target) !== target) throw new Error('Pilot paths must be canonical');
   const projectConfig = JSON.parse(readFileSync(process.env.PILOT_PROJECT_CONFIG ?? defaultProjectConfig, 'utf8'));
-  const permissionMode = Object.fromEntries(['leader', 'auditor'].map(role =>
+  const hostedLeader = projectConfig.leader?.runtime === 'codex-hosted';
+  if (hostedLeader && (projectConfig.leader.model ?? CODEX_MODEL) !== CODEX_MODEL) throw new Error('Unsupported hosted Leader model');
+  const permissionMode = Object.fromEntries((hostedLeader ? ['auditor'] : ['leader', 'auditor']).map(role =>
     [role, projectConfig[role]?.permissionMode ?? 'auto']));
   const used = {
     agy: Number(process.env.PILOT_AGY_USED ?? 0), codex: Number(process.env.PILOT_CODEX_USED ?? 0),
@@ -60,7 +65,7 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
   const base = git('rev-parse', 'HEAD');
   const originalStatus = git('status', '--porcelain=v1', '--untracked-files=all');
   if (originalStatus) throw new Error('Research target is not clean at launch');
-  const charterBody = `# ${project}\n\n${goal}\n\n- 固定目标 ${target} @ ${base}\n- 目标仓及现有会话只读，所有制品写到 ${workspace}\n- Leader / Auditor 用受管 agy，Worker 用受管 Codex Sol medium\n- WIP 常态 3，硬上限 5；无人工作为 Super\n`;
+  const charterBody = `# ${project}\n\n${goal}\n\n- 固定目标 ${target} @ ${base}\n- 目标仓及现有会话只读，所有制品写到 ${workspace}\n- Leader 用${hostedLeader ? '托管 Codex Sol high' : '受管 agy'}，Auditor 用受管 agy，Worker 用受管 Codex Sol medium\n- WIP 常态 3，硬上限 5；无人工作为 Super\n`;
   writeFileSync(charter, charterBody, { flag: 'wx' });
   const log = (label, evidence = {}) => writeFileSync(logPath,
     JSON.stringify({ at: new Date().toISOString(), label, ...evidence }) + '\n', { flag: 'a' });
@@ -93,23 +98,32 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
   }
   const history = openHist(join(root, 'hist.sqlite'));
   let holder;
-  const senior = terminal.seniorLauncher(scratch, runtimeDir, log, lifetime.signal, { settings, agyModel, workspace });
+  const senior = seniorLauncher(scratch, runtimeDir, log, lifetime.signal, { settings, agyModel, workspace, agyExecutable });
+  const leaderInbox = join(root, 'rpc-leader'), leaderState = join(runtimeDir, 'leader');
+  if (hostedLeader) ensureDirectory(leaderState);
+  const leaderPolicy = hostedLeader && senior.sandbox('leader', leaderInbox);
+  const native = leaderPolicy && codexRoleConfig(leaderState, leaderPolicy.writePaths, leaderPolicy.files, leaderPolicy.denyRead);
+  const codexHost = native ? new AppServerHost({ scope: project, cwd: workspace, command: codex, stateDir: join(scratch, 'c'),
+    codexHome: join(homedir(), '.codex'), effort: projectConfig.leader.effort ?? 'high', disableWebSearch: true,
+    env: { CODEX_SQLITE_HOME: leaderState, TMPDIR: leaderState, OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined,
+      OPENAI_BASE_URL: undefined, CODEX_ACCOUNT: undefined, NODE_OPTIONS: undefined },
+    permissionProfile: { id: native.profile, args: native.args } }) : undefined;
   const bindings = new Map(), inboxes = new Map(), seniorDirectories = new Map(), tabs = [], watchers = new Map();
   const version = execFileSync(codex, ['--version'], { encoding: 'utf8', timeout: 3000 }).trim().match(/\d+\.\d+\.\d+/)?.[0];
   const sender = { runtime: 'pilot', nativeId: project };
   const db = join(root, 'orch.sqlite');
   const app = createLoomApp({
-    project, history, currentCharterSha256: () => snapshot(readFileSync(charter)),
+    project, history, codexHost, currentCharterSha256: () => snapshot(readFileSync(charter)),
     approval: { candidate: appP1Candidate, project, charterSha256: snapshot(charterBody),
-      runtimes: Object.fromEntries(Object.entries(permissionMode).map(([role, value]) =>
+      runtimes: { ...Object.fromEntries(Object.entries(permissionMode).map(([role, value]) =>
         [role, { runtime: 'agy', mode: 'tui', permissionMode: value }])),
+        ...(codexHost && { leader: { runtime: 'codex', mode: 'headless' } }) },
       readOnlyResearch: { runtimeDir: workerRuntime, executable: { command: fileURLToPath(proxy), version },
-        codex: { model: codexModel, effort: 'medium', artifactCwd: true } } },
+        codex: { model: codexModel, effort: 'medium', artifactCwd: true, backend: codex } } },
     tui: { runtimeDir, agySandbox: slot => senior.sandbox(slot.role, seniorDirectories.get(slot.id)),
       agy: slot => senior.options(slot.role, join(runtimeDir, slot.role, '.gemini', 'antigravity-cli')) },
-    decisions: projectConfig.decisions, usageProviders,
+    decisions: projectConfig.decisions, usageProviders: { ...usageProviders, ...(codexHost && { leader: usageProviders?.worker }) }, businessAuditor: 'auditor',
     prepareResearchWorker({ id }, state) {
-      prepareWorker?.(state);
       writeFileSync(join(state, '.pilot-worker.json'), JSON.stringify({ deadline, turns: limits.codex - used.codex }), { flag: 'wx' });
       openInbox(id, 'worker', workerInbox(id));
     },
@@ -117,7 +131,7 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     delivery: { db, scheduling: { maxConcurrent: 3 }, onError: fault, transportTimeoutMs: 45_000 },
     oa: { directory: root, sender, cards: {}, resultMs: 40_000, onEvent: event => log('oa.reminder', event), onError: fault,
       incidents: { finalNotifier: intent => { log('oa.incident.user', { id: intent.id, kind: intent.kind }); } } },
-    beforePrompt: (slot, input) => book(slot.role === 'worker' ? 'codex' : 'agy', slot.id, input),
+    beforePrompt: (slot, input) => book(slot.role === 'worker' || slot.role === 'leader' && codexHost ? 'codex' : 'agy', slot.id, input),
   });
   const runId = app.core.createRun({ objective: goal }).id;
   const reviewRun = app.core.createRun({ objective: '只读研究门禁' }).id;
@@ -231,11 +245,11 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
       if (rotating) throw new Error('Leader 正在换会话');
       const { key } = bindings.get('leader');
       const current = app.sessions.resolveTarget(key, { openId: key.openId });
-      if (current.kind !== 'live' || !isTuiSession(current.target.session)) throw new Error('Leader 会话不可用');
+      if (current.kind !== 'live') throw new Error('Leader 会话不可用');
       const session = current.target.session;
       const address = dispatchSessionAddress(key);
       rotating = (async () => {
-        while (session.nativeStatus().state !== 'idle' || app.core.getStructuredMailSends('run:' + runId)
+        while ((isTuiSession(session) ? session.nativeStatus().state : session.status().value.kind) !== 'idle' || app.core.getStructuredMailSends('run:' + runId)
           .some(send => send.session_id === address && send.binding)) await delay(50, undefined, { signal: lifetime.signal });
         if (stopping) return;
         await memory.tick();
@@ -262,7 +276,8 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     log('herdr.tab', { role, address });
   }
   async function openSenior(role, input = '', rotated = false) {
-    const dir = join(root, 'rpc-' + role + (rotated ? '-' + randomUUID() : ''));
+    const hosted = role === 'leader' && codexHost;
+    const dir = hosted ? leaderInbox : join(root, 'rpc-' + role + (rotated ? '-' + randomUUID() : ''));
     ensureDirectory(dir);
     seniorDirectories.set(role, dir);
     const binding = { id: role, role, runId: role === 'auditor' ? reviewRun : runId };
@@ -270,16 +285,16 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     startupMemory.set(role, injection);
     const tools = `本试点终端桥接命令是 ${cli(dir)}，用法包括 ${rpc.commands(role).join('，')}。可多次调用工具并留在同一模型回合。仅用 worktree 外侧的制品目录，不操作目标仓文件、会话、进程或凭据。只读目标 ${target}，固定基线 ${base}；项目 ${workspace}。`;
     const opening = app.roles.start(binding, { cwd: workspace });
-    const caller = await senior.bootstrap(role, opening, book);
+    const caller = await (hosted ? opening : senior.bootstrap(role, opening, book));
     bindings.set(role, caller);
-    openInbox(role, role, dir);
+    if (!hosted || !rotated) openInbox(role, role, dir);
     if (role === 'auditor') app.core.bindRun({ runId: reviewRun, coordinatorOrcaSessionId: roleAddress(role) });
     log('role.ready', { role, key: caller.key });
     if (input) mail({ id: 'pilot-user-goal', to: `run:${runId}`, from: 'user', type: 'status', subject: '用户研究目标',
       body: tools + '\n' + (injection ? injection + '\n' : '') + input });
     if (rotated) mail({ id: 'pilot-leader-recall:' + caller.key.nativeId, to: `run:${runId}`, type: 'status', subject: 'Leader 换会话',
       body: [tools, injection, '查阅当前项目状态，再接续工作。'].filter(Boolean).join('\n') });
-    if (mode === 'start' && showTabs) tab(role === 'leader' ? 'Leader' : 'Auditor', [node,
+    if (mode === 'start' && showTabs && !hosted) tab(role === 'leader' ? 'Leader' : 'Auditor', [node,
       fileURLToPath(new URL('../../pty-holder-mirror/src/loom-pty-mirror.mjs', import.meta.url)), 'attach', senior.sessions.get(role), '--observe', '--runtime-dir', runtimeDir]);
     return caller;
   }
@@ -321,6 +336,7 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
         memory: await memory.close(), started, ended: Date.now() });
     } catch (error) { fault(error); process.exitCode = 1; }
     await app.close();
+    await codexHost?.recycle();
     history.close();
     senior.client.disconnect();
     await holder?.shutdown();

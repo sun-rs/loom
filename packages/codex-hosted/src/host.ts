@@ -30,6 +30,7 @@ export interface AppServerHostOptions {
   command?: string;
   env?: NodeJS.ProcessEnv;
   sandbox?: HostConfig['sandbox'];
+  permissionProfile?: HostConfig['permissionProfile'];
   effort?: HostConfig['effort'];
   disabledFeatures?: readonly string[];
   disableWebSearch?: boolean;
@@ -103,6 +104,7 @@ export class AppServerHost {
       directory, cwd: this.cwd, codexHome: this.codexHome,
       command: executable(options.command ?? 'codex', this.env.PATH),
       sandbox, effort, disabledFeatures, disableWebSearch: options.disableWebSearch ?? false, startupMs,
+      ...(options.permissionProfile && { permissionProfile: { id: options.permissionProfile.id, args: [...options.permissionProfile.args] } }),
       launchEnvKey: launchEnvKey(directory, options.env ?? {}),
     };
   }
@@ -146,9 +148,15 @@ export class AppServerHost {
       const start = await client.request('thread/start', {
         cwd: this.cwd, model: CODEX_MODEL, approvalPolicy: 'never', ephemeral: false, experimentalRawEvents: true,
       });
+      if (this.config.permissionProfile && (object(start.activePermissionProfile).id !== this.config.permissionProfile.id ||
+          start.approvalPolicy !== 'never' || start.reasoningEffort !== this.config.effort)) throw new Error('Hosted Codex did not confirm the role policy');
       const threadId = object(start.thread).id;
       if (typeof threadId !== 'string') throw new Error('Codex thread/start did not return a thread ID');
       validateThreadId(threadId);
+      if (this.config.permissionProfile) {
+        const { data, nextCursor } = await client.request('mcpServerStatus/list', { threadId, limit: 1, detail: 'toolsAndAuthOnly' });
+        if (!Array.isArray(data) || data.length || nextCursor) throw new Error('Hosted Codex has external MCP servers');
+      }
       await client.request('thread/name/set', { threadId, name });
 
       try {

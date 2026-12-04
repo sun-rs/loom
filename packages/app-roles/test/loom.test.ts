@@ -974,16 +974,20 @@ test('OA sends business timeouts to Leader then Auditor, and stalled delivery or
     oa: { directory: dir, sender: address('app'), cards: { reviewMs: 10 }, incidents: {
       notifyDeliveryAfter: 100, confirmAfter: 30, finalNotifier: intent => { userNotices.push(intent.id); },
     } },
+    businessAuditor: 'auditor',
     workerCheckout: () => ({ cwd: dir, writePaths: [dir] }),
     notifySuper: intent => { superNotices.push(intent.id); },
   });
   t.after(async () => { try { await app.close(); } finally { history.close(); rmSync(dir, { recursive: true, force: true }); } });
   const { id: runId } = app.core.createRun({ objective: 'Incident fixture' });
+  const { id: auditRunId } = app.core.createRun({ objective: 'Independent audit fixture' });
   const leader = meteredRole('leader-route', () => 6);
   const auditor = meteredRole('auditor-route', () => 6);
+  const observer = meteredRole('observer-route', () => 6);
   const worker = scriptedSession('worker-route', { complete: true });
   const lead = await app.roles.start({ id: 'leader', role: 'leader', runId }, () => open(leader));
-  const review = await app.roles.start({ id: 'auditor', role: 'auditor', runId }, () => open(auditor));
+  await app.roles.start({ id: 'observer', role: 'auditor', runId }, () => open(observer));
+  const review = await app.roles.start({ id: 'auditor', role: 'auditor', runId: auditRunId }, () => open(auditor));
   const builder = await app.roles.start({ id: 'worker', role: 'worker', runId }, () => open(worker));
   const id = 'STALLED-CARD', card = app.cards(lead), report = app.cards(builder);
   const issued = await card('start', { id, cwd: dir, base: git('rev-parse', 'HEAD'), path: join(dir, 'card.json'),
@@ -1007,6 +1011,7 @@ test('OA sends business timeouts to Leader then Auditor, and stalled delivery or
   assert.deepEqual(reviewIncident.route, [address(lead.key.nativeId), address(review.key.nativeId), 'user']);
   assert.equal(leader.writes.length, 1);
   assert.equal(auditor.writes.length, 1);
+  assert.equal(observer.writes.length, 0);
   assert.equal(superNotices.length, 0);
   await card('accept', { id });
   const deliveryId = 'stalled-receipt';

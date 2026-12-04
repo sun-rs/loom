@@ -14,6 +14,7 @@ export interface HostConfig {
   cwd: string;
   command: string;
   sandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
+  permissionProfile?: { id: string; args: readonly string[] };
   effort?: 'low' | 'medium' | 'high' | 'xhigh';
   disabledFeatures: readonly string[];
   disableWebSearch: boolean;

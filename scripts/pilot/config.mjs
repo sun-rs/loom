@@ -18,5 +18,5 @@ export const gateTaskId = 'SOLARS-RESEARCH-PHASE';
 // Standardized API-price equivalents per million tokens. See PROVENANCE.md.
 const flash = { vendor: 'DeepSeek', rates: { input: 0.30, cacheRead: 0.006, output: 1.20 } };
 export const usageProviders = {
-  leader: flash, auditor: flash, worker: { vendor: 'OpenAI', rates: { input: 2, cacheRead: 0.10, output: 10 } },
+  auditor: flash, worker: { vendor: 'OpenAI', rates: { input: 2, cacheRead: 0.10, output: 10 } },
 };

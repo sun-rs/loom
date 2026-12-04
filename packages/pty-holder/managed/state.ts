@@ -12,7 +12,7 @@ import { readFirstString } from './orca/interactive-tool'
 import { trackAntigravityBackgroundCommand } from './orca/antigravity-events'
 import { agyComposerReady, agyStop } from './agy-state'
 
-export type AgentManifest = { cwd: string; agent: 'claude' | 'agy'; launchToken: string; claudeHome: string; brainDir: string }
+export type AgentManifest = { cwd: string; agent: 'claude' | 'agy'; launchToken: string; claudeHome: string; brainDir: string; hookDirectory?: string }
 export type AgentHistory = { binding: PtyBinding; path: string; snapshots: PtySnapshot[] }
 const UUID = /^[a-f0-9-]{36}$/i
 
@@ -33,7 +33,7 @@ export function createManagedState(runtimeDir: string, coreId: string,
     const screen = config.launchToken ? null : session.readOwnerWriteScreen().screen
     const title = screen?.lastTitle ?? ''
     const status = screen && (readClaudeScreen(screen) ?? (containsAgentSpinnerGlyph(title) || title.startsWith('. ') ? 'working' : undefined))
-    const records = config.launchToken ? readSpoolFile(join(directory, 'spool', 'pane-' + address + '.jsonl')).records : []
+    const records = config.launchToken ? readSpoolFile(join(config.hookDirectory ?? directory, 'spool', 'pane-' + address + '.jsonl')).records : []
     for (; status || state.rows < records.length; state.rows++) {
       const record = status ? {
         paneKey: address, launchToken: config.launchToken, source: config.agent, hookEventName: undefined, receivedAt: Date.now(),

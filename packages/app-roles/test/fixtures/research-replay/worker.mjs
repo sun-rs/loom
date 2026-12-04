@@ -5,7 +5,15 @@ import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { command, evidenceText, taskEnvelope } from './roles.mjs';
 
-const state = process.env.CODEX_HOME;
+const state = process.env.LOOM_WORKER_RUNTIME;
+const profile = process.env.LOOM_CODEX_PROFILE;
+assert.equal(process.env.CODEX_HOME, join(process.env.HOME, '.codex'));
+assert.equal(process.env.CODEX_SQLITE_HOME, state);
+assert.ok(process.argv.includes(`default_permissions="${profile}"`));
+assert.ok(process.argv.includes(`log_dir="${state}"`));
+const policy = process.argv.find(arg => arg.startsWith(`permissions.${profile}=`));
+assert.ok(policy.endsWith('network={enabled=false}}'));
+assert.ok(policy.includes(`${JSON.stringify(process.env.CODEX_HOME)}="deny"`));
 const rpc = (...args) => command(join(state, '.rpc'), ...args);
 const thread = { id: 'fixture-worker-' + basename(state), status: { type: 'idle' } };
 const write = message => process.stdout.write(JSON.stringify(message) + '\n');
@@ -16,6 +24,8 @@ async function work(input) {
   const lines = input[0].text.split('\n');
   const { cwd } = JSON.parse(lines[1]);
   const { artifacts, auditPack } = JSON.parse(lines[2]);
+  const allowed = [...policy.matchAll(/("(?:[^"\\]|\\.)+")="write"/g)].map(([, path]) => JSON.parse(path));
+  assert.deepEqual(allowed.toSorted(), [state, ...artifacts].toSorted());
   assert.equal((await rpc('card', 'check', taskId, '--json')).checked, true);
   assert.equal((await rpc('card', 'show', taskId, '--json')).dispatchId, dispatchId);
   const contents = readFileSync(join(cwd, 'rows.txt'), 'utf8').trim().split('\n');
@@ -41,9 +51,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) continue;
   if (method === 'initialize') {
-    write({ id, result: { userAgent: 'codex/0.173.0', codexHome: state } });
+    write({ id, result: { userAgent: 'codex/0.173.0', codexHome: process.env.CODEX_HOME } });
+  } else if (method === 'account/read') {
+    assert.equal(params.refreshToken, false);
+    write({ id, result: { account: { type: 'chatgpt', planType: 'pro', email: 'fixture@example.invalid' } } });
   } else if (method === 'thread/start') {
-    write({ id, result: { thread, model: 'fixture', reasoningEffort: 'medium' } });
+    assert.deepEqual([params.permissions, params.approvalPolicy, params.ephemeral], [profile, 'never', true]);
+    write({ id, result: { thread, model: params.model, reasoningEffort: 'medium', approvalPolicy: 'never', activePermissionProfile: { id: profile } } });
+  } else if (method === 'mcpServerStatus/list') {
+    assert.equal(params.threadId, thread.id);
+    write({ id, result: { data: [], nextCursor: null } });
   } else if (method === 'turn/start') {
     const turnId = 'turn-' + ++calls;
     const turn = { id: turnId, status: 'inProgress', items: [] };

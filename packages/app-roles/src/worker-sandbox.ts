@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 
 const contains = (parent: string, child: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -17,11 +18,30 @@ function rejectHardLinks(directory: string) {
 
 const literal = (path: string) => `(literal ${JSON.stringify(path)})`;
 const subpath = (path: string) => `(subpath ${JSON.stringify(path)})`;
+const privateRoots = (home: string) => ['.ssh', '.gemini', '.antigravitycli', '.config', 'Library/Keychains', '.codex', '.claude', '.claude.json']
+  .map(path => join(home, path));
 
-export function roleSandbox(writePaths: readonly string[], { home = homedir(), settings, port, files = [] }:
-  { home?: string; settings?: string; port?: number; files?: readonly string[] } = {}) {
+export function codexRoleConfig(state: string, directories: readonly string[], files: readonly string[], denyRead: readonly string[] = []) {
+  const profile = 'loom-' + randomUUID();
+  const filesystem = Object.fromEntries([[':root', 'read'], ...[...directories, ...files].map(path => [path, 'write']),
+    ...[...privateRoots(homedir()), ...denyRead].map(path => [path, 'deny'])]);
+  const entries = Object.entries(filesystem).map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(', ');
+  return { profile, args: ['-c', `default_permissions=${JSON.stringify(profile)}`, '-c',
+    `permissions.${profile}={filesystem={${entries}}, network={enabled=false}}`,
+    '-c', 'approval_policy="never"', '-c', `sqlite_home=${JSON.stringify(state)}`, '-c', `log_dir=${JSON.stringify(state)}`,
+    '-c', 'history.persistence="none"', '-c', 'shell_environment_policy.inherit="none"',
+    '-c', 'shell_environment_policy.include_only=["PATH","TMPDIR"]',
+    '-c', `shell_environment_policy.set={ PATH=${JSON.stringify(`${dirname(process.execPath)}:/usr/bin:/bin`)}, TMPDIR=${JSON.stringify(state)} }`,
+    '-c', 'project_doc_max_bytes=0', '--enable', 'skip_host_skill_discovery',
+    ...['hooks', 'plugins', 'apps', 'memories', 'memory_tool', 'multi_agent', 'multi_agent_v2', 'js_repl', 'code_mode',
+      'code_mode_host', 'browser_use', 'in_app_browser', 'computer_use', 'shell_snapshot', 'request_permissions', 'request_permissions_tool']
+      .flatMap(feature => ['--disable', feature])] };
+}
+
+export function roleSandbox(writePaths: readonly string[], { home = homedir(), settings, port, files = [], denyRead = [] }:
+  { home?: string; settings?: string; port?: number; files?: readonly string[]; denyRead?: readonly string[] } = {}) {
   if (process.platform !== 'darwin') throw new Error('Role startup requires the managed macOS sandbox');
-  const privatePaths = ['.ssh', '.gemini', '.config', 'Library/Keychains', '.codex', '.claude'].map(path => subpath(join(home, path)));
+  const privatePaths = [...privateRoots(home), ...denyRead].map(subpath);
   return `(version 1) (allow default)
     (deny file-write*) (allow file-write* ${[...writePaths.map(subpath), ...files.map(literal)].join(' ')})
     (deny file-read* file-write* file-ioctl (regex #"^/dev/(ttys[0-9]+|[pt]ty[p-z][0-9a-f])$"))
@@ -56,7 +76,7 @@ export function researchSandbox(target: string, output: string, runtime: string,
     XDG_DATA_HOME: state, XDG_STATE_HOME: state, XDG_CACHE_HOME: state, XDG_CONFIG_HOME: state };
   const prefix = ['/usr/bin/sandbox-exec', '-p', profile, '/usr/bin/env',
     ...Object.entries(env).map(([key, value]) => `${key}=${value}`)] as const;
-  return { cwd, artifacts, prefix, env };
+  return { cwd, artifacts, prefix, env, state, files: outputs };
 }
 
 export function sandboxExecutable(sandbox: ReturnType<typeof researchSandbox>, command: string) {

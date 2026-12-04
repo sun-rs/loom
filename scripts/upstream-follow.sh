@@ -146,4 +146,5 @@ for manifest in "${ordered[@]}"; do
   fi
 done
 node --test scripts/pilot/*.test.mjs || status=1
+node --test scripts/credential-boundary.test.mjs || status=1
 exit "$status"
