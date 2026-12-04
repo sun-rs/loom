@@ -5,6 +5,7 @@
   "packages": {
     "codex-hosted": "packages/codex-hosted/PROVENANCE.md",
     "cube": "packages/cube/PROVENANCE.md",
+    "cube-delivery": "packages/cube-delivery/PROVENANCE.md",
     "cube-chat": "packages/cube-chat/PROVENANCE.md",
     "cube-hist": "packages/cube-hist/PROVENANCE.md",
     "cube-switch": "packages/cube-switch/PROVENANCE.md",

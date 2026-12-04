@@ -1,16 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createRuntimeRegistry, defaultRuntimes, type ControlOutcome, type DeliverResult, type RawEvent, type RequestRecord, type Runtime } from '@botiverse/oar';
 import { openHist, type HistWriter, type SessionKey } from '@loom/cube-hist';
+import { createCubeDelivery, type DeliveryOptions } from '@loom/cube-delivery';
 import { openManagedTui, type ManagedTuiOptions } from '@loom/pty-holder';
 import { createCodexHostedRuntime, type AppServerHost } from 'agent-codex-host';
 import { createCubeMemory, type CubeMemoryOptions } from 'agent-memory/cube';
-import { claudeProfile, createTuiRuntime, type TuiResolver } from 'agent-tui-runtime';
+import { claudeProfile, createTuiRuntime, isTuiSession, type TuiResolver } from 'agent-tui-runtime';
 import { agyProfile } from 'agent-tui-runtime-agy';
 
 export { AppServerHost } from 'agent-codex-host';
-export { isTuiSession } from 'agent-tui-runtime';
+export { isTuiSession };
 export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from 'agent-memory/cube';
 
 export type CubeOptions = {
@@ -18,6 +20,7 @@ export type CubeOptions = {
   tui?: (session: Parameters<TuiResolver>[0]) => Omit<ManagedTuiOptions, 'cwd' | 'resume'>;
   history?: HistWriter | false;
   memory?: CubeMemoryOptions | false;
+  delivery?: Omit<DeliveryOptions, 'history'>;
 };
 const defaultHistories = new Map<string, HistWriter>();
 function defaultHistory() {
@@ -50,16 +53,26 @@ function priorDelivery(history: HistWriter, key: SessionKey, inputId: string): D
   return previous;
 }
 
-const recordRuntime = (runtime: Runtime, configuredHistory?: HistWriter): Runtime => ({
+type Delivery = ReturnType<typeof createCubeDelivery>;
+
+const recordRuntime = (runtime: Runtime, configuredHistory?: HistWriter, delivery?: Delivery): Runtime => ({
   ...runtime,
-  withPlacement: placement => recordRuntime(runtime.withPlacement(placement), configuredHistory),
+  withPlacement: placement => recordRuntime(runtime.withPlacement(placement), configuredHistory, delivery),
   async session(...args) {
     const history = configuredHistory ?? defaultHistory();
     const session = await runtime.session(...args);
     try {
-      const key = { runtime: runtime.id, nativeId: session.id };
+      const key = { runtime: runtime.id, nativeId: session.id, ...(delivery && {
+        openId: isTuiSession(session) ? session.openId : randomUUID(),
+      }) };
       const detach = await history.attach(session, key);
-      const recorded = { ...session, async dispose() { await session.dispose(); detach(); } };
+      let unbind: (() => void) | undefined;
+      try { if (delivery && key.openId) unbind = delivery.bind({ ...key, openId: key.openId }, session); }
+      catch (error) { detach(); throw error; }
+      const recorded = { ...session, async dispose() {
+        unbind?.();
+        try { await session.dispose(); } finally { detach(); }
+      } };
       if (runtime.id === 'tui') return recorded;
       const pending = new Map<string, Promise<unknown>>();
       async function once<T>(id: string | undefined, send: () => Promise<T>, replay: (prior: DeliveryReceipt) => T) {
@@ -80,9 +93,12 @@ const recordRuntime = (runtime: Runtime, configuredHistory?: HistWriter): Runtim
   },
 });
 
-type CubeRegistry = ReturnType<typeof createRuntimeRegistry> & { memory?: ReturnType<typeof createCubeMemory> };
+type CubeRegistry = ReturnType<typeof createRuntimeRegistry> & { memory?: ReturnType<typeof createCubeMemory>; delivery?: Delivery };
 
-export function cubeRuntimes({ codex, tui, history, memory }: CubeOptions = {}): CubeRegistry {
+export function cubeRuntimes({ codex, tui, history, memory, delivery: deliveryOptions }: CubeOptions = {}): CubeRegistry {
+  if (deliveryOptions && history === false) throw new Error('Cube delivery requires history');
+  const sharedHistory = history || (deliveryOptions && defaultHistory());
+  const delivery = deliveryOptions && sharedHistory ? createCubeDelivery({ ...deliveryOptions, history: sharedHistory }) : undefined;
   const runtimes = [
     ...defaultRuntimes.list(),
     createCodexHostedRuntime(codex),
@@ -91,10 +107,11 @@ export function cubeRuntimes({ codex, tui, history, memory }: CubeOptions = {}):
       return { host, profile: host.binding.profile === 'agy' ? agyProfile : claudeProfile };
     })),
   ];
-  const registry = createRuntimeRegistry(history === false ? runtimes : runtimes.map(runtime => recordRuntime(runtime, history)));
-  return memory ? Object.assign(registry, {
-    memory: createCubeMemory(memory, () => history === false ? undefined : history ?? defaultHistory()),
-  }) : registry;
+  const registry: CubeRegistry =
+    createRuntimeRegistry(history === false ? runtimes : runtimes.map(runtime => recordRuntime(runtime, sharedHistory, delivery)));
+  if (delivery) registry.delivery = delivery;
+  if (memory) registry.memory = createCubeMemory(memory, () => history === false ? undefined : sharedHistory || defaultHistory());
+  return registry;
 }
 
 export function upstreamVersions(): { oar: string; orca: string; syncedAt: string; packages: Record<string, string> } {
