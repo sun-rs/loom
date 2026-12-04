@@ -1,4 +1,4 @@
 {
-  "leader": { "permissionMode": "auto" },
-  "auditor": { "permissionMode": "auto" }
+  "leader": { "permissionMode": "dangerously-skip-permissions" },
+  "auditor": { "permissionMode": "dangerously-skip-permissions" }
 }
