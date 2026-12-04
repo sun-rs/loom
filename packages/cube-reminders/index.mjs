@@ -333,7 +333,8 @@ export function createCubeReminders({
 
   function observe(current) {
     if (closed) return;
-    try { mutate(() => workMonitor.observe(current)); } catch (error) { report(error); }
+    try { mutate(events => workMonitor.observe(current, (todo, reason) => finish(todo, reason, events))); }
+    catch (error) { report(error); }
     schedule();
   }
 
@@ -352,7 +353,12 @@ export function createCubeReminders({
     const current = state.get(key);
     if (current) observe(current);
     schedule();
-    return () => { unbind(); schedule(); };
+    return () => {
+      unbind();
+      if (closed) return;
+      try { mutate(reconcile); } catch (error) { report(error); }
+      schedule();
+    };
   }
 
   function close() {

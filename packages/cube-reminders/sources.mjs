@@ -1,6 +1,7 @@
 export const reminderPrefix = 'agent-reminders:';
 const reminder = id => id.startsWith(reminderPrefix);
 export const addressOf = ({ runtime, nativeId }) => JSON.stringify([runtime, nativeId]);
+export const coveragePause = (binding, fallback) => binding?.reason ?? (!binding?.attached ? fallback : undefined);
 const keyOf = ({ type, object }) => JSON.stringify([type, object]);
 const deliveryTypes = new Set(['delivery-failed', 'long-queue', 'reply-waiting']);
 const failed = record => record.status === 'failed' || record.status === 'stalled';
@@ -45,8 +46,10 @@ export function createSources({ store, delivery, resultMs, queueMs }) {
     const current = new Map();
     const replyWatches = new Map(store.watches.all().map(watch => [watch.id, watch]));
 
-    function pause(record) {
-      return ['history_gap', 'incarnation_replaced'].includes(record.reason) ? record.reason : coverage(record.to)?.reason;
+    function pause(record, fields) {
+      if (['history_gap', 'incarnation_replaced'].includes(record.reason)) return record.reason;
+      const binding = coverage(record.to);
+      return coveragePause(binding, binding ? undefined : store.find(keyOf(fields))?.pausedReason);
     }
 
     for (const record of records) {
@@ -66,14 +69,14 @@ export function createSources({ store, delivery, resultMs, queueMs }) {
 
     for (const watch of replyWatches.values()) {
       const record = byId.get(watch.id);
-      if (!record || settled(record) || (!pause(record) && replies.get(watch.id)?.some(reply =>
+      const { at, inputId, openId } = watch.completion;
+      const fields = record && episode(record, 'reply-waiting', '等待显式回复', at, resultMs, [openId, inputId]);
+      if (!record || settled(record) || (!pause(record, fields) && replies.get(watch.id)?.some(reply =>
         delivered(reply) && addressOf(reply.from) === addressOf(record.to) &&
         addressOf(reply.to) === addressOf(record.from)))) {
         store.watches.remove(watch.id);
         continue;
       }
-      const { at, inputId, openId } = watch.completion;
-      const fields = episode(record, 'reply-waiting', '等待显式回复', at, resultMs, [openId, inputId]);
       current.set(keyOf(fields), fields);
       // An input observation can be saved without emitting an event.
       if (replies.get(watch.id)?.some(reply => !delivered(reply) &&
@@ -83,7 +86,7 @@ export function createSources({ store, delivery, resultMs, queueMs }) {
     const paused = fields => {
       const record = byId.get(fields.deliveryId);
       if (!record || settled(record) || fields.type === 'delivery-failed' && failed(record)) return;
-      const reason = pause(record);
+      const reason = pause(record, fields);
       if (fields.type !== 'long-queue' || record.attempts.length || reason !== '会话未挂接') return reason;
     };
 

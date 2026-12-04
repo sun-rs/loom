@@ -1,4 +1,4 @@
-Cube OA 已接入统一待办、五类分阶段 SLA 与可对账通知，组合根默认关闭。
+Cube OA 修复了审批和提问重挂重复首报、Hist 缺口误结案，以及回复待办重启丢失断线暂停的问题。
 
 配置 `cubeRuntimes({ delivery, reminders })` 启用。两者各接收账本目录，提醒配置还接收 `sender: { runtime, nativeId }`。通过 `registry.reminders` 使用 `add/done/list/show/history`，组合根统一由 `registry.delivery.close()` 关闭。审批、提问和工作可通过 `ownerFor` 指定处理人或负责人，默认使用目标会话。工作可设置一个 `escalateTo`。通知 IDs 落在 `show(id).notificationIds`，用这些 ID 调用 `registry.delivery.query({ id })` 可看投递状态和原因。
 
@@ -10,9 +10,9 @@ Cube OA 已接入统一待办、五类分阶段 SLA 与可对账通知，组合�
 | 等待显式回复 | 标记 `expectsReply` 且关联回合结束后 15 分钟，发件人 | 反向身份和 `replyTo` 均匹配，且有消费或回合回执。 |
 | 投递失败或滞留 | 立即，发件人 | 后续有效回执、明确撤销或人工处置。 |
 
-普通待办沿用 10／30／90 分钟退避和次数上限。缺口或断开保留待办、暂停原因和原时钟，需要当前会话证据才恢复结案。初始离线且从未尝试的投递仍按排队时限报给发件人。投递事件、阶段实例和通知批次分别去重。两库恢复先查持久通知 ID，实际落地由投递账本证明。
+普通待办沿用 10／30／90 分钟退避和次数上限。审批和提问重挂后沿用原待办 ID、期限和通知记录。跨 Hist 缺口的旧请求只有收到同请求的获答、撤回或明确的会话终态才结案，新请求可以独立开单。已断线的回复待办跨重启保留暂停原因，收到当前挂接代次的有效证据后续办。初始离线且从未尝试的投递仍按排队时限报给发件人。两库恢复先查持久通知 ID，实际落地由投递账本证明。
 
-复制件含原样 77 行及三个裁剪件 581 行，裁剪件中 324 行和原件逐字对齐。新增或重写的有效业务胶水估算为 150 行，逐项见 [PROVENANCE.md](./PROVENANCE.md)。
+复制件含原样 77 行及三个裁剪件 613 行，裁剪件中 324 行和原件逐字对齐。本轮有效业务胶水净增 29 行，diff 中增加或改写 64 行、移去 35 行。 [PROVENANCE.md](./PROVENANCE.md)
 
 ## 已知缺口
 
@@ -22,7 +22,8 @@ Cube OA 已接入统一待办、五类分阶段 SLA 与可对账通知，组合�
 
 ## 验收
 
-- 从任务工作树运行 `./scripts/upstream-follow.sh --test-only`，退出码 0，904／904 通过。`pty-holder-protocol` 无独立测试脚本。
-- `npm run check --prefix packages/cube` 和 `npm run check --prefix packages/cube-delivery` 均通过严格 TypeScript 检查。
-- 本包 11 项测试覆盖五类 SLA、状态恢复、通知失败查询、事件重放和两个 SQLite 账本之间的 SIGKILL。组合根用脚本 Session 验证回合开始、结束及通知入队。
-- `cmp` 确认 `store.mjs` 与指定原件逐字节一致。`git diff --cached --check` 通过。
+- 从任务工作树连续运行两次 `./scripts/upstream-follow.sh --test-only`，均退出 0，每轮 906／906 通过。`pty-holder-protocol` 无独立测试脚本。
+- 从 `packages/cube` 运行 `./node_modules/.bin/tsc -p tsconfig.json --noEmit --strict --lib esnext --pretty false`，退出码 0。
+- 本包 12 项测试覆盖五类 SLA、断线和缺口恢复、通知失败查询、事件重放和两个 SQLite 账本之间的 SIGKILL。组合根以脚本 Session 验证审批重挂、重复 ID 的不同请求实例及通知入队。工作待办结案和回复待办出现均在同一超时内等待，以待办 ID 与投递 ID 验证。
+- 复跑四项本地审计探针。使用真实 Cube State 的缺口探针额外验证新问题独立开单、审批获答后只结自己的单，以及明确退出后结清剩余问题。用 `9113b93c` 生成的旧账本复验原单续接、明确结案和之后的记录重放。
+- `cmp` 确认 `store.mjs` 与指定原件逐字节一致。`git diff --check` 通过。

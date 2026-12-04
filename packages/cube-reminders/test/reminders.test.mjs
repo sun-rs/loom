@@ -69,12 +69,12 @@ function fixture(t, options = {}) {
       service.onDeliveryEvent(event);
       return event;
     },
-    row(status, fields = {}, raw = true) {
+    row(status, fields = {}, raw = true, record = {}) {
       const previous = current;
       const cursor = (previous?.cursor ?? 0) + 1;
       current = { ...key, status, cursor, pendingRequests: [], ...fields };
       entries.push({ cursor, key: current, at: new Date().toISOString(), source: raw ? 'oar-record' : 'oar-event',
-        body: { sessionId: current.nativeId, seq: cursor } });
+        body: { sessionId: current.nativeId, seq: cursor, ...record } });
       for (const listener of listeners) listener({ previous, current });
     },
     async advance(ms) { t.mock.timers.tick(ms); await flush(); },
@@ -235,7 +235,7 @@ test('五分钟后分别提醒审批和提问，断线与缺口保留待办，�
   f.row('disconnected');
   await flush();
   assert.equal(reminders.show(first.id).pausedReason, 'disconnected');
-  const gap = { from: 3, to: 3, reason: 'corrupt' };
+  const gap = { from: 4, to: 4, reason: 'corrupt' };
   f.row('idle', { gap }, false);
   await flush();
   assert.match(reminders.show(first.id).pausedReason, /corrupt/);
@@ -248,15 +248,24 @@ test('五分钟后分别提醒审批和提问，断线与缺口保留待办，�
   await flush();
   assert.equal(reminders.show(first.id).status, 'open');
   reminders.bind(key, 5);
-  f.row('blocked', { gap, pendingRequests: [approval, question] });
-  f.row('blocked', { gap, pendingRequests: [approval, question] });
+  f.row('blocked', { gap, pendingRequests: [question] });
+  f.row('blocked', { gap, pendingRequests: [question] });
   await flush();
   await f.advance(2 * minute);
   assert.equal(reminders.list().count, 2);
-  f.row('blocked', { gap, pendingRequests: [question] });
+  assert.match(reminders.show(first.id).pausedReason, /corrupt/);
+  f.row('blocked', { gap, pendingRequests: [question], openId: 'stale' }, true,
+    { kind: 'response', requestId: approval.requestId, body: { kind: 'answered' } });
+  f.row('blocked', { gap, pendingRequests: [question] }, true,
+    { kind: 'response', requestId: approval.requestId, body: { kind: 'rejected' } });
+  await flush();
+  assert.equal(reminders.show(first.id).status, 'open');
+  f.row('blocked', { gap, pendingRequests: [question] }, true,
+    { kind: 'response', requestId: approval.requestId, body: { kind: 'answered' } });
   await flush();
   assert.equal(reminders.show(first.id).status, 'done');
-  f.row('idle', { gap });
+  f.row('unknown', { gap }, true,
+    { kind: 'frame', body: { events: [{ kind: 'app_request_cancelled', requestId: question.requestId }] } });
   await flush();
   assert.equal(reminders.history().count, 2);
   assert.deepEqual(f.errors, []);
@@ -327,6 +336,38 @@ test('回合结束十五分钟后等待显式回复，正文相同或仅受理�
   await f.advance(1_000);
   assert.equal(reminders.show(todo.id).status, 'done');
   assert.equal(reminders.list().count, 0);
+});
+
+test('已暂停的回复待办跨重启保留退避，当前挂接证据恢复后续办', async t => {
+  const f = fixture(t, { resultMs: 1, repeatMs: [20] });
+  let reminders = f.open();
+  const unbind = reminders.bind(key);
+  f.row('idle');
+  const completion = { inputId: 'ask', at: start, openId: key.openId, outcome: { kind: 'completed' } };
+  f.record('ask', 'completed', { expectsReply: true, completion });
+  await flush();
+  await f.advance(1);
+  const [todo] = reminders.list().items;
+  const first = reminders.show(todo.id);
+  assert.equal(first.reminders, 1);
+  unbind();
+  reminders.close();
+  reminders = f.open();
+  await flush();
+  await f.advance(21);
+  assert.equal(reminders.show(todo.id).pausedReason, '会话未挂接');
+  assert.deepEqual(reminders.show(todo.id).notificationIds, first.notificationIds);
+  const reopened = { ...key, openId: 'reopened' };
+  reminders.bind(reopened, 1);
+  f.row('idle');
+  await flush();
+  assert.equal(reminders.show(todo.id).reminders, 1);
+  f.row('idle', reopened);
+  await flush();
+  assert.equal(reminders.show(todo.id).pausedReason, undefined);
+  assert.equal(reminders.show(todo.id).reminders, 2);
+  assert.equal(f.sent.length, 2);
+  assert.deepEqual(f.errors, []);
 });
 
 test('invariant [idempotency] 失败立即开单，重放和重启收敛，通知失败可查询', async t => {

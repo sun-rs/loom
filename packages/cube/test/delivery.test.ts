@@ -135,13 +135,82 @@ if (!phase) test('opt-in reminders follows State and delivery through the Cube r
   const [{ inputId, input }] = agentSession.writes;
   agentSession.start(inputId);
   agentSession.echo(inputId, input);
-  while (!reminders.list().items.some(todo => todo.type === 'monitor-working')) await delay(10, undefined, { signal: t.signal });
-  const [working] = reminders.list().items;
+  const active = (type: string) => reminders.list().items.find(todo => todo.type === type);
+  let working;
+  while (!(working = active('monitor-working'))) await delay(10, undefined, { signal: t.signal });
   assert.equal(reminders.show(working.id)?.deliveryId, 'request');
   agentSession.finish(inputId);
-  while (!reminders.list().items.some(todo => todo.type === 'reply-waiting')) await delay(10, undefined, { signal: t.signal });
+  let waiting;
+  while (!(waiting = active('reply-waiting')) || reminders.show(working.id)?.status !== 'done') {
+    await delay(10, undefined, { signal: t.signal });
+  }
   assert.equal(reminders.show(working.id)?.status, 'done');
-  const [waiting] = reminders.list().items;
+  assert.equal(reminders.show(waiting.id)?.deliveryId, 'request');
   const [notice] = reminders.show(waiting.id)?.notificationIds ?? [];
   assert.deepEqual(delivery.query({ id: notice })[0]?.to, from);
+});
+
+if (!phase) test('reopening an unanswered approval keeps its original reminder and deadline', { timeout: 5_000 }, async t => {
+  const cwd = mkdtempSync('/tmp/cube-oa-reopen-');
+  const history = openHist(join(cwd, 'hist.sqlite'));
+  const original = scriptedSession('recipient');
+  const empty = scriptedSession('recipient');
+  let agent = original;
+  const scripted = { ...scriptedRuntime({ id: 'oa-reopen', turn() {} }), session: async () => agent.session };
+  const previousList = defaultRuntimes.list;
+  const sender = { runtime: 'fixture', nativeId: 'OA' };
+  const registry = (() => {
+    defaultRuntimes.list = () => [scripted];
+    try {
+      return cubeRuntimes({ history, delivery: { directory: cwd }, reminders: {
+        directory: cwd, sender, ownerFor: () => sender, blockedMs: { approval: 1 }, repeatMs: [],
+      } });
+    } finally { defaultRuntimes.list = previousList; }
+  })();
+  const { delivery, reminders } = registry;
+  assert.ok(delivery && reminders);
+  const runtime = registry.require(scripted.id);
+  const installed = await runtime.installation?.();
+  assert.ok(installed?.kind === 'available');
+  let session = await runtime.session(installed, { cwd });
+  t.after(async () => {
+    await session.dispose();
+    await delivery.close();
+    history.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const wait = () => delay(10, undefined, { signal: t.signal });
+  const request = original.kernel.request('toApp', { kind: 'native', type: 'item/commandExecution/requestApproval', native: {} });
+  let todo;
+  while (!(todo = reminders.list().items.find(item => item.type === 'blocked')) || !reminders.show(todo.id)?.reminders) await wait();
+  const first = reminders.show(todo.id)!;
+  assert.equal(first.requestId, request.id);
+  assert.equal(first.reminders, 1);
+  await session.dispose();
+  agent = empty;
+  session = await runtime.session(installed, { cwd, resume: original.session.id });
+  empty.frame([{ kind: 'text_delta', text: 'unrelated' }]);
+  while (reminders.show(todo.id)?.pausedReason !== '等待当前请求证据') await wait();
+  assert.equal(reminders.history().count, 0);
+  await session.dispose();
+  agent = original;
+  session = await runtime.session(installed, { cwd, resume: original.session.id });
+  while (reminders.show(todo.id)?.pausedReason) await wait();
+  assert.deepEqual(reminders.list().items.map(item => item.id), [todo.id]);
+  assert.deepEqual(reminders.show(todo.id), first);
+  assert.deepEqual(delivery.query().map(item => item.id), first.notificationIds);
+  original.kernel.respond(request.id, { kind: 'answered', native: {} });
+  while (reminders.show(todo.id)?.status !== 'done') await wait();
+  assert.deepEqual(reminders.history().items.map(item => item.id), [todo.id]);
+  assert.deepEqual(delivery.query().map(item => item.id), first.notificationIds);
+
+  await session.dispose();
+  session = await runtime.session(installed, { cwd, resume: original.session.id });
+  const next = original.kernel.request('toApp', request.body, { id: request.id });
+  let nextTodo;
+  while (!(nextTodo = reminders.list().items.find(item => item.type === 'blocked')) || !reminders.show(nextTodo.id)?.reminders) await wait();
+  assert.notEqual(nextTodo.id, first.id);
+  assert.equal(reminders.show(nextTodo.id)?.stageStartedAt, next.receivedAt);
+  assert.equal(reminders.history().count, 1);
+  assert.equal(delivery.query().length, 2);
 });
