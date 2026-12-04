@@ -1,0 +1,48 @@
+import type { RunRow, TaskRow } from './orchestration-records'
+
+// Explicit projections enable SyncDatabase caching; type exhaustiveness and schema tests prevent column drift.
+
+export const RUN_COLUMNS = [
+  'id',
+  'objective',
+  'coordinator_handle',
+  'coordinator_pane_key',
+  'coordinator_orca_session_id',
+  'coordinator_orca_session_id_generation',
+  'consumer_generation',
+  'created_at',
+  'updated_at'
+] as const satisfies readonly (keyof RunRow)[]
+
+export const TASK_COLUMNS = [
+  'id',
+  'run_id',
+  'parent_id',
+  'created_by_terminal_handle',
+  'created_by_pane_key',
+  'created_by_process_incarnation',
+  'created_by_run_generation',
+  'task_title',
+  'display_name',
+  'spec',
+  'status',
+  'deps',
+  'result',
+  'created_at',
+  'completed_at'
+] as const satisfies readonly (keyof TaskRow)[]
+
+type UnprojectedRunColumn = Exclude<keyof RunRow, (typeof RUN_COLUMNS)[number]>
+type UnprojectedTaskColumn = Exclude<keyof TaskRow, (typeof TASK_COLUMNS)[number]>
+const assertEveryRowColumnProjected: [
+  UnprojectedRunColumn extends never ? true : never,
+  UnprojectedTaskColumn extends never ? true : never
+] = [true, true]
+void assertEveryRowColumnProjected
+
+/** Projection list for a `SELECT`; `alias` qualifies each name for a joined table (`t.id, …`). */
+export function selectColumns(columns: readonly string[], alias?: string): string {
+  return columns.map((column) => (alias ? `${alias}.${column}` : column)).join(', ')
+}
+
+export const RUN_COLUMN_LIST = selectColumns(RUN_COLUMNS)
