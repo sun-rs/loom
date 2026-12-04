@@ -97,11 +97,25 @@ export function takeMailboxDelivery(
     if (!selected) {
       return undefined
     }
+    // Orca's final check-mail reconciliation filters the original claim under the write lock.
+    const messages = selected.messages.flatMap((original) => {
+      const current = this.getMessageById(original.id)
+      return current &&
+        !current.read &&
+        current.to_handle === params.mailboxHandle &&
+        current.run_id === params.runId
+        ? [current]
+        : []
+    })
+    const finalized = this.finalizeMailboxDelivery({ ...params, claim: selected, messages })
+    if (!finalized) {
+      return undefined
+    }
     this.db.prepare('UPDATE deliveries SET operation_id = ?, operation_payload = ? WHERE id = ?')
-      .run(operationId ?? null, operationId === undefined ? null : operationPayload, selected.delivery.id)
-    const delivery = markDeliveryAcknowledged(this, selected.delivery, params.taker)
+      .run(operationId ?? null, operationId === undefined ? null : operationPayload, finalized.delivery.id)
+    const delivery = requireDeliveryRaw(this, finalized.delivery.id)
     const batch = {
-      ...selected,
+      ...finalized,
       delivery: exposeDeliveryTimestamps(delivery),
       messages: this.getDeliveryMessages(delivery)
     }

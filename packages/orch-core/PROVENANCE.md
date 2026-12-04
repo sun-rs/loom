@@ -81,7 +81,7 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `upstream/src/main/runtime/orchestration/workers/reports/worker-report-admission.ts` | 裁剪 | `src/main/runtime/orchestration/workers/reports/worker-report-admission.ts` | 保留报告身份和开轮不明状态，裁去终端宿主纠正路径 |
 | `upstream/src/shared/orchestration/orchestration-dispatch-refusal-contract.ts` | 裁剪 | `src/shared/orchestration/orchestration-dispatch-refusal-contract.ts` | 保留本地 Task 拒绝契约，裁去 Orca CLI 和注入探测 |
 | `upstream/src/main/runtime/orchestration/db/decision-gates/decision-gate-resolution.test.ts` | 裁剪 | `src/main/runtime/orchestration/db/decision-gates/decision-gate-resolution.test.ts` | 保留原用例与断言，使用本地 Run |
-| `upstream/src/main/runtime/orchestration/db/decision-gates/decision-gate-store.ts` | 裁剪 | `src/main/runtime/orchestration/db/decision-gates/decision-gate-store.ts` | 保留门禁首答与超时状态，按本地任务依赖解阻 |
+| `upstream/src/main/runtime/orchestration/db/decision-gates/decision-gate-store.ts` | 裁剪 | `src/main/runtime/orchestration/db/decision-gates/decision-gate-store.ts` | 恢复 Orca 对活动受监督 worker 的保护和普通派发的事务结算，使用本地 Run 消费者授权、待答门检查及依赖推进 |
 | `upstream/src/main/runtime/orchestration/db/messages/create-mailbox-tables-sql.ts` | 裁剪 | `src/main/runtime/orchestration/db/schema/create-core-tables-sql.ts` | 抽取本地 DDL。另取 db/schema/create-graph-tables-sql.ts、migrate-v2-v12.ts、migrate-v41.ts、migrate-v50.ts 的门禁、问答及批次定义 |
 | `upstream/src/main/runtime/orchestration/db/messages/mail-taker.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/mail-taker.ts` | 保留首位接收者戳记，使用调用方提供的本地会话身份 |
 | `upstream/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/mailbox-consumer.ts` | 保留本地 Run 和 Dispatch 消费者检查，移除远端附件 |
@@ -92,7 +92,7 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `upstream/src/main/runtime/orchestration/db/messages/message-insert.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/message-insert.ts` | 保留顺序、回复关联和批写事务，接本地 Run，按稳定 ID 校验重试载荷 |
 | `upstream/src/main/runtime/orchestration/db/messages/message-read-mailboxes.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/message-read-mailboxes.ts` | 保留上游批处理大小 |
 | `upstream/src/main/runtime/orchestration/db/messages/question-edges.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/question-edges.ts` | 按本地数据库连接通知，移除远端可达事件 |
-| `upstream/src/main/runtime/orchestration/db/messages/role-mailbox-delivery.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/role-mailbox-delivery.ts` | 保留认领、消费、确认及换手围栏，增加 take 的稳定操作 ID |
+| `upstream/src/main/runtime/orchestration/db/messages/role-mailbox-delivery.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/role-mailbox-delivery.ts` | 本地 take 接入 `src/main/runtime/rpc/methods/orchestration/messaging/check-mail-reconciliation.ts` 的最终未读成员筛选和原批子集确认，按稳定操作 ID 重放冻结成员 |
 | `upstream/src/main/runtime/orchestration/db/messages/role-mailbox-filtered-selection.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/role-mailbox-filtered-selection.ts` | 保留单邮箱选择和固定顺序装载 |
 | `upstream/src/main/runtime/orchestration/db/messages/structured-mail-send-store.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/structured-mail-send-store.ts` | 保留预约和条件结算，移除卡片重组，区分预约与传输受理 |
 | `upstream/src/main/runtime/orchestration/db/messages/undelivered-inbox-query.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/undelivered-inbox-query.ts` | 保留待发筛选，使用结构化预约排除已在途邮件 |

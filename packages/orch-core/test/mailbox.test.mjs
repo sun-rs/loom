@@ -108,12 +108,28 @@ test('structured send retirement affects only the current reservation', t => {
   assert.equal(db.getStructuredMailSend(params.mailboxHandle, stored.id), undefined)
 })
 
+test('an answered replacement gate releases a task after timeout and preserves the old gate', t => {
+  const db = new OrchestrationDb(pathFor(t))
+  t.after(() => db.close())
+  const { params } = setup(db)
+  const task = db.createTask({ runId: params.runId, spec: 'Decide' })
+  const expired = db.createGate({ taskId: task.id, question: 'Proceed?', consumer: params })
+  const timeout = db.timeoutGate(expired.id)
+  assert.equal(timeout.status, 'timeout')
+  assert.equal(db.getTask(task.id).status, 'blocked')
+  const replacement = db.createGate({ taskId: task.id, question: 'Still proceed?', consumer: params })
+  assert.equal(db.resolveGate(replacement.id, 'yes', params).status, 'resolved')
+  assert.deepEqual(db.listTasks({ runId: params.runId, ready: true }).map(task => task.id), [task.id])
+  assert.deepEqual(db.getGate(expired.id), timeout)
+})
+
 test('a pending decision gate recovers and respects dependencies and the new coordinator', t => {
   const path = pathFor(t)
   const before = new OrchestrationDb(path)
   const { params } = setup(before)
   const dep = before.createTask({ runId: params.runId, spec: 'Prerequisite' })
   const task = before.createTask({ runId: params.runId, spec: 'Decide', deps: [dep.id] })
+  before.timeoutGate(before.createGate({ taskId: task.id, question: 'Original proposal?' }).id)
   const one = before.createGate({ taskId: task.id, question: 'Proceed?', consumer: params })
   const two = before.createGate({ taskId: task.id, question: 'Use the new version?' })
   assert.equal(before.getTask(task.id).status, 'blocked')

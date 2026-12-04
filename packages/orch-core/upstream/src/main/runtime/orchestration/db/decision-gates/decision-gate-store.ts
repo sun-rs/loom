@@ -3,7 +3,7 @@ import { OrchestrationError } from '../../orchestration-error'
 import { generateId } from '../generated-id'
 import type { OrchestrationDb } from '../orchestration-db'
 import { transitionLifecycleWithDb } from '../lifecycle-transition'
-import { hasDispatches } from '../../mailbox/routing/local-dispatch-mail'
+import { settleActiveDispatchesForTask } from '../dispatch-context/dispatch-completion'
 
 export function createGate(
   this: OrchestrationDb,
@@ -28,10 +28,24 @@ export function createGate(
     if (gate.consumer) {
       requireGateConsumer(this, runId, gate.consumer)
     }
-    const active = hasDispatches(this) && this.db.prepare(
-      "SELECT 1 FROM dispatch_contexts WHERE task_id = ? AND status IN ('pending', 'dispatched')"
-    ).get(gate.taskId)
-    if (active || !['pending', 'ready', 'blocked'].includes(task.status)) {
+    const activeWorker = this.db
+      .prepare(
+        `SELECT active.id
+         FROM dispatch_contexts active
+         JOIN worker_dispatches worker ON worker.dispatch_id = active.id
+         WHERE active.task_id = ? AND active.status IN ('pending', 'dispatched')
+           AND worker.state NOT IN ('failed', 'succeeded', 'stopped', 'abandoned')
+         ORDER BY active.rowid DESC LIMIT 1`
+      )
+      .get(gate.taskId) as { id: string } | undefined
+    if (activeWorker) {
+      throw new OrchestrationError(
+        'task_not_startable',
+        `Task ${gate.taskId} cannot open a gate while supervised Dispatch ${activeWorker.id} is active; stop or settle its worker first.`,
+        { taskId: gate.taskId, dispatchId: activeWorker.id }
+      )
+    }
+    if (task.status === 'completed' || task.status === 'failed') {
       throw new OrchestrationError(
         'task_not_startable',
         `Task ${task.id} must be awaiting work to open a decision gate.`,
@@ -45,6 +59,7 @@ export function createGate(
         'INSERT INTO decision_gates (id, run_id, task_id, question, options) VALUES (?, ?, ?, ?, ?)'
       )
       .run(id, runId, gate.taskId, gate.question, optionsJson)
+    settleActiveDispatchesForTask(this, gate.taskId, 'completed')
     transitionLifecycleWithDb(this.db, {
       entity: 'task',
       id: gate.taskId,
@@ -75,7 +90,7 @@ export function resolveGate(
     const gate = this.getGate(gateId)
     if (gate && claimed.changes === 1) {
       const task = this.getTask(gate.task_id)!
-      if (task.status === 'blocked' && this.listGates({ taskId: task.id }).every((gate) => gate.status === 'resolved')) {
+      if (task.status === 'blocked' && this.listGates({ taskId: task.id, status: 'pending' }).length === 0) {
         const dependencies: string[] = JSON.parse(task.deps)
         const ready = dependencies.every((id) => this.getTask(id)?.status === 'completed')
         this.updateTaskStatus(task.id, ready ? 'ready' : 'pending')

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { dispatchSessionAddress, OrchestrationDb, sessionMailTaker } from '@loom/orch-core'
+import { dispatchSessionAddress, OrchestrationDb, sessionMailTaker, waitForQuestionAnswer } from '@loom/orch-core'
 import { createSessionRoster } from '../../orch-session/src/index.ts'
 
 function setup(t, path = ':memory:') {
@@ -55,6 +55,70 @@ test('claims a task, exchanges mailbox messages and settles in the same database
   const report = { taskId, dispatchId: dispatch.id, outcome: 'succeeded', result: reply.message.body, callerEvidence }
   assert.equal(db.settleWorkerReport(report).action, 'settled')
   assert.equal(db.getTask(taskId).result, 'Proceed')
+})
+
+for (const pendingMail of [[], ['next', 'last']]) {
+  test(`a mailbox take skips a waited answer with ${pendingMail.length} unread batch members`, async t => {
+    const directory = mkdtempSync(join(tmpdir(), 'orch-take-'))
+    t.after(() => rmSync(directory, { force: true, recursive: true }))
+    const path = join(directory, 'orch.db')
+    const { db, run, roster, task, attach, claim } = setup(t, path)
+    const peer = new OrchestrationDb(path, roster)
+    t.after(() => peer.close())
+    const worker = attach('worker')
+    worker.bind()
+    const dispatch = db.createDispatchContext({ ...claim(worker.key), taskId: task('Decide').id })
+    const runId = run.id
+    const { message } = db.createQuestion({
+      runId, dispatchId: dispatch.id, askerHandle: dispatch.assignee_handle,
+      consumerGeneration: dispatch.consumer_generation, question: 'Proceed?'
+    })
+    const answer = peer.answerQuestion({
+      runId, consumerGeneration: run.consumer_generation, messageId: message.id, body: 'Yes'
+    }).message
+    const mailbox = { runId, mailboxHandle: `dispatch:${dispatch.id}`, consumerGeneration: dispatch.consumer_generation }
+    for (const id of pendingMail) {
+      db.insertMessage({ id, runId, from: `run:${runId}`, to: mailbox.mailboxHandle, subject: id })
+    }
+    assert.deepEqual(db.getOrCreateMailboxDelivery(mailbox).messages.map(m => m.id), [answer.id, ...pendingMail])
+    const waited = await waitForQuestionAnswer({
+      runtime: { getOrchestrationDb: () => peer, notifyMessageArrived() {}, waitForMessage: assert.fail },
+      questionId: message.id, readQuestion: () => peer.getQuestion(message.id),
+      callerCurrent: () => true, closedMessage: 'closed', timeoutMs: 100
+    })
+    assert.equal(waited.answerMessageId, answer.id)
+    assert.equal(db.getMessageById(answer.id).read, 1)
+    const take = { ...mailbox, operationId: 'take-1', taker: sessionMailTaker(dispatch.assignee_handle) }
+    const received = db.takeMailboxDelivery(take)
+    assert.deepEqual(received.messages.map(m => m.id), pendingMail)
+    assert.deepEqual(JSON.parse(received.delivery.message_ids), pendingMail)
+    assert.deepEqual(peer.takeMailboxDelivery(take), { ...received, replayed: true })
+    assert.deepEqual(peer.takeMailboxDelivery({ ...take, operationId: 'take-2' }).messages, [])
+  })
+}
+
+test('an authorized gate ends a direct dispatch and fences late reports after reclaim', t => {
+  const { db, run, task, attach, claim } = setup(t)
+  const worker = attach('worker')
+  const callerEvidence = worker.bind()
+  const taskId = task('Needs a decision').id
+  const claimTask = () => db.createDispatchContext({ ...claim(worker.key), taskId })
+  const first = claimTask()
+  const consumer = { runId: run.id, consumerGeneration: run.consumer_generation }
+  const gate = { taskId, question: 'Proceed?', consumer }
+  assert.throws(() => db.createGate({ ...gate, consumer: { ...consumer, consumerGeneration: 0 } }),
+    { code: 'consumer_fenced' })
+  const opened = db.createGate(gate)
+  assert.equal(db.getDispatchContextById(first.id).status, 'completed')
+  assert.equal(db.getTask(taskId).status, 'blocked')
+  const report = { taskId, outcome: 'succeeded', result: 'late', callerEvidence }
+  assert.equal(db.settleWorkerReport({ ...report, dispatchId: first.id }).code, 'inactive_dispatch')
+  db.resolveGate(opened.id, 'yes', consumer)
+  assert.equal(db.getTask(taskId).status, 'ready')
+  const replacement = claimTask()
+  assert.equal(db.settleWorkerReport({ ...report, dispatchId: replacement.id, result: 'current' }).action, 'settled')
+  assert.equal(db.settleWorkerReport({ ...report, dispatchId: first.id }).code, 'stale_dispatch')
+  assert.equal(db.getTask(taskId).result, 'current')
 })
 
 test('claims only an admitted current session and fences the Run creator', t => {
@@ -186,10 +250,13 @@ test('keeps an unconfirmed start active until proof and fences changed observati
   const { id: taskId } = task('unconfirmed')
   const start = { ...claim(worker.key), taskId, startOptions: {} }
   const { dispatch } = db.createStartingWorkerDispatch(start)
+  assert.throws(() => db.createGate({ taskId, question: 'Proceed?' }), { code: 'task_not_startable' })
   db.markWorkerStartUnknown(dispatch.id, 'prompt', 'receipt lost')
   assert.equal(db.getTask(taskId).status, 'blocked')
   assert.equal(db.getDispatchContext(taskId).status, 'pending')
   assert.equal(db.getWorkerDispatch(dispatch.id).state, 'start_unknown')
+  assert.throws(() => db.createGate({ taskId, question: 'Proceed?' }), { code: 'task_not_startable' })
+  assert.deepEqual(db.listGates({ taskId }), [])
   assert.deepEqual(db.listDispatchFailureFacts(), [])
   assert.throws(() => db.failWorkerStart(dispatch.id, 'prompt', 'no turn'), { code: 'dispatch_inactive' })
   assert.throws(() => db.createStartingWorkerDispatch({ ...start, retryOf: dispatch.id }),
