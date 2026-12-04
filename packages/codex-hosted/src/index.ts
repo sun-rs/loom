@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   defineRuntime, UnsupportedOptionError,
-  type ExecutableInstallation, type SessionOptions,
+  type ExecutableInstallation, type Runtime, type SessionOptions,
 } from '@botiverse/oar';
 import { codexRuntime } from '@botiverse/oar/runtimes/codex';
 import { AppServerHost, validateThreadId } from './host.ts';
@@ -15,7 +15,15 @@ export { CODEX_MODEL, type HostHealth } from './protocol.ts';
 const BRIDGE = fileURLToPath(new URL('./bridge.ts', import.meta.url));
 const SESSION_OPTIONS = new Set(['cwd', 'resume', 'model', 'retainedBytes']);
 
-export function createCodexHostedRuntime(host?: AppServerHost) {
+type HostedRuntime = {
+  readonly id: 'codex-hosted';
+  readonly refusedSessionOptions: { readonly userQuestions: 'Hosted Codex owns its question settings' };
+  readonly installation: () => Promise<ExecutableInstallation>;
+} & Runtime & {
+  readonly sessionCapabilities: NonNullable<Runtime['sessionCapabilities']>;
+};
+
+export function createCodexHostedRuntime(host?: AppServerHost): HostedRuntime {
   return defineRuntime({
     id: 'codex-hosted',
     refusedSessionOptions: { userQuestions: 'Hosted Codex owns its question settings' },

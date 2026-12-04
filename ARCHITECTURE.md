@@ -39,3 +39,7 @@ L3.6 packages/cube-state  从 cube-hist 的流（回放+实时尾随）在内存
 - `HistEntry` 增加判别字段 `type: 'entry'`；缺口 `HistGap = { type: 'gap'; key: SessionKey; from: number; to: number; reason: 'retention'|'corrupt'|'unknown' }`；`subscribe` 产出 `HistEntry | HistGap`。
 - `sessions(): Array<{ key: SessionKey; firstCursor: number; lastCursor: number; lastAt: string; segments: number }>`。
 - `read` 与 `subscribe` 的参数都接受 `signal?: AbortSignal`；中止后迭代结束、释放资源。
+
+## v2 可选业务层
+
+`cubeRuntimes()` 按配置组装业务层。`cube-memory` 读取 Hist 中已完成且来源明确的根轮，由宿主提供身份绑定并触发导入与启动召回。`cube-delivery` 持久化投递队列，通过 OAR Session 送达，并用 Hist 核对受理、开工和完成回执。`cube-reminders` 消费 State、Hist 和 Delivery 事件，在自己的 SQLite 中保存待办、事故和任务卡，通知仍走 Delivery。组合根统一接线和释放，五项新增能力均需显式启用。详见 [Cube v2](CUBE-V2.md)。

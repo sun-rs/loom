@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./dist/index.js",
-    "./service": "./dist/service.js"
+    ".": { "types": "./dist/types/pty-holder/index.d.ts", "default": "./dist/index.js" },
+    "./service": { "types": "./dist/types/pty-holder/service.d.ts", "default": "./dist/service.js" }
   },
   "license": "MIT",
   "engines": {
@@ -36,6 +36,7 @@
   "files": [
     "dist/index.js",
     "dist/service.js",
+    "dist/types",
     "LICENSE"
   ]
 }

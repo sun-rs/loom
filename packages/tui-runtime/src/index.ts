@@ -1,6 +1,6 @@
 import {
   createRuntimeRegistry, defaultRuntimes, defineRuntime, UnsupportedOptionError,
-  type Session, type SessionOptions,
+  type Runtime, type Session, type SessionOptions,
 } from '@botiverse/oar';
 import { claudeProfile } from './claude-profile.ts';
 import type { TuiProfile } from './profile.ts';
@@ -24,7 +24,15 @@ export type TuiResolver = (options: Readonly<Pick<SessionOptions, 'cwd' | 'resum
 const configuredSlots = new Map<string, { held: boolean; cwd: string; ledger: TuiAttemptLedger }>();
 const terminalOwners = new Set<string>();
 
-export function createTuiRuntime(resolve?: TuiResolver) {
+type TuiRuntime = {
+  readonly id: 'tui';
+  readonly refusedSessionOptions: { readonly userQuestions: 'Questions are handled at the native terminal' };
+  readonly installation: () => Promise<{ readonly kind: 'available'; readonly via: 'bundled' }>;
+} & Runtime & {
+  readonly sessionCapabilities: NonNullable<Runtime['sessionCapabilities']>;
+};
+
+export function createTuiRuntime(resolve?: TuiResolver): TuiRuntime {
   return defineRuntime({
     id: 'tui',
     refusedSessionOptions: { userQuestions: 'Questions are handled at the native terminal' },

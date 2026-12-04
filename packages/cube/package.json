@@ -4,8 +4,13 @@
   "type": "module",
   "private": true,
   "engines": { "node": ">=24" },
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "test": "node --test test/*.test.ts", "check": "tsc -p tsconfig.json" },
+  "exports": { ".": { "types": "./dist/types/src/index.d.ts", "default": "./src/index.ts" } },
+  "scripts": {
+    "build": "node build-types.mjs",
+    "test": "npm run build && npm run check:consumer && node --test test/*.test.ts",
+    "check": "tsc -p tsconfig.json",
+    "check:consumer": "tsc --noEmit --module NodeNext --moduleResolution NodeNext --strict --allowJs false --skipLibCheck false test/public-types.mts"
+  },
   "devDependencies": { "@loom/cube-switch": "file:../cube-switch", "@types/node": "24.10.1", "typescript": "5.9.3" },
   "dependencies": {
     "@botiverse/oar": "0.143.0",
