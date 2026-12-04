@@ -12,7 +12,7 @@ function temporaryDatabasePath(t) {
   return join(directory, 'orch.sqlite')
 }
 
-test('invariant [persistence] migrations install the local v3 schema and reopen committed data', t => {
+test('invariant [persistence] migrations install the local v4 schema and reopen committed data', t => {
   const path = temporaryDatabasePath(t)
   const first = new OrchestrationDb(path)
   let task
@@ -21,7 +21,7 @@ test('invariant [persistence] migrations install the local v3 schema and reopen 
     task = first.createTask({ runId: run.id, id: 'review', spec: 'Review results' })
     first.updateTaskStatus(task.id, 'completed', 'Accepted')
     assert.equal(first.db.pragma('journal_mode', { simple: true }), 'wal')
-    assert.equal(first.db.pragma('user_version', { simple: true }), 3)
+    assert.equal(first.db.pragma('user_version', { simple: true }), 4)
     assert.deepEqual(first.db.prepare(
       "SELECT name FROM sqlite_schema WHERE type IN ('table', 'trigger') ORDER BY name"
     ).all().map(row => row.name), [
@@ -65,7 +65,8 @@ test('a v2 mailbox keeps its message and existing reservation when v3 adds trans
   old.reserveStructuredMailSend(reservation)
   const triggers = old.db.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'orch_event_*'").all()
   for (const { name } of triggers) old.db.exec(`DROP TRIGGER "${name}"`)
-  old.db.exec('ALTER TABLE structured_mail_sends DROP COLUMN binding; DROP TABLE orch_events; PRAGMA user_version = 2')
+  old.db.exec(`ALTER TABLE structured_mail_sends DROP COLUMN binding;
+    ALTER TABLE dispatch_contexts DROP COLUMN native_instance; DROP TABLE orch_events; PRAGMA user_version = 2`)
   old.close()
 
   const db = new OrchestrationDb(path)
@@ -88,11 +89,11 @@ test('invariant [persistence] failed migration rolls back DDL and leaves the old
     assert.equal(check.prepare('PRAGMA user_version').get().user_version, 0)
     assert.equal(check.prepare('SELECT payload FROM tasks').get().payload, 'original')
     assert.equal(check.prepare("SELECT name FROM sqlite_schema WHERE name = 'runs'").get(), undefined)
-    check.exec('DROP TABLE tasks; PRAGMA user_version = 4')
+    check.exec('DROP TABLE tasks; PRAGMA user_version = 5')
   } finally {
     check.close()
   }
-  assert.throws(() => new OrchestrationDb(path), /Unsupported orch-core schema version: 4/)
+  assert.throws(() => new OrchestrationDb(path), /Unsupported orch-core schema version: 5/)
 })
 
 test('invariant [persistence] nested writes roll back to their savepoint and the outer write owns commit', () => {

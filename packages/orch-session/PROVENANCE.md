@@ -11,7 +11,7 @@ Orca 固定于 `665ee162a15a52f8238d81194b4689cdb9895ab6`。上游 MIT 许可及
 | `src/upstream/verify-orchestration-compatibility-caller.ts` | 裁剪 | `src/main/runtime/orchestration/terminal-authority/verify-orchestration-compatibility-caller.ts` · 保留可信来源、实时 authority 和实例完全匹配的门槛。由 Cube 观察与宿主绑定替换 PTY launch/receipt 取证，裁去 SSH、WSL、旧恢复链及宿主继承链。 |
 | `src/upstream/worker-terminal-process-liveness.ts` | 裁剪 | `src/main/runtime/orchestration/terminal-authority/release/worker-terminal-process-liveness.ts` · 精确匹配和未知判定逻辑原样保留，将 provider inventory 类型导入缩为本地测试所需字段。端口复用完整实例匹配规则。 |
 | `src/upstream/worker-terminal-process-liveness.test.ts` | 原样 | `src/main/runtime/orchestration/terminal-authority/release/worker-terminal-process-liveness.test.ts` |
-| `src/index.ts` | 胶水 | Cube 公开挂钩、内存名册、授权生命周期和通道调度端口。 |
+| `src/index.ts` | 胶水 | Cube 公开挂钩、内存名册、授权生命周期及通道端口。认领与准入复用已核实的 holder coreId、PID、programEpoch、nativeId。 |
 | `test/roster.test.ts` | 胶水 | 端口验收用例，覆盖生命周期、隔离、Hist 重启和调度条件。 |
 | `package.json` | 胶水 | 名册包入口及检查命令。 |
 | `package-lock.json` | 胶水 | npm 生成的依赖锁。 |

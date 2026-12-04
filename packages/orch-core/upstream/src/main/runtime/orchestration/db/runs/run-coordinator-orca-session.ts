@@ -14,6 +14,10 @@ export function currentRunCoordinatorOrcaSessionId(
     : null
 }
 
+export function runOwnsCoordinatorAddress(run: RunCoordinatorOrcaSessionFields & Pick<RunRow, 'coordinator_handle'>, address: string): boolean {
+  return run.coordinator_handle === address || currentRunCoordinatorOrcaSessionId(run) === address
+}
+
 /** The same rule in SQL, for a `runs` row named `row` (a table name, alias, or `NEW`). */
 export function currentRunCoordinatorOrcaSessionIdSql(row: string): string {
   return `(CASE WHEN ${row}.coordinator_orca_session_id_generation = ${row}.consumer_generation

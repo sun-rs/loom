@@ -3,10 +3,10 @@ import type { DispatchTarget } from './dispatch-context/dispatch-session-port'
 
 /** Centralize live-worker inserts to enforce depth; callers retain transactions and companion writes. */
 export const DISPATCH_CONTEXT_CLAIM_SQL = `INSERT INTO dispatch_contexts (
-  id, run_id, task_id, assignee_handle, process_incarnation, delivery_channel, hist_cursor,
+  id, run_id, task_id, assignee_handle, process_incarnation, native_instance, delivery_channel, hist_cursor,
   creator_dispatch_id, creator_handle, status, failure_count, depth, dispatched_at, retry_of_dispatch_id
 )
-SELECT ?, run_id, id, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?
+SELECT ?, run_id, id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?
 FROM tasks
 WHERE id = ? AND status = ?
   AND NOT EXISTS (
@@ -41,6 +41,7 @@ export function claimDispatchContextRow(
     params.id,
     params.assigneeHandle,
     params.processIncarnation,
+    params.nativeInstance,
     params.channel,
     params.cursor,
     params.creatorDispatchId,

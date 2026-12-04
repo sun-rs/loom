@@ -2,7 +2,7 @@ import { closeSync, openSync } from 'node:fs'
 import { types } from 'node:util'
 import Database from '../../../sqlite/sync-database'
 import { attachOrchestrationDbMethods } from './attach-orchestration-db-methods'
-import type { DispatchSessionPort } from './dispatch-context/dispatch-session-port'
+import { dispatchSessionAddress, type DispatchSessionPort } from './dispatch-context/dispatch-session-port'
 import { hardenOrchestrationDatabaseFiles } from './database-file-permissions'
 import { runLifecycleWriteTransaction } from './lifecycle-write-transaction-runner'
 import type { OrchestrationDbMethods } from './orchestration-db-methods'
@@ -12,6 +12,7 @@ import { migrate } from './schema/migrate'
 class OrchestrationDbCore {
   readonly db: Database.Database
   readonly events: ReturnType<typeof orchestrationEvents>
+  private readonly stopWorkerAdmission?: () => void
 
   constructor(dbPath: string, readonly sessions?: DispatchSessionPort) {
     // Create the empty file with private permissions before SQLite opens it or creates sidecars.
@@ -38,6 +39,14 @@ class OrchestrationDbCore {
       migrate(this.db)
       this.events = orchestrationEvents(this.db, dbPath)
       hardenOrchestrationDatabaseFiles(dbPath)
+      this.stopWorkerAdmission = sessions?.onWorkerAdmission?.(({ key, cursor }, nativeInstance) => {
+        if (!key.openId) return
+        this.db.prepare(
+          `UPDATE dispatch_contexts SET process_incarnation = ?, hist_cursor = ?
+           WHERE assignee_handle = ? AND native_instance = ? AND process_incarnation <> ?
+             AND status IN ('pending', 'dispatched')`
+        ).run(key.openId, cursor ?? null, dispatchSessionAddress(key), nativeInstance, key.openId)
+      })
     } catch (error) {
       hardenOrchestrationDatabaseFiles(dbPath)
       this.db.close()
@@ -53,6 +62,7 @@ class OrchestrationDbCore {
   }
 
   close(): void {
+    this.stopWorkerAdmission?.()
     this.db.close()
   }
 }

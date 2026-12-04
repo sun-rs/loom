@@ -1,6 +1,6 @@
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import { dispatchSessionAddress } from '../../db/dispatch-context/dispatch-session-port'
-import { currentRunCoordinatorOrcaSessionId } from '../../db/runs/run-coordinator-orca-session'
+import { runOwnsCoordinatorAddress } from '../../db/runs/run-coordinator-orca-session'
 import type { CoordinatorRuntime, WorkerStart } from '../coordinator-runtime-contract'
 
 export function listAvailableWorkers(
@@ -9,12 +9,11 @@ export function listAvailableWorkers(
   runId: string
 ) {
   const run = db.getRunRaw(runId)
-  const coordinator = run && currentRunCoordinatorOrcaSessionId(run)
   // The dispatch lock enforces correctness; filtering skips busy or disconnected observations.
   return runtime.candidates().flatMap(({ key }) => {
     const address = dispatchSessionAddress(key)
     if (
-      !key.openId || address === coordinator || db.findActiveDispatchForAssignee(address) ||
+      !key.openId || (run && runOwnsCoordinatorAddress(run, address)) || db.findActiveDispatchForAssignee(address) ||
       !runtime.permitsWorker(runId, key)
     ) return []
     const observation = db.sessions?.resolveTarget(key, { openId: key.openId })

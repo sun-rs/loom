@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { Coordinator, OrchestrationDb, dispatchSessionAddress } from '@loom/orch-core'
 import { createSessionRoster } from '../../orch-session/src/index.ts'
 
-function setup(t) {
+function setup(t, coordinatorFields = key => ({ coordinatorOrcaSessionId: dispatchSessionAddress(key) })) {
   let observe
   const roster = createSessionRoster({ onSession: (_, hook) => {
     observe = hook
@@ -20,7 +20,7 @@ function setup(t) {
   const coordinator = session('coordinator')
   const run = db.createRun({
     objective: 'Coordinate tasks',
-    coordinatorOrcaSessionId: dispatchSessionAddress(coordinator.key)
+    ...coordinatorFields(coordinator.key)
   })
   const starts = []
   const runtime = {
@@ -37,6 +37,22 @@ function setup(t) {
   }).action, 'settled')
   return { db, run, runtime, session, task, starts, complete }
 }
+
+test('the current coordinator handle and structured coordinator are both excluded until handoff', async t => {
+  const { db, run, runtime, session, task, starts } = setup(t, key => ({
+    coordinatorHandle: dispatchSessionAddress(key),
+    coordinatorOrcaSessionId: dispatchSessionAddress({ ...key, nativeId: 'structured' })
+  }))
+  session('structured')
+  task('Work')
+  const scheduler = new Coordinator(db, runtime)
+  await scheduler.tick(run.id)
+  assert.equal(starts.length, 0)
+  const next = session('next')
+  db.bindRun({ runId: run.id, coordinatorHandle: dispatchSessionAddress(next.key) })
+  await scheduler.tick(run.id)
+  assert.deepEqual(starts.map(start => start.target.nativeId), ['coordinator'])
+})
 
 test('advances explicit dependencies and resolved gates in the selected Run', async t => {
   const { db, run, runtime, session, task, starts, complete } = setup(t)

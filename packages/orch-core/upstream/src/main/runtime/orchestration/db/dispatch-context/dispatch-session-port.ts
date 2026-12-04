@@ -11,8 +11,9 @@ export interface DispatchSessionPort {
   resolveTarget(address: DispatchSessionAddress, expected?: { openId?: string | null }):
     | { kind: 'live'; target: Target }
     | { kind: 'absent' | 'needs-review' }
-  writer(target: Target): { key: DispatchSessionKey; channel: DispatchWriteChannel } | undefined
+  writer(target: Target): { key: DispatchSessionKey; channel: DispatchWriteChannel; nativeInstance?: string } | undefined
   authenticateCaller(evidence: unknown): { key: DispatchSessionKey } | undefined
+  onWorkerAdmission?(admit: (target: Target, nativeInstance: string) => void): () => void
 }
 
 export function dispatchSessionAddress({ runtime, nativeId }: DispatchSessionAddress): string {
@@ -28,6 +29,7 @@ export function requireDispatchTarget(sessions: DispatchSessionPort | undefined,
   return {
     assigneeHandle: dispatchSessionAddress(writer.key),
     processIncarnation: writer.key.openId,
+    nativeInstance: writer.nativeInstance ?? null,
     channel: writer.channel,
     cursor: resolved.target.cursor ?? null
   }

@@ -1,5 +1,10 @@
 import type { MessageType } from '../orchestration-records'
 
+export const NO_STRUCTURED_MAIL_RESERVATION = `NOT EXISTS (
+  SELECT 1 FROM structured_mail_sends
+  WHERE mailbox_handle = messages.to_handle AND message_id = messages.id
+)`
+
 export type UndeliveredInboxOptions = {
   excludeTypes?: readonly string[]
   excludeIds?: readonly string[]
@@ -17,10 +22,7 @@ export function undeliveredInboxQuery(
     'read = 0',
     'delivered_at IS NULL',
     "delivery_contract = 'current_delivery'",
-    `NOT EXISTS (
-      SELECT 1 FROM structured_mail_sends
-      WHERE mailbox_handle = messages.to_handle AND message_id = messages.id
-    )`
+    NO_STRUCTURED_MAIL_RESERVATION
   ]
   const params: (string | number)[] = [toHandle]
   if (types?.length) {

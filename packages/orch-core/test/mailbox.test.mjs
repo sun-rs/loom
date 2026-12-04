@@ -108,6 +108,27 @@ test('structured send retirement affects only the current reservation', t => {
   assert.equal(db.getStructuredMailSend(params.mailboxHandle, stored.id), undefined)
 })
 
+test('invariant [persistence] a send reserved after manual selection keeps custody through ack', t => {
+  const path = pathFor(t)
+  const db = new OrchestrationDb(path)
+  const transport = new OrchestrationDb(path)
+  t.after(() => { db.close(); transport.close() })
+  const { params, message } = setup(db)
+  for (const id of ['reserved', 'ordinary']) db.insertMessage({ ...message, id })
+  const claim = db.getOrCreateMailboxDelivery(params)
+  const hold = { mailbox_handle: params.mailboxHandle, message_id: 'reserved',
+    session_id: 'session', operation_id: 'write', minted_at_ms: 1 }
+  assert.equal(transport.reserveStructuredMailSend(hold), true)
+  const taker = sessionMailTaker('manual')
+  const ack = db.acknowledgeMailboxDelivery({ ...params, deliveryId: claim.delivery.id, taker })
+  assert.deepEqual(JSON.parse(ack.delivery.message_ids), ['ordinary'])
+  assert.equal(db.getMessageById('reserved').read, 0)
+  assert.equal(db.takeMailboxDelivery({ ...params, taker }), undefined)
+  assert.equal(transport.releaseStructuredMailSend(hold), true)
+  assert.equal(db.takeMailboxDelivery({ ...params, taker }).messages[0].id, 'reserved')
+  assert.equal(transport.reserveStructuredMailSend(hold), false)
+})
+
 test('an answered replacement gate releases a task after timeout and preserves the old gate', t => {
   const db = new OrchestrationDb(pathFor(t))
   t.after(() => db.close())

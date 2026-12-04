@@ -148,7 +148,7 @@ function selectMailboxDelivery(
     const existing = requireDeliveryRaw(db, outstanding.id)
     return {
       delivery: exposeDeliveryTimestamps(existing),
-      messages: db.getDeliveryMessages(existing),
+      messages: loadMailboxMessagesByIds(db, JSON.parse(existing.message_ids) as string[], true),
       replayed: true
     }
   }
