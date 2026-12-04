@@ -117,17 +117,25 @@ function markdownText(text) {
   return text.replace(/[\\`*_{}\[\]<>]/g, '\\$&');
 }
 
-export function renderSkillIndex(manifest, { role, topic, all = false } = {}) {
+/** @returns {{ role: string, topics: { topic: string, commands: { path: string[], summary: string }[] }[] }[]} */
+export function skillSections(manifest, { role, topic, all = false } = {}) {
   if (role !== undefined && !manifest.roles.includes(role)) throw new RangeError('Unknown role ' + role);
-  const lines = ['# ' + manifest.program + ' command index'];
-  for (const name of role === undefined ? manifest.roles : [role]) {
+  return (role === undefined ? manifest.roles : [role]).map(name => {
     const commands = manifest.commands.filter(entry => entry.path.length && visible(entry, { role: name, all }) && entry.skillTopics?.length);
     const topics = [...new Set(commands.flatMap(entry => entry.skillTopics))].sort();
-    const sections = topics.filter(key => topic === undefined || topic === key);
-    if (sections.length) lines.push('', '## ' + name);
-    for (const key of sections) {
+    return { role: name, topics: topics.filter(key => topic === undefined || topic === key).map(key => ({
+      topic: key, commands: commands.filter(entry => entry.skillTopics.includes(key)),
+    })) };
+  }).filter(section => section.topics.length);
+}
+
+export function renderSkillIndex(manifest, { role, topic, all = false } = {}) {
+  const lines = ['# ' + manifest.program + ' command index'];
+  for (const section of skillSections(manifest, { role, topic, all })) {
+    lines.push('', '## ' + section.role);
+    for (const { topic: key, commands } of section.topics) {
       lines.push('', '### ' + key, '');
-      for (const entry of commands.filter(command => command.skillTopics.includes(key))) {
+      for (const entry of commands) {
         const example = shownExamples(entry, { all })[0];
         lines.push('- ' + markdownCode(usage(manifest, entry, { all })) + ' — ' + markdownText(entry.summary) +
           (example ? ' Example ' + markdownCode(exampleCommand(manifest, entry, example)) + '.' : ''));
