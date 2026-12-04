@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createCubeMemory, type CubeMemoryOptions } from '@loom/app-memory/cube';
-import { cubeRuntimes, type CubeRegistry } from '@loom/cube';
+import { cubeRuntimes, isTuiSession, type CubeRegistry } from '@loom/cube';
 import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
+import type { IncidentOptions } from '@loom/orch-oa';
 import { roleCore } from '../lib/role-skill.mjs';
 import { mailCommands } from './mail.ts';
 
@@ -54,7 +55,7 @@ export type RoleSlot = { id: string } & ({ role: 'super' | 'auditor'; runId?: st
   { role: 'leader' | 'worker'; runId: string });
 type Scope = { project: string; runId?: string; dispatchId?: string; taskId?: string };
 export type RoleBinding = Readonly<{ id: string; role: Role; project: string; runId?: string; key: Key; generation: string }>;
-type Active = { binding: RoleBinding; caller: Caller; session: Session };
+type Active = { binding: RoleBinding; caller: Caller; session: Session; consumerGeneration?: number };
 type Pending = { keys: Key[]; ready: PromiseWithResolvers<boolean> };
 type Checkout = { cwd: string; writePaths: readonly string[] };
 type Checkpoint = Checkout & { base: string };
@@ -76,6 +77,19 @@ export type LoomAppOptions = {
   oa?: false | (Omit<OA, 'incidents'> & { incidents?: Omit<IncidentOptions, 'escalation' | 'finalRecipient'> | false });
   workerCheckout?: (binding: RoleBinding) => Checkout | undefined;
 };
+
+async function awaitNativeIdle(session: Session) {
+  if (!isTuiSession(session) || session.nativeStatus().state === 'idle') return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const check = () => {
+    const state = session.nativeStatus().state;
+    if (state === 'idle' || state === 'closed' || 'released' in session.status().value) resolve();
+  };
+  const unsubscribe = session.rawEvents(check, session.cursor());
+  const timer = setTimeout(resolve, 10_000);
+  try { check(); await promise; } finally { clearTimeout(timer); unsubscribe(); }
+  if (session.nativeStatus().state !== 'idle') throw new Error('Role startup requires native idle');
+}
 
 export function createLoomApp({ project, history, cube = cubeRuntimes({ history }), delivery, oa, memory, workerCheckout }: LoomAppOptions) {
   if (!project.trim()) throw new Error('Loom requires a project');
@@ -104,11 +118,20 @@ export function createLoomApp({ project, history, cube = cubeRuntimes({ history 
   if (!core || !sessions || !coordinator || !transport) throw new Error('Loom requires Orch delivery and history');
   const live: LiveOrch = { core, sessions, coordinator, delivery: transport };
 
+  function coordinatedRun(runId: string, key: Key) {
+    return core!.getCoordinatedRun({ orcaSessionId: dispatchSessionAddress(key), paneKey: null, terminalHandle: null }, runId);
+  }
   function who(evidence: unknown) {
     if (closing) return;
     const current = sessions!.authenticateCaller(evidence);
     const entry = current && [...active.values()].find(({ caller }) => caller === current);
-    return entry && !('released' in entry.session.status().value) ? entry.binding : undefined;
+    if (!entry || 'released' in entry.session.status().value) return;
+    const { binding, consumerGeneration } = entry;
+    if (binding.role === 'leader') {
+      const run = coordinatedRun(binding.runId!, binding.key);
+      if (!run || run.consumer_generation !== consumerGeneration) return;
+    }
+    return binding;
   }
   function forKey(key: Address & { openId?: string }) {
     const match = [...active.values()].find(({ binding }) => binding.key.openId === key.openId &&
@@ -171,8 +194,9 @@ export function createLoomApp({ project, history, cube = cubeRuntimes({ history 
         session = await opening.run(pending, open);
         const [key] = pending.keys;
         if (closing || pending.keys.length !== 1 || key.nativeId !== session.id) throw new Error('Missing current runtime observation');
+        await awaitNativeIdle(session);
         const target = sessions!.resolveTarget(key, { openId: key.openId });
-        if (target.kind !== 'live' || [...active.values()].some(entry => entry !== prior &&
+        if (closing || target.kind !== 'live' || [...active.values()].some(entry => entry !== prior &&
             dispatchSessionAddress(entry.binding.key) === dispatchSessionAddress(key))) throw new Error('Runtime observation is unavailable');
         const sent = await session.prompt(prompt, { inputId: generation, origin: { kind: 'notification' } });
         if (closing || sent.kind !== 'accepted') throw new Error('Role startup was not accepted');
@@ -180,7 +204,14 @@ export function createLoomApp({ project, history, cube = cubeRuntimes({ history 
         if (closing) throw new Error('App closed during role startup');
         const caller = sessions!.bind(target.target);
         if (!caller) throw new Error('Runtime observation was replaced');
-        active.set(id, { binding: Object.freeze({ id, role, runId, project, key: caller.key, generation }), caller, session });
+        let consumerGeneration: number | undefined;
+        if (role === 'leader') {
+          const run = coordinatedRun(runId, caller.key) ??
+            core!.bindRun({ runId, coordinatorOrcaSessionId: dispatchSessionAddress(caller.key) });
+          if (!run) throw new Error('Run is unavailable');
+          consumerGeneration = run.consumer_generation;
+        }
+        active.set(id, { binding: Object.freeze({ id, role, runId, project, key: caller.key, generation }), caller, session, consumerGeneration });
         pending.ready.resolve(true);
         return caller;
       } catch (error) { await session?.dispose(); throw error; }
