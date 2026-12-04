@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { RawEvent, TokenTotals } from '@botiverse/oar';
-import type { LoomAppOptions, RoleBinding } from './orchestrator.ts';
+import type { AppOrchestrator, LoomAppOptions, RoleBinding } from './orchestrator.ts';
 
 const tokenFields = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const;
 const roles = ['worker', 'leader', 'auditor'] as const;
@@ -8,8 +8,14 @@ type Field = typeof tokenFields[number];
 type Tokens = Record<Field, number | null>;
 type UsageQuery = { project?: string; run?: string; since?: number; until?: number };
 type History = LoomAppOptions['history'];
+type Core = NonNullable<AppOrchestrator['core']>;
+export type UsageProvider = { vendor: string; rates?: { input: number; cacheRead: number; output: number } };
+const providers: Record<string, string> = { codex: 'OpenAI', 'codex-hosted': 'OpenAI', claude: 'Anthropic' };
+const thresholds = { 'first-dispatch': 10, review: 5, incident: 5 } as const;
+const uncached = (tokens: Tokens) => tokens.input === null || tokens.cacheRead === null || tokens.cacheRead > tokens.input
+  ? null : tokens.input - tokens.cacheRead;
 type Turn = {
-  id: string; at: number; cursor: number; span?: string; ended: boolean; gap: boolean;
+  id: string; inputId?: string; at: number; cursor: number; span?: string; ended: boolean; gap: boolean;
   before?: TokenTotals; after?: TokenTotals; sourceCursor?: number; tokenSource?: string;
   calls: number | null; callCursor?: number;
 };
@@ -66,6 +72,7 @@ function readTurns(history: History, key: RoleBinding['key']) {
     };
     if (record.kind === 'request' && record.direction === 'toRuntime' && record.body.kind === 'prompt') {
       current = rows.get(record.id) ?? start(record.id);
+      current.inputId = record.body.inputId ?? record.id;
     }
     if (record.kind === 'response' && record.body.kind === 'rejected' && current?.id === record.requestId && !current.sourceCursor && !current.span) {
       rows.delete(current.id);
@@ -128,7 +135,7 @@ function sum(values: readonly (number | null)[]) {
 }
 
 export function createUsageMeter(project: string, database: string, history: History,
-  report = (error: unknown) => process.emitWarning(String(error))) {
+  report = (error: unknown) => process.emitWarning(String(error)), core?: Core) {
   const path = database === ':memory:' ? database : `${database}.role-usage.sqlite`;
   const db = new DatabaseSync(path, { open: false });
   let opened = false, closed = false;
@@ -146,10 +153,10 @@ export function createUsageMeter(project: string, database: string, history: His
     } catch (error) { db.close(); throw error; }
   }
   return {
-    bind(binding: RoleBinding) {
+    bind(binding: RoleBinding, provider?: UsageProvider) {
       const { runtime, nativeId, openId } = binding.key;
       try {
-        open().prepare('INSERT OR IGNORE INTO bindings VALUES (?, ?, ?, ?, ?)').run(project, runtime, nativeId, openId, JSON.stringify(binding));
+        open().prepare('INSERT OR IGNORE INTO bindings VALUES (?, ?, ?, ?, ?)').run(project, runtime, nativeId, openId, JSON.stringify({ ...binding, provider }));
       } catch (error) {
         unrecorded.add(binding.role);
         try { report(error); } catch (callbackError) { process.emitWarning(String(callbackError)); }
@@ -160,16 +167,35 @@ export function createUsageMeter(project: string, database: string, history: His
       if (query.project !== undefined && query.project !== project) throw new RangeError('项目不匹配。');
       if (!count(since) || !(count(until) || until === Infinity) || until <= since) throw new RangeError('无效的用量时间范围。');
       const gaps = new Set(unrecorded);
+      const firstDispatch = new Map<string, number>(), messages = new Map<string, string>();
+      if (core) for (let after = 0, page; (page = core.events.read(after)).length; after = page.at(-1)!.sequence) {
+        for (const event of page) {
+          if (event.type === 'dispatch.claimed' && event.runId && !firstDispatch.has(event.runId))
+            firstDispatch.set(event.runId, event.at);
+          if (event.type === 'turn.started' && event.attemptId && event.openId)
+            messages.set(JSON.stringify([event.openId, event.attemptId]), event.objectId);
+        }
+      }
       const bindings = open().prepare('SELECT binding FROM bindings WHERE project = ? ORDER BY rowid').all(project);
       const turns = bindings.flatMap(({ binding }) => {
-        const { key, runId, role, id } = JSON.parse(String(binding)) as RoleBinding;
+        const { key, runId, role, id, provider } = JSON.parse(String(binding)) as RoleBinding & { provider?: UsageProvider };
+        const vendor = provider?.vendor ?? providers[key.runtime] ?? '未知';
         if (run !== undefined && runId !== run) return [];
         const { rows, coverageGap } = readTurns(history, key);
         if (coverageGap) gaps.add(role);
         return rows.filter(turn => turn.at >= since && turn.at < until).map(turn => {
-          const tokens = tokensBetween(turn);
-          return { project, runId, role, slot: id, turn: turn.span ?? turn.id, at: turn.at,
-            requests: turn.ended && !turn.gap && turn.callCursor !== undefined ? turn.calls : null,
+          const tokens = tokensBetween(turn), input = uncached(tokens);
+          const requests = turn.ended && !turn.gap && turn.callCursor !== undefined ? turn.calls : null;
+          const messageId = messages.get(JSON.stringify([key.openId, turn.inputId ?? turn.span]));
+          const purpose = messageId && core?.getMessageById(messageId)?.type === 'escalation' ? 'incident' :
+            role === 'leader' && messageId?.startsWith('pilot-receipt:') ? 'review' :
+            role === 'leader' && runId && turn.at <= (firstDispatch.get(runId) ?? Infinity) ? 'first-dispatch' : undefined;
+          const rates = provider?.rates;
+          const equivalentUsd = rates && input !== null && tokens.output !== null && tokens.cacheRead !== null
+            ? (input * rates.input + tokens.output * rates.output + tokens.cacheRead * rates.cacheRead) / 1_000_000 : null;
+          return { project, runId, role, slot: id, turn: turn.span ?? turn.id, at: turn.at, vendor, requests,
+            uncachedInput: input, output: tokens.output, equivalentUsd,
+            warning: purpose && requests !== null && requests > thresholds[purpose] ? { purpose, requests, limit: thresholds[purpose] } : undefined,
             tokens, coverageGap: tokens.input === null || tokens.output === null,
             source: { key, turnCursor: turn.cursor, tokenCursor: turn.sourceCursor, requestCursor: turn.callCursor, tokenSource: turn.tokenSource },
           };
@@ -185,7 +211,16 @@ export function createUsageMeter(project: string, database: string, history: His
             tokens.cacheRead > tokens.input ? null : tokens.input + tokens.output - tokens.cacheRead,
           coverageGap: gaps.has(role) || rows.some(row => row.coverageGap) };
       });
-      return { project, turns, byRole };
+      const groups = Map.groupBy(turns, turn => JSON.stringify([turn.vendor, turn.role]));
+      const byVendor = [...groups.values()].map(rows => {
+        const { role, vendor } = rows[0];
+        const requests = sum(rows.map(row => row.requests));
+        return { role, vendor, turns: rows.length, requests, responsesPerTurn: requests === null ? null : requests / rows.length,
+          uncachedInput: sum(rows.map(row => row.uncachedInput)), output: sum(rows.map(row => row.output)),
+          equivalentUsd: rows.every(row => row.equivalentUsd !== null) ? rows.reduce((sum, row) => sum + row.equivalentUsd!, 0) : null,
+          rawTokens: sum(rows.map(row => sum([row.tokens.input, row.tokens.output]))) };
+      });
+      return { project, turns, byRole, byVendor };
     },
     close() { closed = true; if (opened) db.close(); },
   };

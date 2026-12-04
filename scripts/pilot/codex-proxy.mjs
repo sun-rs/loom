@@ -7,8 +7,9 @@ import { codex, codexModel, limits } from './config.mjs';
 import { pilotRpcRefusal } from './codex-policy.mjs';
 
 const cwd = process.cwd();
-const state = JSON.parse(readFileSync(join(cwd, '.pilot-worker.json'), 'utf8'));
-const env = { ...process.env, CODEX_HOME: cwd, CODEX_SQLITE_HOME: cwd, RUST_LOG: 'off' };
+const runtime = process.env.CODEX_HOME;
+const state = JSON.parse(readFileSync(join(runtime, '.pilot-worker.json'), 'utf8'));
+const env = { ...process.env, CODEX_SQLITE_HOME: runtime, RUST_LOG: 'off' };
 for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY', 'CODEX_ACCOUNT', 'NODE_OPTIONS']) delete env[key];
 
 // The managed research launcher already confines this process and its tools
@@ -23,13 +24,13 @@ const backend = spawn(codex, [
 ], { env, stdio: ['pipe', 'pipe', 'ignore'] });
 
 function ledger(event) {
-  writeFileSync(join(cwd, '.native-evidence.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n', { flag: 'a', mode: 0o600 });
+  writeFileSync(join(runtime, '.native-evidence.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n', { flag: 'a', mode: 0o600 });
 }
 function book() {
   // App admission accounts for the shared limit. The proxy also checks
   // its own native starts and the deadline before sending a turn.
   if (Date.now() >= state.deadline || used >= state.turns || state.turns > limits.codex) return false;
-  const fd = openSync(join(cwd, `.turn-${++used}`), 'wx', 0o600);
+  const fd = openSync(join(runtime, `.turn-${++used}`), 'wx', 0o600);
   closeSync(fd);
   ledger({ label: 'codex.turn.start', number: used });
   return true;

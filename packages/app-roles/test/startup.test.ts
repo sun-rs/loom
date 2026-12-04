@@ -60,6 +60,9 @@ test('managed TUI launch pins Claude, preserves agy argv and verifies the native
     oa: { directory: cwd, sender: { runtime: 'test', nativeId: 'app' } } };
   const override = { executable: ['claude-alias', '--resume'] };
   assert.throws(() => createLoomApp({ ...options, tui: { ...tui, ...override } }), /startup configuration/);
+  assert.throws(() => createLoomApp({ ...options, approval: { ...approval, runtimes: {
+    leader: { runtime: 'agy', mode: 'tui', permissionMode: 'dangerously-skip-permissions' },
+  } } }), /skip-permissions requires the managed role sandbox/);
   const app = createLoomApp(options);
   t.after(async () => { await app.close(); history.close(); });
   const audit = { id: 'audit', role: 'auditor' } as const;

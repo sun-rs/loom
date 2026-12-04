@@ -1,4 +1,5 @@
 {
   "leader": { "permissionMode": "dangerously-skip-permissions" },
-  "auditor": { "permissionMode": "dangerously-skip-permissions" }
+  "auditor": { "permissionMode": "dangerously-skip-permissions" },
+  "decisions": { "autoResolveDefaults": true }
 }

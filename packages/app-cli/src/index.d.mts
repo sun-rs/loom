@@ -9,7 +9,7 @@ type Invocation = Base & ({ kind: 'help'; exitCode?: never } |
   { kind: 'command'; values: Record<string, string | boolean | string[] | undefined>;
     params: Record<string, string | string[] | undefined>; positionals: string[]; exitCode?: never });
 type List = { title?: string; columns: readonly string[]; rows: readonly (readonly unknown[])[]; empty?: string };
-type Result = { human?: string | List; jsonDocument?: string | Buffer; warnings?: string[]; exitCode?: number; error?: ErrorInfo };
+type Result = { human?: string | List; jsonDocument?: string | Buffer; warnings?: readonly string[]; exitCode?: number; error?: ErrorInfo };
 export function loadManifest(source: string | Manifest): Manifest;
 export function validateManifest(value: unknown): true;
 export function parseInvocation(manifest: Manifest, argv: string[], view?: View): Invocation;

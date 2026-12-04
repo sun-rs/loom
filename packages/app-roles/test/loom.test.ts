@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,6 +11,8 @@ import { runCli } from '@loom/app-cli/cli';
 import { roleCore } from '@loom/app-roles';
 import { appP1Candidate, createLoomApp, type ProjectApproval, type Role, type RoleAction } from '@loom/app-roles/orchestrator';
 import { scriptedSession } from '../../orch-delivery/test/scripted.ts';
+import { researchRpc } from '../src/research-rpc.mjs';
+import { createResearchMemory } from '../src/research-memory.mjs';
 
 const project = 'app-b';
 const charterSha256 = 'a'.repeat(64);
@@ -203,8 +206,13 @@ test('status and CLI share the overdue user decision without a model write', asy
   t.after(async () => { await app.close(); history.close(); rmSync(dir, { recursive: true, force: true }); });
   const run = app.core.createRun({ objective: 'Decision' });
   await app.roles.start({ id: 'leader', role: 'leader', runId: run.id }, () => open(agent));
-  const item = app.oa!.add({ owner: 'user', type: 'decision', subject: '批准后续研究', delayMs: 0 });
+  assert.throws(() => app.oa!.add({ owner: 'user', type: 'decision', subject: '绕过 SLA', delayMs: 0 }), /app.decisions/);
+  const item = app.decisions.request({ kind: 'authorization', question: '批准后续研究', defaultAnswer: '继续' });
+  assert.equal(item.status, 'open');
+  assert.ok(item.dueAt - Date.now() > 60_000);
+  const clock = t.mock.method(Date, 'now', () => item.dueAt);
   assert.equal(await due.promise, item.id);
+  clock.mock.restore();
   const incident = app.oa!.incidents!.list().find(row => row.subject === item.id)!;
   assert.deepEqual(incident.route, ['user']);
   assert.equal(app.oa!.incidents!.ack(incident.id, 'user', { tier: 0, noticeId: incident.notices[0].id }), false);
@@ -213,14 +221,14 @@ test('status and CLI share the overdue user decision without a model write', asy
   const cli = async (...argv: string[]) => JSON.parse(String((await runCli([...argv, '--json'], app.readPorts)).stdout));
   assert.deepEqual((await cli('status')).decisions, app.status().decisions);
   assert.equal((await cli('status', '--section', 'decisions', '--id', item.id)).items[0].id, item.id);
-  assert.equal((await cli('todo', 'list', '--owner', 'user', '--overdue')).items[0].owner, 'user');
+  assert.equal((await cli('todo', 'list', '--owner', 'user')).items[0].owner, 'user');
   assert.equal((await cli('todo', 'show', item.id)).dueAt, item.dueAt);
-  app.oa!.done(item.id, '已裁决');
+  app.decisions.answer(item.id, '已裁决');
   const dueAt = Date.now() + 60_000;
   const reminders = Array.from({ length: 22 }, (_, index) => app.oa!.add({
     owner: 'user', subject: `普通提醒 ${index}`, dueAt,
   }));
-  const decision = app.oa!.add({ owner: 'user', type: 'decision', subject: '审批窗口', dueAt: dueAt + 1 });
+  const decision = app.decisions.request({ kind: 'authorization', question: '审批窗口' });
   assert.deepEqual((await cli('status')).decisions, { count: 1, ids: [decision.id] });
   assert.deepEqual((await cli('status', '--section', 'decisions')).items.map(({ id }: { id: string }) => id), [decision.id]);
   assert.deepEqual((await cli('status', '--section', 'decisions', '--id', reminders[0].id)).items, []);
@@ -770,4 +778,240 @@ test('invariant [persistence|idempotency] same Run mail and one consumer per ans
   const reopened = await start('leader', 'lead-slot', scriptedSession('lead', { complete: true }));
   assert.equal((await cli(reopened, 'reply', 'q', 'answer', '已确认')).status, 'turn completed');
   assert.equal(app.core.getMessageById('answer')?.reply_to, 'q');
+});
+
+function meteredRole(name: string, responses: (input: string) => number) {
+  let input = 0, output = 0, cacheRead = 0;
+  const role = scriptedSession(name, { write: ({ input: prompt, inputId }) => {
+    setImmediate(() => {
+      role.start(inputId);
+      role.echo(inputId, prompt);
+      for (let count = responses(prompt); count > 0; count--) {
+        input += 20;
+        cacheRead += 15;
+        output += 5;
+        role.kernel.frame({ type: 'thread/tokenUsage/updated',
+          native: { tokenUsage: { last: { inputTokens: 20, outputTokens: 5 } } },
+          events: [{ kind: 'usage', usage: { tokens: { input, output, cacheRead } } }] }, { spanId: inputId });
+      }
+      role.frame([{ kind: 'text_delta', phase: 'final_answer', messageId: inputId, text: 'Verified the signed fixture manifest.' }], inputId);
+      role.finish(inputId);
+    });
+  } });
+  return role;
+}
+
+for (const verdict of ['pass', 'reject']) test('app research RPC replays the full delivery chain · ' + verdict, { timeout: 8000 }, async t => {
+  const workspace = realpathSync(mkdtempSync('/tmp/loom-replay-'));
+  const target = join(workspace, 'target'), authoring = join(workspace, 'cards');
+  const evidenceRoot = join(workspace, 'evidence'), candidates = join(workspace, 'candidates');
+  const report = join(workspace, 'RESEARCH.md'), gateReport = join(workspace, 'AUDIT.md'), gateTaskId = 'REVIEW';
+  for (const dir of [target, authoring, evidenceRoot, candidates]) mkdirSync(dir);
+  const git = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: target, env: {}, encoding: 'utf8' }).trim();
+  git('init', '-q', '--template=', '--initial-branch=fixture');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'base', '--allow-empty');
+  const base = git('rev-parse', 'HEAD'), history = openHist(':memory:'), { cube, open } = fakeCube(history);
+  const errors: unknown[] = [], superNotices: string[] = [], log: { event: string; evidence: unknown }[] = [];
+  const app = createLoomApp({ project, approval, currentCharterSha256, history, cube,
+    workerCheckout: actor => ({ cwd: target, writePaths: [join(evidenceRoot, actor.id)] }),
+    delivery: { db: ':memory:', onError: error => errors.push(error) },
+    oa: { directory: workspace, sender: address('app'), cards: {}, incidents: {} },
+    usageProviders: { leader: { vendor: 'Fixture-A', rates: { input: 2, cacheRead: 0.1, output: 10 } },
+      auditor: { vendor: 'Fixture-B' } },
+    decisions: { autoResolveDefaults: verdict === 'reject' },
+    notifySuper: intent => { superNotices.push(intent.id); },
+  });
+  t.after(async () => { try { await app.close(); } finally { history.close(); rmSync(workspace, { recursive: true, force: true }); } });
+  const { id: runId } = app.core.createRun({ objective: 'Research the signed fixtures' });
+  const worker = scriptedSession('research-worker', { complete: true });
+  const leader = meteredRole('research-leader', input => input.includes('fixture-goal') ? 11 : input.includes('pilot-receipt:') ? 6 : 1);
+  const auditor = meteredRole('research-auditor', () => 1);
+  const bindings = new Map<string, Awaited<ReturnType<typeof app.roles.start>>>();
+  const inboxes = new Map([['auditor', { directory: 'fixture-auditor-rpc' }]]);
+  for (const [role, agent] of [['auditor', auditor], ['leader', leader]] as const) {
+    bindings.set(role, await app.roles.start({ id: role, role, runId }, () => open(agent)));
+  }
+  const roleAddress = (id: string) => dispatchSessionAddress(bindings.get(id)!.key);
+  const mail = (input: Omit<Parameters<typeof app.core.insertMessage>[0], 'runId' | 'from'> & { runId?: string; from?: string }) =>
+    app.core.insertMessage({ runId, from: 'fixture-app', ...input });
+  const snapshot = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
+  const record = (event: string, evidence: unknown) => log.push({ event, evidence });
+  const source = { kind: 'delivery', id: 'fixture-goal' };
+  const extracts: unknown[] = [];
+  const memory = createResearchMemory({ workspace, storageDir: join(workspace, 'memory'), project, app, history, log: record,
+    limits: { memoryTokens: 12_000, memoryCalls: 5 }, provider: { model: 'fixture', async extract(request: unknown) {
+      extracts.push(request);
+      return { proposals: [
+        { id: 'manifest-fixture', action: 'add', scope: 'project', source, title: 'Signed fixture manifests',
+          body: 'Why: Signed manifests preserve fixture evidence.\nHow to apply: Verify the signed manifest before each review.' },
+        { id: 'digest-fixture', action: 'add', scope: 'project', source, title: 'Record fixture digests',
+          body: 'Why: Digests preserve receipts.\nHow to apply: Record the fixture digest in the review report.' },
+      ] };
+    } },
+  });
+  let passed = 0;
+  const rpc = researchRpc({ app, runId, workspace, target, base, authoring, evidenceRoot, report, candidates, gateReport, gateTaskId,
+    bindings, inboxes, cli: (directory: string) => directory, log: record, safeError: String, snapshot, mail, roleAddress, memory,
+    async startWorker(task: { id: string }) {
+      bindings.set(task.id, await app.roles.start({ id: task.id, role: 'worker', runId }, () => open(worker)));
+    },
+    onPass() { passed++; },
+  });
+  const tested = new Map<string, Set<string>>(), id = 'CARD-1';
+  const invoke = async (role: 'leader' | 'auditor' | 'worker', ...args: string[]) => {
+    const output = await rpc.execute(role === 'worker' ? id : role, role, args);
+    assert.equal(output.exitCode, 0, String(output.stdout || output.stderr));
+    const commands = tested.get(role) ?? new Set();
+    commands.add(args[0] === 'status' ? 'status' : args.slice(0, 2).join(' '));
+    tested.set(role, commands);
+    return JSON.parse(String(output.stdout));
+  };
+  const delivered = async (messageId: string) => {
+    for (let i = 0; i < 100; i++) {
+      const events = app.core.events.read(0, 500).filter(event => event.objectId === messageId);
+      if (events.some(event => event.type === 'turn.completed')) {
+        assert.ok(events.some(event => event.type === 'mail.received'), messageId);
+        return;
+      }
+      await delay(10);
+    }
+    assert.fail('Missing completed delivery ' + messageId);
+  };
+  mail({ id: source.id, from: 'user', to: 'run:' + runId, subject: 'Research objective',
+    body: 'Verify the signed manifest and record the fixture digest.', type: 'status' });
+  await delivered(source.id);
+  const usage = app.usage();
+  const first = usage.turns.find(turn => turn.role === 'leader')!;
+  assert.deepEqual([first.vendor, first.uncachedInput, first.output, first.equivalentUsd],
+    ['Fixture-A', 55, 55, (55 * 2 + 165 * 0.1 + 55 * 10) / 1_000_000]);
+  assert.equal(first.warning?.purpose, 'first-dispatch');
+  assert.match((await runCli(['status'], app.readPorts, { stderr: { isTTY: true } })).stderr, /\x1b\[33m.*首派前/);
+  await memory.tick();
+  const out = join(evidenceRoot, id), face = join(authoring, id + '.json');
+  const spec = JSON.stringify({ ...JSON.parse(cardTemplate(out)), prerequisites: '通过首检' });
+  writeFileSync(face, spec);
+  const card = await invoke('leader', 'card', 'start', id, '--cwd', target, '--base', base, '--path', face, '--write-path', out, '--spec', spec, '--json');
+  for (let i = 0; i < 100 && app.core.getDispatchContext(id)?.status === 'pending'; i++) {
+    await app.coordinator.tick(runId, id);
+    await delay(5);
+  }
+  assert.equal(app.core.getDispatchContext(id)?.status, 'dispatched');
+  assert.equal((await invoke('worker', 'card', 'check', id, '--json')).checked, true);
+  await invoke('worker', 'card', 'show', id, '--json');
+  writeFileSync(join(out, 'evidence.log'), 'Signed fixture checked.');
+  const receipt = 'DONE CARD-1\nSigned fixture checked.\nLeftovers & deviations: none';
+  const done = await invoke('worker', 'card', 'report', id, '--dispatch', card.dispatchId, '--receipt', receipt, '--json');
+  assert.equal(done.state, 'review');
+  await delivered('pilot-receipt:' + card.dispatchId + ':' + snapshot(receipt).slice(0, 12));
+  assert.ok(app.usage().turns.some(turn => turn.warning?.purpose === 'review' && turn.requests === 6));
+  assert.equal((await invoke('leader', 'card', 'show', id, '--json')).receipt, receipt);
+  await invoke('leader', 'card', 'accept', id, '--json');
+  for (const role of ['leader', 'worker', 'auditor'] as const) await invoke(role, 'status', '--json');
+  assert.throws(() => rpc.execute(id, 'worker', ['gate', 'pack']), /权限/);
+  assert.throws(() => rpc.execute('leader', 'leader', ['mem', 'approve', 'foreign']), /权限/);
+  writeFileSync(report, '[证据](evidence/CARD-1/evidence.log)\n');
+  for (const name of ['A', 'B', 'C']) writeFileSync(join(candidates, name + '.md'), '[证据](../evidence/CARD-1/evidence.log)\n');
+  const gate = await invoke('leader', 'gate', 'pack');
+  assert.equal((await invoke('leader', 'gate', 'pack')).id, gate.id);
+  await delivered(gate.id);
+  assert.equal(auditor.writes.filter(write => write.input.includes(gate.id)).length, 1);
+  assert.match(auditor.writes[0].input, /gate-judgment/);
+  assert.match(auditor.writes[0].input, /mem list/);
+  writeFileSync(gateReport, 'Fixture review complete.');
+  assert.equal((await invoke('auditor', 'gate', verdict, gate.id)).status, verdict);
+  await delivered('pilot-gate-result:' + gate.id);
+  await memory.tick();
+  assert.ok(extracts.length >= 2, JSON.stringify(log));
+  assert.equal(passed, verdict === 'pass' ? 1 : 0);
+  assert.equal(app.core.getGate(gate.id)?.status, 'resolved');
+  for (const role of ['leader', 'auditor'] as const) {
+    const memoryItem = (await invoke(role, 'mem', 'write', 'Fixture convention', 'Always retain the fixture receipt.', report)).item;
+    assert.equal((await invoke(role, 'mem', 'show', memoryItem.id)).item.id, memoryItem.id);
+    assert.ok((await invoke(role, 'mem', 'search', 'Fixture')).rows.length);
+    await invoke(role, 'mem', 'index');
+  }
+  const proposals = (await invoke('auditor', 'mem', 'list')).proposals;
+  assert.deepEqual(proposals.map((proposal: { id: string }) => proposal.id).sort(), ['digest-fixture', 'manifest-fixture']);
+  await invoke('auditor', 'mem', 'approve', 'manifest-fixture');
+  await invoke('auditor', 'mem', 'reject', 'digest-fixture', 'Duplicate');
+  assert.match(JSON.stringify(await invoke('leader', 'mem', 'search', 'Signed fixture')), /Signed fixture manifests/);
+  assert.match(await memory.startup({ id: 'fresh-leader', role: 'leader' }), /Signed fixture manifests/);
+  const decision = await invoke('leader', 'decision', 'request', 'Review another part?', 'No');
+  assert.equal(decision.state, verdict === 'pass' ? 'open' : 'done');
+  assert.equal(log.filter(row => row.event === 'user.proxy').length, verdict === 'pass' ? 0 : 1);
+  assert.deepEqual(superNotices, []);
+  assert.deepEqual(app.oa!.incidents!.list(), []);
+  assert.deepEqual(errors, []);
+  for (const role of ['leader', 'auditor', 'worker'] as const) {
+    const otherGate = verdict === 'pass' ? 'gate reject' : 'gate pass';
+    assert.deepEqual([...tested.get(role)!].sort(), rpc.commands(role).filter((command: string) => command !== otherGate).sort());
+  }
+  await memory.close();
+});
+
+test('OA sends business timeouts to Leader then Auditor, and stalled delivery or Worker exit to operations', { timeout: 8000 }, async t => {
+  const dir = realpathSync(mkdtempSync('/tmp/loom-routes-'));
+  const git = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: dir, env: {}, encoding: 'utf8' }).trim();
+  git('init', '-q', '--template=', '--initial-branch=fixture');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'base', '--allow-empty');
+  const history = openHist(':memory:'), { cube, open } = fakeCube(history);
+  const superNotices: string[] = [], userNotices: string[] = [];
+  const app = createLoomApp({ project, approval, currentCharterSha256, history, cube, delivery: { db: ':memory:' },
+    oa: { directory: dir, sender: address('app'), cards: { reviewMs: 10 }, incidents: {
+      notifyDeliveryAfter: 100, confirmAfter: 30, finalNotifier: intent => { userNotices.push(intent.id); },
+    } },
+    workerCheckout: () => ({ cwd: dir, writePaths: [dir] }),
+    notifySuper: intent => { superNotices.push(intent.id); },
+  });
+  t.after(async () => { try { await app.close(); } finally { history.close(); rmSync(dir, { recursive: true, force: true }); } });
+  const { id: runId } = app.core.createRun({ objective: 'Incident fixture' });
+  const leader = meteredRole('leader-route', () => 6);
+  const auditor = meteredRole('auditor-route', () => 6);
+  const worker = scriptedSession('worker-route', { complete: true });
+  const lead = await app.roles.start({ id: 'leader', role: 'leader', runId }, () => open(leader));
+  const review = await app.roles.start({ id: 'auditor', role: 'auditor', runId }, () => open(auditor));
+  const builder = await app.roles.start({ id: 'worker', role: 'worker', runId }, () => open(worker));
+  const id = 'STALLED-CARD', card = app.cards(lead), report = app.cards(builder);
+  const issued = await card('start', { id, cwd: dir, base: git('rev-parse', 'HEAD'), path: join(dir, 'card.json'),
+    'write-path': [dir], spec: cardTemplate(dir) });
+  const dispatch = issued.dispatchId!;
+  assert.ok((await report('check', { id })).checked);
+  const done = await report('report', { id, dispatch, receipt: 'DONE STALLED-CARD\nEvidence verified.\nLeftovers & deviations: none' });
+  assert.equal(done.state, 'review');
+
+  const until = async (condition: () => boolean, context: string) => {
+    for (let attempts = 0; attempts < 100; attempts++) {
+      if (condition()) return;
+      await delay(10);
+    }
+    assert.fail(context);
+  };
+  const oa = app.oa!;
+  await until(() => userNotices.length === 1, 'business timeout did not reach the user');
+  const reviewIncident = oa.incidents!.list().find(item => item.kind === 'todo-overdue')!;
+  assert.equal(oa.show(reviewIncident.subject)?.type, 'card-review');
+  assert.deepEqual(reviewIncident.route, [address(lead.key.nativeId), address(review.key.nativeId), 'user']);
+  assert.equal(leader.writes.length, 1);
+  assert.equal(auditor.writes.length, 1);
+  assert.equal(superNotices.length, 0);
+  await card('accept', { id });
+  const deliveryId = 'stalled-receipt';
+  const attempt = { eventId: 'fixture-mail-queued', type: 'mail.queued', objectId: deliveryId, runId, at: Date.now(),
+    attemptId: 'fixture-attempt', openId: lead.key.openId, from: address(builder.key.nativeId), to: address(lead.key.nativeId),
+    dispatchId: dispatch, taskId: id } as const;
+  app.core.transaction(() => {
+    app.core.events.append(attempt);
+    app.core.events.append({ ...attempt, eventId: 'fixture-mail-stalled', type: 'mail.stalled', reason: 'safe retry exhausted' });
+  });
+  await until(() => superNotices.length === 1, 'delivery fault was not routed to operations');
+  worker.kernel.processExited(1, 'fixture Worker exited');
+  await until(() => superNotices.length === 2 && userNotices.length === 3, 'exit or delivery fallback was not routed');
+  const faults = oa.incidents!.list().filter(item => item.kind !== 'todo-overdue');
+  assert.deepEqual(faults.map(item => item.kind).sort(), ['delivery-failed', 'exited']);
+  for (const incident of faults) for (const notice of incident.notices.filter(notice => typeof notice.recipient !== 'string')) {
+    assert.equal(app.core.getMessageById(notice.id)?.delivery_contract, 'audit_only');
+  }
+  assert.deepEqual([leader.writes.length, auditor.writes.length, worker.writes.length], [1, 1, 1]);
+  assert.deepEqual(new Set(superNotices).size, 2);
+  assert.equal(app.usage().turns.filter(turn => turn.warning?.purpose === 'incident').length, 2);
 });
