@@ -15,7 +15,7 @@ export type MailWrite = { kind: 'accepted' | 'unknown'; reason?: string } | Abse
 export type MailEvidence = {
   accepted?: MailReceipt; observed?: MailReceipt; started?: MailReceipt
   completion?: MailReceipt & { outcome: { kind: string }; finalAnswer?: string }
-  refusal?: Absent; gap: boolean; replaced: boolean
+  refusal?: Absent & { drop?: MailReceipt }; gap: boolean; replaced: boolean
 }
 
 export interface StructuredMailTransport {
@@ -87,11 +87,13 @@ function reconcile(db: OrchestrationDb, row: StructuredMailSendRow, frozen: Froz
       if (db.getMessageById(id)?.read) db.retireStructuredMailSend(row)
       return
     }
-    const refusal = write?.kind === 'absent' ? write : evidence.refusal
-    if (refusal && !evidence.gap && !seen('mail.accepted')) {
-      if (refusal.retryable) {
-        if (current) db.releaseStructuredMailSend(row)
-        else db.retireStructuredMailSend(row)
+    const drop = evidence.refusal?.drop
+    const refusal = drop || write?.kind !== 'absent' ? evidence.refusal : write
+    if (refusal && !evidence.gap && (drop ? drop.inputId === inputId : !seen('mail.accepted')) &&
+        !seen('mail.received') && !seen('turn.started') && !seen('turn.completed')) {
+      if (drop) emit('mail.stalled', { ...drop, reason: refusal.reason })
+      if (drop || refusal.retryable) {
+        db.releaseStructuredMailSend(row)
         return 'retry'
       }
       emit('mail.stalled', { ...proof, reason: refusal.reason })

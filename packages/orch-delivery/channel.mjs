@@ -130,7 +130,9 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
   /** @type {Completion | undefined} */
   let completion;
   /** @type {Absent | undefined} */
-  let refusal, drop;
+  let refusal;
+  /** @type {import('@loom/orch-core').MailEvidence['refusal']} */
+  let drop;
   /** @type {Map<string, 'prompt' | 'queue'>} */
   const requests = new Map();
   const spans = new Set(), active = new Set(), turnIds = new Set();
@@ -189,8 +191,8 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
         started ??= proof;
       }
       const exactRequest = 'requestId' in event && event.requestId && requests.has(event.requestId);
-      if (event.kind === 'input_dropped' && (sameInput || exactRequest)) {
-        drop = /** @type {const} */ ({ kind: 'absent', reason: event.reason, retryable: false });
+      if (event.kind === 'input_dropped' && (event.inputId ? sameInput : exactRequest)) {
+        drop ??= { kind: 'absent', reason: event.reason, retryable: false, drop: proof };
       }
       if (event.kind === 'input_handled' && (sameInput || exactRequest)) {
         observed ??= proof;

@@ -189,11 +189,22 @@ test('a waiting question times out without consuming an answer for a superseded 
     timeoutMs: 0
   }
   assert.equal((await waitForQuestionAnswer(args)).timedOut, true)
-  const answer = db.insertMessage({ ...message, to: 'dispatch:d' })
+  const answer = db.insertMessage({ ...message, to: 'dispatch:d', body: 'yes' })
   row = { ...row, status: 'answered', answer_body: 'yes', answer_message_id: answer.id }
   await assert.rejects(waitForQuestionAnswer({ ...args, callerCurrent: () => false }), {
     code: 'consumer_fenced'
   })
   assert.deepEqual(bumps, ['dispatch:d'])
   assert.equal(db.getMessageById(answer.id).read, 0)
+  const reservation = { mailbox_handle: answer.to_handle, message_id: answer.id, session_id: 'asker',
+    operation_id: 'send', minted_at_ms: Date.now() }
+  assert.equal(db.reserveStructuredMailSend(reservation), true)
+  const waited = await waitForQuestionAnswer(args)
+  assert.equal(waited.deliveryStatus, 'reserved')
+  assert.equal(waited.answer, null)
+  assert.equal(db.getMessageById(answer.id).read, 0)
+  assert.equal(db.releaseStructuredMailSend(reservation), true)
+  assert.equal((await waitForQuestionAnswer(args)).answer, 'yes')
+  assert.equal((await waitForQuestionAnswer(args)).deliveryStatus, 'consumed')
+  assert.equal(db.reserveStructuredMailSend({ ...reservation, operation_id: 'later' }), false)
 })

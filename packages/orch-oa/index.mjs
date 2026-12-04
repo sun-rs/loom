@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { addressOf, createSources, reminderPrefix, sourceTypes } from './sources.mjs';
+import { addressOf, createSources, reminderPrefix, sessionAddress, sourceTypes } from './sources.mjs';
 import { openStore, readTodos } from './store.mjs';
 import { createDeliveryMonitor, monitorTypes } from './monitor.mjs';
 import { createIncidents } from './incidents.mjs';
@@ -84,21 +84,32 @@ export function createCubeReminders({
   let stateReady = false;
   let timer;
 
+  function personalRun(handle) {
+    const runId = `oa:${handle}`;
+    if (!core.getRun(runId)) core.insertRunRow(runId, { objective: 'OA 通知', coordinatorHandle: handle });
+    return runId;
+  }
+
   function sendNotice({ id, from, to, text }) {
     if (core.getMessageById(id)) return;
-    const handle = addressOf(to);
-    let runId = `oa:${handle}`, dispatch;
-    if (!core.getRun(runId)) {
-      dispatch = core.findActiveDispatchForAssignee(handle);
-      const existing = dispatch?.run_id ?? core.listRuns().runs.find(run => run.coordinator_handle === handle ||
-        run.coordinator_orca_session_id === handle && run.coordinator_orca_session_id_generation === run.consumer_generation)?.id;
-      if (existing) runId = existing;
-      else core.transaction(() => {
-        if (!core.getRun(runId)) core.insertRunRow(runId, { objective: 'OA 通知', coordinatorHandle: handle });
-      });
-    }
-    core.insertMessage({ id, runId, from: addressOf(from), to: dispatch ? `dispatch:${dispatch.id}` : `run:${runId}`,
-      subject: 'OA', body: text });
+    const runId = core.transaction(() => personalRun(addressOf(to)));
+    core.insertMessage({ id, runId, from: addressOf(from), to: `run:${runId}`, subject: 'OA', body: text });
+  }
+
+  function recoverDispatchNotices() {
+    core.transaction(() => {
+      for (const mailbox of core.getUndeliveredUnreadMailboxHandles()) {
+        if (!mailbox.startsWith('dispatch:')) continue;
+        const dispatch = core.getDispatchContextById(mailbox.slice(9));
+        if (!validAddress(sessionAddress(dispatch?.assignee_handle))) continue;
+        const excludeIds = core.getOutstandingMailboxDelivery(dispatch.run_id, mailbox)?.messageIds;
+        for (const mail of core.getUndeliveredUnreadMessages(mailbox, ['status'], { excludeIds })) {
+          if (mail.subject !== 'OA' || !mail.id.startsWith(reminderPrefix)) continue;
+          const runId = personalRun(dispatch.assignee_handle);
+          core.db.prepare('UPDATE messages SET run_id = ?, to_handle = ? WHERE id = ?').run(runId, `run:${runId}`, mail.id);
+        }
+      }
+    });
   }
 
   function assertOpen() {
@@ -381,6 +392,7 @@ export function createCubeReminders({
   }
 
   try {
+    recoverDispatchNotices();
     unsubscribeEvents = core.events.subscribe(schedule);
     unsubscribe = state.subscribe(({ current }) => observe(current));
     const ready = state.ready.then(() => { stateReady = true; for (const current of state.snapshot()) observe(current); });

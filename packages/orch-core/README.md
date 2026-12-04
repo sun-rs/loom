@@ -49,8 +49,9 @@ try {
 ## 邮箱、问答与决策门
 
 - `insertMessage` 将消息写入指定 Run，按 `sequence` 排序。`id` 可由调用方稳定提供。同 ID 和同载荷返回原消息，异载荷返回 `idempotency_conflict`。`replyTo` 必须指向同一 Run 的消息。
-- `getOrCreateMailboxDelivery` 预留有序批次。`acknowledgeMailboxDelivery` 按批次 ID 确认，重复确认返回原结果和 `duplicate: true`。`takeMailboxDelivery` 在一个事务内选批、记录首位问答接收者并确认。结构化发送预约占有的成员从选批、最终冻结和显式确认中排除，可靠的零写或撤回证据可以解除预约。提供 `operationId` 后，包括空批在内的结果均可按原 ID 重放。Run 和 Dispatch 邮箱在写事务内校验各自的消费者代次。
-- `connectStructuredMail` 按 Run 或 Dispatch 邮箱选信。每次预约在调用 Cube 前冻结 UUID、正文、`openId`、Hist 水位和消费者代次。明确零写可重排，写入不明保留预约供 Hist 对账。入队、传输受理、消费、开轮、完成和滞留与各自的邮箱状态在同一个事务写入 `db.events`。
+- `getOrCreateMailboxDelivery` 预留有序批次。`acknowledgeMailboxDelivery` 按批次 ID 确认，重复确认返回原结果和 `duplicate: true`。`takeMailboxDelivery` 在一个事务内选批、记录首位问答接收者并确认。结构化发送预约占有的成员从选批、最终冻结和显式确认中排除。提供 `operationId` 后，包括空批在内的结果均可按原 ID 重放。Run 和 Dispatch 邮箱在写事务内校验各自的消费者代次。
+- 每封邮件同一时刻只有一个消费者。`takeMailboxDelivery`、`waitForQuestionAnswer` 和 `connectStructuredMail` 通过同一个 SQLite 写锁竞争。手工先取时，自动通道零写。自动预约在先时，手工批次跳过该信，答复等待只返回 `deliveryStatus` 等交付信息。只有连续 Hist 中与原尝试匹配、没有收件或开轮证据的原生最终退回，或明确零写，才可用原 `operationId` 原子解除预约，由下一位消费者取一次。部分写入、超时和历史缺口保留预约。
+- `connectStructuredMail` 按 Run 或 Dispatch 邮箱选信。每次预约在调用 Cube 前冻结 UUID、正文、`openId`、Hist 水位和消费者代次。入队、传输受理、消费、开轮、完成和滞留与各自的邮箱状态在同一个事务写入 `db.events`。OA 个人通知从首次入队起使用人员会话地址对应的稳定邮箱，跨 Dispatch 结算和重开沿用同一通知 ID。
 - `createQuestion` 校验发问者绑定和 Dispatch 代次。`answerQuestion` 允许当前收件方提交答复。相同答案重放同一回复，异答返回 `answer_conflict`。`QuestionReconciler` 可根据会话事实补写未答通知，并在启动时重查持久化的待对账记录。`waitForQuestionAnswer` 的超时结束这次等待，问题可继续接受迟到的有效答复。
 - `createGate` 将 Task 置为 `blocked`。`resolveGate` 接受首个答案，并在门禁全部解决后按依赖状态推进至 `pending` 或 `ready`。`timeoutGate` 记录超时并保持阻塞。活动派发结束后可以建立门禁。传入 `consumer` 时，创建和解门均校验 Run 归属及代次。
 

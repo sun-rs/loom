@@ -51,7 +51,10 @@ test('opt-in delivery binds and unbinds the registry Session with shared Hist', 
   assert.ok([...history.read({ key: to })].some(row => row.key.openId === event.openId));
   const todo = oa.add({ owner: to, subject: '从 OA 通知', delayMs: 0 });
   while (!oa.show(todo.id)?.notificationIds?.length) await delay(10, undefined, { signal: t.signal });
-  assert.equal(db.getMessageById(oa.show(todo.id)!.notificationIds![0])?.to_handle, mail.to);
+  const noticeId = oa.show(todo.id)!.notificationIds![0];
+  const personalMailbox = `run:oa:${dispatchSessionAddress(to)}`;
+  assert.equal(db.getMessageById(noticeId)?.to_handle, personalMailbox);
+  assert.equal(db.getStructuredMailSend(personalMailbox, noticeId), undefined);
   db.insertMessage({ ...mail, id: 'offline' });
   await delay(30, undefined, { signal: t.signal });
   assert.equal(db.getStructuredMailSend(mail.to, 'offline'), undefined);

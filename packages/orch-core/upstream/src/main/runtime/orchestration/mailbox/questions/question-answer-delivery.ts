@@ -12,7 +12,6 @@ type QuestionState = {
   message_id: string
   dispatch_id: string
   status: 'pending' | 'answered' | 'closed'
-  answer_body: string | null
   answer_message_id: string | null
   told?: 'unanswered' | 'dropped' | null
 }
@@ -106,14 +105,10 @@ export async function waitForQuestionAnswer(args: {
       )
     }
     if (current.status === 'answered') {
-      // This caller shows the answer, so its Dispatch mail must not deliver it again.
-      if (current.answer_message_id) {
-        args.runtime
-          .getOrchestrationDb()
-          .markAsReadAndDelivered([current.answer_message_id], { kind: 'orca' })
-      }
+      const { body, deliveryStatus } = takeQuestionMail(args.runtime.getOrchestrationDb(), current, current.answer_message_id)
       return {
-        answer: current.answer_body,
+        answer: body ?? null,
+        ...(deliveryStatus && { deliveryStatus }),
         messageId: questionId,
         answerMessageId: current.answer_message_id,
         threadId: questionId,
@@ -127,10 +122,10 @@ export async function waitForQuestionAnswer(args: {
     // for a late answer.
     const notice = current.told ? unreadNotice(args.runtime, current) : undefined
     if (current.told && notice) {
-      args.runtime.getOrchestrationDb().markAsReadAndDelivered([notice.id], { kind: 'orca' })
+      const { body, deliveryStatus } = takeQuestionMail(args.runtime.getOrchestrationDb(), current, notice.id)
       return {
         ...unanswered,
-        notice: notice.body,
+        ...(deliveryStatus ? { deliveryStatus } : { notice: body }),
         told: current.told,
         timedOut: false,
         cancelled: false,
@@ -148,19 +143,31 @@ export async function waitForQuestionAnswer(args: {
   }
 }
 
+function takeQuestionMail(db: OrchestrationDb, question: QuestionState, id: string | null) {
+  return db.transaction(() => {
+    const mailbox = `dispatch:${question.dispatch_id}`
+    const message = id ? db.getMessageById(id) : undefined
+    if (!message || message.to_handle !== mailbox || message.delivery_contract !== 'current_delivery') {
+      return { deliveryStatus: 'unavailable' }
+    }
+    if (message.read) return { deliveryStatus: 'consumed' }
+    if (db.getStructuredMailSend(mailbox, message.id)) return { deliveryStatus: 'reserved' }
+    db.markAsReadAndDelivered([message.id], { kind: 'orca' })
+    return { body: message.body }
+  })
+}
+
 /** The unread notice telling this question's worker it went unanswered. */
 function unreadNotice(
   runtime: Pick<QuestionAnswerPort, 'getOrchestrationDb'>,
   question: QuestionState
-): { id: string; body: string } | undefined {
+): { id: string } | undefined {
   const row = runtime
     .getOrchestrationDb()
     .db.prepare(
-      `SELECT id, body FROM messages WHERE thread_id = ? AND to_handle = ? AND id <> ? AND read = 0
+      `SELECT id FROM messages WHERE thread_id = ? AND to_handle = ? AND id <> ? AND read = 0
        ORDER BY sequence DESC LIMIT 1`
     )
     .get(question.message_id, `dispatch:${question.dispatch_id}`, question.message_id)
-  return typeof row?.id === 'string' && typeof row.body === 'string'
-    ? { id: row.id, body: row.body }
-    : undefined
+  return typeof row?.id === 'string' ? { id: row.id } : undefined
 }

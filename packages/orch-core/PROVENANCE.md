@@ -22,7 +22,7 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `upstream/src/main/runtime/orchestration/db/pane-key-match.ts` | 裁剪 | `src/main/runtime/orchestration/db/pane-key-match.ts` | 保留 Run 的稳定 pane 匹配 |
 | `upstream/src/main/runtime/orchestration/db/row-column-lists.ts` | 裁剪 | `src/main/runtime/orchestration/db/row-column-lists.ts` | 保留 Run、Task、worker、mutation receipt、消息和批次的显式列投影 |
 | `upstream/src/main/runtime/orchestration/db/run-list-cursor.ts` | 原样 | `src/main/runtime/orchestration/db/run-list-cursor.ts` | — |
-| `upstream/src/main/runtime/orchestration/db/run-list-page.ts` | 裁剪 | `src/main/runtime/orchestration/db/run-list-page.ts` | 保留 Run 列表页和游标类型 |
+| `upstream/src/main/runtime/orchestration/db/run-list-page.ts` | 原样 | `src/main/runtime/orchestration/db/run-list-page.ts` | Run 列表页和游标类型 |
 | `upstream/src/main/runtime/orchestration/db/runs/run-binding.ts` | 裁剪 | `src/main/runtime/orchestration/db/runs/run-binding.ts` | 保留本地改绑及推进代次，事务内隔离旧批次并唤醒问答及传输 |
 | `upstream/src/main/runtime/orchestration/db/runs/run-coordinator-orca-session.ts` | 裁剪 | `src/main/runtime/orchestration/db/runs/run-coordinator-orca-session.ts` | 保留代次有效性，邮箱与调度共用 handle 或当前结构化地址的归属判定 |
 | `upstream/src/main/runtime/orchestration/db/runs/run-create.ts` | 裁剪 | `src/main/runtime/orchestration/db/runs/run-create.ts` | 保留本地插入，接可嵌套事务，删除邮箱历史与兼容标记 |
@@ -86,7 +86,7 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `upstream/src/main/runtime/orchestration/db/messages/mail-taker.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/mail-taker.ts` | 保留首位接收者戳记，使用调用方提供的本地会话身份 |
 | `upstream/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/mailbox-consumer.ts` | 保留本地 Run 和 Dispatch 消费者检查，移除远端附件 |
 | `upstream/src/main/runtime/orchestration/db/messages/mailbox-delivery-finalization.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/mailbox-delivery-finalization.ts` | 保留原批子集校验，最终冻结及显式确认在原写锁内复查结构化发送预约 |
-| `upstream/src/main/runtime/orchestration/db/messages/mailbox-routing-page.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/mailbox-routing-page.ts` | 保留本地消费批上限 |
+| `upstream/src/main/runtime/orchestration/db/messages/mailbox-routing-page.ts` | 原样 | `src/main/runtime/orchestration/db/messages/mailbox-routing-page.ts` | 邮箱路由类型和消费批上限 |
 | `upstream/src/main/runtime/orchestration/db/messages/message-batch-atomicity.test.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/message-batch-atomicity.test.ts` | 真实 SQLite 用例与断言，改用显式本地 Run |
 | `upstream/src/main/runtime/orchestration/db/messages/message-inbox.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/message-inbox.ts` | 保留查询和成批读写，移除 PTY、远端及桌面副作用 |
 | `upstream/src/main/runtime/orchestration/db/messages/message-insert.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/message-insert.ts` | 保留顺序、回复关联和批写事务，接本地 Run，按稳定 ID 校验重试载荷 |

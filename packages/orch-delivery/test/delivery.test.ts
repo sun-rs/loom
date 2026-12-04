@@ -97,6 +97,26 @@ if (crashDir) {
     assert.equal(end.evidence.finalAnswer, '只取最终答复');
   });
 
+  test('invariant [retry] a native queue drop returns an accepted input to the mailbox', options, async t => {
+    const f = fixture(directoryFor(t));
+    t.after(f.close);
+    const agent = scriptedSession(key.nativeId, { durable: true });
+    agent.start(undefined, 'unrelated');
+    await f.attach(agent);
+    const message = insert(f.db);
+    const first = await until(t, () => f.events().find(e => e.type === 'mail.accepted'));
+    assert.ok(first.attemptId);
+    agent.frame([{ kind: 'input_dropped', inputId: first.attemptId, reason: 'turn_interrupted' }]);
+    agent.finish(undefined, 'unrelated');
+    const second = await until(t, () => agent.writes[1]);
+    assert.notEqual(second.inputId, first.attemptId);
+    assert.equal(f.db.getStructuredMailSend(message.to_handle, message.id)?.operation_id, second.inputId);
+    assert.equal(f.events().find(e => e.type === 'mail.stalled')?.attemptId, first.attemptId);
+    agent.run(second.inputId, second.input);
+    await until(t, () => f.events().some(e => e.type === 'turn.completed'));
+    assert.deepEqual(f.events().filter(e => e.type === 'mail.received').map(e => e.attemptId), [second.inputId]);
+  });
+
   test('replays exact Hist evidence after SIGKILL without sending the reserved input again', options, async t => {
     const directory = directoryFor(t);
     const child = spawnSync(process.execPath, [import.meta.filename, directory], { encoding: 'utf8', timeout: 3_000 });
