@@ -1,6 +1,52 @@
 # agent-cli-render
 
-独立的 Node.js ESM 命令清单、参数解析及 CLI 渲染库。需要 Node ≥24，第三方依赖为零。离线直接运行 `npm test`，无需安装步骤。通用接口从 `@loom/app-cli` 导入，Loom 清单 `loomManifest` 从 `@loom/app-cli/loom-manifest` 导入。
+独立的 Node.js ESM 命令清单、参数解析及 CLI 渲染库。需要 Node ≥24，运行时第三方依赖为零。通用接口从 `@loom/app-cli` 导入，当前 Loom 清单 `loomManifest` 从 `@loom/app-cli/loom-manifest` 导入。测试使用 `npm ci` 和 `npm test`。
+
+## 当前命令
+
+| 入口 | 处置与行为 |
+| --- | --- |
+| `help`、`--help`、`--help-advanced` | 保留。帮助和纠错建议从当前清单生成。 |
+| `skill`、`--skill` | 保留。按 `--role`、`--topic` 浏览同一清单。支持 Markdown 和显式 JSON。 |
+| `status` | 改接。`--project`、`--run` 可指定查询范围。默认摘要显示分类计数。`--section deliveries/todos/roles/roster` 支持 `--id` 和 `--offset/--limit`，`--view roster` 是名册查询的同义拼写。 |
+| `todo`、`todo list`、`todo show <id>` | 改接。列表支持 `--owner`、`--overdue`、`--all` 和 `--offset/--limit`，可用 `--project`、`--run` 指定范围。 |
+| `card start/show/check/handoff/report/accept` | 接入 Task、Dispatch 和 OA 卡。受理不明显示待核实。 |
+| `send`、`ask`、`reply` | 同 Run 邮箱和问答，使用消息 ID 重试并查询投递证据。 |
+
+| 后续命令或旧入口 | 处置 |
+| --- | --- |
+| `todo add/done`、`role show/spawn/stop`、`mem show` | 由后续卡接入对应端口与授权。 |
+| `gate show/pack/pass/reject/escalate/finding`、`rule list/show/status/scope/add`、`log/hist`、`mem search/proposals`、投递诊断 | 后续分批改接。 |
+| `status --live/--once/--cost/--all`、`--section accounts`、全局配额、`card resume/keep/release/reassign`、`worker resume`、`role resume/switch/rotate/mark`、`up/down`、`project …`、手工投递回执、旧恢复与换班入口 | 延后至相应能力和回执合同具备。 |
+| `grant host/tool`、`admin upgrade/daemon`、`internal daemon/upgrade/layout`、个人 launcher、`accounts` 和 `admin accounts` | 舍弃旧运行态实现。 |
+| `ls`、`notifications`、`memory search` 等旧兼容路由 | 舍弃旧输入和旧 JSON 分流。 |
+
+## 命令接线
+
+`@loom/app-cli/cli` 导出 `runCli(argv, ports?, terminals?, view?)` 和 `writeCli(argv, ports?, io?, view?)`。`runCli` 返回 `{ stdout, stderr, exitCode }`。`writeCli` 默认写入进程两条流，返回退出码。调用方注入 `ReadPorts` 并负责可信项目、Run 上下文和授权。帮助和技能索引可独立使用。列表端口接收原始十进制分页参数，省略 `offset` 表示从首项开始。
+
+`status` 默认人读摘要控制在 1024 UTF-8 字节内，包含结尾换行。默认 JSON 每个分类给出 `count` 和至多 20 个 `ids`，有剩余时给出 `omitted`。状态明细和待办列表输出 `{ items, nextOffset? }`，单项待办输出 `{ id, text, state?, owner? }`。`skill --json` 输出角色分节、主题和命令索引。显式 JSON 只写一份以换行结尾的文档，stderr 为空。参数错误退出 2，查询失败或待办不存在退出 1。
+
+卡命令端口由宿主传入 `{ card: app.cards(callerEvidence) }`，可和 `ReadPorts` 一同配置。`callerEvidence` 来自当前会话，`--project`、`--run` 只限定查询和操作范围。卡的 JSON 返回原卡路径、Task 和 Dispatch 状态、首检、交接和回执。`card check` 遇到待核实派发时退出 1。
+
+| 命令 | 参数与行为 |
+| --- | --- |
+| `card start TASK` | 协调 Leader 提供 `--spec`、`--path`、`--cwd`、`--base` 和一个或多个 `--write-path`。路径使用规范绝对路径，基线使用完整提交 SHA。以同一 ID 和相同卡面重试可查询首次派发。 |
+| `card show TASK` | 查看当前派发、首检、原卡和交接证据。 |
+| `card check [TASK]` | Worker 首检，默认使用当前活跃派发，支持 `--dispatch` 钉住尝试。 |
+| `card handoff [TASK]` | Worker 提供 `--dispatch`、`--wip`、`--passed`、`--pending` 及交接制品 `--path`。 |
+| `card report TASK` | Worker 提供 `--dispatch` 和一个 `--receipt` 参数，保留 `DONE\|BLOCKED\|FAILED TASK`、一句结论、`Leftovers & deviations: …` 三行。 |
+| `card accept TASK` | 原负责人验收已成功的当前结果。 |
+
+邮件端口由宿主传入 `{ mail: app.mail(callerEvidence) }`。目标可用同 Run 的角色槽位 ID、`run:RUN` 或 `dispatch:DISPATCH`。发送者须是当前协调 Leader 或当前派发的 Worker。Worker 只能向自己卡的协调者或可通过同 Run 邮箱联系的卡负责人发问。
+
+| 命令 | 参数与行为 |
+| --- | --- |
+| `send TARGET TEXT --id ID` | 登记普通消息。 |
+| `ask TARGET TEXT --id ID [--wait-ms MS]` | 登记问题。超时结束本次等待，迟到的答复仍可进入 Worker 邮箱。 |
+| `reply MESSAGE_ID TEXT --id ID` | 回复本人邮箱里的原消息。对问题提交正式答复，关联原消息的 `replyTo`。 |
+
+重试沿用原 ID、目标和正文。人读和 JSON 均报告持久证据可证明的最高级别 `queued`、`accepted`、`consumed` 或 `turn completed`。JSON 包含 `id`、`runId`、`to`、`status`，回复另含 `replyTo`。等待结果在 `wait` 中，超时以 `timedOut: true` 表示问答命令已登记且本次等待结束，退出 0。答复由自动通道或其他等待者取走时，`wait.deliveryStatus` 保留其交付状态。
 
 ## 清单格式
 
@@ -12,7 +58,7 @@
 | `summary` | 必填。单行说明，用于帮助与 skill 索引。 |
 | `aliases` | 可选。每项含非空 `path`、可选 `target` 路径、`discoverability` 与 `rewrite`。默认指向声明该别名的命令，可链到另一别名。按最长前缀匹配。 |
 | `aliases[].rewrite` | 可选。`prepend` 在参数前插入 token，`rename` 把旧长选项名映射为新名，`drop` 删除列出的裸长开关。三者按别名链执行。长选项重命名保留内联值与分开的值，参数终止符之后的内容保持原样。 |
-| `roles` | 可选。帮助、匹配提示和 skill 索引的展示角色。省略时对所有角色可见。它只控制展示，身份与业务权限仍由 Loom daemon 校验。 |
+| `roles` | 可选。帮助、匹配提示和 skill 索引的展示角色。省略时对所有角色可见。身份与业务权限由接入方校验。 |
 | `discoverability` | `public`（默认）、`advanced`、`internal`。别名默认 `advanced`。 |
 | `effect` | `read`（默认）、`write`、`dangerous`。模糊纠错排除 `dangerous` 与 `internal` 项。 |
 | `params` | 位置参数列表。每项有 `name`、`summary`，可选 `required`、`rest`、`values`、`format`。必填在前，`rest` 仅可用于末项，返回数组。其他参数返回字符串。 |
@@ -55,9 +101,9 @@
 4. 将返回的 stdout、stderr 和退出码交给 CLI 边缘写出。迁移隐式 JSON 消费者到显式开关后，再切换相应默认输出。
 5. 按需调用 `renderSkillIndex` 生成使用者索引；运行时角色 core 和 module 注入继续由原调用方处理。集成时按固定样本复核每条显示、路由和显式 JSON 协议。
 
-## Loom 迁移映射
+## 原 Loom 清单迁移台账
 
-源码台账固定于 `2ca40899ec5c471f890d75d206f299714495afe2`。清单包含声明与输出边界。运行态调用的细节和测试处置见 [原报告来源](PROVENANCE.md)。分支行按其所属命令和选项验收。兼容别名进入组装时要保留原机器生产者与复杂参数的解释，尤其是 `ls`、`notifications`、`memory search`。本表以固定版审查 `commands.json` 的 302 行为序，文件 SHA-256 为 `aae34e2c7093e96ebdffbf51432ed46da644c12f83b2aee66edc3724906b84c9`。顶层帮助 61 条公开用法（含 `status --live`）和 29 条展示别名已逐行标记，其余 212 条也逐行列出。
+本节记录原始迁移对照。源码台账固定于 `2ca40899ec5c471f890d75d206f299714495afe2`。运行态调用和测试来源见 [来源与许可](PROVENANCE.md)。本表以固定版审查 `commands.json` 的 302 行为序，文件 SHA-256 为 `aae34e2c7093e96ebdffbf51432ed46da644c12f83b2aee66edc3724906b84c9`。顶层帮助 61 条公开用法（含 `status --live`）和 29 条展示别名已逐行标记，其余 212 条也逐行列出。
 
 已入清单 168 条，暂不迁移 18 条，内部入口 27 条，兼容别名 89 条。
 

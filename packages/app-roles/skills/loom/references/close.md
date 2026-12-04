@@ -1,17 +1,3 @@
 # 收尾
 
-1. 通知
-2. 草稿
-3. 关停
-
-## 通知
-
-先保存阶段报告再发通知。暂挂时先把已保存 ID 写回同一报告，路线恢复后以原参数重试。
-
-## 草稿
-
-关闭会话后使用 `git diff --cached` 和 `git diff`。用 `git ls-files --others --exclude-standard` 找授权内草稿，保存可恢复补丁并把路径写回报告。
-
-## 关停
-
-用 `loom role stop "$ADDR" --project "$PROJECT"` 关闭归属会话。最后用 `loom admin doctor --project "$PROJECT"` 查残留。
+先落报告再通知。若通知暂挂，把原 ID 写回报告并按事件恢复。关停前核在途卡、投递、待决和草稿，按授权留可恢复补丁。未清项写明办理人、期限和原件。

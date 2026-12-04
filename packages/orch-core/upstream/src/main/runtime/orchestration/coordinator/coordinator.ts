@@ -24,11 +24,11 @@ export class Coordinator {
     }
   }
 
-  /** Run a scheduling pass after task, gate, or session evidence changes. */
-  async tick(runId: string): Promise<DagConvergence> {
+  /** Optionally limit new claims to the specified task's first attempt. */
+  async tick(runId: string, firstTaskId?: string): Promise<DagConvergence> {
     this.db.requireRun(runId)
     await this.reconcileExitedWorkers(runId)
-    await this.dispatchReadyTasks(runId)
+    await this.dispatchReadyTasks(runId, firstTaskId)
     return evaluateDagConvergence(this.db, runId, this.runtime.onLog ?? (() => {}))
   }
 
@@ -45,20 +45,21 @@ export class Coordinator {
     }
   }
 
-  private async dispatchReadyTasks(runId: string): Promise<void> {
-    const readyTasks = this.db.listTasks({ runId, ready: true })
+  private async dispatchReadyTasks(runId: string, firstTaskId?: string): Promise<void> {
+    const readyTasks = this.db.listTasks({ runId, ready: true }).filter(task => firstTaskId === undefined || task.id === firstTaskId)
     if (readyTasks.length === 0 || !this.hasSlot(runId)) {
       return
     }
 
-    if (listAvailableWorkers(this.db, this.runtime, runId).length === 0) {
+    if (this.runtime.createWorker && readyTasks.every(task => listAvailableWorkers(this.db, this.runtime, runId, task.id).length === 0)) {
       // Create at most one session per tick. A fresh census must see it bound before use.
-      await this.runtime.createWorker?.(runId)
+      await this.runtime.createWorker(runId)
     }
 
     for (const task of readyTasks) {
       const claimed = this.db.transaction(() => {
         if (!this.hasSlot(runId) || this.db.getTask(task.id)?.status !== 'ready') return
+        if (firstTaskId !== undefined && this.db.getDispatchContext(task.id)) return
         const deps: string[] = JSON.parse(task.deps)
         if (!deps.every((id) => {
           const dependency = this.db.getTask(id)
@@ -66,7 +67,7 @@ export class Coordinator {
         })) return
         const gates = this.db.listGates({ taskId: task.id })
         if (gates.some((gate) => gate.status === 'pending')) return
-        const [target] = listAvailableWorkers(this.db, this.runtime, runId)
+        const [target] = listAvailableWorkers(this.db, this.runtime, runId, task.id)
         if (!target) return
         const inputId = crypto.randomUUID()
         const { dispatch } = this.db.createStartingWorkerDispatch({

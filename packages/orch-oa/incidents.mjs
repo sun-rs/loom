@@ -5,6 +5,7 @@ export function createIncidents({ store, sources, history, sendNotice, sender, o
   const { escalation, finalNotifier, finalRecipient = finalNotifier && 'final', healthAfter = 300_000,
     notifyDeliveryAfter = 60_000, confirmAfter = 300_000, ownerFor } = options;
   const rules = incidentRules({ healthAfter, notifyDeliveryAfter, confirmAfter, ownerFor, routes(owner) {
+    if (typeof owner === 'string') return [owner];
     const addresses = escalation(owner);
     if (!validAddress(owner) || !Array.isArray(addresses) || addresses.some(to => !validAddress(to))) {
       throw new TypeError('无效的事故升级链');
@@ -65,13 +66,14 @@ export function createIncidents({ store, sources, history, sendNotice, sender, o
     let receivedAt;
     try {
       if (typeof recipient === 'string') {
-        receivedAt = finalNotifier?.({ ...incident.notices[tier], kind: incident.kind, subject: incident.subject });
+        if (recipient === finalRecipient)
+          receivedAt = finalNotifier?.({ ...incident.notices[tier], kind: incident.kind, subject: incident.subject });
         if (receivedAt !== undefined && (!Number.isSafeInteger(receivedAt) || receivedAt < 0)) {
           throw new TypeError('末级通知送达时间须为毫秒时间戳');
         }
       } else {
         const subject = incident.evidence.subject ?? incident.subject;
-        sendNotice({ id, from: sender, to: recipient, text: `OA 事故 ${incidentId} · ${incident.kind} · ${subject}\n请显式确认。` });
+        sendNotice({ id, from: sender, to: recipient, type: 'escalation', text: `OA 事故 ${incidentId} · ${incident.kind} · ${subject}\n请显式确认。` });
       }
     } catch (error) {
       store.outbox.save({ ...batch, retryAt: now + sendRetryMs });

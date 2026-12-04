@@ -1,20 +1,21 @@
-# 工具例外
-
-1. 核实拒绝
-2. 查询历史
-3. 重试与回执
+# 核实拒绝与证据
 
 ## 核实拒绝
 
-用 `"$LOOM_BIN" status` 或 `"$LOOM_BIN" log "$ADDR" --evidence` 核对拒绝、执行路径和 Worker 可用性。
+从 App 角色/卡/投递详情及授权内 Hist 核对拒绝、执行路径、当前实例和 Worker 可用性。保留原命令、拒绝回执、授权及缺口。由有权者消除原因后按原业务 ID 和已证实的重试条件处理。
 
 ## 查询历史
 
-- 用 `"$LOOM_BIN" log "$ADDR"` 按会话地址或卡 ID 查最近 5 轮 L1 摘要。用 `"$LOOM_BIN" log auditor --turns 20` 跨换班查同一角色，角色名也可写成 `--role auditor`。
-- 用 `"$LOOM_BIN" log "$ADDR" --turn 3 --level L2 --diff --evidence` 查看一个轮次的详情、差异和证据。`--turn` 不与分页或范围选项组合。用 `--before` 传结果中的 `nextBefore`，或用 `--page N` 翻页。`--all` 读取全部 L1 摘要。
-- 用 `"$LOOM_BIN" log --wave "$WAVE"` 查波次汇总。用 `"$LOOM_BIN" log --role auditor --grep "$KEYWORD"` 搜索角色历史。需要机器可读结果时加 `--json`。
-- 旧 `hist` 入口仍可用。角色时间线写作 `hist --role auditor --turns 20 --level L1`，会话查询写作 `hist "$ADDR"`，独立波次查询写作 `hist --wave "$WAVE"`。新用法以 `log` 为准。
+用 App 按当前会话、卡和原输入 ID 查指定证据。分清实际执行和转述，缺段标待核实。
 
-## 重试与回执
+## 抽查
 
-agy 与 Claude 共用的高级角色守卫允许读取项目外资料和执行 `shasum`、`diff -rq` 等核验。红线拒绝由 Super 处理。收到可重试的拒绝回执时，用 `"$LOOM_BIN" grant tool --retry DENY-ID --file PATH --lines START-END --reason "具体理由" -- "原命令"`。原工具指定了不同的工作目录时，加 `--workdir DIR`。loomd 已确认 Worker 或投递故障时可省理由，回执标记 `worker-unavailable`。输出保留最后 40 行。
+Leader 和 Auditor 抽查跑测试默认只认三种触发。
+
+1. 证据自相矛盾，例如计数与退出码对不上、SHA 不符、日志与结论不一致。
+2. 该 Worker 或该卡曾确认造假。
+3. Auditor 每阶段随机抽 1 项。这是独立抽查的唯一触发。
+
+默认每阶段每角色至多 1 次，仅在角色和工作树授权内跑最小用例。超出次数先入账写明理由。章程可调整抽查配置。定时审查按[定点只读预算](review.md#定时审查)执行。
+
+留触发理由、实际命令、执行路径、SHA、退出结果和原件路径。证据仍缺时交 Worker 按固定候选复跑。

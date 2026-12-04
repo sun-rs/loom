@@ -5,8 +5,18 @@
   "type": "module",
   "exports": {
     ".": "./src/index.mjs",
+    "./cli": "./src/cli.ts",
     "./loom-manifest": "./src/loom-manifest.mjs"
   },
-  "engines": { "node": ">=24" },
-  "scripts": { "test": "node --test" }
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "npm run check && node --test test/*.test.mjs test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
 }

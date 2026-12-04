@@ -6,7 +6,8 @@ import type { CoordinatorRuntime, WorkerStart } from '../coordinator-runtime-con
 export function listAvailableWorkers(
   db: OrchestrationDb,
   runtime: CoordinatorRuntime,
-  runId: string
+  runId: string,
+  taskId?: string
 ) {
   const run = db.getRunRaw(runId)
   // The dispatch lock enforces correctness; filtering skips busy or disconnected observations.
@@ -14,7 +15,7 @@ export function listAvailableWorkers(
     const address = dispatchSessionAddress(key)
     if (
       !key.openId || (run && runOwnsCoordinatorAddress(run, address)) || db.findActiveDispatchForAssignee(address) ||
-      !runtime.permitsWorker(runId, key)
+      !runtime.permitsWorker(runId, key, taskId)
     ) return []
     const observation = db.sessions?.resolveTarget(key, { openId: key.openId })
     return observation?.kind === 'live' && db.sessions?.writer(observation.target) ? [key] : []

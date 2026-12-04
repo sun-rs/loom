@@ -97,7 +97,7 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `upstream/src/main/runtime/orchestration/db/messages/structured-mail-send-store.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/structured-mail-send-store.ts` | 保留预约和条件结算，移除卡片重组，冻结 Cube 代次、水位与发送正文 |
 | `upstream/src/main/runtime/orchestration/db/messages/undelivered-inbox-query.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/undelivered-inbox-query.ts` | 复用按邮箱和成员排除结构化发送预约的 SQL |
 | `upstream/src/main/runtime/orchestration/db/questions/question-threads.test.ts` | 胶水 | — | 补接收者身份、错误代次、同答重放和异答冲突 |
-| `upstream/src/main/runtime/orchestration/db/questions/question-threads.ts` | 裁剪 | `src/main/runtime/orchestration/db/questions/question-threads.ts` | 保留问答的读写事务和回答重放，接本地身份、代次和关联派发 |
+| `upstream/src/main/runtime/orchestration/db/questions/question-threads.ts` | 裁剪 | `src/main/runtime/orchestration/db/questions/question-threads.ts` | 保留问答的读写事务和回答重放，接本地身份、代次和关联派发，支持调用方指定稳定消息 ID |
 | `upstream/src/main/runtime/orchestration/db/questions/readerless-run-questions.ts` | 裁剪 | `src/main/runtime/orchestration/db/questions/readerless-run-questions.ts` | 保留无人接收的本地 Run 问题标记 |
 | `upstream/src/main/runtime/orchestration/mailbox/notifications/restored-mail-redrive.test.ts` | 裁剪 | `src/main/runtime/orchestration/mailbox/notifications/restored-mail-redrive.test.ts` | 保留恢复调度原用例，移除宿主注册表用例 |
 | `upstream/src/main/runtime/orchestration/mailbox/notifications/restored-mail-redrive.ts` | 裁剪 | `src/main/runtime/orchestration/mailbox/notifications/restored-mail-redrive.ts` | 保留本地限流和恢复调度，移除桌面宿主适配 |

@@ -22,6 +22,7 @@ export type ManagedTuiOptions = {
   resume?: string
   executable?: readonly [string, ...string[]]
   claudeHome?: string
+  launchPrefix?: readonly [string, ...string[]]
   hooks?: boolean
   agyDataDir?: string
   /** Called once on the quiet agy composer so the caller can submit the first native input. */
@@ -52,12 +53,14 @@ export async function openManagedTui(options: ManagedTuiOptions): Promise<OrcaPt
       const directory = join(runtimeDir, sessionId)
       mkdirSync(directory, { mode: 0o700 })
       const [shellOverride, ...args] = options.executable ?? [agent === 'claude' ? '/Users/sun/.local/bin/claude' : 'agy']
+      const [launcher, ...launchArgs] = options.launchPrefix ?? []
       const ccp = shellOverride === '/Users/sun/.local/bin/claude'
       if (ccp && (agent !== 'claude' || args.length)) throw new Error('CCP only accepts the holder session ID')
       const launchToken = ccp || (agent === 'claude' && options.hooks === false) ? '' : randomUUID()
       const claudeHome = resolve((ccp ? undefined : options.claudeHome ?? (launchToken ? process.env.CLAUDE_CONFIG_DIR : undefined)) ?? join(homedir(), '.claude'))
       const agyDataDir = resolve(options.agyDataDir ?? join(homedir(), '.gemini', 'antigravity-cli'))
       if (isAbsolute(shellOverride)) accessSync(shellOverride, constants.X_OK)
+      if (launcher) accessSync(launcher, constants.X_OK)
       const agentArgs = [...(launchToken ? installHooks(directory, agent) : []),
         ...(agent === 'claude' ? ['--session-id', sessionId] : ['--app-data-dir', agyDataDir])]
       const brainDir = resolveAntigravityBrainDir({ args: agentArgs, env: {} })
@@ -68,8 +71,8 @@ export async function openManagedTui(options: ManagedTuiOptions): Promise<OrcaPt
       const env = { CUBE_PTY_PANE_KEY: sessionId, CUBE_PTY_AGENT_HOOK_ENDPOINT: endpoint, CUBE_PTY_AGENT_LAUNCH_TOKEN: launchToken,
         ...(agent === 'claude' ? { CLAUDE_CONFIG_DIR: claudeHome } : {}) }
       applyScrubSafeAgentEnvAliases(env)
-      await client.request('createOrAttach', { sessionId, cwd, cols: 240, rows: 30, shellOverride,
-        terminalShellArgs: [...args, ...agentArgs], env: launchToken ? env : undefined })
+      await client.request('createOrAttach', { sessionId, cwd, cols: 240, rows: 30, shellOverride: launcher ?? shellOverride,
+        terminalShellArgs: [...(launcher ? [...launchArgs, shellOverride] : []), ...args, ...agentArgs], env: launchToken ? env : undefined })
       let onReady = agent === 'agy' ? options.onAgyReady : undefined
       let previousOutput = -1
       for (let check = 0; !bound && check < (agent === 'agy' ? 600 : 100); check++) {

@@ -17,3 +17,19 @@ test('the original entry loads every packaged role and a module', () => {
   for (const role of skillRoles) assert.match(roleCore(role), /^# Loom 共用规则\n/);
   assert.match(skillModules(['gate-judgment']).text, /^\[loom-skill:gate-judgment\]/);
 });
+
+test('the approved roles and contextual modules meet their packaged budgets', async () => {
+  const { estimateTokens } = await import('../../app-memory/lib/token-budget.mjs');
+  const { coreByteLimits, coreTokenLimits, maxCoreLines, maxModuleTokens, skillModuleNames } = await import('@loom/app-roles');
+  for (const [role, baseline] of [['leader', 846], ['auditor', 839], ['worker', 842]]) {
+    const text = roleCore(role);
+    assert.equal(Buffer.byteLength(text), baseline);
+    assert.ok(Buffer.byteLength(text) <= coreByteLimits[role]);
+    assert.ok(estimateTokens(text) <= coreTokenLimits[role]);
+    assert.equal(text.split('\n').length, maxCoreLines);
+  }
+  for (const name of skillModuleNames) assert.ok(estimateTokens(skillModules([name]).text) <= maxModuleTokens, name);
+  const { names, deferred } = skillModules(['gate-judgment', 'needs-decision', 'post-compaction', 'gate-judgment']);
+  assert.deepEqual(names, ['post-compaction', 'needs-decision']);
+  assert.deepEqual(deferred, ['gate-judgment']);
+});

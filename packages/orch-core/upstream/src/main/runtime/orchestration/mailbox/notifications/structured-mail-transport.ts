@@ -98,7 +98,7 @@ function reconcile(db: OrchestrationDb, row: StructuredMailSendRow, frozen: Froz
       }
       emit('mail.stalled', { ...proof, reason: refusal.reason })
       db.retireStructuredMailSend(row, current ? { read: false, taker: null } : undefined)
-      return
+      return 'refused'
     }
     if (seen('mail.stalled')) return
     const started = seen('turn.started')
@@ -118,15 +118,21 @@ function envelope(message: MessageRow, mailbox: string): string {
 }
 
 export function connectStructuredMail(db: OrchestrationDb, transport: StructuredMailTransport,
-  { confirmMs = 30_000, retryMs = 500, onError = (error: unknown) => process.emitWarning(String(error)) } = {}) {
+  { confirmMs = 30_000, retryMs = 500, onError = (error: unknown) => process.emitWarning(String(error)),
+    format = (prompt: string, _inputId: string, _message: MessageRow) => prompt,
+    onRefused }: { confirmMs?: number; retryMs?: number; onError?: (error: unknown) => void;
+      format?: (prompt: string, inputId: string, message: MessageRow) => string; onRefused?: (inputId: string) => void } = {}) {
   const { sessionId } = transport
   const stop = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending: Promise<void> | undefined
   let retryAt = 0
   let scheduled = false
-  const inspect = (row: StructuredMailSendRow, frozen: Frozen, write?: MailWrite) =>
-    reconcile(db, row, frozen, transport.inspect({ inputId: row.operation_id, ...frozen }), write, confirmMs)
+  const inspect = (row: StructuredMailSendRow, frozen: Frozen, write?: MailWrite) => {
+    const result = reconcile(db, row, frozen, transport.inspect({ inputId: row.operation_id, ...frozen }), write, confirmMs)
+    if (result === 'retry' || result === 'refused') onRefused?.(row.operation_id)
+    return result
+  }
   function pump() {
     clearTimeout(timer)
     const baseline = transport.baseline()
@@ -149,9 +155,10 @@ export function connectStructuredMail(db: OrchestrationDb, transport: Structured
           const message = db.getUndeliveredUnreadMessages(mailbox, undefined, { limit: 1, excludeIds })[0]
           if (!message || message.run_id !== runId) continue
           const now = Date.now()
-          const frozen: Frozen = { baseline, prompt: envelope(message, mailbox), generation: recipient.consumer_generation }
+          const operationId = randomUUID()
+          const frozen: Frozen = { baseline, prompt: format(envelope(message, mailbox), operationId, message), generation: recipient.consumer_generation }
           const row = { mailbox_handle: mailbox, message_id: message.id, session_id: sessionId,
-            operation_id: randomUUID(), minted_at_ms: now, binding: JSON.stringify(frozen) }
+            operation_id: operationId, minted_at_ms: now, binding: JSON.stringify(frozen) }
           if (db.reserveStructuredMailSend(row)) return { row, frozen }
         }
       })
