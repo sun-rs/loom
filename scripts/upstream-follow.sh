@@ -105,9 +105,11 @@ PY
 fi
 
 # Local file: links resolve imports from their own package directories.
-for lock in packages/*/package-lock.json; do
-  npm ci --prefix "$(dirname "$lock")" --no-audit --no-fund
-done
+if [[ "${1:-}" != --test-only || "${2:-}" != --reuse-deps ]]; then
+  for lock in packages/*/package-lock.json; do
+    npm ci --prefix "$(dirname "$lock")" --no-audit --no-fund
+  done
+fi
 
 if [[ "${1:-}" != --test-only ]]; then
   node --input-type=module - "$retained_pty_copies" <<'JS'

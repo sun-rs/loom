@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { openHist } from '@loom/cube';
 import { appP1Candidate, createLoomApp } from '@loom/app-roles/orchestrator';
 import { researchSandbox } from '../src/worker-sandbox.ts';
@@ -72,6 +73,10 @@ exec '${process.execPath}' --input-type=module -e '
   const task = app.core.createTask({ runId, spec: `${JSON.stringify({ card: 1, cwd, base: git('rev-parse', 'HEAD'), writePaths: [artifacts] })}\n{}` });
   const caller = await app.roles.start(slot, { taskId: task.id });
   await app.coordinator.tick(runId);
+  for (let attempt = 0; attempt < 150 && app.core.getDispatchContext(task.id)?.status !== 'dispatched'; attempt++) {
+    await delay(10, undefined, { signal: t.signal });
+  }
+  assert.equal(app.core.getDispatchContext(task.id)?.status, 'dispatched');
   assert.equal(app.core.getDispatchContext(task.id)?.process_incarnation, caller.key.openId);
   assert.equal(app.core.getDispatchContext(wrong.id), undefined);
   assert.equal(readFileSync(target, 'utf8'), 'original');

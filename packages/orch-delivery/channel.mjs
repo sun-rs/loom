@@ -225,7 +225,8 @@ export function inputEvidence(evidence, attempt, proof) {
   if (evidence?.inputId !== attempt.inputId || evidence.requestOpenId !== attempt.baseline.openId) return;
   const started = evidence.receipt && evidence.stages?.includes('turn_started') ? proof : undefined;
   return {
-    accepted: evidence.state !== 'refused' && evidence.stages?.includes('input_accepted') ? proof : undefined,
+    accepted: evidence.state !== 'refused' && (evidence.enter === 'written' || evidence.receipt) &&
+      evidence.stages?.includes('input_accepted') ? proof : undefined,
     observed: started, started,
     refusal: evidence.state === 'refused' && evidence.reason === 'submit_preflight_failed_draft_cleared'
       ? /** @type {const} */ ({ kind: 'absent', reason: evidence.reason, retryable: false })

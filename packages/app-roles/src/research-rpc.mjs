@@ -28,9 +28,9 @@ const good = (id, data) => ({ stdout: JSON.stringify({ id, ...data }, null, 2) +
 
 export { regular, ensureDirectory };
 
-export function researchRpc({ app, runId, workspace, target, base, authoring, evidenceRoot, report, candidates, gateReport,
+export function researchRpc({ app, runId, reviewRun, workspace, target, base, authoring, auditAuthoring, evidenceRoot, report, candidates, gateReport,
   gateTaskId, bindings, inboxes, cli, log, safeError, snapshot, mail, roleAddress, startWorker, memory,
-  onPass = () => {}, recall = () => '', workerCommands = () => '' }) {
+  onPass = () => {}, recall = () => '', workerCommands = () => '', rotateLeader }) {
   const candidatesReady = () => {
     const files = readdirSync(candidates).filter(name => name.endsWith('.md')).map(name => join(candidates, name));
     if (files.length < 3 || files.length > 8 || !files.every(path => regular(path, candidates))) throw new Error('门禁需要 3–8 个独立候选任务 Markdown 文件');
@@ -38,15 +38,20 @@ export function researchRpc({ app, runId, workspace, target, base, authoring, ev
   };
   async function card(actor, caller, args) {
     const { id, role } = actor;
+    const cardRun = actor.runId;
     const cards = app.cards(caller);
     return runCli(args, { ...app.readPorts, card: async (verb, input) => {
       let directory;
       try {
         if (verb === 'start') {
-          if (role !== 'leader' || !/^[A-Z0-9][A-Z0-9-]{1,50}$/.test(input.id ?? '')) throw new Error('Leader 卡号须为大写字母、数字和连字符');
+          if (!/^[A-Z0-9][A-Z0-9-]{1,50}$/.test(input.id ?? '')) throw new Error('卡号须为大写字母、数字和连字符');
+          const review = role === 'auditor' && app.core.listGates({ taskId: gateTaskId, status: 'pending' })[0];
+          if (role === 'auditor' && (cardRun !== reviewRun || !review))
+            throw new Error('审计卡需要当前待裁决的门禁');
           directory = join(evidenceRoot, input.id);
           if (input.cwd !== target || input.base !== base || input['write-path']?.length !== 1 || input['write-path'][0] !== directory ||
-            !regular(input.path, authoring) || basename(input.path) !== input.id + '.json' || readFileSync(input.path, 'utf8').trim() !== input.spec?.trim())
+            !regular(input.path, role === 'auditor' ? auditAuthoring : authoring) ||
+            basename(input.path) !== input.id + '.json' || readFileSync(input.path, 'utf8').trim() !== input.spec?.trim())
             throw new Error('卡面、固定基线、目标或制品目录与项目章程不符');
           ensureDirectory(directory);
           const spec = JSON.parse(input.spec);
@@ -56,7 +61,9 @@ export function researchRpc({ app, runId, workspace, target, base, authoring, ev
           artifacts(directory, spec.artifacts);
           for (const file of spec.artifacts) ensureDirectory(resolve(file, '..'));
           const commands = workerCommands(input.id);
-          if (commands) input.spec = JSON.stringify({ ...spec, prerequisites: spec.prerequisites + '\n' + commands });
+          if (review) spec.auditGateId = review.id;
+          if (commands) spec.prerequisites += '\n' + commands;
+          if (review || commands) input.spec = JSON.stringify(spec);
         }
         if (verb === 'report' && input.receipt?.startsWith('DONE ')) {
           const { id: taskId } = await cards('show', input);
@@ -68,14 +75,14 @@ export function researchRpc({ app, runId, workspace, target, base, authoring, ev
           await startWorker(app.core.getTask(result.id), directory);
           // roles.start also ticks after idle observation. The explicit tick
           // returns the first durable claim when startup and the composer race.
-          await app.coordinator.tick(runId, result.id);
+          await app.coordinator.tick(cardRun, result.id);
           const dispatched = await cards('show', input);
           log('card.start', { id: dispatched.id, actor: id, state: dispatched.state, dispatch: dispatched.dispatchId });
           return dispatched;
         }
         if (verb === 'report' && result.receipt) {
-          mail({ id: 'pilot-receipt:' + result.dispatchId + ':' + snapshot(result.receipt).slice(0, 12),
-            from: roleAddress(id), to: `run:${runId}`, subject: `Worker ${result.id} 回执`, type: 'status',
+          mail({ id: 'pilot-receipt:' + result.dispatchId + ':' + snapshot(result.receipt).slice(0, 12), runId: cardRun,
+            from: roleAddress(id), to: `run:${cardRun}`, subject: `Worker ${result.id} 回执`, type: 'status',
             body: `${result.receipt}\n通过卡面入口查询证据后验收或处理遗留项。`, senderDispatchId: result.dispatchId });
         }
         if (['start', 'check', 'report', 'accept'].includes(verb)) log('card.' + verb,
@@ -101,13 +108,13 @@ export function researchRpc({ app, runId, workspace, target, base, authoring, ev
         const review = app.core.createGate({ taskId, question: '验收只读研究', options: ['pass', 'reject'] });
         const auditor = app.roles.who(bindings.get('auditor'));
         if (!auditor) throw new Error('Auditor 尚未就绪');
-        const address = roleAddress('auditor'), inboxRun = 'review:' + runId + ':' + address;
-        if (!app.core.getRun(inboxRun)) app.core.insertRunRow(inboxRun, { objective: '只读研究门禁', coordinatorHandle: address });
         const todo = app.oa.add({ owner: auditor.key, type: 'phase-complete',
           subject: '独立核验研究制品', delayMs: 180_000, dedupeKey: review.id });
         const body = { gate: review.id, todo: todo.id, pack, tasks: tasks.map(({ id }) => id) };
-        mail({ id: review.id, runId: inboxRun, from: roleAddress('leader'), to: 'run:' + inboxRun,
+        mail({ id: review.id, runId: reviewRun, from: roleAddress('leader'), to: 'run:' + reviewRun,
           type: 'decision_gate', subject: '只读研究独立门禁', body: [recall('auditor'), JSON.stringify(body)].filter(Boolean).join('\n') +
+            `\n独立取证由审计 Worker 完成。先把 JSON 卡面写到 ${auditAuthoring}/<ID>.json，再调用 card start <ID> --json --path <卡面路径> --cwd ${target} --base ${base} --write-path ${evidenceRoot}/<ID> --spec <卡面原文>。` +
+            '\n卡面字段 goal、permissions、commit、tests、red、green、acceptance、prerequisites 为非空字符串，prerequisites 写明首检。lineBudget 为非负整数，artifacts 列出卡目录内的绝对制品路径。等待并验收 Worker 三行回执。' +
             `\n在 ${gateReport} 写判断与证据。用 ${cli(inboxes.get('auditor').directory)} gate pass|reject ${review.id}。可用命令 ${commands('auditor').join('，')}。`,
           payload: JSON.stringify(body) });
         return review;
@@ -116,6 +123,12 @@ export function researchRpc({ app, runId, workspace, target, base, authoring, ev
     }
     const [gateId] = args, review = app.core.getGate(gateId);
     if (args.length !== 1 || review?.task_id !== taskId || !regular(gateReport, workspace)) throw new Error('需要本阶段门禁 ID 和 AUDIT.md');
+    if (action === 'pass') {
+      const auditTasks = app.core.listTasks({ runId: reviewRun }).filter(task =>
+        JSON.parse(task.spec.slice(task.spec.indexOf('\n') + 1)).auditGateId === gateId);
+      if (!auditTasks.length || auditTasks.some(task => app.oa.cards.show(task.id)?.closeReason !== 'accepted'))
+        throw new Error('审计 Worker 卡全部验收后方可通过门禁');
+    }
     const { pack, todo } = JSON.parse(app.core.getMessageById(gateId).payload);
     if (pack.some(({ path, sha256 }) => !regular(path, workspace) || snapshot(readFileSync(path)) !== sha256)) throw new Error('交审制品已发生变化');
     app.core.transaction(() => {
@@ -137,13 +150,17 @@ export function researchRpc({ app, runId, workspace, target, base, authoring, ev
     for (const command of commands.split(',')) routes.set(command, { roles: roles.split(','), handle });
   }
   register('leader,auditor,worker', 'status', (_actor, _caller, args) => runCli(args, app.readPorts));
-  register('leader,worker', 'card show', card);
-  register('leader', 'card start,card accept', card);
+  register('leader,auditor,worker', 'card show', card);
+  register('leader,auditor', 'card start,card accept', card);
   register('worker', 'card check,card report', card);
   register('leader', 'gate pack', (_actor, _caller, [, action, ...args]) => gate(action, args));
   register('auditor', 'gate pass,gate reject', (_actor, _caller, [, action, ...args]) => gate(action, args));
   register('leader,auditor', 'mem search,mem show,mem index,mem write', mem);
   register('auditor', 'mem list,mem approve,mem reject', mem);
+  if (rotateLeader) register('leader', 'role rotate', async (_actor, _caller, [, , ...args]) => {
+    if (args.length !== 1 || args[0] !== 'self') throw new Error('使用 role rotate self 更换当前 Leader 会话');
+    return good('leader', rotateLeader());
+  });
   register('leader', 'decision request', (_actor, _caller, [_group, _action, question, fallback, ...extra]) => {
     if (extra.length) throw new Error('decision request 只接受问题和可选的默认答案');
     const item = app.decisions.request({ kind: 'authorization', question, defaultAnswer: fallback });

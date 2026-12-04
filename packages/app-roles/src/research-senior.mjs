@@ -51,9 +51,9 @@ exec /Users/sun/.local/bin/agy --settings ${shell(settings)} --model ${shell(agy
   const sessions = new Map();
   return {
     client, sessions,
-    sandbox(role) {
-      return { settings, port: 3425, writePaths: [runtimeDir, join(workspace, '.pilot', 'rpc-' + role),
-        ...(role === 'leader' ? [join(workspace, 'cards'), join(workspace, 'candidates')] : [])],
+    sandbox(role, inbox) {
+      return { settings, port: 3425, writePaths: [runtimeDir, inbox,
+        ...(role === 'leader' ? [join(workspace, 'cards'), join(workspace, 'candidates')] : [join(workspace, 'audit-cards')])],
         files: [join(workspace, role === 'leader' ? 'RESEARCH.md' : 'AUDIT.md')] };
     },
     options(role, data) {

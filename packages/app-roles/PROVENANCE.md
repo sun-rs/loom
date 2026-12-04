@@ -45,3 +45,11 @@ P1-16 的 App 生产接线为 60 个新增或改写的非空行，计 `src/orche
 只读研究由 `src/research.mjs` 组合 App、角色 RPC、门禁邮箱和项目记忆。公开的 `app.decisions.request()` 按请求类型选择 SLA。可信用户入口使用 `app.decisions.answer()`。 `app.usage().byVendor` 和 `app.usage().turns` 分别给出厂商汇总与轮次证据。用量告警按原生业务轮起点及 Orch 邮件/派发证据归类，相同轮次计同一条预算。
 
 [试点迁移来源、胶水和验证](../../scripts/pilot/PROVENANCE.md#app-p2-core)
+
+## APP-E2E-1 回放门禁
+
+`test/research-replay.test.mjs` 直接启动 `src/research.mjs`。夹具使用临时 Git 仓、脚本化 Codex RPC 和 AGY holder 回执，保留 App、Cube、Orch、OA、记忆和角色 CLI 的实际接线。取证、综合、审计三张卡分别首检、提交和验收。门禁通过后，Leader 用新一代会话 RPC 读取启动索引中的显式种子，并等待 App 自动停止。现有 `loom.test.ts` 的 pass/reject 两条回放逐角色检查其余发布命令的可执行性。
+
+可运行 `./scripts/upstream-follow.sh --test-only --reuse-deps` 使用当前工作树依赖，或在 holder 和 Orch 构建完成后单跑 `node --test packages/app-roles/test/research-replay.test.mjs`。回放使用 macOS 的研究 Worker 沙箱。
+
+回放发现阶段记忆提炼可能因上下文触及 `maxInputBytes` 而跳过。显式种子写入、跨会话启动索引和 `mem show` 已验证。阶段提炼的输入切分，以及真机轮换时原生进程的提前退场，留作后续独立工作。

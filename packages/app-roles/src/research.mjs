@@ -8,7 +8,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { appP1Candidate, createLoomApp } from './orchestrator.ts';
 import { ensureDirectory, regular, researchRpc } from './research-rpc.mjs';
 import { runCli } from '@loom/app-cli/cli';
-import { openHist } from '@loom/cube';
+import { isTuiSession, openHist } from '@loom/cube';
 import { dispatchSessionAddress } from '@loom/orch';
 import { serve } from '../../pty-holder/dist/service.js';
 import { seniorLauncher } from './research-senior.mjs';
@@ -16,7 +16,7 @@ import { createResearchMemory } from './research-memory.mjs';
 
 export async function startResearch({ mode = 'start', live, defaultProjectConfig, createMemoryProvider, prepareWorker, usageProviders, proxy, launchCommand,
   codex, codexModel, goal, limits, project, target, workspace, settings, agyModel,
-  gateTaskId, expectedGitDirectory }) {
+  gateTaskId, expectedGitDirectory, showTabs = true }, terminal = { serve, seniorLauncher }) {
   const root = join(workspace, '.pilot');
   const statusPath = join(root, 'status.txt');
   if (mode === 'status') {
@@ -78,7 +78,8 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     finished.resolve();
   }
   const wall = setTimeout(() => stop('wall-clock limit'), deadline - started);
-  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => stop(signal));
+  const signals = new Map(['SIGTERM', 'SIGINT'].map(signal => [signal, () => stop(signal)]));
+  for (const [signal, handler] of signals) process.on(signal, handler);
   const turns = { agy: new Set(), codex: new Set() };
   function book(runtime, slot, input) {
     const key = JSON.stringify([slot, input]);
@@ -92,8 +93,8 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
   }
   const history = openHist(join(root, 'hist.sqlite'));
   let holder;
-  const senior = seniorLauncher(scratch, runtimeDir, log, lifetime.signal, { settings, agyModel, workspace });
-  const bindings = new Map(), inboxes = new Map(), tabs = [], watchers = [];
+  const senior = terminal.seniorLauncher(scratch, runtimeDir, log, lifetime.signal, { settings, agyModel, workspace });
+  const bindings = new Map(), inboxes = new Map(), seniorDirectories = new Map(), tabs = [], watchers = new Map();
   const version = execFileSync(codex, ['--version'], { encoding: 'utf8', timeout: 3000 }).trim().match(/\d+\.\d+\.\d+/)?.[0];
   const sender = { runtime: 'pilot', nativeId: project };
   const db = join(root, 'orch.sqlite');
@@ -104,7 +105,8 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
         [role, { runtime: 'agy', mode: 'tui', permissionMode: value }])),
       readOnlyResearch: { runtimeDir: workerRuntime, executable: { command: fileURLToPath(proxy), version },
         codex: { model: codexModel, effort: 'medium', artifactCwd: true } } },
-    tui: { runtimeDir, agySandbox: slot => senior.sandbox(slot.role), agy: slot => senior.options(slot.role, join(runtimeDir, slot.role, '.gemini', 'antigravity-cli')) },
+    tui: { runtimeDir, agySandbox: slot => senior.sandbox(slot.role, seniorDirectories.get(slot.id)),
+      agy: slot => senior.options(slot.role, join(runtimeDir, slot.role, '.gemini', 'antigravity-cli')) },
     decisions: projectConfig.decisions, usageProviders,
     prepareResearchWorker({ id }, state) {
       prepareWorker?.(state);
@@ -118,6 +120,7 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     beforePrompt: (slot, input) => book(slot.role === 'worker' ? 'codex' : 'agy', slot.id, input),
   });
   const runId = app.core.createRun({ objective: goal }).id;
+  const reviewRun = app.core.createRun({ objective: '只读研究门禁' }).id;
   let eventCursor = 0;
   const memory = createResearchMemory({ storageDir: join(workspace, '.pilot-memory'), project, workspace, app, history, log, limits,
     provider: createMemoryProvider(log) });
@@ -153,6 +156,7 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     return { finalStatus, finalBase };
   }
   async function refresh() {
+    for (const { drain } of watchers.values()) drain();
     lastStatus = await runCli(['status', '--project', project], app.readPorts, { stderr: { isTTY: true } });
     const { info, usage } = summarize();
     const before = eventCursor;
@@ -166,15 +170,16 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     }
     if (settled) verifyTarget();
     if (eventCursor !== before && !stopping) void memory.tick();
-    const tasks = app.core.listTasks({ runId }).map(task => ({ id: task.id, status: task.status,
+    const tasks = [runId, reviewRun].flatMap(id => app.core.listTasks({ runId: id })).map(task => ({ id: task.id, status: task.status,
       result: task.result, dispatch: app.core.getDispatchContext(task.id), card: app.oa.cards.show(task.id) }));
     capture = { info, usage, tasks, reminders: app.oa.history({ limit: 100 }), incidents: app.oa.incidents.list(),
       decisions: app.oa.list({ owner: 'user', all: true }), tabs, turns: { codex: turns.codex.size, agy: turns.agy.size } };
   }
 
   const authoring = join(workspace, 'cards');
+  const auditAuthoring = join(workspace, 'audit-cards');
   const evidenceRoot = join(workspace, 'evidence');
-  for (const directory of [authoring, evidenceRoot, candidates]) ensureDirectory(directory);
+  for (const directory of [authoring, auditAuthoring, evidenceRoot, candidates]) ensureDirectory(directory);
   const putFile = (path, data) => {
     const temporary = path + '.' + randomUUID();
     writeFileSync(temporary, JSON.stringify(data, null, 2) + '\n', { flag: 'wx' });
@@ -183,6 +188,7 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
   };
   function openInbox(id, role, directory) {
     ensureDirectory(directory);
+    watchers.get(id)?.watcher.close();
     inboxes.set(id, { role, directory });
     const working = new Set();
     const drain = () => {
@@ -193,6 +199,7 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
         if (existsSync(result)) continue;
         working.add(name);
         void Promise.resolve().then(async () => {
+          if (inboxes.get(id)?.directory !== directory) throw new Error('Research RPC session has rotated');
           if (!regular(request, directory) || lstatSync(request).size > 262_144) throw new Error('Invalid command envelope');
           const args = JSON.parse(readFileSync(request, 'utf8'));
           if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string')) throw new Error('Invalid command arguments');
@@ -201,13 +208,13 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
           .then(output => putFile(result, output)).catch(fault).finally(() => working.delete(name));
       }
     };
-    watchers.push(watch(directory, drain));
+    watchers.set(id, { watcher: watch(directory, drain), drain });
     drain();
   }
 
   const workerInbox = id => join(workerRuntime, id, '.rpc');
   async function startWorker(task) {
-    const { id } = task;
+    const { id, run_id: runId } = task;
     if (bindings.has(id)) return;
     if (used.codex + turns.codex.size >= limits.codex || Date.now() >= deadline) throw new Error('Codex pilot budget exhausted');
     const caller = await app.roles.start({ id, role: 'worker', runId }, { taskId: id });
@@ -215,10 +222,27 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     log('role.ready', { role: 'worker', id, key: caller.key });
   }
 
-  const rpc = researchRpc({ app, runId, project, workspace, target, base, authoring, evidenceRoot, report, candidates, gateReport,
+  let passTimer, rotating;
+  const rpc = researchRpc({ app, runId, reviewRun, project, workspace, target, base, authoring, auditAuthoring, evidenceRoot, report, candidates, gateReport,
     gateTaskId, bindings, inboxes, cli, log, safeError, snapshot, mail, roleAddress, startWorker, memory,
     workerCommands: id => `可用入口 ${cli(workerInbox(id))} · ${rpc.commands('worker').join('，')}`,
-    onPass: () => setTimeout(() => stop('Auditor gate passed'), 30_000).unref(),
+    onPass: () => { passTimer ??= setTimeout(() => stop('Auditor gate passed'), limits.passGraceMs ?? 30_000).unref(); },
+    rotateLeader() {
+      if (rotating) throw new Error('Leader 正在换会话');
+      const { key } = bindings.get('leader');
+      const current = app.sessions.resolveTarget(key, { openId: key.openId });
+      if (current.kind !== 'live' || !isTuiSession(current.target.session)) throw new Error('Leader 会话不可用');
+      const session = current.target.session;
+      const address = dispatchSessionAddress(key);
+      rotating = (async () => {
+        while (session.nativeStatus().state !== 'idle' || app.core.getStructuredMailSends('run:' + runId)
+          .some(send => send.session_id === address && send.binding)) await delay(50, undefined, { signal: lifetime.signal });
+        if (stopping) return;
+        await memory.tick();
+        await openSenior('leader', '', true);
+      })().catch(error => { if (!stopping) fault(error); }).finally(() => { rotating = undefined; });
+      return { status: 'scheduled' };
+    },
     recall: role => startupMemory.get(role) ?? '' });
   const startupMemory = new Map();
 
@@ -237,20 +261,25 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     tabs.push({ role, address });
     log('herdr.tab', { role, address });
   }
-  async function openSenior(role, input = '') {
-    const dir = join(root, 'rpc-' + role);
-    openInbox(role, role, dir);
-    const binding = { id: role, role, runId };
+  async function openSenior(role, input = '', rotated = false) {
+    const dir = join(root, 'rpc-' + role + (rotated ? '-' + randomUUID() : ''));
+    ensureDirectory(dir);
+    seniorDirectories.set(role, dir);
+    const binding = { id: role, role, runId: role === 'auditor' ? reviewRun : runId };
     const injection = await memory.startup(binding);
     startupMemory.set(role, injection);
     const tools = `本试点终端桥接命令是 ${cli(dir)}，用法包括 ${rpc.commands(role).join('，')}。可多次调用工具并留在同一模型回合。仅用 worktree 外侧的制品目录，不操作目标仓文件、会话、进程或凭据。只读目标 ${target}，固定基线 ${base}；项目 ${workspace}。`;
     const opening = app.roles.start(binding, { cwd: workspace });
     const caller = await senior.bootstrap(role, opening, book);
     bindings.set(role, caller);
+    openInbox(role, role, dir);
+    if (role === 'auditor') app.core.bindRun({ runId: reviewRun, coordinatorOrcaSessionId: roleAddress(role) });
     log('role.ready', { role, key: caller.key });
     if (input) mail({ id: 'pilot-user-goal', to: `run:${runId}`, from: 'user', type: 'status', subject: '用户研究目标',
       body: tools + '\n' + (injection ? injection + '\n' : '') + input });
-    if (mode === 'start') tab(role === 'leader' ? 'Leader' : 'Auditor', [node,
+    if (rotated) mail({ id: 'pilot-leader-recall:' + caller.key.nativeId, to: `run:${runId}`, type: 'status', subject: 'Leader 换会话',
+      body: [tools, injection, '查阅当前项目状态，再接续工作。'].filter(Boolean).join('\n') });
+    if (mode === 'start' && showTabs) tab(role === 'leader' ? 'Leader' : 'Auditor', [node,
       fileURLToPath(new URL('../../pty-holder-mirror/src/loom-pty-mirror.mjs', import.meta.url)), 'attach', senior.sessions.get(role), '--observe', '--runtime-dir', runtimeDir]);
     return caller;
   }
@@ -263,16 +292,16 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
 
   let heartbeat;
   try {
-    holder = await serve(runtimeDir);
+    holder = await terminal.serve(runtimeDir);
     log('app.start', { pid: process.pid, base, runtimeDir, runId, deadline, mode, permissionMode, used });
     await refresh();
-    if (mode === 'start') tab('Status', [node, fileURLToPath(launchCommand), 'status', '--live']);
+    if (mode === 'start' && showTabs) tab('Status', [node, fileURLToPath(launchCommand), 'status', '--live']);
     await openSenior('auditor');
     if (mode === 'boot-check') stop('native agy boot confirmed');
     else {
       await openSenior('leader', leaderInput);
       await refresh();
-      heartbeat = setInterval(() => void refresh().catch(fault), 1500);
+      heartbeat = setInterval(() => void refresh().catch(fault), limits.refreshMs ?? 1500);
     }
     await finished.promise;
   } catch (error) {
@@ -282,7 +311,10 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
   } finally {
     clearInterval(heartbeat);
     clearTimeout(wall);
-    for (const watcher of watchers) watcher.close();
+    clearTimeout(passTimer);
+    for (const [signal, handler] of signals) process.off(signal, handler);
+    await rotating;
+    for (const { watcher } of watchers.values()) watcher.close();
     try {
       await refresh();
         putFile(join(root, 'final.json'), { ...capture, base, originalStatus, ...verifyTarget(), permissionMode, used,

@@ -823,15 +823,16 @@ for (const verdict of ['pass', 'reject']) test('app research RPC replays the ful
   });
   t.after(async () => { try { await app.close(); } finally { history.close(); rmSync(workspace, { recursive: true, force: true }); } });
   const { id: runId } = app.core.createRun({ objective: 'Research the signed fixtures' });
-  const worker = scriptedSession('research-worker', { complete: true });
+  const { id: reviewRun } = app.core.createRun({ objective: 'Review the signed fixtures' });
   const leader = meteredRole('research-leader', input => input.includes('fixture-goal') ? 11 : input.includes('pilot-receipt:') ? 6 : 1);
   const auditor = meteredRole('research-auditor', () => 1);
   const bindings = new Map<string, Awaited<ReturnType<typeof app.roles.start>>>();
   const inboxes = new Map([['auditor', { directory: 'fixture-auditor-rpc' }]]);
   for (const [role, agent] of [['auditor', auditor], ['leader', leader]] as const) {
-    bindings.set(role, await app.roles.start({ id: role, role, runId }, () => open(agent)));
+    bindings.set(role, await app.roles.start({ id: role, role, runId: role === 'auditor' ? reviewRun : runId }, () => open(agent)));
   }
   const roleAddress = (id: string) => dispatchSessionAddress(bindings.get(id)!.key);
+  app.core.bindRun({ runId: reviewRun, coordinatorOrcaSessionId: roleAddress('auditor') });
   const mail = (input: Omit<Parameters<typeof app.core.insertMessage>[0], 'runId' | 'from'> & { runId?: string; from?: string }) =>
     app.core.insertMessage({ runId, from: 'fixture-app', ...input });
   const snapshot = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
@@ -850,16 +851,17 @@ for (const verdict of ['pass', 'reject']) test('app research RPC replays the ful
     } },
   });
   let passed = 0;
-  const rpc = researchRpc({ app, runId, workspace, target, base, authoring, evidenceRoot, report, candidates, gateReport, gateTaskId,
+  const rpc = researchRpc({ app, runId, reviewRun, workspace, target, base, authoring, auditAuthoring: authoring, evidenceRoot, report, candidates, gateReport, gateTaskId,
     bindings, inboxes, cli: (directory: string) => directory, log: record, safeError: String, snapshot, mail, roleAddress, memory,
-    async startWorker(task: { id: string }) {
-      bindings.set(task.id, await app.roles.start({ id: task.id, role: 'worker', runId }, () => open(worker)));
+    async startWorker(task: { id: string; run_id: string }) {
+      const worker = scriptedSession(task.id, { complete: true });
+      bindings.set(task.id, await app.roles.start({ id: task.id, role: 'worker', runId: task.run_id }, () => open(worker)));
     },
     onPass() { passed++; },
   });
   const tested = new Map<string, Set<string>>(), id = 'CARD-1';
   const invoke = async (role: 'leader' | 'auditor' | 'worker', ...args: string[]) => {
-    const output = await rpc.execute(role === 'worker' ? id : role, role, args);
+    const output = await rpc.execute(role === 'worker' ? (args[2] ?? id) : role, role, args);
     assert.equal(output.exitCode, 0, String(output.stdout || output.stderr));
     const commands = tested.get(role) ?? new Set();
     commands.add(args[0] === 'status' ? 'status' : args.slice(0, 2).join(' '));
@@ -918,6 +920,18 @@ for (const verdict of ['pass', 'reject']) test('app research RPC replays the ful
   assert.match(auditor.writes[0].input, /gate-judgment/);
   assert.match(auditor.writes[0].input, /mem list/);
   writeFileSync(gateReport, 'Fixture review complete.');
+  await assert.rejects(rpc.execute('auditor', 'auditor', ['gate', 'pass', gate.id]), /审计 Worker 卡全部验收/);
+  const auditId = 'AUDIT-1', auditOut = join(evidenceRoot, auditId), auditFace = join(authoring, auditId + '.json');
+  const auditSpec = JSON.stringify({ ...JSON.parse(cardTemplate(auditOut)), prerequisites: '通过首检' });
+  writeFileSync(auditFace, auditSpec);
+  const auditCard = await invoke('auditor', 'card', 'start', auditId, '--cwd', target, '--base', base, '--path', auditFace,
+    '--write-path', auditOut, '--spec', auditSpec, '--json');
+  await invoke('worker', 'card', 'check', auditId, '--json');
+  writeFileSync(join(auditOut, 'evidence.log'), 'Independently verified.');
+  await invoke('worker', 'card', 'report', auditId, '--dispatch', auditCard.dispatchId, '--receipt',
+    `DONE ${auditId}\nIndependent evidence checked.\nLeftovers & deviations: none`, '--json');
+  await invoke('auditor', 'card', 'show', auditId, '--json');
+  await invoke('auditor', 'card', 'accept', auditId, '--json');
   assert.equal((await invoke('auditor', 'gate', verdict, gate.id)).status, verdict);
   await delivered('pilot-gate-result:' + gate.id);
   await memory.tick();

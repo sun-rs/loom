@@ -509,6 +509,8 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     if ((actor.runId && actor.runId !== runId) || (input.project !== undefined && input.project !== project))
       cardError('任务卡超出会话授权范围。');
     const address = dispatchSessionAddress(actor.key);
+    const ownsRun = () => (authorize(evidence, 'dispatch', { project, runId }) ||
+      actor.role === 'auditor' && actor.runId === runId && who(evidence) === actor) && coordinatedRun(runId, actor.key);
     const id = input.id ?? core.findActiveDispatchForAssignee(address)?.task_id ?? cardError('需要任务 ID。');
     let warning: string | undefined;
     if (verb === 'start') {
@@ -519,8 +521,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       const taskSpec = `${JSON.stringify({ ...face, template: 1, project, runId, owner: address })}\n${spec}`;
       const { normal, max } = approved.wip;
       const occupied = core.transaction(() => {
-        if (!authorize(evidence, 'dispatch', { project, runId }) || !core.getCoordinatedRun({ orcaSessionId: address, terminalHandle: null, paneKey: null }, runId))
-          cardError('只有当前 Run 的协调 Leader 可以开卡。');
+        if (!ownsRun()) cardError('只有当前 Run 的协调角色可以开卡。');
         const prior = core.getTask(id);
         const card = store.show(id);
         // The approved App uses one project's Orch database across all its Runs.
@@ -617,7 +618,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         });
       }
     } else if (verb === 'accept') {
-      if (!authorize(evidence, 'dispatch', work) || dispatchSessionAddress(card.owner) !== address ||
+      if (!ownsRun() || dispatchSessionAddress(card.owner) !== address ||
           !['review', 'closed'].includes(card.state) || card.closeReason === 'dropped') cardError('只有负责人可验收当前已完成的派发。');
       store.close(id, 'accepted', actor.key);
     }
