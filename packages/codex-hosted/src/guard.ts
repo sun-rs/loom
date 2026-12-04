@@ -6,6 +6,13 @@ import { connectUnixWebSocket, type UnixWebSocket } from './unix-websocket.ts';
 import { codexOpenedThreadId } from './orca/codex-shared-server-frames.ts';
 import { readCodexSharedThread } from './orca/codex-shared-server-open-work.ts';
 
+const approvalMethods = new Map([
+  ['item/commandExecution/requestApproval', '命令执行'],
+  ['item/fileChange/requestApproval', '文件变更'],
+  ['item/permissions/requestApproval', '权限请求'],
+]);
+const inputMethods = new Set(['turn/start', 'turn/steer', 'thread/queue/add', 'thread/queue/start']);
+
 export class ModelGuard {
   private readonly backend: string;
   private readonly onReroute: () => void;
@@ -55,6 +62,7 @@ export class ModelGuard {
       front.onClose(() => upstream.close());
       upstream.onClose(() => front.close(1012));
       const opens = new Set<RpcId>();
+      const approvals = new Map<RpcId, { threadId: string; turnId: unknown }>();
       const send = (message: unknown) => front.send(JSON.stringify(message));
       front.read(async text => {
         const message = rpcMessage(text);
@@ -76,6 +84,9 @@ export class ModelGuard {
         }
         if (method === 'initialized') return upstream.send(text);
         if (!rpcId(id) || opens.has(id)) { front.close(1002); return; }
+        if (inputMethods.has(method) && [...approvals.values()].some(approval => approval.threadId === threadId)) {
+          return send({ id, error: { code: -32000, message: 'approval_pending' } });
+        }
         const local = localReplies.get(method);
         if (local) return send({ id, result: local });
         if (!front.alive || this.closed) return;
@@ -87,7 +98,7 @@ export class ModelGuard {
         return upstream.send(JSON.stringify({ ...message, params }));
       });
 
-      upstream.read(text => {
+      upstream.read(async text => {
         const { id, method, params: raw, result, error } = rpcMessage(text);
         const params = object(raw);
         if (method === 'model/rerouted' && params.toModel !== CODEX_MODEL ||
@@ -98,6 +109,23 @@ export class ModelGuard {
             return send({ id, error: { code: -32602, message: 'Hosted Codex did not confirm the role permissions' } });
           const threadId = codexOpenedThreadId(result);
           if (threadId) this.verifiedThreads.add(threadId);
+        }
+        if (role === 'oar' && typeof params.threadId === 'string' && this.verifiedThreads.has(params.threadId)) {
+          const threadId = params.threadId;
+          const approval = typeof method === 'string' ? approvalMethods.get(method) : undefined;
+          if (approval && rpcId(id)) {
+            // Keep the native TUI in charge of the request. OAR would auto-decline a server request.
+            approvals.set(id, { threadId, turnId: params.turnId });
+            const detail = typeof params.command === 'string' ? params.command : params.reason;
+            const summary = [approval, typeof detail === 'string' ? detail : ''].filter(Boolean).join(' · ').slice(0, 240);
+            return send({ method: 'codex-hosted/approval', params: { threadId, turnId: params.turnId, requestId: id, summary } });
+          }
+          for (const [requestId, pending] of approvals) {
+            if (pending.threadId !== threadId || !(method === 'serverRequest/resolved' && requestId === params.requestId ||
+                method === 'turn/completed' && pending.turnId === object(params.turn).id)) continue;
+            approvals.delete(requestId);
+            if (!await send({ method: 'codex-hosted/approval-closed', params: { threadId, requestId } })) return;
+          }
         }
         return front.send(text);
       });

@@ -40,29 +40,25 @@ export async function until(label, read, timeout = 30000, interval = 40) {
   } while (Date.now() - start < timeout);
   throw new Error('Timeout: ' + label + ' (' + timeout + 'ms)');
 }
-export function codexHost(base, tag, { inMemory = false, seed = false } = {}) {
+export function codexHost(base, tag) {
   const cwd = join(base, 'cwd');
   const state = join(base, 'state');
-  const codexHome = seed ? join(base, 'sqlite-seed-home') : join(homedir(), '.codex');
+  const codexHome = join(homedir(), '.codex');
   mkdirSync(cwd, { recursive: true, mode: 0o700 });
-  if (seed) mkdirSync(codexHome, { mode: 0o700 });
   const command = join(base, 'native-backend');
   const preload = new URL('./guard-preload.mjs', import.meta.url).href;
-  const flags = inMemory ? [`log_dir=${JSON.stringify(base)}`, 'history.persistence="none"',
-    'experimental_thread_store={type="in_memory",id="cube-live-smoke"}'] : [];
   if (!existsSync(command)) writeFileSync(command, [
     '#!/bin/sh',
-    'exec ' + codexExe + ' "$@" -c \'daybreak=false\' -c \'include_collaboration_mode_instructions=false\' -c \'otel.exporter="none"\' -c \'otel.log_user_prompt=false\'' +
-      flags.map(flag => ` -c '${flag.replaceAll("'", "'\\''")}'`).join(''),
+    'exec ' + codexExe + ' "$@" -c \'daybreak=false\' -c \'include_collaboration_mode_instructions=false\' -c \'otel.exporter="none"\' -c \'otel.log_user_prompt=false\'',
     '',
   ].join('\n'), { mode: 0o700 });
   return new AppServerHost({
     scope: 'cube-live-smoke-' + tag + '-' + base,
     cwd: realpathSync(cwd), stateDir: state, codexHome,
-    command, effort: 'low', sandbox: 'read-only', startupMs: seed ? 12_000 : 150_000,
+    command, effort: 'low', sandbox: 'read-only', startupMs: 150_000,
     disabledFeatures: ['hooks', 'plugins'], disableWebSearch: true,
     env: { OPENAI_API_KEY: undefined, OPENAI_BASE_URL: undefined, CODEX_API_KEY: undefined,
-      CODEX_ACCOUNT: undefined, RUST_LOG: 'off', ...(inMemory && { CODEX_SQLITE_HOME: base }),
+      CODEX_ACCOUNT: undefined, RUST_LOG: 'off', CODEX_SQLITE_HOME: undefined,
       NODE_OPTIONS: '--import=' + preload },
   });
 }

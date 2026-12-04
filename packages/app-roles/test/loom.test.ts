@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { cubeRuntimes, openHist, type CubeRegistry } from '@loom/cube';
+import { fileURLToPath } from 'node:url';
+import { AppServerHost, cubeRuntimes, openHist, type CubeRegistry } from '@loom/cube';
 import { dispatchSessionAddress, sessionMailTaker } from '@loom/orch';
 import { runCli } from '@loom/app-cli/cli';
 import { roleCore } from '@loom/app-roles';
@@ -13,6 +14,8 @@ import { appP1Candidate, createLoomApp, type ProjectApproval, type Role, type Ro
 import { scriptedSession } from '../../orch-delivery/test/scripted.ts';
 import { researchRpc } from '../src/research-rpc.mjs';
 import { createResearchMemory } from '../src/research-memory.mjs';
+import { AppServerClient } from '../../codex-hosted/src/app-server-client.ts';
+import { connectUnixWebSocket } from '../../codex-hosted/src/unix-websocket.ts';
 
 const project = 'app-b';
 const charterSha256 = 'a'.repeat(64);
@@ -25,6 +28,61 @@ const cardTemplate = (dir: string, goal = '验证证据') => JSON.stringify({
   goal, permissions: '只在临时工作树内施工', lineBudget: 0, commit: '不提交', tests: '首检',
   red: '不匹配时拒绝', green: '匹配时通过', acceptance: '核对原派发状态', prerequisites: '无',
   artifacts: [join(dir, 'evidence.log')],
+});
+
+test('hosted approval blocks structured delivery and closes its Decision from the native reply', { timeout: 12_000 }, async t => {
+  const cwd = realpathSync(mkdtempSync('/tmp/loom-appr-'));
+  const history = openHist(':memory:');
+  const command = fileURLToPath(new URL('../../codex-hosted/test/mock-app-server.ts', import.meta.url));
+  const codexAuditorHost = new AppServerHost({ scope: 'approval', cwd, command, codexHome: join(cwd, 'home'), stateDir: cwd });
+  const closed: string[] = [];
+  const app = createLoomApp({ project, approval, currentCharterSha256, history, codexAuditorHost,
+    delivery: { db: ':memory:' }, oa: { directory: cwd, sender: address('app'), cards: {},
+      onEvent(event) { if (event.type === 'closed') closed.push(event.id); } } });
+  const { id: runId } = app.core.createRun({ objective: 'Native approval replay' });
+  t.after(async () => {
+    try { await app.close(); await codexAuditorHost.recycle(); }
+    finally { history.close(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+  const caller = await app.roles.start({ id: 'auditor', role: 'auditor', runId }, { cwd });
+  const target = app.sessions.resolveTarget(caller.key, { openId: caller.key.openId });
+  assert.equal(target.kind, 'live');
+  const threadId = caller.key.nativeId;
+  const { socket } = await codexAuditorHost.ensure();
+  const native = await connectUnixWebSocket(socket);
+  t.after(() => native.close());
+  const { entryPath } = JSON.parse(readFileSync(socket.replace(/\.sock$/, '.pid'), 'utf8'));
+  const { client } = await AppServerClient.connect(entryPath);
+  t.after(() => client.close());
+  const pending = Promise.withResolvers<string>();
+  const resumed = Promise.withResolvers<void>();
+  native.read(text => {
+    const message = JSON.parse(text);
+    if (message.id === 2 && message.result) resumed.resolve();
+    if (message.method === 'item/commandExecution/requestApproval') pending.resolve(message.id);
+  });
+  await native.send(JSON.stringify({ id: 1, method: 'initialize', params: { clientInfo: { name: 'test', version: '1' } } }));
+  await native.send(JSON.stringify({ method: 'initialized' }));
+  await native.send(JSON.stringify({ id: 2, method: 'thread/resume', params: { threadId } }));
+  await resumed.promise;
+  const { id } = await client.request('test/approval', { threadId });
+  assert.equal(await pending.promise, id);
+  const decision = () => app.oa!.list({ owner: 'user', all: true }).items[0];
+  for (let attempt = 0; attempt < 100 && !decision(); attempt++) await delay(10);
+  const summary = decision();
+  const item = summary && app.oa!.show(summary.id);
+  assert.ok(item, JSON.stringify(target.target.session.records().slice(-7)));
+  assert.equal(item.stage, 'native-approval');
+  assert.match(item.subject, /原生审批.*\/usr\/bin\/true/);
+  const send = await target.target.session.prompt('Must stay outside the native thread');
+  assert.equal(send.kind, 'rejected');
+  assert.match(JSON.stringify(send), /approval_pending/);
+  const { received } = await client.request('test/log', {});
+  assert.ok(!(received as { method: string }[]).some(row => row.method === 'turn/start'));
+  await native.send(JSON.stringify({ id, result: { decision: 'decline' } }));
+  for (let attempt = 0; attempt < 100 && !closed.length; attempt++) await delay(10);
+  assert.deepEqual(closed, [item.id]);
+  assert.equal(app.oa!.show(item.id)?.status, 'done');
 });
 
 function fakeCube(history: ReturnType<typeof openHist>) {

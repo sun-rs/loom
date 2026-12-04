@@ -111,10 +111,10 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     const state = join(runtimeDir, role);
     ensureDirectory(state);
     const policy = seniorSandbox(runtimeDir, workspace, role, join(root, 'rpc-' + role));
-    const native = codexRoleConfig(state, policy.writePaths, policy.files, [...policy.denyRead, join(scratch, 'c')], disabledMcpServers);
+    const native = codexRoleConfig(state, policy.writePaths, policy.files, [...policy.denyRead, join(scratch, 'c')], disabledMcpServers, 'local');
     return [role, new AppServerHost({ scope: `${project}-${role}`, cwd: workspace, command: codex, stateDir: join(scratch, 'c'),
       codexHome: join(homedir(), '.codex'), effort: effort(role), disableWebSearch: true, startupMs: limits.hostStartupMs,
-      env: { CODEX_SQLITE_HOME: state, TMPDIR: state, OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined,
+      env: { CODEX_SQLITE_HOME: undefined, TMPDIR: state, OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined,
         OPENAI_BASE_URL: undefined, CODEX_ACCOUNT: undefined, NODE_OPTIONS: undefined },
       permissionProfile: { id: native.profile, args: native.args } })];
   }));

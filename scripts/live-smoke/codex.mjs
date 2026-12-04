@@ -15,7 +15,7 @@ const directory = directoryArg;
 assert.ok(directory);
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 const base = baseArg ?? mkdtempSync(join(directory, 'cx-'));
-const host = codexHost(base, 'cube', { inMemory: mode === 'tui' });
+const host = codexHost(base, 'cube');
 const historyPath = join(directory, 'hist.sqlite');
 let hist = openHist(historyPath);
 const open = async thread => {
@@ -109,12 +109,6 @@ let state;
 let session;
 let nativeTui;
 try {
-  if (mode === 'tui') {
-    // Initialize the private SQLite index against an empty home before using the default seat.
-    const seed = codexHost(base, 'tui-sqlite-seed', { inMemory: true, seed: true });
-    try { await seed.ensure(); }
-    finally { await seed.recycle(); }
-  }
   await preflight(host);
   state = createCubeState(hist);
   await state.ready;

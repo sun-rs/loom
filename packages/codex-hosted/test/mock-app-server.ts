@@ -37,6 +37,7 @@ try {
 }
 const received: { method: string; params: JsonObject }[] = [];
 const peers = new Map<UnixWebSocket, Set<string>>();
+const approvals = new Map<string, Thread>();
 
 function threadView(thread: Thread, includeTurns = false): JsonObject {
   return {
@@ -71,6 +72,11 @@ function broadcast(method: string, threadId: string, details: JsonObject = {}): 
   for (const [peer, subscriptions] of peers) {
     if (subscriptions.has(threadId)) peer.send(JSON.stringify({ method, params: { threadId, ...details } }));
   }
+}
+
+function resolveApproval(id: string, thread: Thread): void {
+  approvals.delete(id);
+  broadcast('serverRequest/resolved', thread.id, { requestId: id });
 }
 
 function echo(thread: Thread, params: JsonObject): void {
@@ -132,7 +138,12 @@ server.on('upgrade', (req, socket, head) => {
   peer.onClose(() => peers.delete(peer));
   peer.read(text => {
     const message = rpcMessage(text);
-    if (typeof message.method !== 'string') return;
+    if (typeof message.method !== 'string') {
+      const id = typeof message.id === 'string' ? message.id : '';
+      const thread = approvals.get(id);
+      if (thread && subscriptions.has(thread.id)) resolveApproval(id, thread);
+      return;
+    }
     const method = message.method;
     const params = object(message.params);
     const reply = (result: JsonObject) => {
@@ -283,6 +294,32 @@ server.on('upgrade', (req, socket, head) => {
         complete(thread, 'completed');
         reply({});
         break;
+      case 'test/approval': {
+        if (params.active === true && !thread.turn) {
+          const turnId = randomUUID();
+          thread.turn = { id: turnId, rootTurnId: turnId, status: 'inProgress', items: [], itemsView: 'full', error: null };
+          broadcast('thread/status/changed', thread.id, { status: { type: 'active', activeFlags: ['waitingOnApproval'] } });
+          broadcast('turn/started', thread.id, { turn: thread.turn });
+        }
+        const id = randomUUID();
+        approvals.set(id, thread);
+        for (const [online, attached] of peers) {
+          if (attached.has(thread.id)) online.send(JSON.stringify({ id, method: 'item/commandExecution/requestApproval', params: {
+            kind: 'command', threadId: thread.id, turnId: thread.turn?.id ?? 'approval-turn', itemId: id,
+            startedAtMs: Date.now(), environmentId: null, command: '/usr/bin/true',
+            cwd: process.cwd(), reason: 'Fixture harmless command', availableDecisions: ['accept', 'decline'],
+          } }));
+        }
+        reply({ id });
+        break;
+      }
+      case 'test/approval/withdraw': {
+        const id = String(params.id);
+        if (approvals.get(id) !== thread) { error('approval not found'); break; }
+        resolveApproval(id, thread);
+        reply({});
+        break;
+      }
       case 'test/reroute':
         broadcast('model/rerouted', thread.id, { toModel: 'fixture-other-model' });
         break;

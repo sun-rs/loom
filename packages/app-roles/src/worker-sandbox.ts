@@ -22,7 +22,7 @@ const privateRoots = (home: string) => ['.ssh', '.gemini', '.antigravitycli', '.
   .map(path => join(home, path));
 
 export function codexRoleConfig(state: string, directories: readonly string[], files: readonly string[], denyRead: readonly string[] = [],
-  disabledMcpServers: readonly string[] = []) {
+  disabledMcpServers: readonly string[] = [], storage: 'local' | 'isolated' = 'isolated') {
   if (disabledMcpServers.some(name => !/^[\w-]+$/.test(name))) throw new Error('Invalid disabled MCP server name');
   const profile = 'loom-' + randomUUID();
   const filesystem = Object.fromEntries([[':root', 'read'], ...[...directories, ...files].map(path => [path, 'write']),
@@ -30,7 +30,8 @@ export function codexRoleConfig(state: string, directories: readonly string[], f
   const entries = Object.entries(filesystem).map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(', ');
   return { profile, args: ['-c', `default_permissions=${JSON.stringify(profile)}`, '-c',
     `permissions.${profile}={filesystem={${entries}}, network={enabled=false}}`,
-    '-c', 'approval_policy="never"', '-c', `sqlite_home=${JSON.stringify(state)}`, '-c', `log_dir=${JSON.stringify(state)}`,
+    '-c', 'approval_policy="never"',
+    ...(storage === 'isolated' ? ['-c', `sqlite_home=${JSON.stringify(state)}`, '-c', `log_dir=${JSON.stringify(state)}`] : []),
     '-c', 'history.persistence="none"', '-c', 'shell_environment_policy.inherit="none"',
     '-c', 'shell_environment_policy.include_only=["PATH","TMPDIR"]',
     '-c', `shell_environment_policy.set={ PATH=${JSON.stringify(`${dirname(process.execPath)}:/usr/bin:/bin`)}, TMPDIR=${JSON.stringify(state)} }`,

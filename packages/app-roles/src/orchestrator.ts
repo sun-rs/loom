@@ -439,17 +439,22 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         const target = sessions!.resolveTarget(key, { openId: key.openId });
         if (closing || target.kind !== 'live' || target.target.session.rawEvents !== session.rawEvents || [...active.values()].some(entry => entry !== prior &&
             dispatchSessionAddress(entry.binding.key) === dispatchSessionAddress(key))) throw new Error('Runtime observation is unavailable');
-        if (isTuiSession(session) && app.oa) {
-          const approvals = new Map<string, string>();
+        const hostedRole = key.runtime === 'codex-hosted';
+        if ((isTuiSession(session) || hostedRole) && app.oa) {
+          const approvals = new Map<string | number, string>();
+          const prefix = hostedRole ? 'codex-hosted/' : 'tui/';
           stopApproval = session.rawEvents(event => {
             if (event.kind !== 'frame' || event.sessionId !== key.nativeId || event.agentPath.length) return;
-            const native = event.body.native as { openId?: string; evidence?: { requestId: string; summary?: string; rootTurnId?: number } } | null;
-            if (native?.openId !== key.openId || !native.evidence?.requestId) return;
-            const { requestId, summary, rootTurnId } = native.evidence;
-            if (event.body.type === 'tui/approval' && summary && approvalCurrent()) {
+            type Fact = { requestId?: string | number; summary?: string; rootTurnId?: number; turnId?: string };
+            const native = event.body.native as (Fact & { threadId?: string; openId?: string; evidence?: Fact }) | null;
+            const fact = hostedRole ? (native?.threadId === key.nativeId ? native : undefined) :
+              (native?.openId === key.openId ? native?.evidence : undefined);
+            const { requestId, summary, rootTurnId, turnId } = fact ?? {};
+            if (typeof requestId !== 'string' && typeof requestId !== 'number') return;
+            if (event.body.type === prefix + 'approval' && summary && !approvals.has(requestId) && approvalCurrent()) {
               approvals.set(requestId, decisions.request({ kind: 'native-approval', key: JSON.stringify([key, requestId]),
-                question: `${role} / ${key.nativeId} / ${rootTurnId} · 原生审批 · ${summary}` }).id);
-            } else if (event.body.type === 'tui/approval-closed' && approvals.has(requestId)) {
+                question: `${[role, key.nativeId, turnId ?? rootTurnId].filter(value => value !== undefined).join(' / ')} · 原生审批 · ${summary}` }).id);
+            } else if (event.body.type === prefix + 'approval-closed' && approvals.has(requestId)) {
               decisions.closeApproval(approvals.get(requestId)!);
               approvals.delete(requestId);
             }
