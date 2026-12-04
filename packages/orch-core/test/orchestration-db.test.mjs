@@ -12,7 +12,7 @@ function temporaryDatabasePath(t) {
   return join(directory, 'orch.sqlite')
 }
 
-test('invariant [persistence] migrations install only the local v1 schema and reopen committed data', t => {
+test('invariant [persistence] migrations install only the local v2 schema and reopen committed data', t => {
   const path = temporaryDatabasePath(t)
   const first = new OrchestrationDb(path)
   let task
@@ -21,10 +21,14 @@ test('invariant [persistence] migrations install only the local v1 schema and re
     task = first.createTask({ runId: run.id, id: 'review', spec: 'Review results' })
     first.updateTaskStatus(task.id, 'completed', 'Accepted')
     assert.equal(first.db.pragma('journal_mode', { simple: true }), 'wal')
-    assert.equal(first.db.pragma('user_version', { simple: true }), 1)
+    assert.equal(first.db.pragma('user_version', { simple: true }), 2)
     assert.deepEqual(first.db.prepare(
       "SELECT name FROM sqlite_schema WHERE type IN ('table', 'trigger') ORDER BY name"
-    ).all().map(row => row.name), ['runs', 'tasks'])
+    ).all().map(row => row.name), [
+      'dispatch_contexts', 'dispatch_failure_facts', 'mutation_caller_identities',
+      'mutation_receipt_ledger', 'mutation_receipts', 'mutation_receipts_count_delete',
+      'mutation_receipts_count_insert', 'runs', 'tasks', 'worker_dispatches'
+    ])
   } finally {
     first.close()
   }
@@ -57,11 +61,11 @@ test('invariant [persistence] failed migration rolls back DDL and leaves the old
     assert.equal(check.prepare('PRAGMA user_version').get().user_version, 0)
     assert.equal(check.prepare('SELECT payload FROM tasks').get().payload, 'original')
     assert.equal(check.prepare("SELECT name FROM sqlite_schema WHERE name = 'runs'").get(), undefined)
-    check.exec('DROP TABLE tasks; PRAGMA user_version = 2')
+    check.exec('DROP TABLE tasks; PRAGMA user_version = 3')
   } finally {
     check.close()
   }
-  assert.throws(() => new OrchestrationDb(path), /Unsupported orch-core schema version: 2/)
+  assert.throws(() => new OrchestrationDb(path), /Unsupported orch-core schema version: 3/)
 })
 
 test('invariant [persistence] nested writes roll back to their savepoint and the outer write owns commit', () => {

@@ -1,3 +1,6 @@
+import type { DispatchWriteChannel } from './dispatch-context/dispatch-session-port'
+import type { WorkerDispatchState } from './worker-dispatch/worker-dispatch-state'
+
 export type TaskStatus = 'pending' | 'ready' | 'dispatched' | 'completed' | 'failed' | 'blocked'
 
 export type RunRow = {
@@ -30,4 +33,81 @@ export type TaskRow = {
   result: string | null
   created_at: string
   completed_at: string | null
+}
+
+export type DispatchStatus = 'pending' | 'dispatched' | 'completed' | 'failed' | 'circuit_broken'
+
+export type WorkerReportOutcome = 'succeeded' | 'failed'
+
+export type WorkerReportSettlement =
+  | { action: 'settled'; outcome: WorkerReportOutcome; duplicate: boolean }
+  | {
+      action: 'rejected'
+      code:
+        | 'unknown_task'
+        | 'unknown_dispatch'
+        | 'task_dispatch_mismatch'
+        | 'inactive_dispatch'
+        | 'stale_dispatch'
+        | 'worker_identity_changed'
+        | 'report_conflict'
+      reason: string
+    }
+
+export type MutationReceiptRow = {
+  caller_fingerprint: string
+  request_id: string
+  method: string
+  payload_hash: string
+  state: 'pending' | 'completed'
+  receipt: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type { WorkerDispatchState } from './worker-dispatch/worker-dispatch-state'
+
+export type WorkerDispatchRow = {
+  dispatch_id: string
+  runtime_epoch: string | null
+  state: WorkerDispatchState
+  stage: string
+  worktree_id: string | null
+  agent_terminal_handle: string | null
+  setup_state: string
+  effects: string
+  residual_resources: string
+  start_options: string
+  last_error: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type DispatchContextRow = {
+  id: string
+  run_id: string
+  task_id: string
+  /** The worker's serialized Cube address [runtime, nativeId]. */
+  assignee_handle: string
+  /** The Cube openId that was observed when the Task was claimed. */
+  process_incarnation: string
+  delivery_channel: DispatchWriteChannel
+  hist_cursor: number | null
+  retry_of_dispatch_id: string | null
+  creator_dispatch_id: string | null
+  creator_handle: string | null
+  status: DispatchStatus
+  failure_count: number
+  last_failure: string | null
+  termination_reason: string | null
+  depth: number
+  consumer_generation: number
+  dispatched_at: string | null
+  completed_at: string | null
+  created_at: string
+  last_heartbeat_at: string | null
+  progress_note: string | null
+  progress_updated_at: string | null
+  report_outcome: WorkerReportOutcome | null
+  report_result: string | null
 }

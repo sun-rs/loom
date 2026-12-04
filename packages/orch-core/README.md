@@ -22,11 +22,18 @@ try {
 }
 ```
 
-- 构造参数可用 `:memory:` 或父目录已存在的文件路径。文件库使用 WAL。本地 schema v1 的 DDL 和 `PRAGMA user_version` 一起提交。现有文件按版本重开，超出支持范围的版本会报错。POSIX 上数据库和活跃的 WAL、SHM 文件使用 `0600`。
+- 构造参数可用 `:memory:` 或父目录已存在的文件路径。文件库使用 WAL。本地 schema v2 将 Dispatch 表和 `PRAGMA user_version` 一起提交。v1 的本地 Run 和 Task 可原地打开。现有文件按版本重开，超出支持范围的版本会报错。POSIX 上数据库和活跃的 WAL、SHM 文件使用 `0600`。
 - `db.transaction(fn)` 接受同步回调，返回回调结果。最外层用 `BEGIN IMMEDIATE`，嵌套写入用 savepoint。抛错回滚当前层，外层决定是否提交整个批次。后续存储模块可在回调里通过 `db.db.prepare(sql)` 及 `db.db.exec(sql)` 使用同一连接。迁移按本地 schema 版本递增。
 - `createRun` 创建代次为 1 的 Run。`bindRun` 更换或解除绑定时推进代次，重复绑定同一消费者保持当前代次。显式绑定将同一协调者此前占用的其他 Run 解绑。`requireCurrentConsumer(runId, generation)` 用于在同一事务内校验代次，过时代次返回 `consumer_fenced`。调用方负责验证协调者身份。
 - `createTask` 要求已有 Run，父 Task 和所有依赖必须属于该 Run。依赖已有且全部完成时，新 Task 为 `ready`。完成 Task 时，同一事务将依赖已满足的待办推进到 `ready`。`listTasks({ runId, status })` 和 `listTasks({ runId, ready: true })` 按 Run 查询。
-- Run ID 和 Task ID 在各自表中全库唯一。显式重复创建返回 SQLite 主键冲突。`updateTaskStatus(id, status, result)` 在原 Task 行写入状态和结果，保留创建数据、依赖及 Run 归属。省略结果并重复提交当前状态时，返回当前行。`dispatched` 需要活动派发，普通任务更新会拒绝该状态。
+- Run ID 和 Task ID 在各自表中全库唯一。显式重复创建返回 SQLite 主键冲突。`updateTaskStatus(id, status, result)` 在原 Task 行写入状态和结果，保留创建数据、依赖及 Run 归属。省略结果并重复提交当前状态时，返回当前行。`dispatched` 需要活动派发，活动派发由认领事务建立。已接收的 worker 结果由派发账保留。
+
+## Dispatch
+
+- 将 `createSessionRoster(...)` 返回的名册传给 `new OrchestrationDb(path, roster)`。调度目标传 `{ runtime, nativeId, openId }`，认领时复查目标当前可写，并保存 `openId`、通道和 Hist 水位。宿主用 `dispatchSessionAddress(key)` 编码协调者地址，传给 `createRun` 或 `bindRun` 的 `coordinatorOrcaSessionId`。从会话发起认领时，`creator` 传 `{ kind: 'session', evidence, runGeneration }`。宿主本地调度可用 `{ kind: 'system' }`。
+- `createDispatchContext` 认领一个可执行 Task。需跟踪输入受理时用 `createStartingWorkerDispatch`，可同事务建立 Task、Dispatch、worker 和 mutation receipt。重复请求先通过 receipt 读取原受理记录。明确失败由 `failWorkerStart` 结账，超时或开轮证据不明由 `markWorkerStartUnknown` 保留占用并阻塞 Task。随后收到受理证据时可用 `markWorkerDispatchReady` 恢复，有效结果也可直接结算。显式重试的 `retryOf` 必须是该 Task 最新的可重试尝试。
+- `settleWorkerReport({ taskId, dispatchId, outcome, result, callerEvidence })` 使用名册认证的会话和认领时的 `openId` 检查归属。同一尝试首次有效结果结算 Task 和 worker，并在成功时推进依赖。原样重报幂等，异载荷或异结论返回冲突。已被替换的尝试返回 `stale_dispatch`。
+- `listDispatchFailureFacts(after, limit)` 按递增序号读出已提交的 `dispatch.failed` 和 `circuit_broken` 事实。明确启动失败和已证实的运行失败累计至三次时熔断。开轮不明由同一 Dispatch 等待证据。
 
 ## 验证
 
@@ -36,4 +43,10 @@ npm test --prefix packages/orch-core
 ./scripts/upstream-follow.sh --test-only
 ```
 
-包测试构建 Node 入口与声明，编译 TypeScript 消费者，运行 Orca 上游用例，并通过包根入口验证本地数据库行为。[逐文件来源](PROVENANCE.md)
+包测试构建 Node 入口与声明，运行本地移植用例，并通过包根入口和 orch-session 名册验证 Dispatch。三套逐字节保留的原测使用报告卡的固定 Orca 实验夹具，其中 turn-stop 套件会访问上游邮箱实现。
+
+```sh
+packages/orch-core/test/orca-original/run.sh /Users/sun/Code/exp-relay/orca-orch-spike/experiment
+```
+
+[逐文件来源](PROVENANCE.md)
