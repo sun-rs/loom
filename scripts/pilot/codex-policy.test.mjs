@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { pilotRpcRefusal } from './codex-policy.mjs';
+import { admitsNoMcp } from '../../packages/codex-hosted/src/mcp-admission.ts';
+
+test('MCP admission accepts only explicitly disabled entries with no advertised capability', () => {
+  const args = ['-c', 'mcp_servers.fixture.enabled=false'];
+  const fixture = { name: 'fixture', tools: {}, serverCapabilities: null, resources: [], resourceTemplates: [] };
+  assert.equal(admitsNoMcp({ data: [fixture] }, args), true);
+  assert.equal(admitsNoMcp({ data: [fixture] }, []), false);
+  assert.equal(admitsNoMcp({ data: [{ ...fixture, tools: { shell: {} } }] }, args), false);
+  assert.equal(admitsNoMcp({ data: [{ ...fixture, serverCapabilities: {} }] }, args), false);
+  assert.equal(admitsNoMcp({ data: [fixture], nextCursor: 'more' }, args), false);
+});
 
 test('recorded Worker OA notice uses the pinned Codex queue and consumes one budget slot', () => {
   let remaining = 1;

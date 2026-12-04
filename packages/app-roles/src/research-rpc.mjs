@@ -30,7 +30,7 @@ export { regular, ensureDirectory };
 
 export function researchRpc({ app, runId, reviewRun, workspace, target, base, authoring, auditAuthoring, evidenceRoot, report, candidates, gateReport,
   gateTaskId, bindings, inboxes, cli, log, safeError, snapshot, mail, roleAddress, startWorker, memory,
-  onPass = () => {}, recall = () => '', workerCommands = () => '', rotateLeader }) {
+  shortStudy, onPass = () => {}, onReject = () => {}, recall = () => '', workerCommands = () => '', rotateLeader }) {
   const candidatesReady = () => {
     const files = readdirSync(candidates).filter(name => name.endsWith('.md')).map(name => join(candidates, name));
     if (files.length < 3 || files.length > 8 || !files.every(path => regular(path, candidates))) throw new Error('门禁需要 3–8 个独立候选任务 Markdown 文件');
@@ -99,7 +99,7 @@ export function researchRpc({ app, runId, reviewRun, workspace, target, base, au
       const tasks = app.core.listTasks({ runId }).filter(task => task.id !== taskId);
       if (!tasks.length || tasks.some(task => app.oa.cards.show(task.id)?.closeReason !== 'accepted')) throw new Error('所有研究卡验收后方可交门禁');
       if (!regular(report, workspace)) throw new Error('需要 RESEARCH.md');
-      const files = [report, ...candidatesReady()];
+      const files = shortStudy ? [report] : [report, ...candidatesReady()];
       const pack = files.map(path => ({ path, sha256: snapshot(readFileSync(path)) }));
       const review = app.core.transaction(() => {
         if (!app.core.getTask(taskId)) app.core.createTask({ id: taskId, runId, spec: 'Auditor independently reviews research deliverables' });
@@ -110,10 +110,11 @@ export function researchRpc({ app, runId, reviewRun, workspace, target, base, au
         if (!auditor) throw new Error('Auditor 尚未就绪');
         const todo = app.oa.add({ owner: auditor.key, type: 'phase-complete',
           subject: '独立核验研究制品', delayMs: 180_000, dedupeKey: review.id });
-        const body = { gate: review.id, todo: todo.id, pack, tasks: tasks.map(({ id }) => id) };
+        const body = { gate: review.id, todo: todo.id, pack, tasks: tasks.map(({ id }) => id),
+          receipts: tasks.map(({ id, result }) => ({ id, result })) };
         mail({ id: review.id, runId: reviewRun, from: roleAddress('leader'), to: 'run:' + reviewRun,
           type: 'decision_gate', subject: '只读研究独立门禁', body: [recall('auditor'), JSON.stringify(body)].filter(Boolean).join('\n') +
-            `\n独立取证由审计 Worker 完成。先把 JSON 卡面写到 ${auditAuthoring}/<ID>.json，再调用 card start <ID> --json --path <卡面路径> --cwd ${target} --base ${base} --write-path ${evidenceRoot}/<ID> --spec <卡面原文>。` +
+            `\n业务卡回执已随包附上。Auditor 的 card 命令只访问独立审计 Run。独立取证由审计 Worker 完成。先把 JSON 卡面写到 ${auditAuthoring}/<ID>.json，再调用 card start <ID> --json --path <卡面路径> --cwd ${target} --base ${base} --write-path ${evidenceRoot}/<ID> --spec <卡面原文>。` +
             '\n卡面字段 goal、permissions、commit、tests、red、green、acceptance、prerequisites 为非空字符串，prerequisites 写明首检。lineBudget 为非负整数，artifacts 列出卡目录内的绝对制品路径。等待并验收 Worker 三行回执。' +
             `\n在 ${gateReport} 写判断与证据。用 ${cli(inboxes.get('auditor').directory)} gate pass|reject ${review.id}。可用命令 ${commands('auditor').join('，')}。`,
           payload: JSON.stringify(body) });
@@ -140,7 +141,10 @@ export function researchRpc({ app, runId, reviewRun, workspace, target, base, au
         ...(action === 'reject' ? { payload: JSON.stringify({ event: 'reject' }) } : {}) });
     });
     log('gate.' + action, { gateId });
-    if (action === 'pass' && review.status === 'pending') onPass();
+    if (review.status === 'pending') {
+      if (action === 'pass') onPass();
+      else if (shortStudy) onReject();
+    }
     return good(gateId, { status: action });
   }
 

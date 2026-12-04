@@ -5,10 +5,13 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { codexModel, defaultCodexHome, limits } from './config.mjs';
 import { pilotRpcRefusal } from './codex-policy.mjs';
+import { admitsNoMcp } from '../../packages/codex-hosted/src/mcp-admission.ts';
 
 const cwd = process.cwd();
 const runtime = process.env.LOOM_WORKER_RUNTIME, profile = process.env.LOOM_CODEX_PROFILE;
 const codex = process.env.LOOM_CODEX_BACKEND;
+const effort = process.env.LOOM_CODEX_EFFORT ?? 'medium';
+if (!['medium', 'high'].includes(effort)) throw new Error('Unsupported Codex reasoning effort');
 if (!runtime || !profile || !codex) throw new Error('Missing managed Worker policy');
 const state = JSON.parse(readFileSync(join(runtime, '.pilot-worker.json'), 'utf8'));
 const env = { ...process.env, CODEX_HOME: defaultCodexHome, CODEX_SQLITE_HOME: runtime, RUST_LOG: 'off' };
@@ -17,7 +20,7 @@ for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY', 'CODEX_
 const backend = spawn(codex, [
   ...process.argv.slice(2), '-c', 'model=' + JSON.stringify(codexModel), '-c', 'model_provider="openai"',
   '-c', 'web_search="disabled"',
-  '-c', 'model_reasoning_effort="medium"',
+  '-c', `model_reasoning_effort=${JSON.stringify(effort)}`,
   '-c', 'otel.exporter="none"',
   '-c', 'otel.log_user_prompt=false',
 ], { env, stdio: ['pipe', 'pipe', 'ignore'] });
@@ -73,7 +76,7 @@ input.on('line', line => {
 createInterface({ input: backend.stdout }).on('line', line => {
   const row = JSON.parse(line);
   if (row.id === toolsId) {
-    if (!Array.isArray(row.result?.data) || row.result.data.length || row.result.nextCursor) return refusal(openId, 'Native Codex has external MCP servers');
+    if (!admitsNoMcp(row.result, process.argv.slice(2))) return refusal(openId, 'Native Codex has external MCP servers');
     thread = opening.result.thread?.id;
     return emit(opening);
   }
@@ -87,13 +90,13 @@ createInterface({ input: backend.stdout }).on('line', line => {
   }
   if (openId !== undefined && row.id === openId && row.result) {
     const { model, reasoningEffort } = row.result;
-    if (model !== codexModel || reasoningEffort !== 'medium' || row.result.activePermissionProfile?.id !== profile || row.result.approvalPolicy !== 'never') {
+    if (model !== codexModel || reasoningEffort !== effort || row.result.activePermissionProfile?.id !== profile || row.result.approvalPolicy !== 'never') {
       refusal(openId, 'Native Codex did not confirm the Worker model and permissions');
       return;
     }
     ledger({ label: 'codex.thread', model, effort: reasoningEffort });
     opening = row;
-    return send({ id: toolsId, method: 'mcpServerStatus/list', params: { threadId: row.result.thread?.id, limit: 1, detail: 'toolsAndAuthOnly' } });
+    return send({ id: toolsId, method: 'mcpServerStatus/list', params: { threadId: row.result.thread?.id, limit: 100, detail: 'toolsAndAuthOnly' } });
   }
   if (row.method === 'model/rerouted' && row.params?.toModel !== codexModel) {
     ledger({ label: 'codex.reroute' });

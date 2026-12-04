@@ -21,7 +21,9 @@ const subpath = (path: string) => `(subpath ${JSON.stringify(path)})`;
 const privateRoots = (home: string) => ['.ssh', '.gemini', '.antigravitycli', '.config', 'Library/Keychains', '.codex', '.claude', '.claude.json']
   .map(path => join(home, path));
 
-export function codexRoleConfig(state: string, directories: readonly string[], files: readonly string[], denyRead: readonly string[] = []) {
+export function codexRoleConfig(state: string, directories: readonly string[], files: readonly string[], denyRead: readonly string[] = [],
+  disabledMcpServers: readonly string[] = []) {
+  if (disabledMcpServers.some(name => !/^[\w-]+$/.test(name))) throw new Error('Invalid disabled MCP server name');
   const profile = 'loom-' + randomUUID();
   const filesystem = Object.fromEntries([[':root', 'read'], ...[...directories, ...files].map(path => [path, 'write']),
     ...[...privateRoots(homedir()), ...denyRead].map(path => [path, 'deny'])]);
@@ -32,9 +34,12 @@ export function codexRoleConfig(state: string, directories: readonly string[], f
     '-c', 'history.persistence="none"', '-c', 'shell_environment_policy.inherit="none"',
     '-c', 'shell_environment_policy.include_only=["PATH","TMPDIR"]',
     '-c', `shell_environment_policy.set={ PATH=${JSON.stringify(`${dirname(process.execPath)}:/usr/bin:/bin`)}, TMPDIR=${JSON.stringify(state)} }`,
-    '-c', 'project_doc_max_bytes=0', '--enable', 'skip_host_skill_discovery',
+    '-c', 'project_doc_max_bytes=0', '--enable', 'skip_host_skill_discovery', '--enable', 'code_mode_host',
+    '-c', 'daybreak=false', '-c', 'include_collaboration_mode_instructions=false',
+    '-c', 'otel.exporter="none"', '-c', 'otel.log_user_prompt=false',
+    ...disabledMcpServers.flatMap(name => ['-c', `mcp_servers.${name}.enabled=false`]),
     ...['hooks', 'plugins', 'apps', 'memories', 'memory_tool', 'multi_agent', 'multi_agent_v2', 'js_repl', 'code_mode',
-      'code_mode_host', 'browser_use', 'in_app_browser', 'computer_use', 'shell_snapshot', 'request_permissions', 'request_permissions_tool']
+      'browser_use', 'in_app_browser', 'computer_use', 'shell_snapshot', 'request_permissions', 'request_permissions_tool']
       .flatMap(feature => ['--disable', feature])] };
 }
 

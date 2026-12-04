@@ -12,13 +12,14 @@ import { scriptedTerminal } from './fixtures/research-replay/terminal.mjs';
 const replayOptions = { timeout: 55_000, skip: process.platform !== 'darwin' };
 test('research composition replays receipts, gate, recall and unattended stop', replayOptions, t => replay(t));
 test('project defaults deliver the research goal through a protected Sol high hosted Leader', replayOptions, t => replay(t, true));
+test('all-Codex research opens distinct hosted Leader and Auditor threads without agy', replayOptions, t => replay(t, 'both'));
 
 async function replay(t, hosted = false) {
   const root = realpathSync(mkdtempSync('/tmp/loom-e2e-'));
   const originalUmask = process.umask(), originalExit = process.exitCode;
   let core;
   const pilotProject = fileURLToPath(new URL('../../../scripts/pilot/project.json', import.meta.url));
-  const environment = { HOME: join(root, 'home'), PILOT_PROJECT_CONFIG: hosted ? pilotProject : join(root, 'project.json'),
+  const environment = { HOME: join(root, 'home'), PILOT_PROJECT_CONFIG: hosted === true ? pilotProject : join(root, 'project.json'),
     MOCK_AUTO_COMPLETE: 'yes', PILOT_AGY_USED: '0', PILOT_CODEX_USED: '0', PILOT_DEADLINE: 'Infinity' };
   const previous = Object.keys(environment).map(name => [name, process.env[name]]);
   t.after(() => {
@@ -58,11 +59,13 @@ if [ "$2" = --listen ]; then exec ${quote(process.execPath)} ${quote(backend)} "
 exec ${quote(process.execPath)} ${quote(worker)} "$@"
 `, { mode: 0o700 });
   if (!hosted) writeFileSync(config, JSON.stringify({ leader: { permissionMode: 'native' }, auditor: { permissionMode: 'native' } }));
+  if (hosted === 'both') writeFileSync(config, JSON.stringify({ leader: { runtime: 'codex-hosted', effort: 'high' },
+    auditor: { runtime: 'codex-hosted', effort: 'medium' } }));
   const terminal = scriptedTerminal(t, { observe, core: () => core, turn: researchRoles({ workspace, target, base, observe }) });
   const read = file => readFileSync(join(workspace, '.pilot', file), 'utf8');
   const proxy = new URL('../../../scripts/pilot/codex-proxy.mjs', import.meta.url);
   const running = startResearch({ showTabs: false, defaultProjectConfig: config, codex, proxy,
-    settings, agyExecutable, agyModel: 'fixture-agy',
+    ...(hosted === 'both' ? {} : { settings, agyExecutable, agyModel: 'fixture-agy' }),
     project, target, workspace, gateTaskId: 'REVIEW', goal: 'Check the fixture row count.', codexModel: 'gpt-6.2-sol',
     createMemoryProvider: () => ({ model: 'fixture', extract: async () => ({ proposals: [], tokens: 1 }) }),
     limits: { wallMs: hosted ? 10_000 : 30_000, agy: 20, codex: 12, memoryCalls: 8, memoryTokens: 24_000, passGraceMs: 6000, refreshMs: 100 },
@@ -79,9 +82,11 @@ exec ${quote(process.execPath)} ${quote(worker)} "$@"
     const leaders = events.filter(event => event.label === 'role.ready' && event.role === 'leader');
     assert.deepEqual(leaders.map(event => event.key.runtime), ['codex-hosted', 'codex-hosted']);
     assert.notEqual(leaders[0].key.nativeId, leaders[1].key.nativeId);
-    assert.ok(events.some(event => event.label === 'role.ready' && event.role === 'auditor' && event.key.runtime === 'tui'));
+    const auditor = events.find(event => event.label === 'role.ready' && event.role === 'auditor');
+    assert.equal(auditor?.key.runtime, hosted === 'both' ? 'codex-hosted' : 'tui');
+    assert.ok(leaders.every(event => event.key.nativeId !== auditor.key.nativeId));
     assert.ok(events.some(event => event.label === 'orch.turn.completed' && event.id === 'pilot-leader-recall:' + leaders[1].key.nativeId));
-    assert.equal(terminal.hooks.size, 1);
+    assert.equal(terminal.hooks.size, hosted === 'both' ? 0 : 1);
     return;
   }
   try {

@@ -53,3 +53,5 @@ P1-16 的 App 生产接线为 60 个新增或改写的非空行，计 `src/orche
 可运行 `./scripts/upstream-follow.sh --test-only --reuse-deps` 使用当前工作树依赖，或在 holder 和 Orch 构建完成后单跑 `node --test packages/app-roles/test/research-replay.test.mjs`。回放使用 macOS 的研究 Worker 沙箱。
 
 回放发现阶段记忆提炼可能因上下文触及 `maxInputBytes` 而跳过。显式种子写入、跨会话启动索引和 `mem show` 已验证。阶段提炼的输入切分，以及真机轮换时原生进程的提前退场，留作后续独立工作。
+
+SOLARS-PILOT-2 在 `src/research.mjs` 和 `src/orchestrator.ts` 接入各自绑定的 Codex 高级角色，复用托管入口和受限无头代理。`src/research-tui.mjs` 通过同一 Herdr tab 附着当前托管线程。短场景的卡数、结论制品及门禁终止规则由研究组合根配置。

@@ -12,7 +12,8 @@ if (!directory || !args.length) {
 const id = randomUUID(), path = join(directory, id);
 writeFileSync(path + '.tmp', JSON.stringify(args), { mode: 0o600, flag: 'wx' });
 renameSync(path + '.tmp', path + '.request');
-const deadline = Date.now() + 70_000;
+const startsWorker = args[0] === 'card' && args[1] === 'start';
+const deadline = Date.now() + (startsWorker ? 120_000 : 70_000);
 while (!existsSync(path + '.result') && Date.now() < deadline) await sleep(125);
 if (!existsSync(path + '.result')) {
   console.error('Research RPC timed out. Use status to check whether the operation was accepted.');

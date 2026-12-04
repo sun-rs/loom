@@ -77,7 +77,7 @@ export type ProjectApproval = Readonly<{
   readOnlyResearch?: Readonly<{
     runtimeDir?: string;
     executable?: Readonly<{ command: string; version: string }>;
-    codex?: Readonly<{ model: string; effort: 'medium'; artifactCwd?: boolean; backend?: string }>;
+    codex?: Readonly<{ model: string; effort: 'medium'; artifactCwd?: boolean; backend?: string; disabledMcpServers?: readonly string[] }>;
   }>;
 }>;
 export type RoleSlot = { id: string } & ({ role: 'super' | 'auditor'; runId?: string } |
@@ -128,6 +128,7 @@ export type LoomAppOptions = {
   currentCharterSha256: () => string | undefined;
   cube?: CubeRegistry;
   codexHost?: CubeOptions['codex'];
+  codexAuditorHost?: CubeOptions['codex'];
   tui?: Pick<TuiOptions, 'runtimeDir'> & { agy?: AgyLaunch | ((slot: RoleSlot) => AgyLaunch);
     agySandbox?: (slot: RoleSlot) => { settings: string; writePaths: readonly string[]; files?: readonly string[]; port?: number; denyRead?: readonly string[] } };
   history: Exclude<AppOrchestratorOptions['history'], false>;
@@ -160,10 +161,10 @@ async function awaitNativeIdle(session: Session) {
   if (session.nativeStatus().state !== 'idle') throw new Error('Role startup requires native idle');
 }
 
-export function createLoomApp({ project, approval, currentCharterSha256, history, cube: suppliedCube, codexHost, tui, delivery, oa, memory, decisions: decisionOptions, notifySuper, businessAuditor, usageProviders, prepareResearchWorker, workerCheckout, beforePrompt }: LoomAppOptions) {
+export function createLoomApp({ project, approval, currentCharterSha256, history, cube: suppliedCube, codexHost, codexAuditorHost, tui, delivery, oa, memory, decisions: decisionOptions, notifySuper, businessAuditor, usageProviders, prepareResearchWorker, workerCheckout, beforePrompt }: LoomAppOptions) {
   if (tui && Object.keys(tui).some(key => !['runtimeDir', 'agy', 'agySandbox'].includes(key))) throw new Error('Unsupported TUI startup configuration');
   const opening = new AsyncLocalStorage<Pending>();
-  const cube = suppliedCube ?? cubeRuntimes({ history, codex: codexHost, tui() {
+  const cube = suppliedCube ?? cubeRuntimes({ history, codex: codexHost, codexEphemeral: !!approval?.readOnlyResearch?.codex?.backend, tui() {
     const pending = opening.getStore();
     if (!pending?.launch) throw new Error('TUI startup requires an admitted role');
     const { launch } = pending;
@@ -182,7 +183,8 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
   const readOnlyResearch = approval.readOnlyResearch && Object.freeze({
     runtimeDir: approval.readOnlyResearch.runtimeDir,
     executable: approval.readOnlyResearch.executable && Object.freeze({ ...approval.readOnlyResearch.executable }),
-    codex: approval.readOnlyResearch.codex && Object.freeze({ ...approval.readOnlyResearch.codex }),
+    codex: approval.readOnlyResearch.codex && Object.freeze({ ...approval.readOnlyResearch.codex,
+      disabledMcpServers: Object.freeze([...(approval.readOnlyResearch.codex.disabledMcpServers ?? [])]) }),
   });
   if (readOnlyResearch && suppliedCube) throw new Error('Read-only research requires the managed runtime registry');
   const senior = { runtime: 'claude', mode: 'tui' } as const;
@@ -335,7 +337,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       const launchPrefix = sandbox ? ['/usr/bin/sandbox-exec', '-p', roleSandbox(sandbox.writePaths, sandbox)] as const : undefined;
       const permissionArgs = selection.permissionMode === undefined ? [] : agyPermissions[selection.permissionMode];
       const customOpen = typeof open === 'function';
-      const hosted = role === 'leader' && selection.runtime === 'codex' ? codexHost : undefined;
+      const hosted = selection.runtime === 'codex' ? (role === 'leader' ? codexHost : role === 'auditor' ? codexAuditorHost : undefined) : undefined;
       let research: Research | undefined;
       if (role === 'worker' && readOnlyResearch) {
         if (customOpen || !('taskId' in open) || Object.keys(open).length !== 1 || input.trim()) {
@@ -387,10 +389,11 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         session = await opening.run(pending, async () => {
           if (typeof open === 'function') return open(selection);
           if (hosted && launch?.cwd === hosted.cwd) {
+            const { threadId } = await hosted.createThread({ name: `${project} ${role}` });
+            if (cube.openHosted) return cube.openHosted(hosted, threadId);
             const runtime = cube.require('codex-hosted');
             const installation = await runtime.installation?.();
             if (installation?.kind !== 'available') throw new Error('Hosted Codex unavailable');
-            const { threadId } = await hosted.createThread({ name: `${project} ${role}` });
             return runtime.session(installation, { cwd: launch.cwd, resume: threadId });
           }
           if (research && !agent) {
@@ -400,7 +403,8 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
             const codex = selection.runtime === 'codex' ? readOnlyResearch?.codex : undefined;
             if (codex?.backend && (!isAbsolute(codex.backend) || !isAbsolute(installation.command)))
               throw new Error('Native research requires absolute executables');
-            const native = codex?.backend && codexRoleConfig(research.state, [research.state], research.files ?? [], runtimeDir ? [runtimeDir] : []);
+            const native = codex?.backend && codexRoleConfig(research.state, [research.state], research.files ?? [],
+              runtimeDir ? [runtimeDir] : [], codex.disabledMcpServers);
             if (native && !research.files?.length) throw new Error('Native research requires declared artifacts');
             const launcher = native ? { executable: installation.command, close() {} } : sandboxExecutable(research, installation.command);
             try {

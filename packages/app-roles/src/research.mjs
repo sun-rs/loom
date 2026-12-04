@@ -12,12 +12,12 @@ import { runCli } from '@loom/app-cli/cli';
 import { isTuiSession, openHist } from '@loom/cube';
 import { dispatchSessionAddress } from '@loom/orch';
 import { serve } from '../../pty-holder/dist/service.js';
-import { seniorLauncher } from './research-senior.mjs';
+import { seniorLauncher, seniorSandbox } from './research-senior.mjs';
 import { createResearchMemory } from './research-memory.mjs';
-import { AppServerHost, CODEX_MODEL } from '../../codex-hosted/src/index.ts';
+import { AppServerHost, CODEX_MODEL, codexTuiArgs } from '../../codex-hosted/src/index.ts';
 import { codexRoleConfig } from './worker-sandbox.ts';
 
-export async function startResearch({ mode = 'start', live, defaultProjectConfig, createMemoryProvider, usageProviders, proxy, launchCommand,
+export async function startResearch({ mode = 'start', live, defaultProjectConfig, createMemoryProvider, usageProviders, proxy, launchCommand, shortStudy,
   codex, codexModel, goal, limits, project, target, workspace, settings, agyModel,
   agyExecutable, gateTaskId, expectedGitDirectory, showTabs = true }, terminal = { serve }) {
   const root = join(workspace, '.pilot');
@@ -38,9 +38,14 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
   mkdirSync(workspace, { recursive: true, mode: 0o700 });
   if (realpathSync(workspace) !== workspace || realpathSync(target) !== target) throw new Error('Pilot paths must be canonical');
   const projectConfig = JSON.parse(readFileSync(process.env.PILOT_PROJECT_CONFIG ?? defaultProjectConfig, 'utf8'));
-  const hostedLeader = projectConfig.leader?.runtime === 'codex-hosted';
-  if (hostedLeader && (projectConfig.leader.model ?? CODEX_MODEL) !== CODEX_MODEL) throw new Error('Unsupported hosted Leader model');
-  const permissionMode = Object.fromEntries((hostedLeader ? ['auditor'] : ['leader', 'auditor']).map(role =>
+  const seniorRoles = ['leader', 'auditor'];
+  const hostedRoles = seniorRoles.filter(role => projectConfig[role]?.runtime === 'codex-hosted');
+  const codexRoles = seniorRoles.filter(role => hostedRoles.includes(role) || projectConfig[role]?.runtime === 'codex-headless');
+  if (codexRoles.some(role => (projectConfig[role].model ?? CODEX_MODEL) !== CODEX_MODEL)) throw new Error('Unsupported senior role model');
+  const disabledMcpServers = projectConfig.disabledMcpServers ?? [];
+  if (!Array.isArray(disabledMcpServers) || disabledMcpServers.some(name => typeof name !== 'string' || !/^[\w-]+$/.test(name)))
+    throw new Error('Invalid disabled MCP server list');
+  const permissionMode = Object.fromEntries(seniorRoles.filter(role => !codexRoles.includes(role)).map(role =>
     [role, projectConfig[role]?.permissionMode ?? 'auto']));
   const used = {
     agy: Number(process.env.PILOT_AGY_USED ?? 0), codex: Number(process.env.PILOT_CODEX_USED ?? 0),
@@ -65,7 +70,9 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
   const base = git('rev-parse', 'HEAD');
   const originalStatus = git('status', '--porcelain=v1', '--untracked-files=all');
   if (originalStatus) throw new Error('Research target is not clean at launch');
-  const charterBody = `# ${project}\n\n${goal}\n\n- 固定目标 ${target} @ ${base}\n- 目标仓及现有会话只读，所有制品写到 ${workspace}\n- Leader 用${hostedLeader ? '托管 Codex Sol high' : '受管 agy'}，Auditor 用受管 agy，Worker 用受管 Codex Sol medium\n- WIP 常态 3，硬上限 5；无人工作为 Super\n`;
+  const effort = role => projectConfig[role]?.effort ?? (role === 'leader' ? 'high' : 'medium');
+  const description = role => codexRoles.includes(role) ? `${hostedRoles.includes(role) ? '托管' : '无头'} Codex Sol ${effort(role)}` : '受管 agy';
+  const charterBody = `# ${project}\n\n${goal}\n\n- 固定目标 ${target} @ ${base}\n- 目标仓及现有会话只读，所有制品写到 ${workspace}\n- Leader 用${description('leader')}，Auditor 用${description('auditor')}，Worker 用受管 Codex Sol medium\n- WIP 常态 3，硬上限 5；无人工作为 Super\n`;
   writeFileSync(charter, charterBody, { flag: 'wx' });
   const log = (label, evidence = {}) => writeFileSync(logPath,
     JSON.stringify({ at: new Date().toISOString(), label, ...evidence }) + '\n', { flag: 'a' });
@@ -98,31 +105,35 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
   }
   const history = openHist(join(root, 'hist.sqlite'));
   let holder;
-  const senior = seniorLauncher(scratch, runtimeDir, log, lifetime.signal, { settings, agyModel, workspace, agyExecutable });
-  const leaderInbox = join(root, 'rpc-leader'), leaderState = join(runtimeDir, 'leader');
-  if (hostedLeader) ensureDirectory(leaderState);
-  const leaderPolicy = hostedLeader && senior.sandbox('leader', leaderInbox);
-  const native = leaderPolicy && codexRoleConfig(leaderState, leaderPolicy.writePaths, leaderPolicy.files, leaderPolicy.denyRead);
-  const codexHost = native ? new AppServerHost({ scope: project, cwd: workspace, command: codex, stateDir: join(scratch, 'c'),
-    codexHome: join(homedir(), '.codex'), effort: projectConfig.leader.effort ?? 'high', disableWebSearch: true,
-    env: { CODEX_SQLITE_HOME: leaderState, TMPDIR: leaderState, OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined,
-      OPENAI_BASE_URL: undefined, CODEX_ACCOUNT: undefined, NODE_OPTIONS: undefined },
-    permissionProfile: { id: native.profile, args: native.args } }) : undefined;
+  const senior = Object.keys(permissionMode).length ? seniorLauncher(scratch, runtimeDir, log, lifetime.signal,
+    { settings, agyModel, workspace, agyExecutable }) : undefined;
+  const hosts = Object.fromEntries(hostedRoles.map(role => {
+    const state = join(runtimeDir, role);
+    ensureDirectory(state);
+    const policy = seniorSandbox(runtimeDir, workspace, role, join(root, 'rpc-' + role));
+    const native = codexRoleConfig(state, policy.writePaths, policy.files, [...policy.denyRead, join(scratch, 'c')], disabledMcpServers);
+    return [role, new AppServerHost({ scope: `${project}-${role}`, cwd: workspace, command: codex, stateDir: join(scratch, 'c'),
+      codexHome: join(homedir(), '.codex'), effort: effort(role), disableWebSearch: true, startupMs: limits.hostStartupMs,
+      env: { CODEX_SQLITE_HOME: state, TMPDIR: state, OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined,
+        OPENAI_BASE_URL: undefined, CODEX_ACCOUNT: undefined, NODE_OPTIONS: undefined },
+      permissionProfile: { id: native.profile, args: native.args } })];
+  }));
   const bindings = new Map(), inboxes = new Map(), seniorDirectories = new Map(), tabs = [], watchers = new Map();
   const version = execFileSync(codex, ['--version'], { encoding: 'utf8', timeout: 3000 }).trim().match(/\d+\.\d+\.\d+/)?.[0];
   const sender = { runtime: 'pilot', nativeId: project };
   const db = join(root, 'orch.sqlite');
   const app = createLoomApp({
-    project, history, codexHost, currentCharterSha256: () => snapshot(readFileSync(charter)),
+    project, history, codexHost: hosts.leader, codexAuditorHost: hosts.auditor, currentCharterSha256: () => snapshot(readFileSync(charter)),
     approval: { candidate: appP1Candidate, project, charterSha256: snapshot(charterBody),
       runtimes: { ...Object.fromEntries(Object.entries(permissionMode).map(([role, value]) =>
         [role, { runtime: 'agy', mode: 'tui', permissionMode: value }])),
-        ...(codexHost && { leader: { runtime: 'codex', mode: 'headless' } }) },
+        ...Object.fromEntries(codexRoles.map(role => [role, { runtime: 'codex', mode: 'headless' }])) },
       readOnlyResearch: { runtimeDir: workerRuntime, executable: { command: fileURLToPath(proxy), version },
-        codex: { model: codexModel, effort: 'medium', artifactCwd: true, backend: codex } } },
-    tui: { runtimeDir, agySandbox: slot => senior.sandbox(slot.role, seniorDirectories.get(slot.id)),
-      agy: slot => senior.options(slot.role, join(runtimeDir, slot.role, '.gemini', 'antigravity-cli')) },
-    decisions: projectConfig.decisions, usageProviders: { ...usageProviders, ...(codexHost && { leader: usageProviders?.worker }) }, businessAuditor: 'auditor',
+        codex: { model: codexModel, effort: 'medium', artifactCwd: true, backend: codex, disabledMcpServers } } },
+    tui: { runtimeDir, ...senior && { agySandbox: slot => senior.sandbox(slot.role, seniorDirectories.get(slot.id)),
+      agy: slot => senior.options(slot.role, join(runtimeDir, slot.role, '.gemini', 'antigravity-cli')) } },
+    decisions: projectConfig.decisions, usageProviders: { ...usageProviders,
+      ...Object.fromEntries(codexRoles.map(role => [role, usageProviders?.worker])) }, businessAuditor: 'auditor',
     prepareResearchWorker({ id }, state) {
       writeFileSync(join(state, '.pilot-worker.json'), JSON.stringify({ deadline, turns: limits.codex - used.codex }), { flag: 'wx' });
       openInbox(id, 'worker', workerInbox(id));
@@ -131,13 +142,13 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     delivery: { db, scheduling: { maxConcurrent: 3 }, onError: fault, transportTimeoutMs: 45_000 },
     oa: { directory: root, sender, cards: {}, resultMs: 40_000, onEvent: event => log('oa.reminder', event), onError: fault,
       incidents: { finalNotifier: intent => { log('oa.incident.user', { id: intent.id, kind: intent.kind }); } } },
-    beforePrompt: (slot, input) => book(slot.role === 'worker' || slot.role === 'leader' && codexHost ? 'codex' : 'agy', slot.id, input),
+    beforePrompt: (slot, input) => book(slot.role === 'worker' || codexRoles.includes(slot.role) ? 'codex' : 'agy', slot.id, input),
   });
   const runId = app.core.createRun({ objective: goal }).id;
   const reviewRun = app.core.createRun({ objective: '只读研究门禁' }).id;
   let eventCursor = 0;
-  const memory = createResearchMemory({ storageDir: join(workspace, '.pilot-memory'), project, workspace, app, history, log, limits,
-    provider: createMemoryProvider(log) });
+  const memory = createMemoryProvider ? createResearchMemory({ storageDir: join(workspace, '.pilot-memory'), project, workspace, app, history, log, limits,
+    provider: createMemoryProvider(log) }) : { tick() {}, startup: () => '', close: () => null, command() { throw new Error('项目未启用记忆'); } };
   const commandPath = fileURLToPath(new URL('../../app-cli/src/research-command.mjs', import.meta.url));
   const cli = directory => `${commandPath} ${directory}`;
   const report = join(workspace, 'RESEARCH.md'), candidates = join(workspace, 'candidates');
@@ -240,7 +251,8 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
   const rpc = researchRpc({ app, runId, reviewRun, project, workspace, target, base, authoring, auditAuthoring, evidenceRoot, report, candidates, gateReport,
     gateTaskId, bindings, inboxes, cli, log, safeError, snapshot, mail, roleAddress, startWorker, memory,
     workerCommands: id => `可用入口 ${cli(workerInbox(id))} · ${rpc.commands('worker').join('，')}`,
-    onPass: () => { passTimer ??= setTimeout(() => stop('Auditor gate passed'), limits.passGraceMs ?? 30_000).unref(); },
+    shortStudy,
+    onPass: () => finishGate('passed'), onReject: () => finishGate('rejected'),
     rotateLeader() {
       if (rotating) throw new Error('Leader 正在换会话');
       const { key } = bindings.get('leader');
@@ -259,6 +271,9 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     },
     recall: role => startupMemory.get(role) ?? '' });
   const startupMemory = new Map();
+  function finishGate(verdict) {
+    passTimer ??= setTimeout(() => stop('Auditor gate ' + verdict), limits.passGraceMs ?? 30_000).unref();
+  }
 
   const node = process.execPath;
   function tab(role, command) {
@@ -276,16 +291,26 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     log('herdr.tab', { role, address });
   }
   async function openSenior(role, input = '', rotated = false) {
-    const hosted = role === 'leader' && codexHost;
-    const dir = hosted ? leaderInbox : join(root, 'rpc-' + role + (rotated ? '-' + randomUUID() : ''));
+    const hosted = hosts[role];
+    const direct = !hosted && codexRoles.includes(role);
+    const dir = join(root, 'rpc-' + role + (rotated && !hosted ? '-' + randomUUID() : ''));
     ensureDirectory(dir);
     seniorDirectories.set(role, dir);
     const binding = { id: role, role, runId: role === 'auditor' ? reviewRun : runId };
     const injection = await memory.startup(binding);
     startupMemory.set(role, injection);
     const tools = `本试点终端桥接命令是 ${cli(dir)}，用法包括 ${rpc.commands(role).join('，')}。可多次调用工具并留在同一模型回合。仅用 worktree 外侧的制品目录，不操作目标仓文件、会话、进程或凭据。只读目标 ${target}，固定基线 ${base}；项目 ${workspace}。`;
-    const opening = app.roles.start(binding, { cwd: workspace });
-    const caller = await (hosted ? opening : senior.bootstrap(role, opening, book));
+    const opening = app.roles.start(binding, direct ? () => {
+      const state = mkdtempSync(join(runtimeDir, `${role}-`));
+      const policy = seniorSandbox(runtimeDir, workspace, role, dir);
+      const native = codexRoleConfig(state, [state, ...policy.writePaths.slice(1)], policy.files, policy.denyRead, disabledMcpServers);
+      writeFileSync(join(state, '.pilot-worker.json'), JSON.stringify({ deadline, turns: limits.codex - used.codex }), { flag: 'wx' });
+      return app.cube.require('codex').session({ kind: 'available', via: 'executable', version, command: fileURLToPath(proxy) },
+        { cwd: workspace, model: codexModel, effort: effort(role), nativePermissions: 'inherit', launchArgs: native.args,
+          env: { TMPDIR: state, LOOM_WORKER_RUNTIME: state, LOOM_CODEX_PROFILE: native.profile, LOOM_CODEX_BACKEND: codex,
+            LOOM_CODEX_EFFORT: effort(role) } });
+    } : { cwd: workspace });
+    const caller = await (hosted || direct ? opening : senior.bootstrap(role, opening, book));
     bindings.set(role, caller);
     if (!hosted || !rotated) openInbox(role, role, dir);
     if (role === 'auditor') app.core.bindRun({ runId: reviewRun, coordinatorOrcaSessionId: roleAddress(role) });
@@ -293,17 +318,29 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     if (input) mail({ id: 'pilot-user-goal', to: `run:${runId}`, from: 'user', type: 'status', subject: '用户研究目标',
       body: tools + '\n' + (injection ? injection + '\n' : '') + input });
     if (rotated) mail({ id: 'pilot-leader-recall:' + caller.key.nativeId, to: `run:${runId}`, type: 'status', subject: 'Leader 换会话',
-      body: [tools, injection, '查阅当前项目状态，再接续工作。'].filter(Boolean).join('\n') });
-    if (mode === 'start' && showTabs && !hosted) tab(role === 'leader' ? 'Leader' : 'Auditor', [node,
-      fileURLToPath(new URL('../../pty-holder-mirror/src/loom-pty-mirror.mjs', import.meta.url)), 'attach', senior.sessions.get(role), '--observe', '--runtime-dir', runtimeDir]);
+      body: [tools, injection, shortStudy && leaderInput.replaceAll(cli(join(root, 'rpc-leader')), () => cli(dir)),
+        shortStudy ? '本阶段换会话已完成。查看已验收取证卡，接手综合卡和交审，无需再次换会话。' : '查阅当前项目状态，再接续工作。'].filter(Boolean).join('\n') });
+    if (mode === 'start' && showTabs && !direct) {
+      const label = role === 'leader' ? 'Leader' : 'Auditor';
+      if (!hosted) tab(label, [node, fileURLToPath(new URL('../../pty-holder-mirror/src/loom-pty-mirror.mjs', import.meta.url)),
+        'attach', senior.sessions.get(role), '--observe', '--runtime-dir', runtimeDir]);
+      else {
+        const home = join(scratch, 'view-' + role), path = join(home, 'thread.json');
+        ensureDirectory(home);
+        const args = codexTuiArgs(await hosted.ensure(), caller.key.nativeId);
+        args.splice(-1, 0, '-c', `model_reasoning_effort=${JSON.stringify(effort(role))}`, '--disable', 'hooks', '--disable', 'plugins');
+        putFile(path, args);
+        if (!rotated) tab(label, [node, fileURLToPath(new URL('./research-tui.mjs', import.meta.url)), home, codex]);
+      }
+    }
     return caller;
   }
   const leaderInput = `【用户目标】${goal}
 
-  拆 2–3 张互补的真实研究卡，Worker 实做、你验收，不自己代写 Worker 取证。每张用大写卡号，先在 ${authoring}/<ID>.json 保存 JSON 卡面，然后对该 JSON 原样调用
+  ${shortStudy ? '只派一张取证卡和一张综合卡。取证卡验收后执行 role rotate self，继任 Leader 再派综合卡。' : '拆 2–3 张互补的真实研究卡，Worker 实做、你验收，不自己代写 Worker 取证。'}每张用大写卡号，先在 ${authoring}/<ID>.json 保存 JSON 卡面，然后对该 JSON 原样调用
   ${cli(join(root, 'rpc-leader'))} card start <ID> --json --path ${authoring}/<ID>.json --cwd ${target} --base ${base} --write-path ${evidenceRoot}/<ID> --spec "\$(cat ${authoring}/<ID>.json)"。
   Worker 只读目录和卡制品路径写进卡面。卡面字段 goal, permissions, commit, tests, red, green, acceptance, prerequisites 为非空字符串，lineBudget 为非负整数，artifacts 是独立卡目录下的绝对文件路径数组。prerequisites 明写用 ${commandPath} ${workerInbox('<ID>')} card check --json 首检，三行回执用同入口 card report <ID> --dispatch <从首检返回的派发ID> --receipt "三行回执"，使用 --json。Worker 的 cwd 是独立卡制品目录，目标用绝对路径。避免浏览任何凭据、联网、执行项目测试、旧 Loom、hc 或已有运行态。必要的日志和卡用静态文件引用。状态由邮件驱动，发卡后结束本轮等回执，不轮询。
-  只核对三行回执和卡面指定的证据行，再 card accept <ID> --json。把研究报告与 3–8 份独立候选任务交给综合 Worker 卡，验收后将声明的制品发布至 ${report} 与 ${candidates}/。报告内证据链接从报告所在目录解析，引用 evidence/<ID>/…；候选中的相同链接使用 ../evidence/<ID>/…。门禁 ${cli(join(root, 'rpc-leader'))} gate pack。需要项目授权人选择时使用 decision request '问题' ['章程内默认答案']。不要使用原生提问。研究范围保持只读，候选不施工。`;
+  只核对三行回执和卡面指定的证据行，再 card accept <ID> --json。${shortStudy ? `综合 Worker 写简短结论，你只验收与原样发布至 ${report}。` : `把研究报告与 3–8 份独立候选任务交给综合 Worker 卡，验收后将声明的制品发布至 ${report} 与 ${candidates}/。`}报告内证据链接从报告所在目录解析，引用 evidence/<ID>/…；候选中的相同链接使用 ../evidence/<ID>/…。门禁 ${cli(join(root, 'rpc-leader'))} gate pack。需要项目授权人选择时使用 decision request '问题' ['章程内默认答案']。不要使用原生提问。研究范围保持只读，候选不施工。`;
 
   let heartbeat;
   try {
@@ -311,8 +348,9 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
     log('app.start', { pid: process.pid, base, runtimeDir, runId, deadline, mode, permissionMode, used });
     await refresh();
     if (mode === 'start' && showTabs) tab('Status', [node, fileURLToPath(launchCommand), 'status', '--live']);
+    if (hosts.leader && hosts.auditor && mode === 'start') await Promise.all(Object.values(hosts).map(host => host.ensure()));
     await openSenior('auditor');
-    if (mode === 'boot-check') stop('native agy boot confirmed');
+    if (mode === 'boot-check') stop('native Auditor boot confirmed');
     else {
       await openSenior('leader', leaderInput);
       await refresh();
@@ -336,9 +374,9 @@ export async function startResearch({ mode = 'start', live, defaultProjectConfig
         memory: await memory.close(), started, ended: Date.now() });
     } catch (error) { fault(error); process.exitCode = 1; }
     await app.close();
-    await codexHost?.recycle();
+    await Promise.all(Object.values(hosts).map(host => host.recycle()));
     history.close();
-    senior.client.disconnect();
+    senior?.client.disconnect();
     await holder?.shutdown();
     rmSync(scratch, { recursive: true, force: true });
   }

@@ -6,6 +6,12 @@ import { classifyAgyScreen } from '../../tui-runtime-agy/src/agy/screen.ts';
 
 const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
+export function seniorSandbox(runtimeDir, workspace, role, inbox) {
+  return { denyRead: [getDaemonTokenPath(runtimeDir)], writePaths: [join(runtimeDir, role), inbox,
+    ...(role === 'leader' ? [join(workspace, 'cards'), join(workspace, 'candidates')] : [join(workspace, 'audit-cards')])],
+    files: [join(workspace, role === 'leader' ? 'RESEARCH.md' : 'AUDIT.md')] };
+}
+
 export function seniorLauncher(root, runtimeDir, ledger, stop, { agyModel, settings, workspace, agyExecutable = '/Users/sun/.local/bin/agy' }) {
   const path = join(root, 'launch-agy');
   // The wrapper for the holder's hook flags leaves the approved native command
@@ -52,9 +58,7 @@ exec ${shell(agyExecutable)} --settings ${shell(settings)} --model ${shell(agyMo
   return {
     client, sessions,
     sandbox(role, inbox) {
-      return { settings, port: 3425, denyRead: [getDaemonTokenPath(runtimeDir)], writePaths: [join(runtimeDir, role), inbox,
-        ...(role === 'leader' ? [join(workspace, 'cards'), join(workspace, 'candidates')] : [join(workspace, 'audit-cards')])],
-        files: [join(workspace, role === 'leader' ? 'RESEARCH.md' : 'AUDIT.md')] };
+      return { ...seniorSandbox(runtimeDir, workspace, role, inbox), settings, port: 3425 };
     },
     options(role, data) {
       mkdirSync(data, { recursive: true, mode: 0o700 });
