@@ -480,6 +480,13 @@ test('the agy fixture accepts a visible cursor-bound draft and rejects an altere
   assert.equal((await submit(another.owner, fixtureAction, another.status)).kind, 'refused')
 })
 
+test('agy reads the empty live composer below a prior turn', async (t) => {
+  const f = await fakeOwner(t, 'agy-history', 'agy')
+  await stage(f)
+  assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, 'accepted')
+  await f.waitForPaint('Enter count 1')
+})
+
 test('an agy permission frame revokes a ticket even after the frame is dismissed', async (t) => {
   const f = await fakeOwner(t, 'transient-popup', 'agy')
   await paste(f)

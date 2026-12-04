@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -17,12 +17,33 @@ import type { HolderSendResult } from '../holder-send-result'
 import type { PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
 import type { ActionReceipts, WriteReceipt, WriteStage } from '@loom/pty-holder-protocol/write-receipts'
 import { OwnerSessionInput } from '../owner-session-input'
+import { agyStop } from '../managed/agy-state'
 
 const service = new URL('../dist/service.js', import.meta.url)
 const runtimeClient = new URL('../dist/index.js', import.meta.url)
 const fakeCli = fileURLToPath(new URL('../fixtures/fake-composer.ts', import.meta.url))
 const runFile = promisify(execFile)
 const sessionId = 'fake-composer'
+
+test('agy can end a scoped planner cancellation without Stop', t => {
+  const root = mkdtempSync('/tmp/lhs-agy-')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const path = join(root, 'transcript_full.jsonl')
+  const input = { type: 'USER_INPUT', source: 'USER_EXPLICIT', step_index: 0 }
+  const planner = { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'ERROR', step_index: 1 }
+  const canceled = { ...planner, error: 'context canceled by user' }
+  const write = (...rows: object[]) => writeFileSync(path, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+  const resolve = (initialNumSteps = 1) => agyStop({}, path, 'native', [], false, false, initialNumSteps)?.terminal ?? null
+  write(input)
+  assert.equal(resolve(), null)
+  write(input, { ...planner, error: 'provider deadline exceeded' })
+  assert.equal(resolve(), null)
+  write(input, canceled)
+  assert.deepEqual(resolve(), { kind: 'aborted', nativeId: 'native', inputStep: 0, terminationReason: 'USER_CANCELED' })
+  assert.equal(resolve(2), null)
+  write(input, canceled, { ...input, step_index: 2 })
+  assert.equal(resolve(), null)
+})
 
 async function readSnapshot(client: DaemonClient, expected: RegExp): Promise<TerminalSnapshot> {
   for (let attempt = 0; attempt < 100; attempt++) {

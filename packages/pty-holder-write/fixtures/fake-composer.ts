@@ -20,6 +20,7 @@ function paint(): void {
     (profile === 'agy' ? '' : prompt) + `[Pasted text #1 +${rows.length - 1 + (scenario === 'bad-fold-count' ? 7 : 0)} lines]`)
   const body = [
     'fake composer · Enter count ' + enters + (pastedBytes ? ' · Paste bytes ' + pastedBytes : ''),
+    ...(scenario === 'agy-history' ? [rule, '> earlier input', '  earlier reply'] : []),
     rule,
     ...draftRows,
     rule,
@@ -33,7 +34,7 @@ function paint(): void {
     )
     else body.push('Do you want to proceed?', '❯ 1. Yes', '   2. No', 'Enter to select')
   }
-  const cursorRow = modal ? body.length : 2 + draftRows.length
+  const cursorRow = modal ? body.length : 2 + draftRows.length + (scenario === 'agy-history' ? 3 : 0)
   const cursorColumn = modal ? 1 : 1 + [...draftRows.at(-1)!].length
   process.stdout.write('\x1b[?2004h\x1b[H\x1b[2J' + body.join('\r\n') +
     '\x1b[' + cursorRow + ';' + cursorColumn + 'H')

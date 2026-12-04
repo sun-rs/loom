@@ -241,8 +241,10 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
         }
         round = { id: ++roundCount, started: next, attempt: candidate, workingTurn: next.turn, leftWorking: false };
         if (candidate) candidate.round = round;
-        if (promptInFlight) deferredActivity.push(round);
-        else publishActivity(round);
+        if (candidate || previous?.reason !== '本轮已结束·等待后台') {
+          if (promptInFlight) deferredActivity.push(round);
+          else publishActivity(round);
+        }
       } else if (previous?.state === 'blocked') {
         if (next.turn !== round.workingTurn + 1) markConflict(round.attempt, 'blocked_resume_counter_mismatch');
         round.workingTurn = next.turn;
@@ -312,10 +314,17 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     const batch = await read(a.baseline.binding, a.from);
     if (stopped || revision !== readRevision || !canReconcile(a)) return;
     if (!batch || batch.trailing) return;
-    const chainRecords = batch.entries.filter((entry) => entry.kind !== 'neutral');
-    const roots = batch.entries.filter(isRoot);
-    const independent = roots.filter((entry) => isIndependentRoot(entry, r));
     const boundaryTime = r.boundary?.observedAt ?? Infinity;
+    // A new owned submit can share an agy timestamp bucket with the preceding Stop.
+    const following = a.result && batch.entries.find(entry => entry.kind === 'input' && [...attempts.values()].some(next =>
+      next !== a && next.sentAfter >= boundaryTime && next.submitInvoked && next.from.end === entry.position.start &&
+      next.from.generation === entry.position.generation && matchesInput(entry.text, next) &&
+      batch.watermarkAt(entry.position.start).digest === next.from.digest));
+    const backgroundEnded = a.result && r.boundary?.reason === '本轮已结束·等待后台';
+    const window = batch.entries.filter(entry => (!following || entry.position.start < following.position.start) &&
+      (!backgroundEnded || isRoot(entry) || (entry.observedAt ?? -Infinity) <= boundaryTime));
+    const roots = window.filter(isRoot);
+    const independent = batch.entries.filter(entry => isRoot(entry) && isIndependentRoot(entry, r));
     const candidates = roots.filter((entry) => !isIndependentRoot(entry, r) &&
       ((entry.observedAt ?? -Infinity) <= boundaryTime || (entry.kind === 'input' && matchesInput(entry.text, a))));
     const reportReuse = () => {
@@ -341,8 +350,8 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       markConflict(a, 'unrelated_native_root_input', root.position);
       return;
     }
-    const linkedRoot = roots.find((entry) => entry !== root && chainRecords.some((parent) =>
-      parent.id === entry.parentId && (parent.observedAt ?? -Infinity) <= boundaryTime));
+    const linkedRoot = roots.find((entry) => entry !== root && window.some((parent) =>
+      parent.kind !== 'neutral' && parent.id === entry.parentId && (parent.observedAt ?? -Infinity) <= boundaryTime));
     if (linkedRoot) return markConflict(a, 'multiple_native_root_candidates', linkedRoot.position);
     const rootWatermark = batch.watermarkAt(root.position.end);
     if (a.receipt && (!samePosition(root.position, a.receipt.nativePosition) ||
@@ -366,7 +375,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!a.receipt) publishReceipt(a, r, root, root.observedAt, rootWatermark);
     if (stopped || readRevision !== revision || a.conflict || a.resolution || !r.boundary) return;
 
-    const entries = !batch.unexplained && Number.isFinite(boundaryTime) && proveChain(batch.entries, root, a.sentAfter, boundaryTime);
+    const entries = !batch.unexplained && Number.isFinite(boundaryTime) && proveChain(window, root, a.sentAfter, boundaryTime);
     if (!entries) return setEndIssue('conflicting_native_turn_end');
     const anchor = entries[entries.length - 1];
     const end = anchor.kind === 'end' ? anchor : profile.resolveEnd?.({ input: root, entries, started: r.started, boundary: r.boundary });

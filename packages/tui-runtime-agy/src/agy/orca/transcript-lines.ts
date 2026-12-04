@@ -29,8 +29,10 @@ export function extractAntigravityUserRequest(content: string): string | undefin
   const opener = '<USER_REQUEST>'
   const closer = '</USER_REQUEST>'
   // Strip the outer record separator only so the attribution digest still sees the typed bytes.
-  const wrapped = content.startsWith(opener) && content.endsWith(closer)
+  const end = content.lastIndexOf(closer)
+  const suffix = /^(?:\r?\n<ADDITIONAL_METADATA>\r?\n[\s\S]*?\r?\n<\/ADDITIONAL_METADATA>)?(?:\r?\n<USER_SETTINGS_CHANGE>\r?\n[\s\S]*?\r?\n<\/USER_SETTINGS_CHANGE>)?$/u
+  const wrapped = content.startsWith(opener) && end >= opener.length && suffix.test(content.slice(end + closer.length))
   const text =
-    wrapped ? content.slice(opener.length, -closer.length).replace(/^\r?\n/, '').replace(/\r?\n$/, '') : content
+    wrapped ? content.slice(opener.length, end).replace(/^\r?\n/, '').replace(/\r?\n$/, '') : content
   return text.trim().length > 0 ? text : undefined
 }

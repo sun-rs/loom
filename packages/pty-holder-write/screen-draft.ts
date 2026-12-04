@@ -39,16 +39,16 @@ function antigravityDraft(lines: readonly string[], cursor: TerminalCursorContex
   const folded = stagedText !== undefined && isFoldedAgentPromptDraft(cursor.beforeCursor.trimStart(), stagedText)
   if (!folded && !hasAntigravityComposerBox(lines)) return { kind: 'unknown' }
 
+  const row = cursor.rows.at(-1)?.trimEnd() ?? ''
   const promptRow = cursor.rows.findLastIndex((line, index) =>
     /^> /.test(line) && COMPOSER_RULE_RE.test(cursor.rows[index - 1] ?? ''))
-  if (promptRow >= 0 && promptRow < cursor.rows.length - 1 &&
+  if (!folded && !IDLE_CARET_RE.test(row) && promptRow >= 0 && promptRow < cursor.rows.length - 1 &&
       COMPOSER_RULE_RE.test(cursor.rowsBelow[0] ?? '') && cursor.rowsBelowWrapped?.[0] === false &&
       !cursor.rawAfterCursor && (!cursor.cursorHidden || cursor.cursorInverse === true)) {
     const normalize = (rows: readonly string[]) => rows.map((row, index) => index === promptRow ? row.replace(/^>/, '❯') : row)
     return claudeDraft({ ...cursor, rows: normalize(cursor.rows), typedRows: normalize(cursor.typedRows) })
   }
 
-  const row = cursor.rows.at(-1)?.trimEnd() ?? ''
   const wholeRow = /^> (.*)$/u.exec(cursor.beforeCursor)
   if (
     !COMPOSER_RULE_RE.test(cursor.rows.at(-2)?.trim() ?? '') ||

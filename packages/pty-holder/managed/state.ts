@@ -10,7 +10,7 @@ import { antigravityTranscriptPath, isSafeAntigravityConversationId } from './or
 import { readSpoolFile } from './orca/agent-hook-spool'
 import { readFirstString } from './orca/interactive-tool'
 import { trackAntigravityBackgroundCommand } from './orca/antigravity-events'
-import { agyStop } from './agy-state'
+import { agyComposerReady, agyStop } from './agy-state'
 
 export type AgentManifest = { cwd: string; agent: 'claude' | 'agy'; launchToken: string; claudeHome: string; brainDir: string }
 export type AgentHistory = { binding: PtyBinding; path: string; snapshots: PtySnapshot[] }
@@ -18,7 +18,7 @@ const UUID = /^[a-f0-9-]{36}$/i
 
 export function createManagedState(runtimeDir: string, coreId: string,
   readClaudeScreen: (screen: TerminalVisibleProjectionSnapshot) => 'idle' | 'blocked' | undefined) {
-  const states = new WeakMap<Session, { rows: number; history?: AgentHistory; screen?: { seq: number; since: number } }>()
+  const states = new WeakMap<Session, { rows: number; history?: AgentHistory; agyStart?: number; screen?: { seq: number; since: number } }>()
   const agyWork = { antigravityChildWorkByPaneKey: new Map<string, { commands?: Set<string> }>() }
   return (session: Session): AgentHistory | undefined => {
     const address = session.sessionId
@@ -46,10 +46,12 @@ export function createManagedState(runtimeDir: string, coreId: string,
       const path = readFirstString(payload, ['transcriptPath', 'transcript_path'])
       if (!nativeId || !path || !isSafeAntigravityConversationId(nativeId) ||
           (payload.cwd !== config.cwd && !(Array.isArray(payload.workspacePaths) && payload.workspacePaths.includes(config.cwd))) ||
-          payload.parentConversationId != null || payload.parent_conversation_id != null) continue
+          payload.parentConversationId != null || payload.parent_conversation_id != null ||
+          (payload.rootConversationId ?? payload.root_conversation_id ?? nativeId) !== nativeId) continue
       if (!state.history) {
         const projects = join(config.claudeHome, 'projects')
-        const authorized = config.agent === 'agy' ? path === antigravityTranscriptPath(config.brainDir, nativeId)
+        const transcript = antigravityTranscriptPath(config.brainDir, nativeId)
+        const authorized = config.agent === 'agy' ? path === transcript || path === join(dirname(transcript), 'transcript_full.jsonl')
           : nativeId === address && dirname(dirname(path)) === projects && basename(path) === nativeId + '.jsonl' &&
             isWorkspaceCwdBucket(path, config.cwd)
         if (!authorized || (!status && event !== 'SessionStart')) continue
@@ -64,6 +66,7 @@ export function createManagedState(runtimeDir: string, coreId: string,
           ...(detail ? { agy: detail, ...(detail.foregroundDone ? { reason: '本轮已结束·等待后台' } : {}) } : {}) })
       }
       if (config.agent === 'agy') trackAntigravityBackgroundCommand(agyWork, address, event, nativeId, payload)
+      if (event === 'PreInvocation') state.agyStart = Number.isSafeInteger(payload.initialNumSteps) ? Number(payload.initialNumSteps) : undefined
       if ((event === 'SessionStart' && !prior) || (status === 'idle' && prior?.state !== 'idle')) {
         try {
           if (!existsSync(path)) {
@@ -92,6 +95,14 @@ export function createManagedState(runtimeDir: string, coreId: string,
         }
       }
       if (status) break
+    }
+    const history = state.history
+    const prior = history?.snapshots.at(-1)
+    if (config.agent === 'agy' && history && prior?.state === 'working' && state.rows === records.length && state.agyStart !== undefined) {
+      const lines = session.readOwnerWriteScreen().screen?.visibleProjection.lines
+      const detail = lines && agyComposerReady(lines) && agyStop({}, history.path, history.binding.nativeId, lines, false, false, state.agyStart)
+      if (detail) history.snapshots.push({ ...prior, seq: prior.seq + 1, turn: prior.turn + 1,
+        state: 'idle', observedAt: Date.now(), agy: detail } as PtySnapshot)
     }
     return state.history?.snapshots.length ? state.history : undefined
   }
