@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createCubeReminders } from '../index.mjs';
+import { createCubeReminders, readCubeReminders } from '../index.mjs';
 
 const start = 1_800_000_000_000;
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
@@ -61,9 +61,9 @@ function fixture(t, options = {}) {
     service?.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { open, delivery, records, sent, events, errors,
+  return { open, directory, delivery, records, sent, events, errors,
     record(id, type, fields = {}) {
-      const record = { id, from, to, queuedAt: Date.now(), attempts: [], ...records.get(id), status: type, ...fields };
+      const record = { id, from, to, order: records.size + 1, queuedAt: Date.now(), attempts: [], ...records.get(id), status: type, ...fields };
       records.set(id, record);
       const event = { eventId: ++eventId, id, type, at: Date.now(), record };
       service.onDeliveryEvent(event);
@@ -636,4 +636,126 @@ test('invariant [idempotency] 失败立即开单，重放和重启收敛，通�
   const [cancel] = reminders.list().items;
   f.record('cancel', 'cancelled');
   assert.equal(reminders.show(cancel.id).status, 'done');
+});
+
+const cardInput = { id: 'CARD-1', title: '交付初稿', taskPath: 'tasks/CARD-1/TASK.md', owner: from };
+
+test('卡由受理和当前派发的完成回复推进，重启后去重并防止旧派发回退', async t => {
+  const f = fixture(t, { cards: {} });
+  let service = f.open();
+  const card = () => service.cards.show(cardInput.id);
+  const dispatch = { card: cardInput.id };
+  const reply = replyTo => ({ from: to, to: from, replyTo });
+  assert.equal(service.cards.add(cardInput).state, 'open');
+  assert.throws(() => service.cards.add(cardInput), /ID 已存在/);
+  f.record('first', 'queued', dispatch);
+  assert.equal(card().state, 'open');
+  await f.advance(10);
+  const first = f.record('first', 'input_accepted');
+  assert.equal(card().state, 'active');
+  assert.deepEqual(card().assignee, to);
+  f.record('first', 'completed');
+  assert.equal(card().state, 'active');
+  f.record('draft', 'input_accepted', reply('first'));
+  assert.equal(card().state, 'active');
+  f.record('draft', 'completed');
+  assert.equal(card().state, 'review');
+
+  const other = address('other-worker');
+  f.record('redo', 'input_accepted', { ...dispatch, to: other });
+  assert.equal(card().state, 'active');
+  assert.deepEqual(card().assignee, other);
+  service.close();
+  service = f.open();
+  assert.equal(card().state, 'active');
+  await f.advance(2);
+  service.onDeliveryEvent({ ...first, at: Date.now() });
+  assert.equal(card().lastActivityAt, start + 10);
+  f.record('first', 'input_accepted');
+  f.record('late-result', 'completed', reply('first'));
+  assert.equal(card().state, 'active');
+  assert.deepEqual(card().assignee, other);
+  assert.equal(card().lastActivityAt, start + 12);
+
+  f.record('question', 'queued', { from: other, to: from, replyTo: 'redo' });
+  f.record('clarification', 'completed', { to: other, replyTo: 'question' });
+  assert.equal(card().state, 'active');
+  f.record('final', 'completed', { from: other, to: from, replyTo: 'clarification' });
+  assert.equal(card().state, 'review');
+  assert.equal(service.cards.note(cardInput.id, '旧备注').note, '旧备注');
+  const note = '字'.repeat(200);
+  assert.equal(service.cards.note(cardInput.id, note).note, note);
+  assert.throws(() => service.cards.note(cardInput.id, note + '字'), /200/);
+  assert.equal(service.show(cardInput.id), null);
+  assert.equal(service.done(cardInput.id, '普通待办结案'), null);
+  assert.equal(service.cards.close(cardInput.id, 'accepted').closeReason, 'accepted');
+  assert.equal(service.cards.close(cardInput.id, 'dropped').closeReason, 'accepted');
+  f.record('closed-dispatch', 'input_accepted', dispatch);
+  assert.deepEqual(card(), { ...cardInput, state: 'closed', assignee: other, note,
+    lastActivityAt: start + 12, closeReason: 'accepted' });
+  assert.equal(service.cards.list(), '');
+  service.close();
+  assert.deepEqual(readCubeReminders(f.directory), []);
+  assert.deepEqual(f.errors, []);
+});
+
+test('卡的验收 SLA 与无活动 SLA 独立计时，经 OA 向负责人发出', async t => {
+  const f = fixture(t, { cards: { reviewMs: 20, forgottenMs: 50 }, repeatMs: [] });
+  let service = f.open();
+  service.cards.add(cardInput);
+  f.record('dispatch', 'input_accepted', { card: cardInput.id });
+  await f.advance(5);
+  f.record('reply', 'completed', { from: to, to: from, replyTo: 'dispatch' });
+  await f.advance(10);
+  f.record('extra', 'queued', { from: to, to: from, replyTo: 'dispatch' });
+  service.close();
+  service = f.open();
+  await flush();
+  await f.advance(9);
+  assert.equal(f.sent.length, 0);
+  await f.advance(1);
+  assert.match(f.sent[0].text, /请验收任务卡 · CARD-1/);
+  await f.advance(39);
+  assert.equal(f.sent.length, 1);
+  await f.advance(1);
+  assert.match(f.sent[1].text, /卡被遗忘 · CARD-1/);
+  assert.deepEqual(f.sent.map(message => message.to), [from, from]);
+  service.cards.note(cardInput.id, '验收中');
+  await flush();
+  assert.deepEqual(service.list().items.map(todo => todo.type), ['card-review']);
+  service.cards.close(cardInput.id, 'dropped');
+  await flush();
+  assert.equal(service.cards.show(cardInput.id).closeReason, 'dropped');
+  assert.equal(service.list().count, 0);
+  await f.advance(100);
+  assert.equal(f.sent.length, 2);
+  assert.deepEqual(f.errors, []);
+});
+
+test('开放卡清单按十行分页，人读限制 UTF-8 字节，JSON 只给列表字段', t => {
+  const { cards } = fixture(t, { cards: {} }).open();
+  for (let index = 0; index < 11; index++) {
+    cards.add({ ...cardInput, id: `CARD-${index}`, title: '长标题\n声'.repeat(50) + '\x1b',
+      owner: address('负责人'.repeat(40)) });
+  }
+  cards.close('CARD-10', 'dropped');
+  const listing = cards.list();
+  assert.ok(Buffer.byteLength(listing) <= 1024);
+  assert.equal(listing.split('\n').length, 10);
+  assert.equal(cards.list({ offset: 10 }), '');
+  assert.deepEqual(cards.list({ json: true }), {
+    count: 10, ids: Array.from({ length: 10 }, (_, index) => `CARD-${index}`),
+  });
+  assert.equal(cards.show('CARD-0').taskPath, cardInput.taskPath);
+});
+
+test('未启用卡账时，带卡投递仍走普通 OA', async t => {
+  const f = fixture(t, { queueMs: 1 });
+  const service = f.open();
+  assert.equal(service.cards, undefined);
+  f.record('tagged', 'queued', { card: cardInput.id });
+  await flush();
+  await f.advance(1);
+  assert.equal(service.list().items[0].type, 'long-queue');
+  assert.equal(f.sent.length, 1);
 });

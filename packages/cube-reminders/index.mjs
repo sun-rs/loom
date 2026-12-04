@@ -4,6 +4,7 @@ import { openStore, readTodos } from './store.mjs';
 import { createDeliveryMonitor, monitorTypes } from './monitor.mjs';
 import { incidentPrefix } from './incident-rules.mjs';
 import { createIncidents } from './incidents.mjs';
+import { createCards, reconcileCardSla } from './cards.mjs';
 
 const minute = 60_000;
 const automaticTypes = new Set(['delivery-failed', 'long-queue', 'blocked', 'reply-waiting', ...monitorTypes]);
@@ -33,7 +34,8 @@ function detail(todo) {
   return fields;
 }
 
-export const readCubeReminders = directory => readTodos(directory)?.map(detail);
+const asTodo = row => row?.status === 'card' ? null : row;
+export const readCubeReminders = directory => readTodos(directory)?.filter(asTodo).map(detail);
 
 function pagination({ limit = 8, offset = 0 } = {}) {
   if (!validTime(limit) || limit > 100 || !validTime(offset)) throw new TypeError('无效的分页参数');
@@ -44,15 +46,16 @@ export function createCubeReminders({
   directory, state, history: hist, delivery, sender, onEvent, onError = defaultError,
   blockedMs = {}, resultMs = 15 * minute, queueMs = 10 * minute, sendRetryMs = 1_000,
   repeatMs = [10 * minute, 30 * minute, 90 * minute], maxReminders,
-  ownerFor, workingMs = 20 * minute, escalateMs = 10 * minute, escalateTo, incidents: incidentOptions,
+  ownerFor, workingMs = 20 * minute, escalateMs = 10 * minute, escalateTo, incidents: incidentOptions, cards: cardOptions,
 } = {}) {
+  const { reviewMs = 60 * minute, forgottenMs = 24 * 60 * minute } = cardOptions || {};
   const blockTimes = { approval: 5 * minute, question: 5 * minute, ...blockedMs };
   const limits = typeof maxReminders === 'number' ? { default: maxReminders } : maxReminders ?? {};
   if (!validText(directory) || typeof state?.subscribe !== 'function' || typeof state?.snapshot !== 'function' ||
     typeof state?.get !== 'function' || typeof state?.ready?.then !== 'function' ||
     typeof hist?.read !== 'function' || typeof delivery?.send !== 'function' || typeof delivery?.query !== 'function' ||
     !validAddress(sender) || !Array.isArray(repeatMs) ||
-    ![...Object.values(blockTimes), resultMs, queueMs, workingMs, escalateMs, sendRetryMs, ...repeatMs].every(positiveTime) ||
+    ![...Object.values(blockTimes), resultMs, queueMs, workingMs, escalateMs, sendRetryMs, reviewMs, forgottenMs, ...repeatMs].every(positiveTime) ||
     typeof limits !== 'object' || Array.isArray(limits) || !Object.values(limits).every(positiveTime) ||
     (escalateTo != null && !validAddress(escalateTo)) || typeof onError !== 'function' ||
     [onEvent, ownerFor].some(value => value != null && typeof value !== 'function')) {
@@ -73,6 +76,7 @@ export function createCubeReminders({
   const store = openStore(directory);
   const sources = createSources({ store, delivery, resultMs, queueMs });
   const workMonitor = createDeliveryMonitor(store, delivery, { history: hist, blockTimes, workingMs, escalateTo, escalateMs });
+  const cards = cardOptions && createCards({ store, delivery, reviewMs, forgottenMs, assertOpen, schedule, validText, validAddress });
   const incidents = incidentOptions && createIncidents({ store, history: hist, delivery, sender, options: incidentOptions,
     validAddress, report, schedule, sendRetryMs });
   let unsubscribe;
@@ -163,6 +167,7 @@ export function createCubeReminders({
     const finishTodo = (todo, reason) => finish(todo, reason, events);
     const now = Date.now();
     return Math.min(sources.reconcile(now, openAutomatic, finishTodo, workMonitor.coverage),
+      reconcileCardSla(store, cards, now, openAutomatic, finishTodo),
       workMonitor.reconcile(now, openAutomatic, finishTodo));
   }
 
@@ -174,6 +179,7 @@ export function createCubeReminders({
     }
     mutate(events => {
       if (!store.mark(JSON.stringify(['delivery', event.eventId]))) return;
+      cards?.ingest(event);
       sources.ingest(event, openAutomatic);
       if (event.type === 'turn_started') workMonitor.deliveryStarted(event.record.to);
       reconcile(events);
@@ -202,7 +208,7 @@ export function createCubeReminders({
   function done(id, reason) {
     assertOpen();
     if (!validText(id) || !validText(reason)) throw new TypeError('结案需提供 ID 和理由');
-    const todo = mutate(events => finish(store.get(id), reason.trim(), events));
+    const todo = mutate(events => finish(asTodo(store.get(id)), reason.trim(), events));
     schedule();
     return todo;
   }
@@ -227,7 +233,7 @@ export function createCubeReminders({
   function show(id) {
     assertOpen();
     if (!validText(id)) throw new TypeError('查询需提供待办 ID');
-    return detail(store.get(id));
+    return detail(asTodo(store.get(id)));
   }
 
   function history(options) {
@@ -391,5 +397,6 @@ export function createCubeReminders({
   }
 
   schedule();
-  return { add, done, list, show, history, onDeliveryEvent, bind, close, ...(incidents && { incidents: incidents.api }) };
+  return { add, done, list, show, history, onDeliveryEvent, bind, close,
+    ...(incidents && { incidents: incidents.api }), ...(cards && { cards: cards.api }) };
 }

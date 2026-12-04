@@ -92,6 +92,25 @@ export interface IncidentController {
   ack(incidentId: string, by: IncidentRecipient): boolean;
   resolve(incidentId: string, reason: string): boolean;
 }
+export type CardsOptions = { reviewMs?: number; forgottenMs?: number };
+type NewCard = { id: string; title: string; taskPath: string; owner: Address };
+type CardCloseReason = 'accepted' | 'dropped';
+export type Card = NewCard & {
+  assignee: Address | null;
+  state: 'open' | 'active' | 'review' | 'closed';
+  note: string | null;
+  lastActivityAt: number;
+  closeReason: CardCloseReason | null;
+};
+type CardList = { count: number; ids: string[] };
+export interface CardController {
+  add(input: NewCard): Card;
+  note(id: string, note: string): Card | null;
+  close(id: string, reason: CardCloseReason): Card | null;
+  show(id: string): Card | null;
+  list(options?: { json?: false; offset?: number }): string;
+  list(options: { json: true; offset?: number }): CardList;
+}
 export type RemindersOptions = {
   directory: string;
   sender: Address;
@@ -108,6 +127,7 @@ export type RemindersOptions = {
   onEvent?: (event: ReminderEvent) => unknown;
   onError?: (error: unknown) => void;
   incidents?: IncidentOptions | false;
+  cards?: CardsOptions | false;
 };
 export type Options = RemindersOptions & {
   state: Pick<ReturnType<typeof createCubeState>, 'ready' | 'get' | 'snapshot' | 'subscribe'>;
@@ -123,6 +143,7 @@ type Summary = Pick<Todo, 'id' | 'owner' | 'subject' | 'type' | 'dueAt' | 'count
 
 export interface RemindersController {
   incidents?: IncidentController;
+  cards?: CardController;
   add(input: AddInput): Todo;
   done(id: string, reason: string): Todo | null;
   list(options?: Page): { count: number; overdue: number; items: Summary[] };

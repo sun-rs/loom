@@ -1,5 +1,36 @@
 # Cube OA 文件来源
 
+## CUBE-CARDS-1
+
+选 Orca MIT 的任务列表投影和终端字符转义。原件短小，可直接去掉运行域、任务正文和派发详情。以本地 `stablyai/orca@833d887e90db420292bc6613006c615cd7e9e9a1` 为准，整文件复制比对后再裁剪。两份成品保留版权行，完整许可已逐字节核对。 [ORCA-LICENSE](./ORCA-LICENSE)
+
+| 成品 | Orca 路径 | 原件／成品／逐字保留行 | 裁剪 |
+| --- | --- | ---: | --- |
+| `card-list.mjs` | `src/cli/orchestration/tasks/task-agent-views.ts` | 64／32／4 | 保留任务列表的字段投影，按 Cube 地址生成单行人读呈现，JSON 仅返回分页 ID 和总数。 |
+| `card-list-escape.ts` | `src/shared/terminal/output/terminal-control-character-escape.ts` | 15／17／15 | 原函数字节不变，新增来源和许可头。 |
+
+| 对照源码 | 借用语义 |
+| --- | --- |
+| Orca `db/schema/create-graph-tables-sql.ts`、`db/tasks/task-status-queries.ts`、`db/dispatch-row-writer.ts`、`db/dispatch-context/worker-report-settlement.ts` | 当前派发约束结果归属，列表只取所需字段。认领、异地附件和 worker 结算事务留在上游模型。 |
+| Multica `11861145` 的 `001_init.up.sql` 与 `issue_trigger.go` | `in_review` 表达交付待验收，issue 与执行队列各有自己的状态。许可为 Apache-2.0 正文加 Multica 条款。 |
+| Raft `da842d09` 的 `packages/shared/src/index.ts` 与 `taskConversationService.ts` | Task v2 的状态与上下文关联。FSL-1.1-ALv2，仅作语义参考。 |
+| Paseo `8c2c5d51` 的 `packages/server/src/tasks/{types,task-document}.ts` | Apache-2.0。任务元数据与文档正文可分别读取。 |
+| Orbital `d004ffc3` 的 `agent_os/api/routes/workbench.py` 与 `web/src/vendor/project-page/model.ts` | GPL-3.0。工作台以项目和会话定位已发出的任务，项目页直接投影已存事实。 |
+
+复用 Cube 既有 `todos`、`seen`、`openEpisode`、到期 outbox 和 Delivery 日志。每张卡只保存一份状态。`card-review`、`card-forgotten` 是 OA 按期生成的通知事项。派发次序引用已有 Delivery 业务顺序，卡与事件去重在同一 OA 事务提交。
+
+胶水计新增或改写的有效生产行，排除逐字复制、类型、导入、注释、空白、独立标点及测试。列表裁剪后的改写仍计入胶水。
+
+| 接线 | 有效行 |
+| --- | ---: |
+| `cards.mjs` 卡记录、读写与投递事件推导 | 47 |
+| `cards.mjs` 两类 SLA 的到期和撤销 | 16 |
+| `card-list.mjs` 分页、地址呈现和 UTF-8 字节限制 | 21 |
+| `index.mjs` OA 配置、事件事务、公开 API 和旧待办查询 | 12 |
+| `../cube-delivery/contract.ts` 信封、校验、持久载荷与冲突 | 4 |
+| `../cube/src/index.ts` 沿用提醒配置透传 | 0 |
+| **合计** | **100** |
+
 ## CUBE-INCIDENT-FIX-1
 
 以 `bdbf31a8` 为基线，按审计阻断收紧原生事故的周期合并。规则将旧周期的结案变更、新周期的开单变更和首报意图同批返回。裁剪件现为 114 行，与 103 行原件按顺序逐字对齐 43 行。 [审计原件](/Users/sun/Code/exp-relay/gates/CUBE-INCIDENT-1-AUDIT.md)

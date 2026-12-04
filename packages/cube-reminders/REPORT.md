@@ -1,3 +1,30 @@
+CUBE-CARDS-1 将任务卡接入同一份 OA 账本，由投递回执推进状态，并复用 OA 督办验收与遗忘。
+
+## CUBE-CARDS-1
+
+用 `cubeRuntimes({ delivery, reminders: { ...options, cards: {} } })` 开启，在 `registry.reminders.cards` 调用 `add({ id, title, taskPath, owner })`、`note(id, text)`、`close(id, 'accepted' | 'dropped')`。卡保存在现有待办表，正文由路径引用，备注只保留最新一条，最多 200 个 Unicode 字符。
+
+- `delivery.send({ ...message, card: id })` 通过 Delivery 原有账本和事件队列。受理、开轮或完成的凭据可将卡推进到 `active`。来自当前 worker、沿同一次派发的 `replyTo` 链回到 owner 的 `completed` 事件将卡推进到 `review`。新派发被受理后回到 `active`，旧派发的迟到事件只更新活动时间。
+- `list()` 按建卡顺序列开放卡，每页最多十行和 1 KiB。长字段以省略号收束。`list({ json: true, offset })` 返回总数和本页完整 ID。`show(id)` 可查完整字段及闭卡。
+- 首次进入 `review` 后默认 1 小时提醒验收，最近活动后默认 24 小时提醒「卡被遗忘」，分别用 `cards.reviewMs` 和 `cards.forgottenMs` 配置毫秒值。两个期限各自起算，由 OA 既有退避、outbox 及可选事故模式处理。
+
+生产胶水 100 行，Orca 裁剪件合计 49 行，按源文件顺序逐字保留 19 行，另保留完整 MIT 许可。计数和取舍见 [PROVENANCE.md](./PROVENANCE.md)。
+
+### 已知缺口
+
+- 结果须有符合地址与 `replyTo` 的完成回执才能进入验收。仅有传输受理的结果，或缺失可关联回执的结果，会留待 OA 督办。通过反向 `replyTo` 回传时，派发应使用卡负责人作为发件地址。
+- 保持开启并重启会续接已持久化的卡和事件。显式停用期间消费的投递事件在重新启用时没有补投。
+- 本次以本地受控会话验收，真实运行时投递未验证。
+
+### 验收
+
+- Node v25.9.0 下以空 npm 配置和离线缓存运行 `./scripts/upstream-follow.sh --test-only`，921／921 通过。
+- 在 `packages/cube` 运行 `./node_modules/.bin/tsc -p tsconfig.json --noEmit --strict --lib esnext --pretty false`，零诊断。
+- 组合根用真实 SQLite、Hist 和受控会话验收建卡、带卡派发、重启、结果回送和验收结案。
+- 假时钟覆盖返工、迟到事件、重复事件、两项 SLA、关闭后停止督办、十卡输出和默认关闭。
+
+## CUBE-INCIDENT-1
+
 CUBE-INCIDENT-1 已实现默认关闭的 OA 事故确认、固定升级链和持久去重。
 
 配置 `cubeRuntimes({ delivery, reminders: { ...options, incidents: { peer, super: supervisor } } })` 启用。默认链依次为负责人、同项目另一高级、Super、用户。用 `route(owner)` 可指定负责人之后的各档。通过 `registry.reminders.incidents.list()` 读取事故、通知 ID 和时限，当前办理人调用 `ack(id, by)` 停止升级，也可调用 `resolve(id, reason)` 人工结案。
