@@ -17,8 +17,11 @@ const uncached = (tokens: Tokens) => tokens.input === null || tokens.cacheRead =
 type Turn = {
   id: string; inputId?: string; at: number; cursor: number; span?: string; ended: boolean; gap: boolean;
   before?: TokenTotals; after?: TokenTotals; sourceCursor?: number; tokenSource?: string;
+  nativeBefore?: TokenTotals; nativeAfter?: TokenTotals;
   calls: number | null; callCursor?: number;
 };
+type NativeTokens = { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number;
+  cacheWriteInputTokens?: number; reasoningOutputTokens?: number };
 const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
@@ -27,23 +30,32 @@ function difference(after: number | undefined, before: number | undefined) {
 }
 
 function tokensBetween(turn: Turn): Tokens {
-  const { before, after } = turn.ended && !turn.gap ? turn : {};
+  const [before, after] = !turn.ended || turn.gap ? [] : turn.tokenSource === 'native-cumulative'
+    ? [turn.nativeBefore, turn.nativeAfter] : [turn.before, turn.after];
   return Object.fromEntries(tokenFields.map(field => [field, difference(after?.[field], before?.[field])])) as Tokens;
+}
+
+function nativeTotals(total?: NativeTokens): TokenTotals | undefined {
+  if (!count(total?.inputTokens) || !count(total?.outputTokens)) return;
+  return { input: total.inputTokens, output: total.outputTokens, cacheRead: total.cachedInputTokens,
+    cacheWrite: total.cacheWriteInputTokens, reasoning: total.reasoningOutputTokens };
 }
 
 // Codex `last` represents one call. A repeated total adds nothing. A jump larger
 // than `last` proves coverage is incomplete and does not give an exact count.
-function codexCall(native: unknown, before?: TokenTotals, after?: TokenTotals) {
-  const last = (native as { tokenUsage?: { last?: { inputTokens?: number; outputTokens?: number } } })?.tokenUsage?.last;
+function codexCall(last?: NativeTokens, before?: TokenTotals, after?: TokenTotals, fallback = false) {
   const input = difference(after?.input, before?.input), output = difference(after?.output, before?.output);
-  if (input === 0 && output === 0) return 0;
-  return input !== null && output !== null && input === last?.inputTokens && output === last?.outputTokens ? 1 : null;
+  const cached = difference(after?.cacheRead, before?.cacheRead);
+  if (input === 0 && output === 0 && (!fallback || cached === 0 || after?.cacheRead === undefined)) return 0;
+  return input !== null && output !== null && input === last?.inputTokens && output === last?.outputTokens &&
+    (!fallback || after?.cacheRead === undefined || cached === last.cachedInputTokens) ? 1 : null;
 }
 
 function readTurns(history: History, key: RoleBinding['key']) {
   const rows = new Map<string, Turn>();
   const spans = new Map<string, Turn>();
   let current: Turn | undefined, previous: number | undefined, total: TokenTotals | undefined = zero;
+  let nativeTotal: TokenTotals | undefined = zero;
   let coverageGap = false;
   const codex = key.runtime === 'codex' || key.runtime === 'codex-hosted';
   for (const row of history.read({ key })) {
@@ -52,10 +64,11 @@ function readTurns(history: History, key: RoleBinding['key']) {
     if (previous !== undefined && record.seq <= previous) continue;
     if (record.seq > (previous ?? 0) + 1) {
       coverageGap = true;
-      total = undefined;
+      total = nativeTotal = undefined;
       if (current) current.gap = true;
     }
     previous = record.seq;
+    if (key.runtime === 'codex-hosted' && record.kind === 'frame' && record.sessionId !== key.nativeId) continue;
     if (record.sessionId !== key.nativeId || record.agentPath.length) {
       coverageGap = true;
       if (current) current.gap = true;
@@ -65,7 +78,8 @@ function readTurns(history: History, key: RoleBinding['key']) {
     const start = (id: string) => {
       // A cumulative sample can anchor the next turn only after an observed preceding turn.
       if (current && (!current.ended || !current.after || current.gap)) total = undefined;
-      const turn: Turn = { id, at: receivedAt, cursor: row.cursor, ended: false, gap: false, before: total,
+      if (current && (!current.ended || !current.nativeAfter || current.gap)) nativeTotal = undefined;
+      const turn: Turn = { id, at: receivedAt, cursor: row.cursor, ended: false, gap: false, before: total, nativeBefore: nativeTotal,
         calls: codex ? 0 : null };
       rows.set(id, turn);
       return turn;
@@ -81,12 +95,16 @@ function readTurns(history: History, key: RoleBinding['key']) {
     if (record.kind !== 'frame') continue;
     const { type, native, events } = record.body;
     const sample = events.find(event => event.kind === 'usage')?.usage.tokens;
+    const codexUsage = (native as { tokenUsage?: { total?: NativeTokens; last?: NativeTokens } })?.tokenUsage;
+    const nativeSample = codex && type === 'thread/tokenUsage/updated' ? nativeTotals(codexUsage?.total) : undefined;
     const priorTurn = spanId && spans.get(spanId);
     if (priorTurn && priorTurn !== current) {
-      if (sample && (sample.input !== priorTurn.after?.input || sample.output !== priorTurn.after?.output)) {
+      const useNormalized = sample && (!nativeSample || priorTurn.after);
+      const [seen, stored] = useNormalized ? [sample, priorTurn.after] : [nativeSample, priorTurn.nativeAfter];
+      if (seen && (seen.input !== stored?.input || seen.output !== stored?.output || seen.cacheRead !== stored?.cacheRead)) {
         priorTurn.gap = coverageGap = true;
         if (current) current.gap = true;
-        total = undefined;
+        total = nativeTotal = undefined;
       }
       continue;
     }
@@ -106,17 +124,26 @@ function readTurns(history: History, key: RoleBinding['key']) {
       turn.sourceCursor = turn.callCursor = row.cursor;
       turn.tokenSource = usageEvidence.usageSource;
       turn.calls = usageEvidence.nativeResponses ?? null;
-    } else if (sample) {
+    } else if (sample || nativeSample) {
       if (turn) {
         turn.after = sample;
+        if (!sample || turn.tokenSource === 'native-cumulative') turn.tokenSource = sample ? undefined : 'native-cumulative';
         turn.sourceCursor = row.cursor;
+        if (nativeSample) {
+          // A resumed thread's first total may include earlier turns. Only `last` can confirm a zero baseline.
+          if ((nativeTotal === zero && codexCall(codexUsage?.last, zero, nativeSample, true) === null) ||
+              tokenFields.some(field => (difference(nativeTotal?.[field], nativeSample[field]) ?? 0) > 0)) turn.nativeBefore = undefined;
+          turn.nativeAfter = nativeSample;
+        }
         if (codex && type === 'thread/tokenUsage/updated' && turn.calls !== null) {
-          const call = codexCall(native, total, sample);
+          const call = sample && total ? codexCall(codexUsage?.last, total, sample) :
+            codexCall(codexUsage?.last, nativeTotal === zero ? turn.nativeBefore : nativeTotal, nativeSample, true);
           turn.calls = call === null ? null : turn.calls + call;
           if (call === 1) turn.callCursor = row.cursor;
         }
       }
       total = sample;
+      if (codex && type === 'thread/tokenUsage/updated') nativeTotal = nativeSample;
     }
     if (turn && !turn.ended && events.some(event => event.kind === 'turn_ended')) {
       turn.ended = true;
@@ -130,8 +157,8 @@ function readTurns(history: History, key: RoleBinding['key']) {
   return { rows: [...rows.values()], coverageGap: coverageGap || previous === undefined };
 }
 
-function sum(values: readonly (number | null)[]) {
-  return values.length && values.every(count) ? values.reduce<number>((total, value) => total + (value ?? 0), 0) : null;
+function sum(values: readonly (number | null)[], valid: (value: unknown) => boolean = count) {
+  return values.length && values.every(valid) ? values.reduce<number>((total, value) => total + (value ?? 0), 0) : null;
 }
 
 export function createUsageMeter(project: string, database: string, history: History,
@@ -206,6 +233,7 @@ export function createUsageMeter(project: string, database: string, history: His
         const sumKnown = (values: (number | null)[]) => gaps.has(role) ? null : sum(values);
         const tokens = Object.fromEntries(tokenFields.map(field => [field, sumKnown(rows.map(row => row.tokens[field]))])) as Tokens;
         return { role, turns: rows.length, requests: sumKnown(rows.map(row => row.requests)), tokens,
+          uncachedInput: uncached(tokens), output: tokens.output, equivalentUsd: gaps.has(role) ? null : sum(rows.map(row => row.equivalentUsd), Number.isFinite),
           rawTokens: sum([tokens.input, tokens.output]),
           uncachedTokens: tokens.input === null || tokens.output === null || tokens.cacheRead === null ||
             tokens.cacheRead > tokens.input ? null : tokens.input + tokens.output - tokens.cacheRead,
