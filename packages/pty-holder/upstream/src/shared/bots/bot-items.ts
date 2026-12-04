@@ -66,7 +66,6 @@ export const BOT_ITEM_LIMITS = {
   text: 8_000,
   /** What a Waiting item waits on: one line. */
   wait: 200,
-  /** A sanity bound, not a budget: a busy item gathers hundreds of workers. */
   links: 1_000,
   listPage: 50,
   /** Also the most items one list read names by uid. */
@@ -74,30 +73,10 @@ export const BOT_ITEM_LIMITS = {
   eventsPage: 50
 } as const
 
-export const BOT_ITEM_LINK_KINDS = ['dispatch', 'pr', 'url', 'file', 'automation'] as const
+export const BOT_ITEM_LINK_KINDS = ['pr', 'url', 'file', 'automation'] as const
 export type BotItemLinkKind = (typeof BOT_ITEM_LINK_KINDS)[number]
 
 export type BotItemChatKind = 'home' | 'chat' | 'thread' | 'automation'
-
-/** A worker's state as the item sees it: `unknown` when orchestration can't be read, `missing` when its
- *  records are gone; neither is evidence of success or failure. */
-export type BotItemWorkerState =
-  | 'working'
-  | 'completed'
-  | 'failed'
-  | 'stopped'
-  | 'unknown'
-  | 'missing'
-
-/** A linked worker that may still be working: running, or unreadable. */
-export function isLiveBotItemWorker(state: BotItemWorkerState): boolean {
-  return state === 'working' || state === 'unknown'
-}
-
-/** An item with a linked worker that may still be working: mobile's In progress glyph spins. */
-export function isBotItemLive(item: Pick<BotItem, 'links'>): boolean {
-  return item.links.some((link) => link.kind === 'dispatch' && isLiveBotItemWorker(link.state))
-}
 
 export type BotItemPullRequest =
   | {
@@ -112,7 +91,7 @@ export type BotItemPullRequest =
       title?: string | null
       /** When the host's PR cache read it: never passed off as live. */
       checkedAt: number | null
-      /** The host's worktree the PR is read for (a local worker's), so a desktop showing it can
+      /** The host's worktree the PR is read for, so a desktop showing it can
        *  re-read it once it is stale; absent for a PR linked on its own. */
       worktreeId?: string | null
     }
@@ -122,25 +101,6 @@ export type BotItemPullRequest =
 export type BotItemIssue = { title: string; state: 'open' | 'closed' }
 
 export type BotItemLinkView =
-  | {
-      kind: 'dispatch'
-      ref: string
-      /** The lineage's newest Dispatch, when a follow-up continued the linked one. */
-      latest: string | null
-      title: string | null
-      state: BotItemWorkerState
-      /** Its start failed before an agent ran, so there is no worker to open. Absent from older hosts. */
-      neverStarted?: true
-      host: string | null
-      /** Activity read from orchestration's own records, never copied onto the item. */
-      startedAt: number | null
-      settledAt: number | null
-      /** The report the worker ended with: its result. */
-      report: { subject: string; body: string | null } | null
-      /** Why it ended, as the chat's worker strip shows it. Absent from older hosts. */
-      reason?: string | null
-      pr: BotItemPullRequest | null
-    }
   | { kind: 'pr'; ref: string; pr: BotItemPullRequest | null }
   /** `issue`: a GitHub issue link the host's issue cache has read. */
   | { kind: 'url'; ref: string; issue?: BotItemIssue }
@@ -155,23 +115,6 @@ export type BotItemLinkView =
       /** Its triggers while it exists, for its label; absent from older hosts. */
       on?: AutomationLabelTrigger[]
     }
-
-/** One link per worker: a bot can link several steps of one follow-up chain, and each step reads as the
- *  chain's newest Dispatch, so all but the first are the same worker again. */
-export function botItemLinksOnePerChain(links: readonly BotItemLinkView[]): BotItemLinkView[] {
-  const chains = new Set<string>()
-  return links.filter((link) => {
-    if (link.kind !== 'dispatch') {
-      return true
-    }
-    const chain = link.latest ?? link.ref
-    if (chains.has(chain)) {
-      return false
-    }
-    chains.add(chain)
-    return true
-  })
-}
 
 export type BotItemActor =
   | { kind: 'bot'; botId: string; chatId: string }
@@ -341,8 +284,8 @@ export function botItemActivityAt(
 }
 
 /**
- * Stale is derived, never a status: Needs you, or In progress or Waiting with no live linked worker,
- * untouched for the bot's stale days; Planned for three times that. `null` days: never. A snoozed item is not stale.
+ * Needs you, In progress and Waiting become stale after the bot's stale days. Planned takes
+ * three times as long. A snoozed item or one with null stale days stays exempt.
  */
 export function isBotItemStale(
   item: Pick<BotItem, 'status' | 'lastActivityAt' | 'snoozedUntil' | 'links'>,
@@ -355,13 +298,9 @@ export function isBotItemStale(
   const idle = now - botItemActivityAt(item, now)
   switch (item.status) {
     case 'needs_you':
-      return idle >= staleDays * DAY_MS
     case 'working':
     case 'waiting':
-      return (
-        idle >= staleDays * DAY_MS &&
-        !item.links.some((link) => link.kind === 'dispatch' && isLiveBotItemWorker(link.state))
-      )
+      return idle >= staleDays * DAY_MS
     case 'planned':
       return idle >= staleDays * BOT_ITEM_PLANNED_STALE_FACTOR * DAY_MS
     case 'done':

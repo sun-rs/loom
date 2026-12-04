@@ -4,18 +4,7 @@
 
 import type { AgentMessageSender } from './agent-session-message-source'
 
-/** Display-only creation fact; survives removal of the orchestration Task and Dispatch. */
-export type AgentJournalAgentStartItem = {
-  kind: 'agent-start'
-  dispatchId: string
-  worker: AgentMessageSender
-  task: string
-  /** A message to a finished worker continued it: the Dispatch it followed, and whether its conversation reopened. */
-  followUp?: { of: string; reopened: boolean }
-}
-
-/** Display-only creation fact for an agent this chat's agent launched on its own (`orca agent launch`),
- *  not a supervised worker: `launchId` is the launch operation, `agent` the launched conversation. */
+/** Display-only fact for a conversation created by this chat's agent. */
 export type AgentJournalAgentHandoffItem = {
   kind: 'agent-handoff'
   launchId: string

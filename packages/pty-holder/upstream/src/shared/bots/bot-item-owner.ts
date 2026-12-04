@@ -2,12 +2,10 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/bots/bot-item-owner.ts
 
-// Owning-bot attribution for Orca-authored item mail and passive item notes, distinct from transport senders.
+// Owning-bot attribution for item notes.
 import * as z from 'zod'
 import { normalizeAgentSessionConversationName } from '../agent-session/conversation-naming/agent-session-conversation-name'
-import type { AgentMessageSource } from '../agent-session/journal/agent-session-message-source'
 import { lazyZodSchema } from '../schema/lazy-zod-schema'
-import { BOT_ITEM_MAIL_SENDER } from './bot-item-mail-sender'
 
 export const BOT_ITEM_OWNER_ID_MAX_LENGTH = 200
 
@@ -36,25 +34,6 @@ export const botItemOwnerSchema = lazyZodSchema(() =>
   })
 )
 
-/** True when a message source carries only Orca's reserved item-mail sender. */
-export function isBotItemMailSource(from: AgentMessageSource | undefined): boolean {
-  const mail = from?.orchestration
-  return (
-    mail?.message === 'mail-notice' &&
-    Array.isArray(mail.messages) &&
-    mail.messages.length > 0 &&
-    mail.messages.every((entry) => entry && entry.from === BOT_ITEM_MAIL_SENDER)
-  )
-}
-
-/** The single owning bot recorded on an Orca-authored item-mail notice, if known. */
-export function botItemMailOwner(from: AgentMessageSource | undefined): BotItemOwner | null {
-  if (!isBotItemMailSource(from) || from?.orchestration?.message !== 'mail-notice') {
-    return null
-  }
-  return from.orchestration.itemOwner ?? null
-}
-
 /** Prefer the live catalog name on the owning host when available; fall back to the saved snapshot name. */
 export function resolveBotItemOwnerName(
   owner: BotItemOwner | null | undefined,
@@ -75,21 +54,4 @@ export function readBotItemOwner(value: unknown): BotItemOwner | null {
   return 'botId' in value && typeof value.botId === 'string' && 'name' in value
     ? normalizeBotItemOwner(value.botId, value.name)
     : null
-}
-
-/** Read the optional Orca-authored owning-bot descriptor persisted in an item-mail JSON payload. */
-export function parseBotItemMailOwner(payload: string | null | undefined): BotItemOwner | null {
-  if (!payload || !payload.includes('"itemOwner"')) {
-    return null
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(payload)
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !('itemOwner' in parsed)) {
-    return null
-  }
-  return readBotItemOwner(parsed.itemOwner)
 }

@@ -23,10 +23,7 @@ import type { NativeChatBlock, NativeChatRole } from '../../native-chat/native-c
 import type { AgentMessageSource } from './agent-session-message-source'
 import type { AgentSessionExecutionOptions } from '../options/protocol/agent-session-execution-options'
 import type { AgentJournalOrcaCardItem } from '../../agent-journal-orca-card-items'
-export type {
-  AgentJournalAgentHandoffItem,
-  AgentJournalAgentStartItem
-} from '../../agent-journal-orca-card-items'
+export type { AgentJournalAgentHandoffItem } from '../../agent-journal-orca-card-items'
 
 /** Bump only alongside a read-time upcaster in `journal-row-schema.ts`. */
 /** v3 introduced turn items; other rows stay v2. The first v3 row stops older hosts writing (read-only on released builds, failed load here) rather than allowing truncation. */

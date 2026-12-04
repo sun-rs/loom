@@ -37,20 +37,20 @@ Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。�
 | `src/main/runtime/agent-state-rules/pi.json` | 原样 | 内容与上游相同。 |
 | `src/main/runtime/agent-state-rules/prime-agent.json` | 原样 | 内容与上游相同。 |
 | `src/main/runtime/agent-state-rules/unknown-pane.json` | 原样 | 内容与上游相同。 |
-| `src/main/runtime/orchestration/terminal-authority/views/worker-terminal-redaction.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `1+/1-`。 |
+| `src/main/runtime/orchestration/terminal-authority/views/worker-terminal-redaction.ts` | 裁剪 | 整文件删除。Holder 审批检测不返回提示内容，因此无需 Orca 派发凭证遮盖。 |
 | `src/main/runtime/terminal/input/agent-prompt-signals.ts` | 裁剪 | 保留 Orca 的等待与活跃断言，删应用写入选项、signal 合并及观察 Promise 包装。 `0+/44-`。 |
 | `src/main/runtime/terminal/input/terminal-agent-prompt-guards.ts` | 裁剪 | 保留画面的提交守卫。删 Runtime handle、异步追平和 hook 组合。仅排除证明属于本次的完整草稿，按整个可见画面扫阻塞。 `7+/260-`。 |
 | `src/main/runtime/terminal/input/terminal-agent-prompt.ts` | 裁剪 | 保留一对括号粘贴边界、同步 Enter 守卫及写后回调。剪去应用 Runtime 继承链、Windows 临时文件、OMP 合并写、应用等待和自动补 Enter。CUBE-SWITCH-1 恢复 Orca 分块的调用，在 owner 内按系统实际字节继续短写，并在有界背压内重试。提交前等待仍在宿主队列外。 |
-| `src/main/runtime/terminal/wait/antigravity-permission-prompt-context.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `2+/2-`。 |
-| `src/main/runtime/terminal/wait/antigravity-permission-prompt.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `3+/3-`。 |
+| `src/main/runtime/terminal/wait/antigravity-permission-prompt-context.ts` | 裁剪 | 保留提示边界和正文长度检测，移除摘要、正文重组及派发凭证遮盖。 |
+| `src/main/runtime/terminal/wait/antigravity-permission-prompt.ts` | 裁剪 | 保留活跃审批识别、单次选项和管理员权限判定，仅返回布尔值以避免暴露敏感正文、选项和原因。 |
 | `src/main/runtime/terminal/wait/antigravity-readiness-screen.ts` | 裁剪 | 保留 agy composer 框、登录、忙碌和 announcement。删 title 探测入口，导出已有的 cursor 与 footer 规则。 `5+/24-`。 |
 | `src/main/runtime/terminal/wait/blocked-tail-screen-clear.ts` | 裁剪 | 保留 Orca 的画面追平判定，删应用层 stale blocker 清除及等待。 `0+/37-`。 |
 | `src/main/runtime/terminal/wait/claude-open-dialog-hold.ts` | 裁剪 | 保留可见 Claude 弹窗、选项及选中行检测。删 IPC hook 等候、超时和工具警告摘要。 `0+/68-`。 |
 | `src/main/runtime/terminal/wait/launch-unexpected-composer-text.ts` | 裁剪 | 保留 agy 框内已有草稿的引导行、分隔行、busy 和 picker 检测，删 Runtime 等候缓存。 `0+/58-`。 |
 | `src/main/runtime/terminal/wait/startup-dialog-blocked-signals.ts` | 裁剪 | 只调整独立 ESM 的本地 import 后缀及 JSON 导入，算法保持。 `1+/1-`。 |
 | `src/main/runtime/terminal/wait/terminal-wait-tail-window.ts` | 原样 | 内容与上游相同。 |
-| `src/shared/agent-launch/catalog/tui-agent-config-types.ts` | 原样 | 内容与上游相同。 |
-| `src/shared/agent-launch/catalog/tui-agent-config.ts` | 裁剪 | 保留代理配置表、前台标记和启动信号，删桌面 launcher 环境映射。 `3+/17-`。 |
+| `src/shared/agent-launch/catalog/tui-agent-config-types.ts` | 裁剪 | 移除无人读取的 worker 启动标记，保留通用 composer 就绪和粘贴契约。 |
+| `src/shared/agent-launch/catalog/tui-agent-config.ts` | 裁剪 | 保留代理配置表、前台标记和启动信号，删桌面 launcher 环境映射。 `3+/17-`。 移除 Claude 配置中的 worker 启动标记，保留现有 composer 就绪信号。 |
 | `src/shared/agent-launch/catalog/tui-agent.ts` | 原样 | 内容与上游相同。 |
 | `src/shared/agent-launch/startup/agent-prompt-injection.ts` | 裁剪 | 保留括号粘贴编码、精确草稿与摄入时序。CUBE-SWITCH-1 恢复 Orca 分包函数及折叠草稿的计数核对。删除其他 agent 的占位符、非占位符的近似正文匹配、OMP 合并写和 Windows 输入突发重投预算。 |
 | `src/shared/agent-launch/startup/agent-tui-input-clear.ts` | 原样 | 原样保留清理与行计数。释放票据时保留草稿，粘贴时序使用行计数。 |

@@ -20,7 +20,6 @@ export type WorkspaceCleanupRules = {
   unchanged: { enabled: boolean; afterDays: number }
   inactive: { enabled: boolean; afterDays: number; action: WorkspaceCleanupInactiveAction }
   automationRuns: { enabled: boolean }
-  orchestrationWorkers: { enabled: boolean }
   keepWhen: WorkspaceCleanupKeepWhen
 }
 
@@ -51,16 +50,14 @@ export const WORKSPACE_CLEANUP_RULE_KEYS = [
   'merged',
   'unchanged',
   'inactive',
-  'automationRuns',
-  'orchestrationWorkers'
+  'automationRuns'
 ] as const satisfies readonly Exclude<keyof WorkspaceCleanupRules, 'keepWhen'>[]
 
 export const GENERAL_WORKSPACE_CLEANUP_RULE_KEYS = [
   'merged',
   'unchanged',
   'inactive',
-  'automationRuns',
-  'orchestrationWorkers'
+  'automationRuns'
 ] as const satisfies readonly Exclude<keyof WorkspaceCleanupRules, 'keepWhen' | 'botWorkspaces'>[]
 
 export function hasEnabledWorkspaceCleanupRule(rules: WorkspaceCleanupRules): boolean {
@@ -81,7 +78,6 @@ export function getDefaultWorkspaceCleanupRules(): WorkspaceCleanupRules {
     unchanged: { enabled: false, afterDays: 1 },
     inactive: { enabled: false, afterDays: 30, action: 'archive' },
     automationRuns: { enabled: false },
-    orchestrationWorkers: { enabled: false },
     keepWhen: 'any-local-files'
   }
 }
@@ -121,7 +117,6 @@ export function normalizeWorkspaceCleanupRules(value: unknown): WorkspaceCleanup
   const unchanged = readRule(value, 'unchanged')
   const inactive = readRule(value, 'inactive')
   const automationRuns = readRule(value, 'automationRuns')
-  const orchestrationWorkers = readRule(value, 'orchestrationWorkers')
   const keepWhen = isRecord(value) ? value.keepWhen : undefined
   return {
     botWorkspaces: {
@@ -141,9 +136,6 @@ export function normalizeWorkspaceCleanupRules(value: unknown): WorkspaceCleanup
     },
     automationRuns: {
       enabled: normalizeEnabled(automationRuns.enabled, defaults.automationRuns.enabled)
-    },
-    orchestrationWorkers: {
-      enabled: normalizeEnabled(orchestrationWorkers.enabled, defaults.orchestrationWorkers.enabled)
     },
     keepWhen: includesValue(WORKSPACE_CLEANUP_KEEP_WHEN_VALUES, keepWhen)
       ? keepWhen
@@ -199,7 +191,6 @@ export function withEveryRuleOff(rules: WorkspaceCleanupRules): WorkspaceCleanup
     unchanged: { ...rules.unchanged, enabled: false },
     inactive: { ...rules.inactive, enabled: false },
     automationRuns: { enabled: false },
-    orchestrationWorkers: { enabled: false },
     keepWhen: rules.keepWhen
   }
 }

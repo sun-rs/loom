@@ -73,7 +73,7 @@ export const STRUCTURED_LAUNCH_OPTION_IDS = [
   AGENT_CHAT_PERMISSION_MODE_OPTION_ID
 ] as const
 
-/** Share bounded-string seed narrowing with orchestration --model/--effort. Empty results must be undefined:
+/** Narrow seed strings to nonempty values. Empty results must be undefined:
  * an empty durable map throws agent_session_options_invalid outside wire refusals and strands launch fallback. */
 export function narrowStructuredLaunchSeedOptions(
   values: Readonly<Record<string, unknown>> | null | undefined

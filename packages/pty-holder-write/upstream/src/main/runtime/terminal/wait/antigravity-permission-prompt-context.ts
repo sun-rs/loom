@@ -2,13 +2,6 @@
 // Copyright (c) 2026 Lovecast Inc. See LICENSE.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/runtime/terminal/wait/antigravity-permission-prompt-context.ts
 
-/** Extracts redacted tool, detail, reason, and wrap/clipping signals from an Antigravity prompt body. */
-import type { RuntimeTerminalRowMetadata } from '../../../../shared/terminal/runtime/runtime-terminal-contracts.ts'
-import {
-  buildSoftWrappedLogicalLines,
-  replaceWrappedDispatchCapabilities
-} from '../../orchestration/terminal-authority/views/worker-terminal-redaction.ts'
-
 // Why String.raw: the orcad bundle must stay ASCII, and oxfmt unescapes \uXXXX in regex literals.
 export const HORIZONTAL_RULE_RE = new RegExp(String.raw`^\u2500{8,}$`)
 const REASON_LINE_RE = /^Reason:\s*(.+)$/i
@@ -19,52 +12,23 @@ const OPENING_BODY_LINE_RE =
 const TOOL_HEADER_SKIP_RE = new RegExp(String.raw`^[\u25CF\u25CB\u2514\u23BF>\u276F]`)
 
 const MAX_SCAN_LINES = 40
-const MAX_DETAIL_LINES_WITHOUT_RULE = 12
-const SUMMARY_DETAIL_MAX_CHARS = 2_000
+const MAX_DETAIL_CHARS = 2_000
 
 function isUnindented(rawLine: string | undefined): boolean {
   return rawLine !== undefined && !/^\s/.test(rawLine)
 }
 
-export function nonBlankPromptRows(
-  lines: readonly string[],
-  tailRows?: readonly RuntimeTerminalRowMetadata[]
-): { raw: string[]; trimmed: string[]; rows?: RuntimeTerminalRowMetadata[] } {
-  const hasRows = tailRows !== undefined && tailRows.length === lines.length
-  const raw: string[] = []
-  const trimmed: string[] = []
-  const rows: RuntimeTerminalRowMetadata[] = []
-  let previous = -2
-  for (let i = 0; i < lines.length; i += 1) {
-    const clean = lines[i].trim()
-    if (clean.length === 0) {
-      continue
-    }
-    raw.push(lines[i])
-    trimmed.push(clean)
-    if (hasRows) {
-      rows.push({
-        wrapped: raw.length > 1 && i === previous + 1 && tailRows[i].wrapped,
-        trailingSpaces: tailRows[i].trailingSpaces
-      })
-    }
-    previous = i
-  }
-  return hasRows ? { raw, trimmed, rows } : { raw, trimmed }
+export function nonBlankPromptRows(lines: readonly string[]): { raw: string[]; trimmed: string[] } {
+  const raw = lines.filter((line) => line.trim().length > 0)
+  return { raw, trimmed: raw.map((line) => line.trim()) }
 }
 
-export function extractAntigravityPromptContext(
+/** Check the prompt boundary and body length without returning command or reason text. */
+export function hasCompletePromptBody(
   rows: readonly string[],
   rawRows: readonly string[],
-  questionIndex: number,
-  rowMeta?: readonly RuntimeTerminalRowMetadata[]
-): {
-  tool?: string
-  detail: string | null
-  fullContext: string
-  reason: string | null
-  startUnsure: boolean
-} {
+  questionIndex: number
+): boolean {
   const lastRuleIndex = rows
     .slice(0, questionIndex)
     .findLastIndex((line) => HORIZONTAL_RULE_RE.test(line))
@@ -75,7 +39,10 @@ export function extractAntigravityPromptContext(
       HORIZONTAL_RULE_RE.test(line) &&
       LEAD_IN_LINE_RE.test(rows[index + 1])
   )
-  const ruleIndex = openingIndex !== -1 ? openingIndex : lastRuleIndex
+  if (openingIndex !== -1) {
+    return false
+  }
+  const ruleIndex = lastRuleIndex
   const overScanWindow = ruleIndex !== -1 && questionIndex - ruleIndex > MAX_SCAN_LINES
   const headerCandidate = ruleIndex > 0 && !overScanWindow ? rows[ruleIndex - 1] : undefined
   const tool =
@@ -95,61 +62,8 @@ export function extractAntigravityPromptContext(
     isUnindented(rawRows[ruleIndex - 1]) &&
     isUnindented(rawRows[ruleIndex]) &&
     isUnindented(rawRows[ruleIndex + 1])
-  const bodyStart = hasVerifiedOpening
-    ? ruleIndex + 1
-    : Math.max(0, questionIndex - MAX_DETAIL_LINES_WITHOUT_RULE)
-  const clippedStart = !hasVerifiedOpening && bodyStart > 0
-  const fullContext = rows.slice(hasVerifiedOpening ? ruleIndex + 1 : 0, questionIndex).join('\n')
-  // Join soft-wrapped rows and mask from row 0 before slicing the body window so tokens straddling
-  // `bodyStart` or `Reason:` continuations are redacted whole without pulling commands into `reason`.
-  const logical = buildSoftWrappedLogicalLines(
-    rawRows.slice(0, questionIndex),
-    rowMeta?.slice(0, questionIndex)
-  )
-  const windowStart = logical.findIndex((line) => line.endRow >= bodyStart)
-  let bodyStartOffset = 0
-  if (windowStart > 0) {
-    for (let i = 0; i < windowStart; i += 1) {
-      bodyStartOffset += logical[i].text.length + 1
-    }
-  }
-  const { value: maskedAll, wrapped } = replaceWrappedDispatchCapabilities(
-    logical.map((line) => line.text).join('\n'),
-    bodyStartOffset
-  )
-  const maskedLines = maskedAll.split('\n')
-  let reason: string | null = null
-  const detailLines: string[] = []
-  for (let i = windowStart === -1 ? logical.length : windowStart; i < maskedLines.length; i += 1) {
-    const clean = maskedLines[i].trim()
-    if (clean.length === 0) {
-      continue
-    }
-    const reasonMatch = REASON_LINE_RE.exec(clean)
-    if (reasonMatch) {
-      reason = reason ? `${reason} ${reasonMatch[1].trim()}` : reasonMatch[1].trim()
-      continue
-    }
-    if (LEAD_IN_LINE_RE.test(clean)) {
-      continue
-    }
-    detailLines.push(clean)
-  }
-  const rawDetail = detailLines.join('\n').trim()
-  const truncatedChars = rawDetail.length > SUMMARY_DETAIL_MAX_CHARS
-  const boundedDetail =
-    rawDetail.length === 0
-      ? null
-      : truncatedChars
-        ? `${rawDetail.slice(0, SUMMARY_DETAIL_MAX_CHARS)}\u2026`
-        : rawDetail
-  const detail = boundedDetail && clippedStart ? `\u2026\n${boundedDetail}` : boundedDetail
-  const startUnsure = openingIndex !== -1 || !hasVerifiedOpening || truncatedChars || wrapped
-  return {
-    ...(tool ? { tool: replaceWrappedDispatchCapabilities(tool).value } : {}),
-    detail,
-    fullContext,
-    reason,
-    startUnsure
-  }
+  return hasVerifiedOpening &&
+    rows.slice(ruleIndex + 1, questionIndex)
+      .filter((line) => !REASON_LINE_RE.test(line) && !LEAD_IN_LINE_RE.test(line))
+      .join('\n').length <= MAX_DETAIL_CHARS
 }

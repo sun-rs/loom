@@ -1,6 +1,5 @@
 /*
  * From pingdotgg/t3code@caadd9d34fae185693823b1ae7ad28737b9a855c
- * apps/server/src/orchestration-v2/ContextHandoffBudget.test.ts
  *
  * MIT License
  *

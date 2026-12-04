@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/choices/structured-native-chat-launch-route.ts
 
-/** Share settings defaults and per-launch feasibility between renderer tab launches and orchestration workers to prevent drift. */
+/** Share settings defaults and per-launch feasibility across launches. */
 
 import { isAgentSessionHandleProvider } from '../../agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 import { parseExecutionHostId } from '../../execution-host/execution-host'

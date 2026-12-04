@@ -153,7 +153,6 @@ export const launchSourceSchema = lazyZodSchema(() =>
     // Launches the host performs for a caller outside the desktop app.
     'cli',
     'mobile',
-    'orchestration',
     'unknown'
   ])
 )
@@ -185,7 +184,7 @@ export const featureWallOpenSourceSchema = lazyZodSchema(() =>
 export type FeatureWallOpenSourceTelemetry = z.infer<typeof featureWallOpenSourceSchema>
 
 export const featureWallWorkflowIdSchema = lazyZodSchema(() =>
-  z.enum(['tasks', 'workspaces', 'agents-orchestration', 'workbench', 'review'])
+  z.enum(['tasks', 'workspaces', 'workbench', 'review'])
 )
 
 export const featureWallTourDepthStepSchema = lazyZodSchema(() =>

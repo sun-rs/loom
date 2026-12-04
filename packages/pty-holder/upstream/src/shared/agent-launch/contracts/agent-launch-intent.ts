@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/contracts/agent-launch-intent.ts
 
-/** One launch intent for desktop/mobile/CLI/orchestration; the host resolves settings and per-launch feasibility once and reports the created surface. */
+/** One launch intent for desktop/mobile/CLI; the host resolves settings and per-launch feasibility once and reports the created surface. */
 
 import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { AgentLaunchSurface } from './agent-launch-surface'
@@ -154,8 +154,7 @@ export type AgentLaunchModeReason =
   | 'chat_runtime_not_installed'
   | 'chat_cannot_run_orca_commands'
 
-/** Restates `WorkerStartModeReceipt` in surface-neutral terms so orchestration's receipt and a
- *  mobile or renderer launch report the same vocabulary. */
+/** A launch receipt shared by supported clients. */
 export type AgentLaunchModeReceipt = {
   /** The mode the launch actually ran in. */
   mode: AgentLaunchMode

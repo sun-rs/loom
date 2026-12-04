@@ -2,8 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/remote-runtime/host-catalog/runtime-source-env.ts
 
-// Which Orca runtime launched a process. Kept separate from the orchestration compatibility stamp,
-// whose WSL/SSH union carries caller attestation and must stay untouched.
+// Which Orca runtime launched a process.
 export const RUNTIME_SOURCE_ID_ENV = 'ORCA_RUNTIME_SOURCE_ID'
 export const RUNTIME_SOURCE_INCARNATION_ENV = 'ORCA_RUNTIME_SOURCE_INCARNATION'
 export const RUNTIME_SOURCE_PROFILE_PATH_ENV = 'ORCA_RUNTIME_SOURCE_PROFILE_PATH'

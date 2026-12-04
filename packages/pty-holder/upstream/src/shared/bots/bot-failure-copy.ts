@@ -4,7 +4,11 @@
 
 // One English table for bot failures people see: main keeps the English for the CLI and older
 // clients and sends the code with it, and each client translates by code.
-import type { BotChatTranslate } from './bot-chat-tree'
+type BotChatTranslate = (
+  key: string,
+  fallback: string,
+  values?: Record<string, unknown>
+) => string
 
 export const BOT_FAILURE_COPY = {
   lookUnfinished: "The last look didn't finish.",

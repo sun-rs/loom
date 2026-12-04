@@ -4,7 +4,6 @@
 
 import type { AgentJournalRenderItem } from '../agent-session/journal/agent-session-journal-types'
 import { remoteMemberKey } from './bot-group-mentions'
-import { remoteAnswerLines, remoteMemberAsked } from './bot-group-remote-context'
 import type { BotGroup, BotGroupMember, BotGroupMessage } from './bot-group-schema'
 
 export {
@@ -30,9 +29,7 @@ export {
 
 export {
   BotGroupReplyMode,
-  botGroupOwnerMessageBlocks,
-  botGroupTurnReplyText,
-  withBotGroupTurnAnswer
+  botGroupOwnerMessageBlocks
 } from './bot-group-schema'
 export type {
   BotGroup,
@@ -40,7 +37,6 @@ export type {
   BotGroupMember,
   BotGroupMessage,
   BotGroupMessageImage,
-  BotGroupRemoteAsk,
   BotGroupRemoteMember,
   BotGroupThread,
   BotGroupTurn
@@ -145,20 +141,14 @@ export function botGroupCompletedReply(
 }
 
 /** What a member has not seen: posts and replies since it was last asked (all, if new), newest kept
- *  under the cap. Local replies are keyed by operation; remote answers ride on their post. */
+ *  under the cap. Replies are keyed by operation. */
 export function botGroupContext(
   messages: readonly BotGroupMessage[],
   completed: ReadonlyMap<string, string>,
-  member: Pick<BotGroupMember, 'botId' | 'sessionId'> | { remoteKey: string }
+  member: Pick<BotGroupMember, 'botId' | 'sessionId'>
 ): string {
-  const local = 'sessionId' in member ? member : null
-  const remoteKey = 'remoteKey' in member ? member.remoteKey : null
   const seen = messages.findLastIndex((message) =>
-    local
-      ? message.turns.some(
-          (turn) => turn.sessionId === local.sessionId && !turn.mailbox && !turn.error
-        )
-      : remoteMemberAsked(message, remoteKey)
+    message.turns.some((turn) => turn.sessionId === member.sessionId && !turn.error)
   )
   const lines = messages.slice(Math.max(seen, 0)).flatMap((message, index) => [
     ...(seen !== -1 && index === 0
@@ -174,11 +164,10 @@ export function botGroupContext(
         ]),
     ...message.turns.flatMap((turn) => {
       const text = completed.get(turn.operationId)
-      return text && turn.botId !== local?.botId
+      return text && turn.botId !== member.botId
         ? [{ author: { kind: 'bot' as const, id: turn.botId, name: turn.botName }, text }]
         : []
-    }),
-    ...remoteAnswerLines(message, remoteKey)
+    })
   ])
   return fitBotGroupContext(lines)
 }

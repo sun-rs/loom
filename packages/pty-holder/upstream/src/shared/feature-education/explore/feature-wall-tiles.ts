@@ -62,13 +62,13 @@ export const FEATURE_WALL_TILES: readonly FeatureWallTile[] = [
   {
     id: 'tile-01',
     kind: 'media',
-    title: 'Parallel workspace orchestration',
+    title: 'Parallel workspaces',
     caption:
-      'Give each task its own workspace - no stashing, no branch juggling. Fan work across agents, compare, and continue with the best result.',
+      'Give each task its own workspace without stashing or switching branches.',
     gifPath: 'tile-01.webp',
     posterPath: 'tile-01.poster.jpg',
     recordedAtPath: 'tile-01.recorded-at.json',
-    owner: 'worktree-orchestration',
+    owner: 'worktrees',
     docsUrl: 'https://orca.dev/docs/model/worktrees'
   },
   {

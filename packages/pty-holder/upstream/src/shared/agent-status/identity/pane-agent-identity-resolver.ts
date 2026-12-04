@@ -45,7 +45,7 @@ export type PaneAgentIdentity<A extends string = TerminalAgent> = {
 }
 
 /** Generic agent vocabularies share ranking without casts. Return null instead of guessing: incorrect identity can misroute
- * mail, orchestration or prompt-cache actions, not just display the wrong icon. */
+ * prompt-cache actions. */
 export function resolvePaneAgentIdentity<A extends string = TerminalAgent>(
   input: PaneAgentIdentityInput<A>
 ): PaneAgentIdentity<A> {

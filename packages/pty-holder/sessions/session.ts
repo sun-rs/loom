@@ -193,7 +193,7 @@ export class Session extends SessionProcessInspection {
     this.termination.signalTerminationRoot()
   }
 
-  /** Arm escalation after a coordinator begins snapshot-first teardown. */
+  /** Arm escalation after snapshot-first teardown begins. */
   scheduleForceDisposeFallback(): void {
     this.termination.scheduleForceDisposeFallback()
   }

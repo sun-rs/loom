@@ -54,7 +54,6 @@ function buildBotGroupJournalIndex(
   const openedBy = new Map([...turnAnchors].map(([turn, anchor]) => [anchor, turn]))
   const items = new Map<string, AgentJournalRenderItem>()
   const byTurn = new Map<string, AgentJournalRenderItem[]>()
-  const workers = new Map<string, AgentJournalRenderItem>()
   let scopedTurnRecords: Set<string> | undefined
   let clearFloor = 0
   for (const item of snapshot.items) {
@@ -66,9 +65,6 @@ function buildBotGroupJournalIndex(
     if (scope !== undefined && scope !== item.itemId && isTurnRecord(item)) {
       scopedTurnRecords ??= new Set()
       scopedTurnRecords.add(scope)
-    }
-    if (item.body.kind === 'agent-start') {
-      workers.set(item.body.dispatchId, item)
     }
     const turnId = item.body.kind === 'turn' ? item.itemId : scope
     if (turnId) {
@@ -89,14 +85,9 @@ function buildBotGroupJournalIndex(
       submission?.answeredInTurn?.turnItemId
     return { submission, prompt, turnId }
   }
-  const itemsForOperation = (
-    operationId: string,
-    workerDispatchIds: readonly string[] = []
-  ): AgentJournalRenderItem[] => {
+  const itemsForOperation = (operationId: string): AgentJournalRenderItem[] => {
     const { turnId } = readOperation(operationId)
-    return turnId
-      ? [...(byTurn.get(turnId) ?? []), ...workerDispatchIds.flatMap((id) => workers.get(id) ?? [])]
-      : []
+    return turnId ? [...(byTurn.get(turnId) ?? [])] : []
   }
   return {
     itemsForOperation,
@@ -118,8 +109,7 @@ export type BotGroupJournalLookup = Omit<
   'itemsForOperation'
 >
 
-/** Native chat's own turn attribution, read per group operation: the operation's turn rows plus
- *  the workers it started. */
+/** Native chat's turn attribution, read per group operation. */
 export function indexBotGroupJournal(
   snapshot: GroupJournal,
   turnAnchors?: ReadonlyMap<string, string>
@@ -160,8 +150,8 @@ export function createBotGroupJournalIndexer() {
       }
     }
     const { itemsForOperation: read, ...lookup } = buildBotGroupJournalIndex(snapshot, turnAnchors)
-    const itemsForOperation = (operationId: string, workers: readonly string[] = []) => {
-      const next = read(operationId, workers)
+    const itemsForOperation = (operationId: string) => {
+      const next = read(operationId)
       const previous = retained.get(operationId)
       if (
         previous?.length === next.length &&
@@ -179,11 +169,7 @@ export function createBotGroupJournalIndexer() {
 /** A completed reply reads one operation from a fresh window. */
 export function botGroupTurnItems(
   snapshot: GroupJournal,
-  operationId: string,
-  workerDispatchIds: readonly string[] = []
+  operationId: string
 ): AgentJournalRenderItem[] {
-  return buildBotGroupJournalIndex(snapshot, undefined, latestSubmissionOf).itemsForOperation(
-    operationId,
-    workerDispatchIds
-  )
+  return buildBotGroupJournalIndex(snapshot, undefined, latestSubmissionOf).itemsForOperation(operationId)
 }

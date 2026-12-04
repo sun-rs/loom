@@ -3,7 +3,6 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-session/journal/agent-journal-bot-message-fields.ts
 
 import type { AutomationTriggeredBy } from '../../bots/bot-acts-for'
-import type { BotItemOwner } from '../../bots/bot-item-owner'
 import type { TookOverNotice } from '../../native-chat/took-over-notice'
 import type { ConnectorMessageAsker } from '../../connector-message-asker'
 import type { AutomationRunMessage } from '../../automations/automation-run-message'
@@ -71,6 +70,4 @@ export type AgentJournalBotMessageFields = {
   memorySource?: string
   /** Beside `memorySource`: who did the event that started the run, for the record. Host-written. */
   triggeredBy?: AutomationTriggeredBy
-  /** Owning bot of an item-mail card preserved across a human queued-message edit. Host-written, never sent to the agent. */
-  itemOwner?: BotItemOwner
 }

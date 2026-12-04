@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/feature-education/explore/workbench-steps.ts
 
-// Match agents-orchestration-steps so Explore Orca renders both step sequences through the same rail/body.
+// Describe the Explore Orca workbench steps.
 
 export type WorkbenchStepId = 'terminal' | 'editor' | 'browser'
 

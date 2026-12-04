@@ -187,12 +187,6 @@ const TurnLifecycleFields = {
 const KnownItemBody = z.discriminatedUnion('kind', [
   MessageBody,
   z.object({
-    kind: z.literal('agent-start'),
-    dispatchId: z.string().min(1),
-    task: z.string(),
-    agent: z.string().min(1).optional()
-  }),
-  z.object({
     kind: z.literal('agent-handoff'),
     launchId: z.string().min(1),
     task: z.string()

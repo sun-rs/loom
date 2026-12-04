@@ -4,7 +4,7 @@
 
 // A linked thing's short name, as an item's Links rows and chat lines show it: a GitHub PR or issue as
 // #n (its repo only when it isn't the item's), a Linear issue as its key, a URL as its host, a file as
-// its name, a worker as its task title.
+// its name.
 import { botItemPrRefOfUrl, parseBotItemPrRef, type BotItemLinkView } from './bot-items'
 
 const GITHUB_PATH = /^\/([\w.-]+\/[\w.-]+)\/(pull|issues)\/(\d+)/
@@ -74,8 +74,6 @@ export function botItemHomeRepo(repos: readonly string[]): string | null {
 /** A linked PR's `owner/repo#n`, however it was linked; null for anything else. */
 function prRefOf(link: BotItemLinkView): string | null {
   switch (link.kind) {
-    case 'dispatch':
-      return link.pr?.shown ? (botItemPrRefOfUrl(link.pr.url) ?? link.pr.ref) : null
     case 'pr':
       return link.pr
         ? link.pr.shown
@@ -107,7 +105,6 @@ function linkedRepos(links: readonly BotItemLinkView[]): string[] {
 
 type NameContext = {
   homeRepo: string | null
-  workerTitle: (dispatchId: string) => string | null
   automationName?: (automationId: string) => string | null
 }
 
@@ -115,15 +112,12 @@ function githubName(repo: string, number: number, homeRepo: string | null): stri
   return homeRepo !== null && repo.toLowerCase() !== homeRepo ? `${repo}#${number}` : `#${number}`
 }
 
-/** A stored link (`kind:ref`) by its short name; null for a worker whose title isn't known. Without
- *  the item's links (`homeRepo` null), a PR or issue reads #n. */
+/** A stored link (`kind:ref`) by its short name. With no home repo, a PR or issue reads #n. */
 export function botItemLinkName(word: string, context: NameContext): string | null {
   const cut = word.indexOf(':')
   const kind = word.slice(0, cut)
   const ref = word.slice(cut + 1)
   switch (kind) {
-    case 'dispatch':
-      return context.workerTitle(ref)
     case 'pr': {
       const pr = parseBotItemPrRef(ref)
       return pr ? githubName(pr.repo, pr.number, context.homeRepo) : ref
@@ -144,17 +138,13 @@ export function botItemLinkName(word: string, context: NameContext): string | nu
   }
 }
 
-/** Short names for an item's new links, read against all its links; a worker with no title is left out. */
+/** Short names for an item's new links, read against all its links. */
 export function botItemLinkNames(
   words: readonly string[],
   links: readonly BotItemLinkView[]
 ): Record<string, string> {
   const context: NameContext = {
     homeRepo: botItemHomeRepo(linkedRepos(links)),
-    workerTitle: (id) => {
-      const worker = links.find((link) => link.kind === 'dispatch' && link.ref === id)
-      return (worker?.kind === 'dispatch' && worker.title?.trim()) || null
-    },
     automationName: (id) => {
       const automation = links.find((link) => link.kind === 'automation' && link.ref === id)
       return (automation?.kind === 'automation' && automation.name?.trim()) || null

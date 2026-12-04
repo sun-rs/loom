@@ -142,8 +142,8 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `sessions/session-repaint-nudge.ts` | 原样 | `src/main/daemon/sessions/session-repaint-nudge.ts` | 仅来源头／目录导入。 |
 | `sessions/session-shell-ready-barrier.ts` | 原样 | `src/main/daemon/sessions/session-shell-ready-barrier.ts` | 仅来源头／目录导入。 |
 | `sessions/session-subprocess-handle.ts` | 原样 | `src/main/daemon/sessions/session-subprocess-handle.ts` | 仅来源头／目录导入。 |
-| `sessions/session-termination-controller.ts` | 原样 | `src/main/daemon/sessions/session-termination-controller.ts` | 仅来源头／目录导入。 |
-| `sessions/session.ts` | 裁剪 | `src/main/daemon/sessions/session.ts` | 保留 Session 生命周期和原写入处理；接入初始化 owner 队列、同步写 sink、只读画面端口、创建戳与目录回退。 |
+| `sessions/session-termination-controller.ts` | 裁剪 | `src/main/daemon/sessions/session-termination-controller.ts` | 将上层角色称谓改为通用终端关闭说明。 |
+| `sessions/session.ts` | 裁剪 | `src/main/daemon/sessions/session.ts` | 保留 Session 生命周期和原写入处理；接入初始化 owner 队列、同步写 sink、只读画面端口、创建戳与目录回退。 CUBE-V2-FIX-2 将上层角色称谓改为通用终端关闭说明。 |
 | `sessions/terminal-descendant-shutdown.ts` | 原样 | `src/main/daemon/sessions/terminal-descendant-shutdown.ts` | 仅来源头／目录导入。 |
 | `shell-readiness/daemon-bash-shell-ready-rcfile.ts` | 原样 | `src/main/daemon/shell-readiness/daemon-bash-shell-ready-rcfile.ts` | 仅来源头／目录导入。 |
 | `shell-readiness/daemon-shell-ready-marker.ts` | 原样 | `src/main/daemon/shell-readiness/daemon-shell-ready-marker.ts` | 仅来源头／目录导入。 |
@@ -212,7 +212,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/main/providers/local-pty/local-pty-executable-spawn.ts` | 原样 | `src/main/providers/local-pty/local-pty-executable-spawn.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/pty/events.ts` | 原样 | `src/main/providers/pty/events.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/pty/process-info.ts` | 原样 | `src/main/providers/pty/process-info.ts` | 仅来源头／目录导入。 |
-| `upstream/src/main/providers/pty/provider-contract.ts` | 原样 | `src/main/providers/pty/provider-contract.ts` | 仅来源头／目录导入。 |
+| `upstream/src/main/providers/pty/provider-contract.ts` | 裁剪 | `src/main/providers/pty/provider-contract.ts` | 被动恢复语义沿用原契约，删编排调用方示例。 |
 | `upstream/src/main/providers/pty/spawn-result.ts` | 原样 | `src/main/providers/pty/spawn-result.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/shell-launch/macos/login-session-pty-probe.ts` | 原样 | `src/main/providers/shell-launch/macos/login-session-pty-probe.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/shell-launch/macos/tcc-login-shell.ts` | 原样 | `src/main/providers/shell-launch/macos/tcc-login-shell.ts` | 仅来源头／目录导入。 |
@@ -324,7 +324,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-hook-listener/providers/claude/claude-hook-plugin.ts` | 原样 | `src/shared/agent-hook-listener/providers/claude/claude-hook-plugin.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-hook-listener/providers/claude/view/claude-agent-view.ts` | 原样 | `src/shared/agent-hook-listener/providers/claude/view/claude-agent-view.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-hook-listener/transport/agent-hook-scrub-safe-env.ts` | 原样 | `src/shared/agent-hook-listener/transport/agent-hook-scrub-safe-env.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-journal-orca-card-items.ts` | 原样 | `src/shared/agent-journal-orca-card-items.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-journal-orca-card-items.ts` | 裁剪 | `src/shared/agent-journal-orca-card-items.ts` | 删派发启动卡类型，保留独立的会话交接和其他既有卡片。 |
 | `upstream/src/shared/agent-launch/catalog/agent-cli-installation-problem.ts` | 原样 | `src/shared/agent-launch/catalog/agent-cli-installation-problem.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/catalog/tui-agent-display-names.ts` | 原样 | `src/shared/agent-launch/catalog/tui-agent-display-names.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/catalog/tui-agent-selection.ts` | 原样 | `src/shared/agent-launch/catalog/tui-agent-selection.ts` | 仅来源头／目录导入。 |
@@ -336,9 +336,9 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-launch/choices/agent-choice-settings.ts` | 原样 | `src/shared/agent-launch/choices/agent-choice-settings.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-launch-choices.ts` | 原样 | `src/shared/agent-launch/choices/agent-launch-choices.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-launch-profile.ts` | 原样 | `src/shared/agent-launch/choices/agent-launch-profile.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/choices/structured-native-chat-launch-route.ts` | 原样 | `src/shared/agent-launch/choices/structured-native-chat-launch-route.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-launch/choices/structured-native-chat-launch-route.ts` | 裁剪 | `src/shared/agent-launch/choices/structured-native-chat-launch-route.ts` | 保留通用会话启动路径，删上层编排调用方说明。 |
 | `upstream/src/shared/agent-launch/choices/tui-agent-launch-defaults.ts` | 原样 | `src/shared/agent-launch/choices/tui-agent-launch-defaults.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/contracts/agent-launch-intent.ts` | 原样 | `src/shared/agent-launch/contracts/agent-launch-intent.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-launch/contracts/agent-launch-intent.ts` | 裁剪 | `src/shared/agent-launch/contracts/agent-launch-intent.ts` | 保留通用启动意图与回执，删上层 worker 回执说明。 |
 | `upstream/src/shared/agent-launch/contracts/agent-launch-surface.ts` | 原样 | `src/shared/agent-launch/contracts/agent-launch-surface.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/contracts/workspace-launch-kind.ts` | 原样 | `src/shared/agent-launch/contracts/workspace-launch-kind.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/environment/managed-data-account-environment.ts` | 原样 | `src/shared/agent-launch/environment/managed-data-account-environment.ts` | 仅来源头／目录导入。 |
@@ -379,11 +379,11 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-session/agent-session-model-catalog-wire.ts` | 原样 | `src/shared/agent-session/agent-session-model-catalog-wire.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/agent-session-wire.ts` | 原样 | `src/shared/agent-session/agent-session-wire.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/background-tasks/agent-session-background-task-child-views-capability.ts` | 原样 | `src/shared/agent-session/background-tasks/agent-session-background-task-child-views-capability.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/background-tasks/agent-session-background-task-wire.ts` | 原样 | `src/shared/agent-session/background-tasks/agent-session-background-task-wire.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-session/background-tasks/agent-session-background-task-wire.ts` | 裁剪 | `src/shared/agent-session/background-tasks/agent-session-background-task-wire.ts` | 删编排历史面板的发布字段，保留原生后台任务状态和停止能力。 |
 | `upstream/src/shared/agent-session/background-tasks/agent-session-command-details.ts` | 原样 | `src/shared/agent-session/background-tasks/agent-session-command-details.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/capabilities/agent-session-runtime-capabilities.ts` | 原样 | `src/shared/agent-session/capabilities/agent-session-runtime-capabilities.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/capabilities/structured-agent-session-surface-capabilities.ts` | 原样 | `src/shared/agent-session/capabilities/structured-agent-session-surface-capabilities.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/chat-deletion/orca-chat-delete.ts` | 原样 | `src/shared/agent-session/chat-deletion/orca-chat-delete.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-session/chat-deletion/orca-chat-delete.ts` | 裁剪 | `src/shared/agent-session/chat-deletion/orca-chat-delete.ts` | 删编排 worker 占用的删除拒绝原因，保留普通会话删除契约。 |
 | `upstream/src/shared/agent-session/conversation-context/agent-session-compaction.ts` | 原样 | `src/shared/agent-session/conversation-context/agent-session-compaction.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/conversation-context/agent-session-context-clear.ts` | 原样 | `src/shared/agent-session/conversation-context/agent-session-context-clear.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/conversation-context/agent-session-context-usage-schema.ts` | 原样 | `src/shared/agent-session/conversation-context/agent-session-context-usage-schema.ts` | 仅来源头／目录导入。 |
@@ -408,7 +408,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-session/failures/agent-session-legacy-refusal-fields.ts` | 原样 | `src/shared/agent-session/failures/agent-session-legacy-refusal-fields.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/failures/agent-session-model-failure-words.ts` | 原样 | `src/shared/agent-session/failures/agent-session-model-failure-words.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/failures/agent-session-provider-retry-words.ts` | 原样 | `src/shared/agent-session/failures/agent-session-provider-retry-words.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/failures/agent-session-refusal-details.ts` | 原样 | `src/shared/agent-session/failures/agent-session-refusal-details.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-session/failures/agent-session-refusal-details.ts` | 裁剪 | `src/shared/agent-session/failures/agent-session-refusal-details.ts` | 删邮箱所有权未确认的拒绝详情，保留终端和会话恢复详情。 |
 | `upstream/src/shared/agent-session/failures/agent-session-request-timeout.ts` | 原样 | `src/shared/agent-session/failures/agent-session-request-timeout.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/failures/agent-session-setup-refusal-words.ts` | 原样 | `src/shared/agent-session/failures/agent-session-setup-refusal-words.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/failures/agent-session-start-refusal-resumable.ts` | 原样 | `src/shared/agent-session/failures/agent-session-start-refusal-resumable.ts` | 仅来源头／目录导入。 |
@@ -417,9 +417,9 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-session/failures/agent-session-wire-refusals.ts` | 原样 | `src/shared/agent-session/failures/agent-session-wire-refusals.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/failures/agent-session-write-failure.ts` | 原样 | `src/shared/agent-session/failures/agent-session-write-failure.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/identity/orca-session-address-prefix.ts` | 原样 | `src/shared/agent-session/identity/orca-session-address-prefix.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/identity/orca-session-address.ts` | 原样 | `src/shared/agent-session/identity/orca-session-address.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/journal/agent-journal-bot-message-fields.ts` | 原样 | `src/shared/agent-session/journal/agent-journal-bot-message-fields.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/journal/agent-journal-creation-facts.ts` | 原样 | `src/shared/agent-session/journal/agent-journal-creation-facts.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-session/identity/orca-session-address.ts` | 裁剪 | `src/shared/agent-session/identity/orca-session-address.ts` | 保留通用会话地址编解码，删编排邮箱和派发地址说明。 |
+| `upstream/src/shared/agent-session/journal/agent-journal-bot-message-fields.ts` | 裁剪 | `src/shared/agent-session/journal/agent-journal-bot-message-fields.ts` | 删编辑邮箱卡片时继承的条目归属字段。 |
+| `upstream/src/shared/agent-session/journal/agent-journal-creation-facts.ts` | 裁剪 | `src/shared/agent-session/journal/agent-journal-creation-facts.ts` | 删包含派发 ID、任务及后续派发的启动事实，保留自主创建会话的交接事实。 |
 | `upstream/src/shared/agent-session/journal/agent-journal-status-item-fields.ts` | 原样 | `src/shared/agent-session/journal/agent-journal-status-item-fields.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/journal/agent-journal-tool-call-lifecycle.ts` | 原样 | `src/shared/agent-session/journal/agent-journal-tool-call-lifecycle.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/journal/agent-journal-turn-lifecycle.ts` | 原样 | `src/shared/agent-session/journal/agent-journal-turn-lifecycle.ts` | 仅来源头／目录导入。 |
@@ -434,12 +434,12 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-session/journal/agent-session-journal-open-union.ts` | 原样 | `src/shared/agent-session/journal/agent-session-journal-open-union.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/journal/agent-session-journal-position.ts` | 原样 | `src/shared/agent-session/journal/agent-session-journal-position.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/journal/agent-session-journal-producer.ts` | 原样 | `src/shared/agent-session/journal/agent-session-journal-producer.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/journal/agent-session-journal-schemas.ts` | 原样 | `src/shared/agent-session/journal/agent-session-journal-schemas.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-session/journal/agent-session-journal-schemas.ts` | 裁剪 | `src/shared/agent-session/journal/agent-session-journal-schemas.ts` | 删派发启动行的专用 schema，保留现有通用日志行和未知行兼容。 |
 | `upstream/src/shared/agent-session/journal/agent-session-journal-subagent-schema.ts` | 原样 | `src/shared/agent-session/journal/agent-session-journal-subagent-schema.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/journal/agent-session-journal-thread-goal-schema.ts` | 原样 | `src/shared/agent-session/journal/agent-session-journal-thread-goal-schema.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/journal/agent-session-journal-turn-scope.ts` | 原样 | `src/shared/agent-session/journal/agent-session-journal-turn-scope.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/journal/agent-session-journal-types.ts` | 原样 | `src/shared/agent-session/journal/agent-session-journal-types.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/journal/agent-session-message-source.ts` | 原样 | `src/shared/agent-session/journal/agent-session-message-source.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-session/journal/agent-session-journal-types.ts` | 裁剪 | `src/shared/agent-session/journal/agent-session-journal-types.ts` | 停止重导出派发启动行类型，保留会话交接类型。 |
+| `upstream/src/shared/agent-session/journal/agent-session-message-source.ts` | 裁剪 | `src/shared/agent-session/journal/agent-session-message-source.ts` | 删邮箱通知、任务派发及 worker 与协调者关系类型和 schema。保留通用发送方和消息来源。 |
 | `upstream/src/shared/agent-session/journal/agent-session-turn-notice.ts` | 原样 | `src/shared/agent-session/journal/agent-session-turn-notice.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/journal/journal-connector-reply.ts` | 原样 | `src/shared/agent-session/journal/journal-connector-reply.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/journal/provider-timeline-item-key.ts` | 原样 | `src/shared/agent-session/journal/provider-timeline-item-key.ts` | 仅来源头／目录导入。 |
@@ -501,7 +501,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-session/requests/agent-session-current-requests-capability.ts` | 原样 | `src/shared/agent-session/requests/agent-session-current-requests-capability.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/requests/agent-session-current-requests-wire.ts` | 原样 | `src/shared/agent-session/requests/agent-session-current-requests-wire.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/requests/agent-session-current-work-wire.ts` | 原样 | `src/shared/agent-session/requests/agent-session-current-work-wire.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/requests/agent-session-queued-message-wire.ts` | 原样 | `src/shared/agent-session/requests/agent-session-queued-message-wire.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-session/requests/agent-session-queued-message-wire.ts` | 裁剪 | `src/shared/agent-session/requests/agent-session-queued-message-wire.ts` | 删编辑邮箱卡片后保留的归属字段和邮箱优先级说明。 |
 | `upstream/src/shared/agent-session/requests/agent-session-queued-submission.ts` | 原样 | `src/shared/agent-session/requests/agent-session-queued-submission.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/requests/prompts/agent-session-approval-tool.ts` | 原样 | `src/shared/agent-session/requests/prompts/agent-session-approval-tool.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/requests/prompts/agent-session-question-answer.ts` | 原样 | `src/shared/agent-session/requests/prompts/agent-session-question-answer.ts` | 仅来源头／目录导入。 |
@@ -537,12 +537,12 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-status/child-work/agent-status-child-work-view.ts` | 原样 | `src/shared/agent-status/child-work/agent-status-child-work-view.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/child-work/agent-status-child-work.ts` | 原样 | `src/shared/agent-status/child-work/agent-status-child-work.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/contracts/agent-pending-prompt.ts` | 原样 | `src/shared/agent-status/contracts/agent-pending-prompt.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/contracts/agent-status-field-normalization.ts` | 原样 | `src/shared/agent-status/contracts/agent-status-field-normalization.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-status/contracts/agent-status-field-normalization.ts` | 裁剪 | `src/shared/agent-status/contracts/agent-status-field-normalization.ts` | 删 Orca 派发提示词解析，保留普通提示词和状态字段预览。 |
 | `upstream/src/shared/agent-status/contracts/agent-status-run.ts` | 原样 | `src/shared/agent-status/contracts/agent-status-run.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/contracts/agent-status-subject.ts` | 原样 | `src/shared/agent-status/contracts/agent-status-subject.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/identity/pane-agent-evidence-sources.ts` | 原样 | `src/shared/agent-status/identity/pane-agent-evidence-sources.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/identity/pane-agent-identity-adapter.ts` | 原样 | `src/shared/agent-status/identity/pane-agent-identity-adapter.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-status/identity/pane-agent-identity-resolver.ts` | 原样 | `src/shared/agent-status/identity/pane-agent-identity-resolver.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-status/identity/pane-agent-identity-resolver.ts` | 裁剪 | `src/shared/agent-status/identity/pane-agent-identity-resolver.ts` | 保留通用身份识别，删上层邮箱和编排举例。 |
 | `upstream/src/shared/agent-status/lifecycle/agent-main-agent-verdict.ts` | 原样 | `src/shared/agent-status/lifecycle/agent-main-agent-verdict.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/lifecycle/agent-transitions.ts` | 原样 | `src/shared/agent-status/lifecycle/agent-transitions.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-status/lifecycle/agent-turn-outcome.ts` | 原样 | `src/shared/agent-status/lifecycle/agent-turn-outcome.ts` | 仅来源头／目录导入。 |
@@ -615,26 +615,26 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/bots/bot-avatar-color.ts` | 原样 | `src/shared/bots/bot-avatar-color.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-avatar-outfit.ts` | 原样 | `src/shared/bots/bot-avatar-outfit.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-cancelled-waits.ts` | 原样 | `src/shared/bots/bot-cancelled-waits.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-chat-tree.ts` | 原样 | `src/shared/bots/bot-chat-tree.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/bots/bot-chat-tree.ts` | 裁剪 | `src/shared/bots/bot-chat-tree.ts` | 整文件删除。Cube 无需按派发关系投影嵌套 worker 及其活动。 |
 | `upstream/src/shared/bots/bot-connector-offer.ts` | 原样 | `src/shared/bots/bot-connector-offer.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-context-note.ts` | 原样 | `src/shared/bots/bot-context-note.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-failure-copy.ts` | 原样 | `src/shared/bots/bot-failure-copy.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/bots/bot-failure-copy.ts` | 裁剪 | `src/shared/bots/bot-failure-copy.ts` | 将通用翻译回调类型移到其余调用方所在文件，以删除 worker 树。 |
 | `upstream/src/shared/bots/bot-folder-name.ts` | 原样 | `src/shared/bots/bot-folder-name.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-group-command-schemas.ts` | 原样 | `src/shared/bots/bot-group-command-schemas.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-group-journal.ts` | 原样 | `src/shared/bots/bot-group-journal.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/bots/bot-group-journal.ts` | 裁剪 | `src/shared/bots/bot-group-journal.ts` | 删按派发 ID 合并 worker 启动行，保留按会话轮次索引。 |
 | `upstream/src/shared/bots/bot-group-mentions.ts` | 原样 | `src/shared/bots/bot-group-mentions.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-group-record-schema.ts` | 原样 | `src/shared/bots/bot-group-record-schema.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-group-remote-context.ts` | 原样 | `src/shared/bots/bot-group-remote-context.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-group-schema.ts` | 原样 | `src/shared/bots/bot-group-schema.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-group.ts` | 原样 | `src/shared/bots/bot-group.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/bots/bot-group-remote-context.ts` | 裁剪 | `src/shared/bots/bot-group-remote-context.ts` | 整文件删除。Cube 无需通过远端邮箱记录为 agent 群组补配上下文。 |
+| `upstream/src/shared/bots/bot-group-schema.ts` | 裁剪 | `src/shared/bots/bot-group-schema.ts` | 删邮箱轮次、派发列表、同伴邮件和 worker 报告 schema，保留普通群组消息和轮次。 |
+| `upstream/src/shared/bots/bot-group.ts` | 裁剪 | `src/shared/bots/bot-group.ts` | 删远端同伴邮件的上下文和回执分支，保留本地会话轮次与回复。 |
 | `upstream/src/shared/bots/bot-import-cards.ts` | 原样 | `src/shared/bots/bot-import-cards.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-import.ts` | 原样 | `src/shared/bots/bot-import.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-item-ask.ts` | 原样 | `src/shared/bots/bot-item-ask.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-item-link-names.ts` | 原样 | `src/shared/bots/bot-item-link-names.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-item-mail-sender.ts` | 原样 | `src/shared/bots/bot-item-mail-sender.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/bots/bot-item-link-names.ts` | 裁剪 | `src/shared/bots/bot-item-link-names.ts` | 删派发链接的 worker 标题及 PR 归属分支。 |
+| `upstream/src/shared/bots/bot-item-mail-sender.ts` | 裁剪 | `src/shared/bots/bot-item-mail-sender.ts` | 整文件删除。保留名称仅用于上层识别特定邮箱发件人。 |
 | `upstream/src/shared/bots/bot-item-note.ts` | 原样 | `src/shared/bots/bot-item-note.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-item-owner.ts` | 原样 | `src/shared/bots/bot-item-owner.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-items.ts` | 原样 | `src/shared/bots/bot-items.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/bots/bot-item-owner.ts` | 裁剪 | `src/shared/bots/bot-item-owner.ts` | 删邮箱通知及负载读取，保留普通条目归属 schema。 |
+| `upstream/src/shared/bots/bot-items.ts` | 裁剪 | `src/shared/bots/bot-items.ts` | 删派发链接和 worker 活动驱动的条目状态，保留普通链接及按时间判定的陈旧状态。 |
 | `upstream/src/shared/bots/bot-launch.ts` | 原样 | `src/shared/bots/bot-launch.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-look-around.ts` | 原样 | `src/shared/bots/bot-look-around.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-made-for-workspaces.ts` | 原样 | `src/shared/bots/bot-made-for-workspaces.ts` | 仅来源头／目录导入。 |
@@ -716,12 +716,12 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/execution-host/project-execution-runtime.ts` | 原样 | `src/shared/execution-host/project-execution-runtime.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/execution-host/project-runtime-legacy-migration.ts` | 原样 | `src/shared/execution-host/project-runtime-legacy-migration.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/execution-host/project-runtime-preference.ts` | 原样 | `src/shared/execution-host/project-runtime-preference.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/feature-education/explore/agents-orchestration-steps.ts` | 原样 | `src/shared/feature-education/explore/agents-orchestration-steps.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/feature-education/explore/feature-wall-tiles.ts` | 原样 | `src/shared/feature-education/explore/feature-wall-tiles.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/feature-education/explore/feature-wall-tour-depth.ts` | 原样 | `src/shared/feature-education/explore/feature-wall-tour-depth.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/feature-education/explore/feature-wall-workflows.ts` | 原样 | `src/shared/feature-education/explore/feature-wall-workflows.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/feature-education/explore/agents-orchestration-steps.ts` | 裁剪 | `src/shared/feature-education/explore/agents-orchestration-steps.ts` | 整文件删除。编排导览不属于终端库。 |
+| `upstream/src/shared/feature-education/explore/feature-wall-tiles.ts` | 裁剪 | `src/shared/feature-education/explore/feature-wall-tiles.ts` | 将工作区条目改为通用工作区说明，删编排用途元数据。 |
+| `upstream/src/shared/feature-education/explore/feature-wall-tour-depth.ts` | 裁剪 | `src/shared/feature-education/explore/feature-wall-tour-depth.ts` | 删编排导览的步骤、映射和深度统计。 |
+| `upstream/src/shared/feature-education/explore/feature-wall-workflows.ts` | 裁剪 | `src/shared/feature-education/explore/feature-wall-workflows.ts` | 删编排导览分类及展示项。 |
 | `upstream/src/shared/feature-education/explore/review-steps.ts` | 原样 | `src/shared/feature-education/explore/review-steps.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/feature-education/explore/workbench-steps.ts` | 原样 | `src/shared/feature-education/explore/workbench-steps.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/feature-education/explore/workbench-steps.ts` | 裁剪 | `src/shared/feature-education/explore/workbench-steps.ts` | 保留工作台步骤，删编排导览引用。 |
 | `upstream/src/shared/file-access/cross-platform-path.ts` | 原样 | `src/shared/file-access/cross-platform-path.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/file-access/wsl-paths.ts` | 原样 | `src/shared/file-access/wsl-paths.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/file-import/filesystem-import-result.ts` | 原样 | `src/shared/file-import/filesystem-import-result.ts` | 仅来源头／目录导入。 |
@@ -765,14 +765,14 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/linear/project-types.ts` | 原样 | `src/shared/linear/project-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/linear/workspace-types.ts` | 原样 | `src/shared/linear/workspace-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/markdown/markdown-plain-line.ts` | 原样 | `src/shared/markdown/markdown-plain-line.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat-message-sender-fields.ts` | 原样 | `src/shared/native-chat-message-sender-fields.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/native-chat-message-sender-fields.ts` | 裁剪 | `src/shared/native-chat-message-sender-fields.ts` | 删从邮箱编辑记录投影条目归属，保留普通消息归因。 |
 | `upstream/src/shared/native-chat/attachments/native-chat-image-label.ts` | 原样 | `src/shared/native-chat/attachments/native-chat-image-label.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/attachments/native-chat-image-reference.ts` | 原样 | `src/shared/native-chat/attachments/native-chat-image-reference.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/bot-cards/native-chat-bot-card-fields.ts` | 原样 | `src/shared/native-chat/bot-cards/native-chat-bot-card-fields.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/input/composer/agent-image-paste.ts` | 原样 | `src/shared/native-chat/input/composer/agent-image-paste.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/input/native-chat-session-options.ts` | 原样 | `src/shared/native-chat/input/native-chat-session-options.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/input/session-options/native-chat-session-option-defaults.ts` | 原样 | `src/shared/native-chat/input/session-options/native-chat-session-option-defaults.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/native-chat-types.ts` | 原样 | `src/shared/native-chat/native-chat-types.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/native-chat/input/session-options/native-chat-session-option-defaults.ts` | 裁剪 | `src/shared/native-chat/input/session-options/native-chat-session-option-defaults.ts` | 保留通用启动选项归一化，删上层编排参数说明。 |
+| `upstream/src/shared/native-chat/native-chat-types.ts` | 裁剪 | `src/shared/native-chat/native-chat-types.ts` | 删派发启动卡和邮箱归属的投影字段，保留普通消息形状。 |
 | `upstream/src/shared/native-chat/settings/native-chat-appearance-settings.ts` | 原样 | `src/shared/native-chat/settings/native-chat-appearance-settings.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/settings/native-chat-idle-stop.ts` | 原样 | `src/shared/native-chat/settings/native-chat-idle-stop.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/settings/native-chat-providers.ts` | 原样 | `src/shared/native-chat/settings/native-chat-providers.ts` | 仅来源头／目录导入。 |
@@ -801,10 +801,10 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/observability/redactor.ts` | 原样 | `src/shared/observability/redactor.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/open-directory.ts` | 原样 | `src/shared/open-directory.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/orcad-migration/orcad-migration-manifest-fields.ts` | 原样 | `src/shared/orcad-migration/orcad-migration-manifest-fields.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/orchestration/mailbox/orchestration-party-identity.ts` | 原样 | `src/shared/orchestration/mailbox/orchestration-party-identity.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/orchestration/workers/nested-worker-depth.ts` | 原样 | `src/shared/orchestration/workers/nested-worker-depth.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/orchestration/workers/orca-dispatch-status-prompt.ts` | 原样 | `src/shared/orchestration/workers/orca-dispatch-status-prompt.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/orchestration/workers/structured-worker-handle.ts` | 原样 | `src/shared/orchestration/workers/structured-worker-handle.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/orchestration/mailbox/orchestration-party-identity.ts` | 裁剪 | `src/shared/orchestration/mailbox/orchestration-party-identity.ts` | 整文件删除。邮箱参与方是应用层寻址，通用发送方保留终端句柄及会话 ID。 |
+| `upstream/src/shared/orchestration/workers/nested-worker-depth.ts` | 裁剪 | `src/shared/orchestration/workers/nested-worker-depth.ts` | 整文件删除。Worker 深度、迁移和超限处置属于编排策略。 |
+| `upstream/src/shared/orchestration/workers/orca-dispatch-status-prompt.ts` | 裁剪 | `src/shared/orchestration/workers/orca-dispatch-status-prompt.ts` | 整文件删除。协调者简报的解析和折叠不属于通用终端状态。 |
+| `upstream/src/shared/orchestration/workers/structured-worker-handle.ts` | 裁剪 | `src/shared/orchestration/workers/structured-worker-handle.ts` | 整文件删除。Cube 只使用通用终端句柄。 |
 | `upstream/src/shared/perf-notices/perf-notice-settings.ts` | 原样 | `src/shared/perf-notices/perf-notice-settings.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/plugins/appearance/plugin-appearance-settings-types.ts` | 原样 | `src/shared/plugins/appearance/plugin-appearance-settings-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/plugins/catalog/plugin-update-policy.ts` | 原样 | `src/shared/plugins/catalog/plugin-update-policy.ts` | 仅来源头／目录导入。 |
@@ -845,10 +845,10 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/remote-runtime/host-catalog/runtime-environment-reconciliation-record.ts` | 原样 | `src/shared/remote-runtime/host-catalog/runtime-environment-reconciliation-record.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/remote-runtime/host-catalog/runtime-environment-schemas.ts` | 原样 | `src/shared/remote-runtime/host-catalog/runtime-environment-schemas.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/remote-runtime/host-catalog/runtime-environments.ts` | 原样 | `src/shared/remote-runtime/host-catalog/runtime-environments.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/remote-runtime/host-catalog/runtime-source-env.ts` | 原样 | `src/shared/remote-runtime/host-catalog/runtime-source-env.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/remote-runtime/host-catalog/runtime-source-env.ts` | 裁剪 | `src/shared/remote-runtime/host-catalog/runtime-source-env.ts` | 保留启动来源环境标记，删上层编排兼容标记说明。 |
 | `upstream/src/shared/remote-runtime/host-catalog/wsl-host-deployment-link.ts` | 原样 | `src/shared/remote-runtime/host-catalog/wsl-host-deployment-link.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/remote-runtime/host-status/runtime-host-descriptor.ts` | 原样 | `src/shared/remote-runtime/host-status/runtime-host-descriptor.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts` | 原样 | `src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts` | 裁剪 | `src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts` | 删编排查询线程的分发产物，保留 PTY 及平台辅助产物。 |
 | `upstream/src/shared/remote-runtime/orcad-distribution/orcad-health-types.ts` | 原样 | `src/shared/remote-runtime/orcad-distribution/orcad-health-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/remote-runtime/orcad-lifecycle/orcad-idle-exit.ts` | 原样 | `src/shared/remote-runtime/orcad-lifecycle/orcad-idle-exit.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/remote-runtime/orcad-lifecycle/orcad-retained-marker.ts` | 原样 | `src/shared/remote-runtime/orcad-lifecycle/orcad-retained-marker.ts` | 仅来源头／目录导入。 |
@@ -879,8 +879,8 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/schema/lazy-zod-schema.ts` | 原样 | `src/shared/schema/lazy-zod-schema.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/secure-storage/secret-at-rest-protection.ts` | 原样 | `src/shared/secure-storage/secret-at-rest-protection.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/settings/floating-workspace-settings-types.ts` | 原样 | `src/shared/settings/floating-workspace-settings-types.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/settings/global-settings-base.ts` | 原样 | `src/shared/settings/global-settings-base.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/settings/global-settings-types.ts` | 原样 | `src/shared/settings/global-settings-types.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/settings/global-settings-base.ts` | 裁剪 | `src/shared/settings/global-settings-base.ts` | 解除对编排嵌套深度设置的类型依赖。 |
+| `upstream/src/shared/settings/global-settings-types.ts` | 裁剪 | `src/shared/settings/global-settings-types.ts` | 删编排 worker 回收、协调者审批和面板设置。 |
 | `upstream/src/shared/settings/workspace-chat-history-settings.ts` | 原样 | `src/shared/settings/workspace-chat-history-settings.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/fish-cwd-report.ts` | 原样 | `src/shared/shell/fish-cwd-report.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/shell/launch/agents/claude-shell-function.ts` | 原样 | `src/shared/shell/launch/agents/claude-shell-function.ts` | 仅来源头／目录导入。 |
@@ -917,7 +917,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/speech/dictation/dictation-dictionary.ts` | 原样 | `src/shared/speech/dictation/dictation-dictionary.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/speech/speech-types.ts` | 原样 | `src/shared/speech/speech-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/telemetry/schemas/telemetry-agent-dashboard-event-schemas.ts` | 原样 | `src/shared/telemetry/schemas/telemetry-agent-dashboard-event-schemas.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/telemetry/schemas/telemetry-property-schemas.ts` | 原样 | `src/shared/telemetry/schemas/telemetry-property-schemas.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/telemetry/schemas/telemetry-property-schemas.ts` | 裁剪 | `src/shared/telemetry/schemas/telemetry-property-schemas.ts` | 删编排启动来源和导览标签，保留其他属性校验。 |
 | `upstream/src/shared/telemetry/schemas/telemetry-protected-milestone-schemas.ts` | 原样 | `src/shared/telemetry/schemas/telemetry-protected-milestone-schemas.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/telemetry/telemetry-settings-types.ts` | 原样 | `src/shared/telemetry/telemetry-settings-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal-themes/terminal-color-overrides.ts` | 原样 | `src/shared/terminal-themes/terminal-color-overrides.ts` | 仅来源头／目录导入。 |
@@ -974,7 +974,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/terminal/quick-commands/terminal-quick-command-types.ts` | 原样 | `src/shared/terminal/quick-commands/terminal-quick-command-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/replay/terminal-scrollback-policy.ts` | 原样 | `src/shared/terminal/replay/terminal-scrollback-policy.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/replay/terminal-serialize-absolute-cursor.ts` | 原样 | `src/shared/terminal/replay/terminal-serialize-absolute-cursor.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/terminal-handle-prefix.ts` | 原样 | `src/shared/terminal/terminal-handle-prefix.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/terminal/terminal-handle-prefix.ts` | 裁剪 | `src/shared/terminal/terminal-handle-prefix.ts` | 删编排 worker 的句柄前缀，只识别通用终端句柄。 |
 | `upstream/src/shared/terminal/viewport/terminal-line-applied-columns.ts` | 原样 | `src/shared/terminal/viewport/terminal-line-applied-columns.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/viewport/terminal-viewport.ts` | 原样 | `src/shared/terminal/viewport/terminal-viewport.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/text-generation/launch/claude-background-run-isolation.ts` | 原样 | `src/shared/text-generation/launch/claude-background-run-isolation.ts` | 仅来源头／目录导入。 |
@@ -987,7 +987,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/work-items/task-provider-identity.ts` | 原样 | `src/shared/work-items/task-provider-identity.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/work-items/task-providers.ts` | 原样 | `src/shared/work-items/task-providers.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/work-items/task-source-context.ts` | 原样 | `src/shared/work-items/task-source-context.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/workspace-cleanup/workspace-cleanup-policy.ts` | 原样 | `src/shared/workspace-cleanup/workspace-cleanup-policy.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/workspace-cleanup/workspace-cleanup-policy.ts` | 裁剪 | `src/shared/workspace-cleanup/workspace-cleanup-policy.ts` | 删编排 worker 的清理分类、默认值和规范化规则。 |
 | `upstream/src/shared/workspace-layout/layout-owner-startup.ts` | 裁剪 | `src/shared/workspace-layout/layout-owner-startup.ts` | 仅保留 `LAYOUT_OWNER_ENV_KEYS` 及其三个键名，供 shell 启动时清理继承环境。 |
 | `upstream/src/shared/workspace-layout/tab-groups/tab-types.ts` | 原样 | `src/shared/workspace-layout/tab-groups/tab-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/workspace-setup/orca-yaml-hook-types.ts` | 原样 | `src/shared/workspace-setup/orca-yaml-hook-types.ts` | 仅来源头／目录导入。 |
@@ -1000,12 +1000,12 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/worktree/catalog/catalog-version.ts` | 原样 | `src/shared/worktree/catalog/catalog-version.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/worktree/catalog/worktree-scan-failure.ts` | 原样 | `src/shared/worktree/catalog/worktree-scan-failure.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/worktree/create-types.ts` | 原样 | `src/shared/worktree/create-types.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/worktree/creation/create-timing-vocabulary.ts` | 原样 | `src/shared/worktree/creation/create-timing-vocabulary.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/worktree/creation/create-timing-vocabulary.ts` | 裁剪 | `src/shared/worktree/creation/create-timing-vocabulary.ts` | 保留工作区创建计时类型，删编排调用方示例。 |
 | `upstream/src/shared/worktree/creation/launch-types.ts` | 原样 | `src/shared/worktree/creation/launch-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/worktree/host-qualified-identity.ts` | 原样 | `src/shared/worktree/host-qualified-identity.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/worktree/id.ts` | 原样 | `src/shared/worktree/id.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/worktree/identity.ts` | 原样 | `src/shared/worktree/identity.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/worktree/lineage-types.ts` | 原样 | `src/shared/worktree/lineage-types.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/worktree/lineage-types.ts` | 裁剪 | `src/shared/worktree/lineage-types.ts` | 删编排任务、运行和协调者的血缘标记，保留通用工作区血缘。 |
 | `upstream/src/shared/worktree/paths/orca-workspace-layout.ts` | 原样 | `src/shared/worktree/paths/orca-workspace-layout.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/worktree/removal/archive-hook-removal-gate.ts` | 原样 | `src/shared/worktree/removal/archive-hook-removal-gate.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/worktree/removal/worktree-deletion-preferences.ts` | 原样 | `src/shared/worktree/removal/worktree-deletion-preferences.ts` | 仅来源头／目录导入。 |

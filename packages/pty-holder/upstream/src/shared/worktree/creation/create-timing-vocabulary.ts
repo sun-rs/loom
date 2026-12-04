@@ -57,7 +57,7 @@ export const WORKTREE_CREATE_EXECUTION_HOSTS = ['local', 'wsl', 'ssh'] as const
 
 export type WorktreeCreateExecutionHost = (typeof WORKTREE_CREATE_EXECUTION_HOSTS)[number]
 
-/** Runtime includes CLI, agents, mobile, paired clients and orchestration. */
+/** Runtime includes CLI, agents, mobile and paired clients. */
 export const WORKSPACE_CREATE_ENTRY_POINTS = ['app', 'runtime'] as const
 
 export type WorkspaceCreateEntryPoint = (typeof WORKSPACE_CREATE_ENTRY_POINTS)[number]

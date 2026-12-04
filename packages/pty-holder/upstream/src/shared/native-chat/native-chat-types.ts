@@ -37,13 +37,12 @@ import type {
   AutomationRunNotStartedRow
 } from '../agent-journal-orca-card-items'
 import type { AutomationRunMessage } from '../automations/automation-run-message'
-import type { BotItemOwner } from '../bots/bot-item-owner'
 import type { WaitEnding } from '../automation-once'
 import type { BotAutomationFacts } from '../bots/bot-automation-rows'
 import type { AgentMessageSource } from '../agent-session/journal/agent-session-message-source'
 import type { ConnectorMessageAsker } from '../connector-message-asker'
 import type { OtherPersonTypist } from '../agent-session/journal/agent-journal-typed-by'
-import type { BotItemNoteItem, BotItemNoteView } from '../bots/bot-item-note'
+import type { BotItemNoteView } from '../bots/bot-item-note'
 import type { BotContextNote } from '../bots/bot-context-note'
 import type { AutomationResultNote } from '../bots/bot-automation-result-note'
 
@@ -293,8 +292,6 @@ export type NativeChatMessage = AgentJournalProducerLinkage & {
   asker?: ConnectorMessageAsker
   /** On a person's message typed by someone other than the host's owner, on their paired computer. */
   typedByOther?: OtherPersonTypist
-  /** Owning bot preserved when an item-mail card was edited before sending. */
-  itemOwner?: BotItemOwner
   /** What the chat draws in place of its text, which stays the readable form copy and titles use:
    *  a Slack message's markup as Slack shows it (see `slackMarkupShownText`). Display only. */
   drawnMarkdown?: string
@@ -306,11 +303,6 @@ export type NativeChatMessage = AgentJournalProducerLinkage & {
   tookOver?: TookOverNotice
   /** On a bot automation run's message: the run, drawn as the automation's row, never the person's. */
   automationRun?: AutomationRunMessage
-  /** Projected creation fact, never a user turn or provider input. */
-  agentStartDispatchId?: string
-  agentStart?: true
-  /** Display-only: the items the chat's link line next to this start tied the worker to. */
-  agentStartItems?: readonly BotItemNoteItem[]
   /** Projected fact: this chat's agent created or edited an automation; drawn as its card. */
   automationSaved?: Omit<AgentJournalAutomationSavedItem, 'kind'>
   /** On a wait's creation row: how it ended, read from its run or ended card in this chat. */

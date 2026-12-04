@@ -3,11 +3,8 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/runtime/terminal/wait/antigravity-permission-prompt.ts
 
 /** Parses Antigravity CLI's interactive tool confirmation dialog from a caught-up terminal screen. */
-import { createHash } from 'node:crypto'
-import type { RuntimeTerminalRowMetadata } from '../../../../shared/terminal/runtime/runtime-terminal-contracts.ts'
-import { replaceWrappedDispatchCapabilities } from '../../orchestration/terminal-authority/views/worker-terminal-redaction.ts'
 import {
-  extractAntigravityPromptContext,
+  hasCompletePromptBody,
   HORIZONTAL_RULE_RE,
   nonBlankPromptRows
 } from './antigravity-permission-prompt-context.ts'
@@ -52,43 +49,15 @@ const REFUSE_ONCE_LABELS = new Set([
   'no, reject this change'
 ])
 
-export type AntigravityPermissionOption = {
-  /** Single digit key ('1'..'9') that selects and submits this option in agy. */
-  key: string
-  /** Visible option label without cursor or number prefix. */
-  label: string
-}
-
-export type AntigravityPermissionPrompt = {
-  title: string
-  tool?: string
-  detail: string | null
-  reason: string | null
-  /** Distinguishes this prompt instance from a later prompt on the same pane. */
-  fingerprint: string
-  allow: AntigravityPermissionOption | null
-  deny: AntigravityPermissionOption | null
-}
-
-type ParsedOption = AntigravityPermissionOption & { cursored: boolean }
-
-function normalizeLabel(text: string): string {
-  return text.trim().replace(/\s+/g, ' ').toLowerCase()
-}
-
-function uniqueOption(
-  options: readonly ParsedOption[],
-  labels: ReadonlySet<string>
-): AntigravityPermissionOption | null {
-  const matches = options.filter((option) => labels.has(normalizeLabel(option.label)))
-  return matches.length === 1 ? { key: matches[0].key, label: matches[0].label } : null
+function uniqueOption(options: readonly string[], labels: ReadonlySet<string>): boolean {
+  return options.filter((label) => labels.has(label.toLowerCase())).length === 1
 }
 
 function parseOptionBlock(
   rows: readonly string[],
   lastOptionIndex: number,
   footerStartIndex: number
-): { firstOptionIndex: number; options: ParsedOption[] } | null {
+): { firstOptionIndex: number; options: string[] } | null {
   const entries: { index: number; number: number; cursored: boolean; text: string }[] = []
   let cursor = lastOptionIndex
   let wrapCount = 0
@@ -126,7 +95,7 @@ function parseOptionBlock(
   entries.reverse()
   // Require contiguous numbering 1..N with exactly one cursored row so scrollback never matches.
   let cursoredCount = 0
-  const options: ParsedOption[] = []
+  const options: string[] = []
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]
     if (entry.number !== i + 1) {
@@ -138,7 +107,7 @@ function parseOptionBlock(
     const nextStart = i + 1 < entries.length ? entries[i + 1].index : footerStartIndex
     const wrapped = rows.slice(entry.index + 1, nextStart)
     const label = [entry.text, ...wrapped].join(' ').replace(/\s+/g, ' ').trim()
-    options.push({ key: String(entry.number), label, cursored: entry.cursored })
+    options.push(label)
   }
   if (cursoredCount !== 1) {
     return null
@@ -146,14 +115,11 @@ function parseOptionBlock(
   return { firstOptionIndex: entries[0].index, options }
 }
 
-/** Parses an active Antigravity permission prompt at the bottom of the screen, or null if absent. */
-export function parseAntigravityPermissionPrompt(
-  lines: readonly string[],
-  tailRows?: readonly RuntimeTerminalRowMetadata[]
-): AntigravityPermissionPrompt | null {
-  const { raw: rawRows, trimmed: rows, rows: rowMeta } = nonBlankPromptRows(lines, tailRows)
+/** Recognize an active Antigravity permission prompt without exposing its contents. */
+export function showsAntigravityPermissionPrompt(lines: readonly string[]): boolean {
+  const { raw: rawRows, trimmed: rows } = nonBlankPromptRows(lines)
   if (rows.length < 4) {
-    return null
+    return false
   }
   // Find the last numbered option near the bottom, leaving room only for agy's confirmation footer.
   let lastOptionIndex = -1
@@ -165,7 +131,7 @@ export function parseAntigravityPermissionPrompt(
     }
   }
   if (lastOptionIndex < 2) {
-    return null
+    return false
   }
   const tail = rows.slice(lastOptionIndex + 1)
   const footerOffset = tail.findIndex((line) => FOOTER_HINT_RE.test(line))
@@ -175,55 +141,22 @@ export function parseAntigravityPermissionPrompt(
     footerOffset > MAX_WRAP_LINES_PER_OPTION ||
     tail.some((line) => IDLE_COMPOSER_HINT_RE.test(line) || HORIZONTAL_RULE_RE.test(line))
   ) {
-    return null
+    return false
   }
   const parsed = parseOptionBlock(rows, lastOptionIndex, lastOptionIndex + 1 + footerOffset)
   if (!parsed || parsed.firstOptionIndex < 1) {
-    return null
+    return false
   }
   const questionIndex = parsed.firstOptionIndex - 1
   const title = rows[questionIndex].replace(LEADING_NON_ASCII_RE, '').trim()
   if (!PERMISSION_QUESTION_RE.test(title)) {
-    return null
+    return false
   }
-  const { tool, detail, fullContext, reason, startUnsure } = extractAntigravityPromptContext(
-    rows,
-    rawRows,
-    questionIndex,
-    rowMeta
-  )
-  // Allowing a request Orca cannot show whole is a person's call, in the worker's terminal.
   const allow =
-    startUnsure || ELEVATION_QUESTION_RE.test(title)
-      ? null
-      : uniqueOption(parsed.options, ALLOW_ONCE_LABELS)
-  const deny = uniqueOption(parsed.options, REFUSE_ONCE_LABELS)
-  if (!allow && !deny) {
-    return null
-  }
-  const fingerprint = createHash('sha256')
-    .update(
-      JSON.stringify([
-        title,
-        fullContext,
-        reason,
-        parsed.options.map((option) => [option.key, option.label])
-      ])
-    )
-    .digest('hex')
-  return {
-    title: replaceWrappedDispatchCapabilities(title).value,
-    ...(tool ? { tool } : {}),
-    detail,
-    reason,
-    fingerprint,
-    allow,
-    deny
-  }
-}
-
-export function showsAntigravityPermissionPrompt(lines: readonly string[]): boolean {
-  return parseAntigravityPermissionPrompt(lines) !== null
+    !ELEVATION_QUESTION_RE.test(title) &&
+    uniqueOption(parsed.options, ALLOW_ONCE_LABELS) &&
+    hasCompletePromptBody(rows, rawRows, questionIndex)
+  return allow || uniqueOption(parsed.options, REFUSE_ONCE_LABELS)
 }
 
 /** True when agy's decline notice sits near the bottom of an idle screen. */

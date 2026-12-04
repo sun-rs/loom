@@ -4,14 +4,13 @@
 
 import type { WorkspaceKey } from '../workspace/identity/workspace-scope'
 
-export type WorktreeLineageOrigin = 'orchestration' | 'cli' | 'manual'
+export type WorktreeLineageOrigin = 'cli' | 'manual'
 export type WorktreeLineageCaptureConfidence = 'explicit' | 'inferred'
 export type WorktreeLineageCaptureSource =
   | 'explicit-cli-flag'
   | 'env-workspace'
   | 'cwd-context'
   | 'terminal-context'
-  | 'orchestration-context'
   | 'active-workspace'
   | 'manual-action'
   /** A workspace moved under a bot's home: the bot's task, not part of a folder's work. */
@@ -20,7 +19,7 @@ export type WorktreeLineageCaptureSource =
 /** The caller's own context that implied a parent for a create on another machine. */
 export type CrossStoreInferredSource = Extract<
   WorktreeLineageCaptureSource,
-  'env-workspace' | 'terminal-context' | 'cwd-context' | 'orchestration-context'
+  'env-workspace' | 'terminal-context' | 'cwd-context'
 >
 
 export function isCrossStoreInferredSource(
@@ -29,8 +28,7 @@ export function isCrossStoreInferredSource(
   return (
     source === 'env-workspace' ||
     source === 'terminal-context' ||
-    source === 'cwd-context' ||
-    source === 'orchestration-context'
+    source === 'cwd-context'
   )
 }
 
@@ -46,9 +44,6 @@ export type WorktreeLineage = {
   parentWorktreeInstanceId: string
   origin: WorktreeLineageOrigin
   capture: WorktreeLineageCapture
-  orchestrationRunId?: string
-  taskId?: string
-  coordinatorHandle?: string
   createdByTerminalHandle?: string
   createdAt: number
 }
@@ -60,9 +55,6 @@ export type WorkspaceLineage = {
   parentInstanceId?: string | null
   origin: WorktreeLineageOrigin
   capture: WorktreeLineageCapture
-  taskId?: string
-  orchestrationRunId?: string
-  coordinatorHandle?: string
   createdByTerminalHandle?: string
   createdAt: number
 }
@@ -90,9 +82,6 @@ export type CrossStoreWorkspaceLineage = {
   parent: CrossStoreParentRef
   origin: WorktreeLineageOrigin
   capture: WorktreeLineageCapture
-  taskId?: string
-  orchestrationRunId?: string
-  coordinatorHandle?: string
   createdByTerminalHandle?: string
   createdAt: number
 }

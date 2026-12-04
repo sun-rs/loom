@@ -3,11 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-journal-orca-card-items.ts
 
 import type { BotAgentSetup } from './bots/bot-agent-setup'
-import type {
-  AgentJournalAgentHandoffItem,
-  AgentJournalAgentStartItem as PublicAgentStartItem
-} from './agent-session/journal/agent-journal-creation-facts'
-import type { AgentType } from '@loom/pty-holder-protocol/upstream/src/shared/agent-status/contracts/agent-status-types'
+import type { AgentJournalAgentHandoffItem } from './agent-session/journal/agent-journal-creation-facts'
 import type { AutomationBotResultsTo } from './automation-bot-target'
 import type { BotAutomationFacts } from './bots/bot-automation-rows'
 import type { BotOwnTool } from './bot-tools'
@@ -18,12 +14,6 @@ import type { AgentSessionRefusalReference } from './agent-session/failures/agen
 import type { AgentJournalBotItemNoteItem } from './bots/bot-item-note'
 
 export type { AgentJournalAgentHandoffItem, AgentJournalBotItemNoteItem }
-
-/** Display-only creation fact; survives removal of the orchestration Task and Dispatch. */
-export type AgentJournalAgentStartItem = PublicAgentStartItem & {
-  /** Read only from earlier bot builds; the worker sender now carries its agent. */
-  agent?: AgentType
-}
 
 /** Display-only: this chat's agent created or edited an automation; what it saved, never its prompt. */
 export type AgentJournalAutomationSavedItem = {
@@ -74,7 +64,6 @@ export type AutomationRunNotStartedRow = Omit<AgentJournalAutomationRunNotStarte
 
 /** A card Orca writes into a chat's transcript when the chat's agent does something through Orca. */
 export type AgentJournalOrcaCardItem =
-  | AgentJournalAgentStartItem
   | AgentJournalAgentHandoffItem
   | AgentJournalAutomationSavedItem
   | AgentJournalToolAddedItem

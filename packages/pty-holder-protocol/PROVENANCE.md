@@ -46,8 +46,8 @@
 | `transport/framing/daemon-stream-ingest-turn-bound.ts` | 原样 | `src/main/daemon/transport/framing/daemon-stream-ingest-turn-bound.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/pty/process-inspection.ts` | 裁剪 | `src/main/providers/pty/process-inspection.ts` | 仅保留 v68 所用的 PtyProcessInspectionOptions 声明。 |
 | `upstream/src/shared/agent-hook-listener/transport/agent-hook-relay.ts` | 裁剪 | `src/shared/agent-hook-listener/transport/agent-hook-relay.ts` | 保留原 AgentHookSource 词表/匹配；移除上层 SSH hook relay 报文与截断逻辑。 |
-| `upstream/src/shared/agent-launch/catalog/tui-agent-config-types.ts` | 原样 | `src/shared/agent-launch/catalog/tui-agent-config-types.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/catalog/tui-agent-config.ts` | 原样 | `src/shared/agent-launch/catalog/tui-agent-config.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/agent-launch/catalog/tui-agent-config-types.ts` | 裁剪 | `src/shared/agent-launch/catalog/tui-agent-config-types.ts` | 移除无人读取的 worker 启动标记，保留通用 composer 就绪和粘贴契约。 |
+| `upstream/src/shared/agent-launch/catalog/tui-agent-config.ts` | 裁剪 | `src/shared/agent-launch/catalog/tui-agent-config.ts` | 移除 Claude 配置中的 worker 启动标记，保留现有 composer 就绪信号。 |
 | `upstream/src/shared/agent-launch/catalog/tui-agent.ts` | 原样 | `src/shared/agent-launch/catalog/tui-agent.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/choices/agent-effort-level.ts` | 原样 | `src/shared/agent-launch/choices/agent-effort-level.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/startup/claude-chat-entrypoint.ts` | 原样 | `src/shared/agent-launch/startup/claude-chat-entrypoint.ts` | 仅来源头／目录导入。 |
@@ -120,7 +120,7 @@
 | `upstream/src/shared/terminal/pty/lifecycle/pty-fenced-termination.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-fenced-termination.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/pty-incarnation.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-incarnation.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/pty-owner-backend.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-owner-backend.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/lifecycle/pty-write-settlement.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-write-settlement.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/terminal/pty/lifecycle/pty-write-settlement.ts` | 裁剪 | `src/shared/terminal/pty/lifecycle/pty-write-settlement.ts` | 保留写入接收、拒绝及结果不确定的结算契约，删编排邮箱举例。 |
 | `upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-exit-cause.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/terminal-owner.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-owner.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/terminal-spawn-error-copy.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-spawn-error-copy.ts` | 仅来源头／目录导入。 |

@@ -63,9 +63,9 @@ if (card) {
 
 ## 测试与类型
 
-- `./scripts/upstream-follow.sh --test-only` 安装锁定依赖、构建 holder 和 Cube 声明，再验证 Orch 组合根和各包测试。本次在 Node.js v25.9.0 下通过 15 组共 925 项。
-- Cube 和 Orch 的 `npm run check:consumer` 分别用公开包名和严格 NodeNext 解析校验声明。
-- [独立调用方测试](packages/cube/test/standalone.test.ts) 只从 `@loom/cube` 导入，使用模拟 app-server 打开会话、发送 prompt 并查询 Hist。外部调用方可在独立目录将已构建的 Cube 包链接为唯一直接依赖，再运行该测试。移到仓库外时用 `CUBE_TEST_MOCK_SERVER` 指向 `packages/codex-hosted/test/mock-app-server.ts`。依赖方向测试扫描 Cube 各包的源码及包清单。
+- `./scripts/upstream-follow.sh --test-only` 安装锁定依赖、构建 holder 和 Cube 声明，再验证 Orch 组合根和各包测试。Node.js v25.9.0 下通过 15 组共 926 项。依赖边界测试检查 Cube 各包的源码、上游复制件、包清单和 holder 的 `dist/service.js`。
+- Cube 和 Orch 的 `npm run check:consumer` 分别用公开包名和严格 NodeNext 解析校验声明。外部项目以 `--strict --skipLibCheck false` 编译时，TypeScript 必须能找到 `@types/node`，供 Cube、Orch 和 OAR 声明解析 `NodeJS` 与 `Buffer`。复验使用 TypeScript 5.9.3 和 `@types/node@24.10.1`。若 tsconfig 限制了 `compilerOptions.types`，将 `node` 加入列表。
+- [独立调用方测试](packages/cube/test/standalone.test.ts) 只从 `@loom/cube` 导入，使用模拟 app-server 打开会话、发送 prompt 并查询 Hist。外部调用方可在独立目录将已构建的 Cube 包链接为唯一直接依赖，再运行该测试。移到仓库外时用 `CUBE_TEST_MOCK_SERVER` 指向 `packages/codex-hosted/test/mock-app-server.ts`。
 
 ## 审计与已知缺口
 

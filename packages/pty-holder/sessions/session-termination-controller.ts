@@ -98,7 +98,7 @@ export class SessionTerminationController {
     }
   }
 
-  /** Arm escalation when a coordinator already owns the snapshot-first teardown. */
+  /** Arm escalation when snapshot-first teardown is already in progress. */
   scheduleForceDisposeFallback(): void {
     if (this.killTimer) {
       return

@@ -2,8 +2,7 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/terminal/pty/lifecycle/pty-write-settlement.ts
 
-/** Represent accepted/refused/ambiguous writes explicitly. Boolean flattening once released durable mailbox reservations
- * after lost SSH settlement and duplicated pointer writes; ambiguity cannot be a rejection or missing flag. */
+/** Distinguish accepted, refused and ambiguous writes so uncertain settlement does not cause duplicate input. */
 
 /** Proven refusal: the write was declined before any byte could reach the transport. */
 export type WriteRefusalReason =

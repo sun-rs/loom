@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/feature-education/explore/feature-wall-tour-depth.ts
 
-import type { AgentsStepId } from './agents-orchestration-steps'
 import type { FeatureWallWorkflowId } from './feature-wall-workflows'
 import type { ReviewStepId } from './review-steps'
 import type { WorkbenchStepId } from './workbench-steps'
@@ -10,9 +9,6 @@ import type { WorkbenchStepId } from './workbench-steps'
 export const FEATURE_WALL_TOUR_DEPTH_STEPS = [
   'workspaces',
   'tasks',
-  'agents_statuses',
-  'agents_usage',
-  'agents_orchestration',
   'workbench_terminal',
   'workbench_editor',
   'workbench_browser',
@@ -38,11 +34,9 @@ export type FeatureWallTourDepthSummary = {
 
 export type FeatureWallTourDepthInput = {
   visitedWorkflows: ReadonlySet<FeatureWallWorkflowId>
-  visitedAgentSteps: ReadonlySet<AgentsStepId>
   visitedWorkbenchSteps: ReadonlySet<WorkbenchStepId>
   visitedReviewSteps: ReadonlySet<ReviewStepId>
   workflowDone: Record<FeatureWallWorkflowId, boolean>
-  agentStepDone: Record<AgentsStepId, boolean>
   workbenchStepDone: Record<WorkbenchStepId, boolean>
   reviewStepDone: Record<ReviewStepId, boolean>
   lastGroupId: FeatureWallWorkflowId | null
@@ -51,12 +45,6 @@ export type FeatureWallTourDepthInput = {
 const DEPTH_STEP_RANK = new Map<FeatureWallTourDepthStep, number>(
   FEATURE_WALL_TOUR_DEPTH_STEPS.map((step, index) => [step, index])
 )
-
-const AGENT_DEPTH_STEP: Record<AgentsStepId, FeatureWallTourDepthStep> = {
-  statuses: 'agents_statuses',
-  usage: 'agents_usage',
-  orchestration: 'agents_orchestration'
-}
 
 const WORKBENCH_DEPTH_STEP: Record<WorkbenchStepId, FeatureWallTourDepthStep> = {
   terminal: 'workbench_terminal',
@@ -87,13 +75,9 @@ function getFurthestDepthStep(
 
 export function getFeatureWallTourDepthStep(input: {
   workflowId: FeatureWallWorkflowId
-  agentStepId?: AgentsStepId
   workbenchStepId?: WorkbenchStepId
   reviewStepId?: ReviewStepId
 }): FeatureWallTourDepthStep {
-  if (input.workflowId === 'agents-orchestration') {
-    return AGENT_DEPTH_STEP[input.agentStepId ?? 'statuses']
-  }
   if (input.workflowId === 'workbench') {
     return WORKBENCH_DEPTH_STEP[input.workbenchStepId ?? 'terminal']
   }
@@ -109,7 +93,6 @@ export function buildFeatureWallTourDepthSummary(
   const visitedDepthSteps = [
     ...(input.visitedWorkflows.has('workspaces') ? (['workspaces'] as const) : []),
     ...(input.visitedWorkflows.has('tasks') ? (['tasks'] as const) : []),
-    ...[...input.visitedAgentSteps].map((step) => AGENT_DEPTH_STEP[step]),
     ...[...input.visitedWorkbenchSteps].map((step) => WORKBENCH_DEPTH_STEP[step]),
     ...[...input.visitedReviewSteps].map((step) => REVIEW_DEPTH_STEP[step])
   ]
@@ -119,12 +102,10 @@ export function buildFeatureWallTourDepthSummary(
     ...(input.lastGroupId ? { last_group_id: input.lastGroupId } : {}),
     visited_workflow_count: input.visitedWorkflows.size,
     visited_substep_count:
-      input.visitedAgentSteps.size +
       input.visitedWorkbenchSteps.size +
       input.visitedReviewSteps.size,
     completed_workflow_count: Object.values(input.workflowDone).filter(Boolean).length,
     completed_substep_count:
-      Object.values(input.agentStepDone).filter(Boolean).length +
       Object.values(input.workbenchStepDone).filter(Boolean).length +
       Object.values(input.reviewStepDone).filter(Boolean).length
   }

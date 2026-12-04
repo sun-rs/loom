@@ -46,7 +46,7 @@ export type TuiAgentConfig = {
   draftPromptFlag?: string
   /** Startup env var that seeds the input without submitting, for agents with no `--prefill`-style flag (e.g. pi); avoids the paste-after-ready race. */
   draftPromptEnvVar?: string
-  /** Claude Code follows pasted text only where the user's typed words ask, so dispatch briefs need a typed lead line. */
+  /** The pasted instructions need a typed request before the composer submits them. */
   pasteNeedsTypedRequest?: boolean
   /** Trust Orca pre-writes at PTY spawn (agent-workspace-trust.ts) so the agent's first-launch "trust this folder?" menu doesn't consume the bracketed paste. */
   preflightTrust?:
@@ -63,12 +63,9 @@ export type TuiAgentConfig = {
   draftPasteReadySignal?: DraftPasteMarkerSignal
   /** Signal before a paste that Enter follows, for agents that show their composer before it can submit; defaults to `draftPasteReadySignal`. */
   submitPasteReadySignal?: DraftPasteReadySignal
-  /** A worker start also answers on the composer marker, for an agent whose rest title the user can turn off.
-   *  The same marker, not any visible byte, then corroborates its name-only idle title (terminal-command-paint.ts). */
-  workerStartReadsComposerMarker?: true
   /** Hard deadline for the agent's composer readiness signal. */
   draftPasteReadyTimeoutMs?: number
-  /** Captured boots proving the composer marker used for fresh worker dispatch (the submit signal where set). */
+  /** Captured boots showing the composer readiness marker (the submit signal where set). */
   composerReadyCaptures?: readonly string[]
   /** Delay before one extra blind submit Enter, for agents that render their composer before Enter is live (codex); a no-op if the first Enter landed. */
   submitRetryDelayMs?: number
