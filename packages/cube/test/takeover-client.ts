@@ -17,7 +17,7 @@ const hist = mode === 'screen-history' ? openHist(join(cwd, 'history.sqlite')) :
 const state = hist && phase === 'abort' ? createCubeState(hist) : undefined;
 const runtime = cubeRuntimes({ codex, history: hist, tui: () => ({
   runtimeDir: join(cwd, 'h'), agent, executable: [process.execPath, fixture, agent],
-  hooks: mode !== 'screen' && !hist, claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
+  hooks: !mode.startsWith('screen'), claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
 }) }).require('tui');
 const installation = await runtime.installation?.();
 assert.ok(installation?.kind === 'available');
@@ -53,8 +53,11 @@ try {
       const history = await session.history();
       assert.ok('entries' in history && history.complete);
       const end = history.entries.at(-1);
-      assert.ok(end?.kind === 'end' && end.parentId === history.entries.findLast(entry => entry.kind === 'input')?.id);
-      assert.equal(end.outcome.kind, 'aborted');
+      if (mode === 'screen-early') assert.equal(end?.kind, 'input');
+      else {
+        assert.ok(end?.kind === 'end' && end.parentId === history.entries.findLast(entry => entry.kind === 'input')?.id);
+        assert.equal(end.outcome.kind, 'aborted');
+      }
       if (state && hist) {
         const key = { runtime: runtime.id, nativeId: session.id };
         await until(() => hist.sessions().some(head => head.segments === 2 && state.get(key)?.cursor === head.lastCursor), 'second segment caught up');

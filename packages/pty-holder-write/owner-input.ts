@@ -41,6 +41,7 @@ export type OwnerInputOptions = {
   sessionId: string
   /** Return one synchronous view coherent with the physical owner and foreground program. */
   readView(): OwnerView
+  rawInputReady?: () => Promise<boolean>
   /** One nonblocking system write to the same master FD, returning its actual count. */
   writeSync(bytes: Buffer): number
   /** Optional synchronous route through the daemon’s existing manual-input admission. */
@@ -148,7 +149,9 @@ export class OwnerInput {
     }
   }
 
-  inspectDraft(actionId: string, expected: PtySnapshot, pastedText?: string): Promise<DraftState> {
+  async inspectDraft(actionId: string, expected: PtySnapshot, pastedText?: string): Promise<DraftState> {
+    if (pastedText === undefined && expected.binding.profile === 'claude' && this.options.rawInputReady &&
+        !await this.options.rawInputReady()) return 'unknown'
     return this.queue.run(() => {
       try {
         return this.inspectDraftNow(actionId, expected, pastedText)
@@ -170,23 +173,24 @@ export class OwnerInput {
       return this.withReceipt(actionId, 'paste', fingerprint, requested, async (write) => {
         const ticket = this.ticket
         if (!paste || !ticket || ticket.pasted) return zero(requested, 'paste_without_empty_ticket')
-        const written = await writeTerminalAgentPromptPaste(paste.text, requested, {
-          assertWritable: () => {
+        const staged = ticket.pasted = { text: paste.text, readyAt: Infinity }
+        const written = await writeTerminalAgentPromptPaste(paste.text, {
+          assertWritable: (written) => {
             const checked = this.checkTicket(ticket, actionId, fence)
-            if (!checked || this.inspectContent(checked) !== 'empty' || this.ticket !== ticket || isCurrent?.() === false) {
+            const current = this.ticket === ticket && isCurrent?.() !== false
+            if (written > 0 && current && !checked) return false
+            if (!checked || !current ||
+                (written > 0 ? this.inspectContent(checked, paste.text) === 'blocked' :
+                  checked.observedOutputSequence !== ticket.outputSequence || this.inspectContent(checked) !== 'empty')) {
               throw new Error('empty_composer_fence_changed')
             }
           },
           write
         })
         const receipt = countReceipt(requested, written)
-        if (receipt.outcome === 'full' && this.ticket === ticket) {
-          ticket.pasted = {
-            text: paste.text,
-            readyAt: performance.now() + AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS +
-              getTerminalPasteIngestMs(process.platform, requested)
-          }
-        }
+        if (receipt.outcome === 'full' && this.ticket === ticket)
+          staged.readyAt = performance.now() + AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS +
+            getTerminalPasteIngestMs(process.platform, requested)
         return receipt
       })
     })

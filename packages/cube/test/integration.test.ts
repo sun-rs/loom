@@ -181,6 +181,43 @@ test('cross-process Claude takeover interrupts an already working native round',
   assert.equal(rows[1]?.message.content, '[Request interrupted by user]');
 });
 
+for (const scenario of ['first short input', 'early cross-process Esc']) test(`Claude PTY replay settles ${scenario}`, { timeout: 25000 }, async t => {
+  const { cwd, codex } = await setup(t);
+  const runtimeDir = await startHolder(t, cwd);
+  const history = openHist(join(cwd, 'history.sqlite'));
+  const state = createCubeState(history);
+  t.after(async () => { await state.close(); history.close(); });
+  const runtime = cubeRuntimes({ codex, history, tui: () => ({
+    runtimeDir, agent: 'claude', executable: [process.execPath, fixture, 'claude',
+      ...(scenario === 'first short input' ? ['--fake-trust-dialog'] : [])],
+    claudeHome: join(cwd, 'claude'), hooks: false,
+  }) }).require('tui');
+  const session = await runtime.session(await available(runtime), { cwd });
+  assert.ok(isTuiSession(session));
+  t.after(() => session.dispose());
+  if (scenario === 'first short input') {
+    await until(() => session.nativeStatus().state === 'blocked', 'trust dialog');
+    process.kill(session.nativeStatus().snapshot!.binding.pid, 'SIGUSR2');
+  }
+  await until(() => session.nativeStatus().state === 'idle', 'first painted idle');
+  // claude3/run-short: 206-byte paste at the first idle had no readable draft or Enter.
+  const first = await session.prompt('answer normally once.');
+  assert.equal(first.kind, 'accepted', JSON.stringify(first.response.body));
+  assert.equal((await session.awaitTurnEnd(first.seq, promptInputId(first.request.body), 5000)).kind, 'ended');
+  if (scenario === 'first short input') return;
+  const active = await session.prompt('early wait for escape');
+  assert.equal(active.kind, 'accepted', JSON.stringify(active.response.body));
+  await until(() => session.nativeStatus().state === 'working', 'attributed working round');
+  const stopped = await takeover(cwd, 'claude', 'abort', session.id, 'screen-early', promptInputId(active.request.body));
+  assert.equal(stopped.abortKind, 'accepted', stopped.abortReason);
+  assert.deepEqual(stopped.binding, session.nativeStatus().snapshot?.binding);
+  const end = await session.awaitTurnEnd(active.seq, promptInputId(active.request.body), 2500);
+  assert.ok(end.kind === 'ended', JSON.stringify(end));
+  assert.equal(end.outcome.kind, 'aborted');
+  const key = { runtime: runtime.id, nativeId: session.id };
+  await until(() => state.get(key)?.lastTurnOutcome?.kind === 'aborted' && state.get(key)?.status === 'idle', 'Hist converges after Esc');
+});
+
 test('Claude without hooks completes, retries and interrupts across clients', { timeout: 25000 }, async t => {
   const { cwd, codex } = await setup(t);
   const runtimeDir = await startHolder(t, cwd);

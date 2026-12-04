@@ -949,7 +949,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/terminal/pty/lifecycle/terminal-process-inspection.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-process-inspection.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/native-process/posix-controlling-terminal.ts` | 原样 | `src/shared/terminal/pty/native-process/posix-controlling-terminal.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/native-process/pty-process-ceiling-state.ts` | 原样 | `src/shared/terminal/pty/native-process/pty-process-ceiling-state.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo.ts` | 原样 | `src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo.ts` | 裁剪及适配 | `src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo.ts` | CUBE-CLAUDE-FIX-2 复用 `stty` 探针，提供 Claude 粘贴前的 `-icanon -echo` 读证。 |
 | `upstream/src/shared/terminal/quick-commands/terminal-quick-command-types.ts` | 原样 | `src/shared/terminal/quick-commands/terminal-quick-command-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/replay/terminal-scrollback-policy.ts` | 原样 | `src/shared/terminal/replay/terminal-scrollback-policy.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/replay/terminal-serialize-absolute-cursor.ts` | 原样 | `src/shared/terminal/replay/terminal-serialize-absolute-cursor.ts` | 仅来源头／目录导入。 |

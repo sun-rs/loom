@@ -2,17 +2,19 @@
 // Copyright (c) 2026 Lovecast Inc. See LICENSE.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/runtime/terminal/input/terminal-agent-prompt.ts
 
-import { AGENT_PROMPT_SUBMIT, getAgentPromptSubmitDelayMs, iterateAgentPromptPasteChunks } from '../../../../shared/agent-launch/startup/agent-prompt-injection.ts'
+import { AGENT_PROMPT_SUBMIT, iterateAgentPromptPasteChunks } from '../../../../shared/agent-launch/startup/agent-prompt-injection.ts'
 import { waitForAgentPromptDelay } from './agent-prompt-signals.ts'
 
 type PromptWrite = {
-  assertWritable(): void
+  assertWritable(written: number): void | false
   write(bytes: Buffer): number
 }
 
-export async function writeTerminalAgentPromptPaste(text: string, byteLength: number, options: PromptWrite): Promise<number> {
-  options.assertWritable()
-  const deadline = performance.now() + getAgentPromptSubmitDelayMs(process.platform, byteLength)
+const PTY_WRITE_STALL_MS = 25_000
+
+export async function writeTerminalAgentPromptPaste(text: string, options: PromptWrite): Promise<number> {
+  options.assertWritable(0)
+  let stallDeadline = performance.now() + PTY_WRITE_STALL_MS
   let total = 0
   for (const chunk of iterateAgentPromptPasteChunks(text)) {
     for (let remaining = Buffer.from(chunk, 'utf8'); remaining.length;) {
@@ -21,11 +23,16 @@ export async function writeTerminalAgentPromptPaste(text: string, byteLength: nu
         if (!Number.isSafeInteger(written) || written < 1 || written > remaining.length) return written === 0 ? total : NaN
         total += written
         remaining = remaining.subarray(written)
+        stallDeadline = performance.now() + PTY_WRITE_STALL_MS
       } catch (error) {
         if (!['EAGAIN', 'EWOULDBLOCK', 'EINTR'].includes((error as NodeJS.ErrnoException)?.code ?? '')) throw error
-        if (performance.now() >= deadline) return total
-        await waitForAgentPromptDelay(1)
-        try { options.assertWritable() } catch { return total }
+        // As in Orca's POLLOUT loop, only bytes written renew the stall budget.
+        let ready: void | false
+        do {
+          if (performance.now() >= stallDeadline) return total
+          await waitForAgentPromptDelay(10)
+          try { ready = options.assertWritable(total) } catch { return total }
+        } while (ready === false)
       }
     }
   }
@@ -38,7 +45,7 @@ export function writeTerminalAgentPromptSubmit(options: PromptWrite & {
   checkSubmitHoldNow(): string | null
   onSubmitWritten?(): void
 }): number {
-  options.assertWritable()
+  options.assertWritable(0)
   // A withheld Enter leaves the pasted brief for the caller to report, not a failed send.
   const withheldFor = options.checkSubmitHoldNow()
   if (withheldFor) {

@@ -28,13 +28,13 @@ function sttyArgs(ptsName: string, platform: NodeJS.Platform): readonly string[]
     : ['-a', '-F', ptsName]
 }
 
-function parseLineEditorState(sttyOutput: string): PtySlaveLineEditorState {
+function parseLineEditorState(sttyOutput: string, requireLiteralNextDisabled = true): PtySlaveLineEditorState {
   const echo = ECHO_FLAG.exec(sttyOutput)
   const icanon = ICANON_FLAG.exec(sttyOutput)
   if (!echo || !icanon) {
     return 'unknown'
   }
-  return echo[1] === '-' && icanon[1] === '-' && LNEXT_UNDEFINED.test(sttyOutput)
+  return echo[1] === '-' && icanon[1] === '-' && (!requireLiteralNextDisabled || LNEXT_UNDEFINED.test(sttyOutput))
     ? 'line-editor'
     : 'other'
 }
@@ -77,6 +77,11 @@ export function createPtySlaveLineEditorProbe(
   platform: NodeJS.Platform = process.platform
 ): PtySlaveLineEditorProbe | undefined {
   return createSttyProbe(ptsName, platform, parseLineEditorState)
+}
+
+export function createPtySlaveRawInputProbe(ptsName: string | undefined): (() => Promise<boolean>) | undefined {
+  const probe = createSttyProbe(ptsName, process.platform, output => parseLineEditorState(output, false))
+  return probe && (async () => await probe() === 'line-editor')
 }
 
 function createSttyProbe<T extends string>(

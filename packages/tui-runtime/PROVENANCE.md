@@ -67,6 +67,8 @@ Super 的 FIX-7 授权限定共用单链证明，新增自写上限 40 行。生
 
 CUBE-CLAUDE-FIX-1 沿用 Orca 的终稿和耗时元数据识别。Cube 的父链复核仅在后续宿主轮次已观测到、根时间晚于旧边界、且根接在旧终稿之后时允许这条接续。已知部分粘贴且 Enter 为零时，旧动作仍可核销，下一条新动作重新经过物理空草稿检查。运行时接线 13 行，连同 holder、协议和写侧共 40 行非空生产改动。 [写侧来源](../pty-holder-write/PROVENANCE.md)
 
+CUBE-CLAUDE-FIX-2 参照 Orca `claude-terminal-interrupt.ts` 的终端标题确认窗口。持有 PTY 的进程记录 Esc 实写，在同一轮由 working 到 idle 且收到更新画面时提供中断证据。运行时先证明转录输入归属并优先采用转录终态，缺少原生终态时再使用该中断证据。 [脱敏回放夹具](fixtures/claude-2.1.331-cross-process-esc.json)
+
 | 本地文件 | 标记 | 行数 | 为什么 Orca／OAR 没有可直接复制的对应实现 |
 | --- | --- | ---: | --- |
 | `src/index.ts` | 获批自写 | 87 | 已用 OAR `defineRuntime` 和 registry。OAR 把拥有者仲裁交给应用，Orca 的终端拥有权绑定其运行时与终端实例。这里的两种应用租约和同进程跨 open 未决账本槽是项目规则。 |

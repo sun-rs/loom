@@ -8,6 +8,7 @@ export type OwnerWriteSession = {
   readonly pid: number
   readonly incarnationId: string
   readonly isTerminating: boolean
+  readonly rawInputReady?: () => Promise<boolean>
   getMasterFd(): number | null
   readOwnerWriteScreen(): {
     screen: TerminalVisibleProjectionSnapshot | null

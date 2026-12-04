@@ -23,6 +23,8 @@ let step = 0
 let rootId: string
 let waitingBackend = false
 let working = false
+let omitInterruptRow = false
+let readerReady = true
 function hook(name: string, facts: Record<string, unknown> = {}) {
   if (!hooks) return
   const row = hooks[name][0]
@@ -46,6 +48,7 @@ function finish(aborted: boolean) {
       : { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content: 'native response' })
     hook('Stop', { fullyIdle: !waitingBackend, terminationReason: aborted ? 'USER_CANCELED' : 'NO_TOOL_CALL' })
   } else {
+    if (aborted && omitInterruptRow) return
     writeRow(aborted ? { type: 'user', parentUuid: rootId, interruptedMessageId: rootId,
       message: { role: 'user', content: '[Request interrupted by user]' } }
       : { type: 'assistant', parentUuid: rootId,
@@ -57,6 +60,7 @@ function submit(text: string) {
   rootId = writeRow(profile === 'agy' ? { type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
     content: '<USER_REQUEST>\n' + text + '\n</USER_REQUEST>' } : { type: 'user', parentUuid: null, message: { role: 'user', content: text } })
   working = true
+  omitInterruptRow = screenOnly && text.endsWith('early wait for escape')
   hook(profile === 'agy' ? 'PreInvocation' : 'UserPromptSubmit')
   if (text.endsWith('wait for escape')) return
   if (profile === 'agy' && text.endsWith('background timer')) {
@@ -99,6 +103,7 @@ function paint(): void {
 }
 
 function receive(data: string): void {
+  if (!readerReady) return
   pending += data
   while (pending) {
     if (pending.startsWith(startPaste)) {
@@ -126,10 +131,17 @@ function receive(data: string): void {
   }
 }
 
-process.stdin.setRawMode(true)
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', receive)
-if (trustDialog) process.once('SIGUSR2', () => { trustDialog = false; paint() })
+process.stdin.setRawMode(true)
+if (trustDialog) process.once('SIGUSR2', () => {
+  readerReady = false
+  process.stdin.setRawMode(false)
+  trustDialog = false
+  paint()
+  // The idle title/composer is visible before the input reader switches back to raw mode.
+  setTimeout(() => { process.stdin.setRawMode(true); readerReady = true }, 550)
+})
 paint()
 hook('SessionStart')
 

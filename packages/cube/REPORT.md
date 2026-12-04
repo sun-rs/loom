@@ -122,3 +122,13 @@ Claude Code v2.1.331 实际画面是边框内的 `❯ ` 空行，页脚有 `aut
 | 长回复中断 | Claude 开始输出数字后，独立 Node 进程 PID `8327` 接回同一 Claude PID `3927`，经 holder 发出 Esc（`1b`）。holder 返回 `accepted`。原生 user 行同时包含 `interruptedMessageId` 和 `[Request interrupted by user]`，原调用方 OAR 结案为 `aborted`。 |
 
 Claude runtime 119 项、agy runtime 118 项、cube 9 项测试通过。两套 runtime 的严格 TypeScript 检查通过。 [脱敏真机日志](</tmp/cube-claude-smoke.mXW5ow/settlement-smoke.log>)
+
+### CUBE-CLAUDE-FIX-2 离线回放
+
+| 场景 | 基线与修复 |
+| --- | --- |
+| 首条长粘贴 | 复现 `claude3/run-1` 的 994/4,282 字节及 0.508 秒 EAGAIN。按 Orca 的每次写进展续期规则调为 25 秒无进展上限，异步重试剩余字节。恢复可写的回放最终写满 4,282 字节，确认折叠后实写一次 Enter。超时与准入撤销分支保留部分回执，Enter 为零。 |
+| 首条短提示 | 在假 PTY 中复现信任提示退出后，首次 idle 已可见、输入仍在行缓冲模式的时序。基线为 `submit_preflight_failed`，修复后等到 PTY 关闭行缓冲和回显，再核对空 composer、粘贴完整和草稿回读。真机短提示录制只包含实写和预检结果，输入模式切换由假 PTY 模拟。 |
+| 跨进程 Esc | `claude3/run-short-stable` 实写 Esc 后 92 ms 回到 idle，转录只有输入行。`claude2/run-3` 有独立的原生中断行。两份录制在 integration `4a3e891c` 重放分别为 verifying 和 aborted。修复按 Orca 标题确认窗口关联同轮实写 Esc 与更新后的 idle。原宿主归档 aborted，Hist/State 回到 idle。随后出现的相反转录终稿触发冲突。 |
+
+离线用例覆盖连续提交、之前通过的折叠长粘贴、同 inputId 重投和宿主接回。生产胶水新增或改写 39 行，另适配 Orca 写循环与行规程探针。 [claude3 录制报告](</Users/sun/Code/exp-relay/cube-live/REPORT-CLAUDE3.md>) · [claude2 录制报告](</Users/sun/Code/exp-relay/cube-live/REPORT-CLAUDE.md>) · [脱敏转录夹具](../tui-runtime/fixtures/claude-2.1.331-cross-process-esc.json)

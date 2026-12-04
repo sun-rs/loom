@@ -59,9 +59,9 @@ export function createManagedState(runtimeDir: string, coreId: string,
       const { binding, snapshots } = state.history
       if (binding.nativeId !== nativeId || state.history.path !== path) continue
       const prior = snapshots.at(-1)
-      const emit = (status: PtyState, turn = prior?.turn ?? 0, detail?: ReturnType<typeof agyStop>) => {
+      const emit = (status: PtyState, turn = prior?.turn ?? 0, detail?: ReturnType<typeof agyStop>, reason?: string) => {
         snapshots.push({ binding, connection: 1, turn, seq: snapshots.length, state: status, observedAt: Date.now(),
-          ...(detail ? { agy: detail, ...(detail.foregroundDone ? { reason: '本轮已结束·等待后台' } : {}) } : {}) })
+          ...(detail ? { agy: detail } : {}), ...(reason || detail?.foregroundDone ? { reason: reason ?? '本轮已结束·等待后台' } : {}) })
       }
       if (config.agent === 'agy') trackAntigravityBackgroundCommand(agyWork, address, event, nativeId, payload)
       if ((event === 'SessionStart' && !prior) || (status === 'idle' && prior?.state !== 'idle')) {
@@ -72,7 +72,10 @@ export function createManagedState(runtimeDir: string, coreId: string,
           }
           if (!lstatSync(path).isFile()) break
         } catch { break }
-        emit('idle', status && prior ? prior.turn + 1 : undefined)
+        const escape = prior?.state === 'working' && session.lastEscapeWrite
+        const interrupted = config.agent === 'claude' && escape && escape.at >= (prior.observedAt ?? Infinity) &&
+          Date.now() - escape.at <= 5_000 && session.startupIngress.acceptedRawSequence > escape.outputSequence
+        emit('idle', status && prior ? prior.turn + 1 : undefined, undefined, interrupted ? 'claude_escape_idle' : undefined)
       } else if (status && status !== prior?.state) {
         emit(status, status === 'working' && prior?.state === 'blocked' ? prior.turn + 1 : undefined)
       } else if ((event === 'UserPromptSubmit' || event === 'PreInvocation') && prior?.state !== 'working') emit('working')

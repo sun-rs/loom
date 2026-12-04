@@ -12,6 +12,8 @@ Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。�
 
 CUBE-CLAUDE-FIX-1 复用 `agent-prompt-injection.ts` 的 Orca 分块和时间预算，以及 `agent-prompt-signals.ts` 的等待。背压等待让出事件循环后重验票据、准入和画面水位，只续写剩余字节。Claude 粘贴前复用写侧已有的有界画面轮询，等待可信空草稿。写侧与上游裁剪件改写 25 行。 [运行时来源](../tui-runtime/PROVENANCE.md)
 
+CUBE-CLAUDE-FIX-2 沿用 Orca 的 UTF-8 分块，并移植 `native/orca-terminal-host/src/session.rs` 的逐次实写续期规则。Node 写端用异步重试等待可写，25 秒无进展即按实写字节结算。owner 队列沿用 Orca `terminal-agent-status-and-submission.ts` 的 Promise 尾部串行方式，保护整个括号粘贴帧。Claude 空草稿准入加验 PTY 原始输入模式。 [验收与录制来源](../cube/REPORT.md)
+
 | Orca 源路径 | 分类 | 对比及裁剪依据 |
 | --- | --- | --- |
 | `LICENSE` | 原样 | 内容与上游相同。 |

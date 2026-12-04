@@ -374,6 +374,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     const anchor = entries[entries.length - 1];
     const end = anchor.kind === 'end' ? anchor : profile.resolveEnd?.({ input: root, entries, started: r.started, boundary: r.boundary });
     if (!end || (end.outcome.kind === 'completed' && anchor === root) || !isCompatible(end, r.boundary) ||
+        (a.result && end.outcome.kind !== a.result.outcome.kind) ||
         (latestNativeTime(end) ?? -Infinity) < a.sentAfter || (end.observedAt ?? Infinity) > boundaryTime ||
         ('anchor' in end && (end.anchor.id !== anchor.id || !samePosition(end.anchor.position, anchor.position)))) {
       if (a.result) setEndIssue('conflicting_native_turn_end');

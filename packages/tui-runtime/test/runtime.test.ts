@@ -11,6 +11,7 @@ import {
   type TuiSession, type HolderSendResult, type PtyBinding, type PtySnapshot, type PtyState, type TuiProfile,
 } from '../src/index.ts';
 import { readTranscript, sha256 } from '../src/transcript.ts';
+import crossProcessEsc from '../fixtures/claude-2.1.331-cross-process-esc.json' with { type: 'json' };
 
 const binding: PtyBinding = {
   coreId: 'test-core', address: 't7', createdMs: 1000, pid: 550, programEpoch: 'boot-1',
@@ -272,6 +273,35 @@ test('recorded Claude Stop and late transcript tail permit consecutive prompts',
   assert.equal(s.session.turnEndAfter(first.seq, firstId).kind, 'ended');
   assert.deepEqual(s.events().filter(e => e.kind === 'turn_ended').map(e => e.inputId), [firstId, secondId]);
   assert.equal(s.host.writes.filter(write => write.kind === 'submit').length, 3);
+});
+
+for (const recording of crossProcessEsc) test(`recorded ${recording.recording} Esc settles its attributed root`, async (t) => {
+  const s = await setup(t);
+  const id = randomUUID();
+  const sent = await s.session.prompt(body, { inputId: id });
+  const relative = (at: number) => at - recording.enter;
+  const rows = recording.rows.map((row, index) => ({
+    ...row, sessionId: binding.nativeId, cwd: binding.cwd,
+    timestamp: new Date(startAt + relative(Date.parse(row.timestamp))).toISOString(),
+    message: index === 0 ? { ...row.message, content: s.wire() } : row.message,
+  }));
+  s.advance('working', relative(recording.working));
+  await s.write(rows);
+  const hasNativeEnd = rows.length > 1;
+  assert.ok(recording.working < recording.escape && recording.escape < recording.idle);
+  s.host.advance('idle', { turn: 1, observedAt: startAt + relative(recording.idle),
+    ...(hasNativeEnd ? {} : { reason: 'claude_escape_idle' }) });
+  await s.session.refresh();
+  const end = s.session.turnEndAfter(sent.seq, id);
+  assert.equal(end.kind, 'ended');
+  assert.equal(end.outcome.kind, 'aborted');
+  assert.equal(s.events().filter(event => event.kind === 'turn_ended' && event.inputId === id).length, 1);
+  if (!hasNativeEnd) {
+    await s.write([s.final(rows[0].uuid, { offset: relative(recording.escape) - 1 })]);
+    await s.session.refresh();
+    assert.equal(s.session.turnEndAfter(sent.seq, id).kind, 'verifying');
+    assert.equal(s.events().filter(event => event.kind === 'turn_ended').length, 1);
+  }
 });
 
 test('recorded 994/4282-byte partial paste retains its receipt and releases the next input', async (t) => {

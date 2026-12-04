@@ -410,23 +410,44 @@ test('Claude post-trust replay waits for caught-up screen before admitting a pas
 
 test('Claude 994/4282-byte replay yields to PTY progress and resumes at the unwritten byte', async (t) => {
   for (const revoked of [false, true]) await t.test(revoked ? 'admission revoked' : 'still admitted', async (t) => {
-    const f = await fakeOwner(t)
+    const f = await fakeOwner(t, 'folded')
     assert.equal(await f.owner.inspectDraft(fixtureAction, f.status), 'empty')
     f.controls.maxWrite = 994
     f.controls.pausedAfterShortWrite = true
-    const payload = 'x'.repeat(4282 - 12)
+    const payload = Array.from({ length: 20 }, () => 'x'.repeat(200)).join('\n').padEnd(4270, 'x')
     let current = true
     const write = f.owner.paste(fixtureAction, f.status, payload, () => current)
-    await delay(15)
+    await waitFor(() => f.writes.length > 0, 'first partial PTY write')
+    f.controls.outputUnapplied = true
+    // claude3/run-1 recorded 508 ms of EAGAIN after the initial 994 bytes.
+    await delay(revoked ? 15 : 550)
     current = !revoked
+    f.controls.outputUnapplied = false
     f.controls.pausedAfterShortWrite = false
     assert.deepEqual(await write, revoked
       ? { outcome: 'partial', requested: 4282, written: 994, reason: 'partial_write' }
       : { outcome: 'full', requested: 4282, written: 4282 })
     const frame = `\x1b[200~${payload}\x1b[201~`
     assert.equal(Buffer.concat(f.writes).toString(), revoked ? frame.slice(0, 994) : frame)
-    assert.deepEqual(f.submitted, [])
+    if (!revoked) assert.equal(await inspectDraft(f.owner, fixtureAction, f.status, payload), 'exact')
+    assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, revoked ? 'refused' : 'accepted')
+    assert.deepEqual(f.submitted, revoked ? [] : [fixtureAction])
   })
+})
+
+test('Claude PTY stall deadline retains the partial receipt and withholds Enter', async (t) => {
+  const f = await fakeOwner(t)
+  assert.equal(await f.owner.inspectDraft(fixtureAction, f.status), 'empty')
+  let now = performance.now()
+  t.mock.method(performance, 'now', () => now)
+  f.controls.maxWrite = 994
+  f.controls.pausedAfterShortWrite = true
+  const write = f.owner.paste(fixtureAction, f.status, 'x'.repeat(4270))
+  await waitFor(() => f.writes.length === 1, 'first partial PTY write')
+  now += 25_001
+  assert.deepEqual(await write, { outcome: 'partial', requested: 4282, written: 994, reason: 'partial_write' })
+  assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, 'refused')
+  assert.equal(f.writes.length, 1)
 })
 
 test('a zero return and a thrown syscall settle differently', async (t) => {
