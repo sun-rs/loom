@@ -32,6 +32,7 @@ export function openStore(directory) {
       CREATE TABLE IF NOT EXISTS result_watches (id TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS delivery_watches (id TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY, value TEXT NOT NULL);
       COMMIT;
     `);
     const put = db.prepare(`INSERT INTO todos VALUES (?, ?, ?, ?)
@@ -59,12 +60,14 @@ export function openStore(directory) {
       },
       close: () => db.close(),
     };
-    for (const [name, table] of [['watches', 'result_watches'], ['monitor', 'delivery_watches'], ['outbox', 'outbox']]) {
+    for (const [name, table] of [['watches', 'result_watches'], ['monitor', 'delivery_watches'], ['outbox', 'outbox'], ['incidents', 'incidents']]) {
       const all = db.prepare(`SELECT value FROM ${table} ORDER BY rowid`);
+      const get = db.prepare(`SELECT value FROM ${table} WHERE id = ?`);
       const save = db.prepare(`INSERT OR REPLACE INTO ${table} VALUES (?, ?)`);
       const remove = db.prepare(`DELETE FROM ${table} WHERE id = ?`);
       store[name] = {
         all: () => all.all().map(decode),
+        get: id => decode(get.get(id)),
         save: entry => save.run(entry.id, JSON.stringify(entry)),
         remove: id => remove.run(id),
       };

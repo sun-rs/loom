@@ -1,3 +1,29 @@
+CUBE-INCIDENT-1 已实现默认关闭的 OA 事故确认、固定升级链和持久去重。
+
+配置 `cubeRuntimes({ delivery, reminders: { ...options, incidents: { peer, super: supervisor } } })` 启用。默认链依次为负责人、同项目另一高级、Super、用户。用 `route(owner)` 可指定负责人之后的各档。通过 `registry.reminders.incidents.list()` 读取事故、通知 ID 和时限，当前办理人调用 `ack(id, by)` 停止升级，也可调用 `resolve(id, reason)` 人工结案。
+
+- 进程退出即时触发。原生 `error` 或 `blocked` 持续 5 分钟时触发，可用 `healthAfter` 修改门槛，用 `ownerFor` 指定健康事故负责人。投递 `stalled/failed` 和到期未处理的 OA 待办同样触发。
+- 每档默认给 1 分钟送达窗口。取得原生观察或回合回执后，按回执时间起算 5 分钟确认窗口。超时推进一档。同一主体和原因合并，明确恢复或人工结案后的真实复发使用新 ID。
+- 事故和各档意图沿用待办 SQLite 事务及 outbox，Cube 会话通知用稳定 ID 查账并经 Delivery 入队。启用事故模式时，事故链负责到期通知，待办继续可查询及结案。
+
+首片原件和裁剪件均为 103 行，逐字对齐 43 行，接线胶水 100 行。 [PROVENANCE.md](./PROVENANCE.md)
+
+### 已知缺口
+
+- 用户档为同步 `notifyUser(intent)` 接口，本卡以 mock 验收。真实适配器需按 `intent.id` 去重，以覆盖外部发送成功与 SQLite 回执提交之间的进程中断。
+- 显式确认停止后续升级。Delivery 已持久入队的通知继续由 Delivery 处理。
+- State 重启后按最新快照续接。停机期间发生并已恢复的短暂状态保留在 Hist，事故链按当前有证据的状态处理。会话缺证时保留既有事故。
+- 原生 `error/blocked` 取自 State 当前识别的 TUI 状态记录。其他运行时的 OAR 进程退出、投递和待办事实同样进入事故链。
+
+### 验收
+
+- 以独立临时目录、空 npm 配置及离线缓存运行 `./scripts/upstream-follow.sh --test-only`，914 项全部通过，退出码 0。
+- Node v25.9.0。五个假时钟用例覆盖首报、显式确认、逐档升至用户、仅传输受理、原生收件、重复合并、恢复与人工结案后的复发、以及入队后回执丢失的重启续接。
+- 组合根以受控 Session 录入退出事件，从 Hist 经 State 建立事故并在 Delivery 账本登记首报。另验事故模式默认关闭。
+- 在 `packages/cube` 运行 `./node_modules/.bin/tsc -p tsconfig.json --noEmit --strict --lib esnext --pretty false`，退出码 0。
+
+## CUBE-REMINDERS-1 FIX-2
+
 Cube OA 修复了同一请求 ID 复用后旧获答或撤回误结新待办，以及回复监视在首报前断线、重启后误发通知的问题。
 
 配置 `cubeRuntimes({ delivery, reminders })` 启用。两者各接收账本目录，提醒配置还接收 `sender: { runtime, nativeId }`。通过 `registry.reminders` 使用 `add/done/list/show/history`，组合根统一由 `registry.delivery.close()` 关闭。审批、提问和工作可通过 `ownerFor` 指定处理人或负责人，默认使用目标会话。工作可设置一个 `escalateTo`。通知 IDs 落在 `show(id).notificationIds`，用这些 ID 调用 `registry.delivery.query({ id })` 可看投递状态和原因。

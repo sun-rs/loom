@@ -81,6 +81,154 @@ function fixture(t, options = {}) {
   };
 }
 
+const incidentOptions = { peer: address('peer'), super: address('super'),
+  healthAfter: 10, notifyDeliveryAfter: 20, confirmAfter: 12 };
+
+test('事故待办经 Delivery 首报，观察收件后按确认期升级，显式确认冻结升级', async t => {
+  const f = fixture(t, { incidents: incidentOptions });
+  let reminders = f.open();
+  const todo = reminders.add({ owner: to, subject: '待处理', delayMs: 1 });
+  await flush();
+  assert.deepEqual(reminders.incidents.list(), []);
+  await f.advance(1);
+  const [first] = reminders.incidents.list();
+  assert.equal(first.subject, todo.id);
+  assert.deepEqual(f.sent.map(message => message.to), [to]);
+  assert.equal(reminders.incidents.ack(first.id, from), false);
+
+  await f.advance(5);
+  const [notice] = first.notices;
+  f.record(notice.id, 'turn_started', { started: { at: Date.now() } });
+  await flush();
+  assert.equal(reminders.incidents.list()[0].notices[0].confirmBy, start + 18);
+  reminders.close();
+  reminders = f.open();
+  await flush();
+  await f.advance(11);
+  assert.equal(f.sent.length, 1);
+  await f.advance(1);
+  assert.deepEqual(f.sent.map(message => message.to), [to, incidentOptions.peer]);
+  assert.equal(reminders.incidents.ack(first.id, to), false);
+  assert.equal(reminders.incidents.ack(first.id, incidentOptions.peer), true);
+  await f.advance(200);
+  assert.equal(reminders.incidents.list()[0].state, 'confirmed');
+  assert.equal(f.sent.length, 2);
+  reminders.done(todo.id, '已处理');
+  await flush();
+  assert.equal(reminders.incidents.list()[0].state, 'resolved');
+});
+
+test('投递 stalled、failed 及重放合并，人工结案保留水位，真实复发使用新 ID', async t => {
+  const f = fixture(t, { incidents: incidentOptions });
+  const { incidents, onDeliveryEvent } = f.open();
+  const original = { attempts: [{ inputId: 'first-attempt' }] };
+  const event = f.record('d1', 'stalled', original);
+  onDeliveryEvent(event);
+  await flush();
+  const [first] = incidents.list();
+  f.record('d1', 'failed', original);
+  await flush();
+  assert.deepEqual(incidents.list().map(row => row.id), [first.id]);
+  assert.equal(f.sent.length, 1);
+  assert.equal(incidents.resolve(first.id, '人工接手'), true);
+  f.record('d1', 'failed', original);
+  await flush();
+  assert.equal(incidents.list().length, 1);
+  f.record('d1', 'turn_started', { started: { at: Date.now() } });
+  await flush();
+  f.record('d1', 'stalled', { attempts: [{ inputId: 'second-attempt' }], started: undefined });
+  await flush();
+  const second = incidents.list().find(row => row.state === 'open');
+  assert.notEqual(second.id, first.id);
+  assert.equal(f.sent.length, 2);
+  f.record('d1', 'closed');
+  await flush();
+  assert.equal(incidents.list().find(row => row.id === second.id).state, 'resolved');
+});
+
+test('只有传输受理不启动确认时钟，静默落盘的原生观察能启动', async t => {
+  const f = fixture(t, { incidents: { ...incidentOptions, notifyDeliveryAfter: 100 } });
+  const reminders = f.open();
+  reminders.add({ owner: to, subject: '核对送达证据', delayMs: 0 });
+  await flush();
+  const [message] = f.sent;
+  const { record } = f.record(message.id, 'input_accepted', { accepted: { at: Date.now() } });
+  await flush();
+  assert.equal(reminders.incidents.list()[0].notices[0].confirmBy, undefined);
+  f.records.set(message.id, { ...record, observed: { at: Date.now() } });
+  await f.advance(11);
+  assert.equal(f.sent.length, 1);
+  await f.advance(1);
+  assert.equal(reminders.incidents.list()[0].notices[0].confirmBy, start + 12);
+  assert.deepEqual(f.sent.map(notice => notice.to), [to, incidentOptions.peer]);
+});
+
+test('空闲和普通待批没有健康告警，原生超阈值与进程退出产生事故，恢复后可复发', async t => {
+  const f = fixture(t, { incidents: incidentOptions });
+  const { incidents } = f.open();
+  f.row('idle');
+  await f.advance(100);
+  f.row('blocked');
+  await f.advance(100);
+  assert.equal(incidents.list().length, 0);
+  f.row('error', { nativeFault: { kind: 'error', since: Date.now(), cursor: 3 } });
+  await flush();
+  await f.advance(9);
+  assert.equal(incidents.list().length, 0);
+  await f.advance(1);
+  const [first] = incidents.list();
+  f.row('unknown');
+  await flush();
+  assert.equal(incidents.list()[0].state, 'open');
+  f.row('idle');
+  await flush();
+  assert.equal(incidents.list()[0].state, 'resolved');
+  f.row('error', { nativeFault: { kind: 'error', since: Date.now(), cursor: 6 } });
+  await flush();
+  await f.advance(10);
+  assert.notEqual(incidents.list().find(row => row.state === 'open').id, first.id);
+  f.row('exited', { nativeFault: { kind: 'exited', since: Date.now(), cursor: 7 } });
+  await flush();
+  assert.deepEqual(incidents.list().filter(row => row.state === 'open').map(row => row.kind), ['exited']);
+});
+
+test('事故 outbox 跨入队回执断点续接，末档用户接口只调用一次', async t => {
+  const intents = [];
+  const f = fixture(t, { sendRetryMs: 1, incidents: { ...incidentOptions, notifyUser(intent) {
+    intents.push(intent);
+    return Date.now();
+  } } });
+  const { send } = f.delivery;
+  f.delivery.send = message => {
+    const record = send(message);
+    if (f.sent.length === 1) throw new Error('模拟投递持久入队后回执丢失');
+    return record;
+  };
+  let reminders = f.open();
+  reminders.add({ owner: to, subject: '需用户裁定', delayMs: 0 });
+  await flush();
+  assert.equal(f.errors.length, 1);
+  reminders.close();
+  reminders = f.open();
+  await flush();
+  await f.advance(1);
+  assert.equal(f.errors.length, 1);
+  await f.advance(19);
+  await f.advance(20);
+  await f.advance(20);
+  assert.deepEqual(f.sent.map(message => message.to), [to, incidentOptions.peer, incidentOptions.super]);
+  const [incident] = reminders.incidents.list();
+  assert.equal(intents.length, 1);
+  assert.equal(intents[0].id, incident.notices[3].id);
+  assert.equal(incident.notices[3].confirmBy, Date.now() + 12);
+  reminders.close();
+  reminders = f.open();
+  await flush();
+  assert.equal(reminders.incidents.ack(incident.id, 'user'), true);
+  await f.advance(100);
+  assert.equal(intents.length, 1);
+});
+
 test('预定到期后只发一条独立消息，相同期限的事项按负责人合并', async t => {
   const f = fixture(t);
   const reminders = f.open();

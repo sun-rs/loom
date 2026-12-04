@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { addressOf, createSources, reminderPrefix } from './sources.mjs';
 import { openStore, readTodos } from './store.mjs';
 import { createDeliveryMonitor, monitorTypes } from './monitor.mjs';
+import { incidentPrefix } from './incident-rules.mjs';
+import { createIncidents } from './incidents.mjs';
 
 const minute = 60_000;
 const automaticTypes = new Set(['delivery-failed', 'long-queue', 'blocked', 'reply-waiting', ...monitorTypes]);
@@ -42,7 +44,7 @@ export function createCubeReminders({
   directory, state, history: hist, delivery, sender, onEvent, onError = defaultError,
   blockedMs = {}, resultMs = 15 * minute, queueMs = 10 * minute, sendRetryMs = 1_000,
   repeatMs = [10 * minute, 30 * minute, 90 * minute], maxReminders,
-  ownerFor, workingMs = 20 * minute, escalateMs = 10 * minute, escalateTo,
+  ownerFor, workingMs = 20 * minute, escalateMs = 10 * minute, escalateTo, incidents: incidentOptions,
 } = {}) {
   const blockTimes = { approval: 5 * minute, question: 5 * minute, ...blockedMs };
   const limits = typeof maxReminders === 'number' ? { default: maxReminders } : maxReminders ?? {};
@@ -58,14 +60,25 @@ export function createCubeReminders({
   }
   sender = structuredClone(sender);
   escalateTo = structuredClone(escalateTo);
+  if (incidentOptions) {
+    const { peer, super: supervisor, route, notifyUser, ownerFor, healthAfter, notifyDeliveryAfter, confirmAfter } = incidentOptions;
+    if (!(typeof route === 'function' || route == null && (validAddress(peer) || typeof peer === 'function') && validAddress(supervisor)) ||
+        [notifyUser, ownerFor].some(value => value != null && typeof value !== 'function') ||
+        [healthAfter, notifyDeliveryAfter, confirmAfter].some(value => value !== undefined && !positiveTime(value))) {
+      throw new TypeError('无效的事故配置');
+    }
+  }
   const delays = [...repeatMs];
   const typeLimits = new Map(Object.entries(limits));
   const store = openStore(directory);
   const sources = createSources({ store, delivery, resultMs, queueMs });
   const workMonitor = createDeliveryMonitor(store, delivery, { history: hist, blockTimes, workingMs, escalateTo, escalateMs });
+  const incidents = incidentOptions && createIncidents({ store, delivery, sender, options: incidentOptions,
+    validAddress, report, schedule, sendRetryMs });
   let unsubscribe;
   let closed = false;
   let scheduled = false;
+  let stateReady = false;
   let timer;
 
   function assertOpen() {
@@ -155,7 +168,10 @@ export function createCubeReminders({
 
   function onDeliveryEvent(event) {
     assertOpen();
-    if (event.id.startsWith(reminderPrefix)) return;
+    if (event.id.startsWith(reminderPrefix)) {
+      if (incidents && event.id.startsWith(incidentPrefix)) schedule();
+      return;
+    }
     mutate(events => {
       if (!store.mark(JSON.stringify(['delivery', event.eventId]))) return;
       sources.ingest(event, openAutomatic);
@@ -229,11 +245,11 @@ export function createCubeReminders({
   function submit(batch, now) {
     const knownItems = batch.items.map(item => ({ ...item, todo: store.get(item.id) })).filter(item => item.todo);
     const openItems = knownItems.filter(item => item.todo.status === 'open');
-    let items;
+    let items = [];
     try {
       // 先对账，覆盖入队成功、提醒数据库尚未提交时的重启。
       if (delivery.query({ id: batch.id }).length) items = knownItems;
-      else {
+      else if (!incidents) {
         items = openItems.filter(({ todo, escalate }) => todo.nextReminderAt != null &&
           todo.nextReminderAt <= now && !todo.pausedReason &&
           addressOf(targetFor(todo, escalate) ?? {}) === addressOf(batch.target));
@@ -281,6 +297,10 @@ export function createCubeReminders({
     });
     const reserved = new Set();
     for (const batch of store.outbox.all()) {
+      if (batch.incidentId) {
+        if (incidents) next = Math.min(next, batch.retryAt > now ? batch.retryAt : incidents.submit(batch, now));
+        continue;
+      }
       for (const { id } of batch.items) reserved.add(id);
       next = Math.min(next, batch.retryAt > now ? batch.retryAt : submit(batch, now));
     }
@@ -297,6 +317,7 @@ export function createCubeReminders({
           store.save(todo);
           events.push({ type: 'due', id: todo.id, owner: todo.owner, at: now });
         }
+        if (incidents) continue;
         const escalate = todo.escalateMs != null && todo.reminders > 0;
         const target = targetFor(todo, escalate);
         if (!target) {
@@ -321,7 +342,8 @@ export function createCubeReminders({
     clearTimeout(timer);
     let next;
     try {
-      next = Math.min(mutate(reconcile), dispatch(Date.now()));
+      next = Math.min(mutate(events => Math.min(reconcile(events),
+        incidents ? incidents.reconcile(Date.now(), stateReady ? state.snapshot() : []) : Infinity)), dispatch(Date.now()));
     } catch (error) {
       report(error);
       next = Date.now() + sendRetryMs;
@@ -340,7 +362,7 @@ export function createCubeReminders({
 
   try {
     unsubscribe = state.subscribe(({ current }) => observe(current));
-    const ready = state.ready.then(() => { for (const current of state.snapshot()) observe(current); });
+    const ready = state.ready.then(() => { stateReady = true; for (const current of state.snapshot()) observe(current); });
     void ready.catch(report);
   } catch (error) {
     store.close();
@@ -369,5 +391,5 @@ export function createCubeReminders({
   }
 
   schedule();
-  return { add, done, list, show, history, onDeliveryEvent, bind, close };
+  return { add, done, list, show, history, onDeliveryEvent, bind, close, ...(incidents && { incidents: incidents.api }) };
 }

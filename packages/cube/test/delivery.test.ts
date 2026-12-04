@@ -98,6 +98,31 @@ if (!phase) test('opt-in delivery binds and unbinds the registry Session with sh
   assert.deepEqual(delivery.query({ id: 'offline' })[0].attempts, []);
 });
 
+if (!phase) test('opt-in incident mode takes recorded process exits through the Cube registry and Delivery', { timeout: 5_000 }, async t => {
+  const cwd = mkdtempSync('/tmp/cube-incident-host-');
+  const history = openHist(join(cwd, 'hist.sqlite'));
+  const sender = { runtime: 'fixture', nativeId: 'OA' };
+  const subject = { runtime: 'fixture', nativeId: 'worker', openId: 'open' };
+  const agent = scriptedSession(subject.nativeId);
+  const detach = await history.attach(agent.session, subject);
+  const { delivery, reminders } = cubeRuntimes({ history, delivery: { directory: cwd }, reminders: {
+    directory: cwd, sender, incidents: { route: () => [], healthAfter: 1 },
+  } });
+  t.after(async () => { detach(); await delivery?.close(); history.close(); rmSync(cwd, { recursive: true, force: true }); });
+  assert.ok(delivery && reminders?.incidents);
+  assert.deepEqual(reminders.incidents.list(), []);
+  agent.kernel.processExited(1);
+  let notice, incident;
+  while (!notice) {
+    [incident] = reminders.incidents.list();
+    if (incident) [notice] = delivery.query({ id: incident.notices[0].id });
+    if (!notice) await delay(10, undefined, { signal: t.signal });
+  }
+  assert.equal(incident?.kind, 'exited');
+  assert.deepEqual(notice.to, { runtime: subject.runtime, nativeId: subject.nativeId });
+  assert.equal(reminders.incidents.ack(incident!.id, notice.to), true);
+});
+
 if (!phase) test('opt-in reminders follows State and delivery through the Cube registry', { timeout: 5_000 }, async t => {
   const cwd = mkdtempSync('/tmp/cube-oa-host-');
   const history = openHist(join(cwd, 'hist.sqlite'));
@@ -120,6 +145,7 @@ if (!phase) test('opt-in reminders follows State and delivery through the Cube r
   })();
   const { delivery, reminders } = registry;
   assert.ok(delivery && reminders);
+  assert.equal(reminders.incidents, undefined);
   const runtime = registry.require(scripted.id);
   const installed = await runtime.installation?.();
   assert.ok(installed?.kind === 'available');

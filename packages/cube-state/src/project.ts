@@ -12,6 +12,7 @@ export type SessionState = SessionKey & {
   readonly cursor: number; readonly status: Status; readonly lastActivityAt?: string;
   readonly currentTurn?: Extract<AgentStatus, { kind: 'running' }>;
   readonly lastTurnOutcome?: TurnOutcome | { readonly kind: 'unknown' }; readonly lastError?: LastError; readonly gap?: HistGap;
+  readonly nativeFault?: { readonly kind: 'exited' | 'error' | 'blocked'; readonly since: number; readonly cursor: number };
   readonly pendingRequests: readonly (Omit<PendingRequest, 'body'> & { readonly kind: AppRequestKind })[];
 };
 type Native = { state?: string; reason?: string };
@@ -69,6 +70,14 @@ export function foldEntry(previous: Fold | undefined, entry: HistEntry): Fold {
   if (exit && (exit.code !== 0 || exit.reason)) lastError = exit;
   if (outcome?.kind === 'failed' && outcome !== prior.state.lastTurnOutcome) lastError = outcome;
   const lastActivityAt = (prior.state.lastActivityAt ?? '') > entry.at ? prior.state.lastActivityAt : entry.at;
-  return { view, tasks, native, inherited: prior.inherited && !inheritedEnd, state: { ...prior.state, status, cursor, currentTurn,
+  const { nativeFault: previousFault, ...fields } = prior.state;
+  const fault = status === 'exited' ? 'exited' : native?.state === 'error' || native?.state === 'blocked' ? native.state : undefined;
+  const sameFault = previousFault?.kind === fault ? previousFault : undefined;
+  const nativeFault: SessionState['nativeFault'] = status === 'unknown' || status === 'disconnected' ? previousFault : fault && {
+    kind: fault, cursor: sameFault?.cursor ?? cursor,
+    since: sameFault && prior.state.status !== 'unknown' && prior.state.status !== 'disconnected' ? sameFault.since : Date.parse(entry.at),
+  };
+  return { view, tasks, native, inherited: prior.inherited && !inheritedEnd, state: { ...fields, status, cursor, currentTurn,
+    ...(nativeFault && { nativeFault }),
     pendingRequests, lastError, lastActivityAt, lastTurnOutcome: outcome ?? (inheritedEnd ? { kind: 'unknown' } : prior.state.lastTurnOutcome) } };
 }

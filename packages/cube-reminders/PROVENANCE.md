@@ -1,4 +1,24 @@
-# CUBE-REMINDERS-1 文件来源
+# Cube OA 文件来源
+
+## CUBE-INCIDENT-1
+
+从任务卡指定的 Loom 首片 `/Users/sun/Code/exp-relay/slice1-oar/c/rules.mjs` 整文件复制后运行 `cmp` 核对，再裁剪为 [incident-rules.mjs](./incident-rules.mjs)。原件 SHA-256 为 `ee55f0e3ad88d960bdb91b332add6768cb76ad4f1898358ab09fcba2b5acb19f`。原件 103 行，成品 103 行，按文件顺序逐字对齐 43 行。保留 `proposals/confirm`、事故与通知意图同批产生、按档收件与确认时钟、超时推进和当前办理人确认。把单卡、单 Worker 和 Leader/Auditor 角色替换为 Cube 实信号、会话地址及持久升级链。复用待办底座基线 `38d40a6d`，第三方新增复制件为零。
+
+胶水统计为生产接线新增或改写的有效行，含配置校验，排除规则裁剪件、类型声明、导入、空白、独立括号和测试。
+
+| 接线 | 有效行 | 必要性 |
+| --- | ---: | --- |
+| `incidents.mjs` 的升级链绑定 | 10 | 把角色槽位绑定到 Cube 地址，校验并按身份去重，链随首开事故固化。 |
+| `incidents.mjs` 的事实、收件及规则变更 | 15 | 读取 State、待办和 Delivery 现有视图，沿用待办的回执补查方式读静默落盘的原生收件，把规则变更与通知意图同事务写入。 |
+| `incidents.mjs` 的出站与用户接口 | 26 | 发起前核当前档，复用待办的稳定 ID 查账、入队和失败退避。用户档传递稳定意图 ID，把可信送达与 outbox 清除同事务落盘。 |
+| `incidents.mjs` 的公开操作 | 14 | 复用 store 事务应用确认和人工结案，成功后唤醒原定时器。 |
+| `index.mjs` 的模式接线 | 23 | 校验可选配置，等 State 回放就绪，复用定时器和两类 outbox 分支，事故模式下由事故链负责到期通知。 |
+| `store.mjs` 的事故表 | 4 | 沿用现有 SQLite 事务和通用 JSON 表读写，将事故与待办同库持久化。 |
+| `../cube-state/src/project.ts` 的真实信号 | 8 | 从已提交 OAR 事件提取退出及原生故障，保留重复信号的周期标识，覆盖不明后重新计连续故障时间。 |
+| `../cube/src/index.ts` 的组合根 | 0 | 沿用现有 `reminders` 配置透传、State 和 Delivery 生命周期，以及 registry API。 |
+| 合计 | **100** | 含 State、outbox 对账和用户档接口。 |
+
+## CUBE-REMINDERS-1
 
 Loom 原件取自任务卡指定的 `/Users/sun/Code/exp-relay/agent-reminders`，五个文件逐字节对应 Loom 提交 `6391f649629c43b54abd3252fa8d33b6138c154f` 的 `lib/agent-reminders/`。`index.mjs` 和 `store.mjs` 以卡面原件实际字节为准，SHA-256 分别为 `c1ab580d5e8549e4790f725205373aa7505ee36952b13ec01fdcc8530247ec37` 和 `f5113fd10f06932622bdd3c264c8b4998e4100a9b01ba23f83f80af998b40af5`。Cube 接线基线为 `610dce2e`，投递信封、阶段回执和显式回复见 [cube-delivery](../cube-delivery/PROVENANCE.md)。
 

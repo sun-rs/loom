@@ -48,6 +48,50 @@ export type ReminderEvent = { id: string; owner: Address; at: number } & (
   { type: 'due' } | { type: 'closed' | 'silenced'; reason: string } |
   { type: 'reminded' | 'escalated'; target: Address; deliveryId: string }
 );
+export type IncidentRecipient = Address | 'user';
+export type IncidentKind = 'exited' | 'error' | 'blocked' | 'delivery-failed' | 'todo-overdue';
+export type IncidentNotice = {
+  id: string;
+  incidentId: string;
+  recipient: IncidentRecipient;
+  tier: number;
+  eligibleAt: number;
+  deliverBy: number;
+  receivedAt?: number;
+  confirmBy?: number;
+  state: 'awaiting-delivery' | 'awaiting-confirmation' | 'unreachable' | 'unacknowledged';
+};
+export type UserIncidentIntent = IncidentNotice & { recipient: 'user'; kind: IncidentKind; subject: string };
+export type Incident = {
+  id: string;
+  subject: string;
+  kind: IncidentKind;
+  owner: Address;
+  triggeredAt: number;
+  evidence: { openId?: string; cursor?: number; reason?: string; subject?: string };
+  state: 'open' | 'confirmed' | 'resolved';
+  route: IncidentRecipient[];
+  tier: number;
+  notices: IncidentNotice[];
+  confirmedAt?: number;
+  confirmedBy?: IncidentRecipient;
+  resolvedAt?: number;
+  resolution?: string;
+};
+export type IncidentOptions = ({ peer: Address | ((owner: Address) => Address); super: Address; route?: never } |
+  { route: (owner: Address) => readonly IncidentRecipient[] }) & {
+  healthAfter?: number;
+  notifyDeliveryAfter?: number;
+  confirmAfter?: number;
+  ownerFor?: (subject: Address) => Address;
+  /** Deduplicate at the user adapter by intent.id. Return a verified delivery time in milliseconds if available. */
+  notifyUser?: (intent: UserIncidentIntent) => number | void;
+};
+export interface IncidentController {
+  list(): Incident[];
+  ack(incidentId: string, by: IncidentRecipient): boolean;
+  resolve(incidentId: string, reason: string): boolean;
+}
 export type RemindersOptions = {
   directory: string;
   sender: Address;
@@ -63,6 +107,7 @@ export type RemindersOptions = {
   ownerFor?: (context: OwnerContext) => Address | undefined;
   onEvent?: (event: ReminderEvent) => unknown;
   onError?: (error: unknown) => void;
+  incidents?: IncidentOptions | false;
 };
 export type Options = RemindersOptions & {
   state: Pick<ReturnType<typeof createCubeState>, 'ready' | 'get' | 'snapshot' | 'subscribe'>;
@@ -77,6 +122,7 @@ type Summary = Pick<Todo, 'id' | 'owner' | 'subject' | 'type' | 'dueAt' | 'count
   'silencedAt' | 'silenceReason' | 'pausedReason' | 'cause'>;
 
 export interface RemindersController {
+  incidents?: IncidentController;
   add(input: AddInput): Todo;
   done(id: string, reason: string): Todo | null;
   list(options?: Page): { count: number; overdue: number; items: Summary[] };
