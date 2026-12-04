@@ -6,7 +6,6 @@ import { resolve } from 'node:path';
 import { createCubeMemory, type CubeMemoryOptions } from '@loom/app-memory/cube';
 import { cubeRuntimes, isTuiSession, type CubeRegistry } from '@loom/cube';
 import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
-import type { IncidentOptions } from '@loom/orch-oa';
 import { roleCore } from '../lib/role-skill.mjs';
 import { mailCommands } from './mail.ts';
 
