@@ -1,31 +1,13 @@
-import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DaemonClient, getDaemonSocketPath, getDaemonTokenPath } from '../../packages/pty-holder/dist/index.js';
-import { classifyAgyScreen } from '../../packages/tui-runtime-agy/src/agy/screen.ts';
-import { agyModel, settings, workspace } from './config.mjs';
+import { DaemonClient, getDaemonSocketPath, getDaemonTokenPath } from '../../pty-holder/dist/index.js';
+import { classifyAgyScreen } from '../../tui-runtime-agy/src/agy/screen.ts';
 
 const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
-export function seniorLauncher(root, runtimeDir, ledger, stop) {
+export function seniorLauncher(root, runtimeDir, ledger, stop, { agyModel, settings, workspace }) {
   const path = join(root, 'launch-agy');
-  const subpath = path => `(subpath ${JSON.stringify(path)})`;
-  const literal = path => `(literal ${JSON.stringify(path)})`;
-  // agy runs shell tools through a new PTY. Existing devices remain fenced.
-  const existingTtys = readdirSync('/dev').filter(name => /^ttys\d+$/.test(name))
-    .map(name => literal(join('/dev', name))).join(' ');
-  const profile = (role, outputs) => `(version 1) (allow default)
-    (deny file-write*) (allow file-write* ${subpath(runtimeDir)} ${subpath(join(workspace, '.pilot', 'rpc-' + role))} ${outputs} ${literal('/dev/tty')})
-    (allow file-write* ${literal('/dev/ptmx')} (regex #"^/dev/ttys[0-9]+$"))
-    ${existingTtys && `(deny file-write* ${existingTtys})`}
-    (allow file-write-data ${literal('/dev/null')})
-    (deny file-read* ${subpath('/Users/sun/.codex')} ${subpath('/Users/sun/.claude')})
-    (deny signal (target others))
-    (deny network-outbound) (allow network-outbound (remote tcp "localhost:3425"))`;
-  const leaderProfile = profile('leader', [
-    subpath(join(workspace, 'cards')), subpath(join(workspace, 'candidates')), literal(join(workspace, 'RESEARCH.md')),
-  ].join(' '));
-  const auditorProfile = profile('auditor', literal(join(workspace, 'AUDIT.md')));
   // The wrapper for the holder's hook flags leaves the approved native command
   // intact. Each holder session has its own HOME and hook configuration.
   writeFileSync(path, `#!/bin/sh
@@ -48,8 +30,7 @@ case "$2" in ${shell(runtimeDir)}/*/gemini) ;; *) exit 64 ;; esac
 data="$4"
 home="${'${data%/.gemini/antigravity-cli}'}"
 case "$home" in
-  ${shell(join(runtimeDir, 'leader'))}) profile=${shell(leaderProfile)} ;;
-  ${shell(join(runtimeDir, 'auditor'))}) profile=${shell(auditorProfile)} ;;
+  ${shell(join(runtimeDir, 'leader'))}|${shell(join(runtimeDir, 'auditor'))}) ;;
   *) exit 64 ;;
 esac
 export HOME="$home" GEMINI_HOME="$home/.gemini" TMPDIR="$home/tmp"
@@ -64,33 +45,16 @@ case "$mode" in
   auto) set -- --mode auto ;;
   skip) set -- --dangerously-skip-permissions ;;
 esac
-exec /usr/bin/sandbox-exec -p "$profile" /Users/sun/.local/bin/agy --settings ${shell(settings)} --model ${shell(agyModel)} "$@"
+exec /Users/sun/.local/bin/agy --settings ${shell(settings)} --model ${shell(agyModel)} "$@"
 `, { mode: 0o700 });
   const client = new DaemonClient({ socketPath: getDaemonSocketPath(runtimeDir), tokenPath: getDaemonTokenPath(runtimeDir) });
   const sessions = new Map();
   return {
     client, sessions,
-    async usage() {
-      const totals = [];
-      for (const [role, sessionId] of sessions) {
-        const { agent } = await client.request('getSnapshot', { sessionId, scrollbackRows: 0 });
-        if (!agent?.path || !realpathSync(agent.path).startsWith(runtimeDir + '/')) continue;
-        const total = { role, responses: 0, metered: 0, input: 0, cacheRead: 0, output: 0 };
-        for (const line of readFileSync(agent.path, 'utf8').trim().split('\n')) {
-          let record;
-          try { record = JSON.parse(line); } catch { continue; }
-          if (record.type !== 'PLANNER_RESPONSE' || record.source !== 'MODEL' || record.status !== 'DONE') continue;
-          total.responses++;
-          if (![record.input_tokens, record.cache_read_tokens, record.output_tokens]
-            .every(value => Number.isSafeInteger(value) && value >= 0)) continue;
-          total.metered++;
-          total.input += record.input_tokens;
-          total.cacheRead += record.cache_read_tokens;
-          total.output += record.output_tokens;
-        }
-        totals.push(total);
-      }
-      return totals;
+    sandbox(role) {
+      return { settings, port: 3425, writePaths: [runtimeDir, join(workspace, '.pilot', 'rpc-' + role),
+        ...(role === 'leader' ? [join(workspace, 'cards'), join(workspace, 'candidates')] : [])],
+        files: [join(workspace, role === 'leader' ? 'RESEARCH.md' : 'AUDIT.md')] };
     },
     options(role, data) {
       mkdirSync(data, { recursive: true, mode: 0o700 });

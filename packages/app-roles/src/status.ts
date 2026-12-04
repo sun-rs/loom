@@ -1,4 +1,5 @@
 import { dispatchSessionAddress } from '@loom/orch';
+import { businessIncident } from './incident-policy.ts';
 import type { AppOrchestrator, RoleBinding } from './orchestrator.ts';
 import type { createUsageMeter } from './usage.ts';
 
@@ -35,6 +36,9 @@ export function projectStatus(project: string, app: Pick<AppOrchestrator, 'oa' |
       roster.filter(binding => binding.role === query.owner).map(binding => dispatchSessionAddress(binding.key));
     return todoPage(page, oa?.list({ ...page, all: query.all, owner, overdue: query.overdue }));
   };
+  const usageWarnings = (query: Scope) => usage(query).turns.flatMap(({ role, turn, warning }) => warning ? [
+    `${role}/${turn.slice(0, 36)} ${({ 'first-dispatch': '首派前', review: '卡验收', incident: '事故' })[warning.purpose]} ${warning.requests}/${warning.limit} 次`,
+  ] : []);
   const status = (query: Scope = {}) => {
     const roster = scoped(query), todos = oa?.list({ limit: 20 }), decisions = oa?.list({ filter: isDecision, limit: 20 });
     const runs = query.run ? [{ id: query.run }] : core?.listRuns().runs ?? [], tasks = core?.listTasks({ runId: query.run }) ?? [];
@@ -52,13 +56,14 @@ export function projectStatus(project: string, app: Pick<AppOrchestrator, 'oa' |
       return { items: item && (!decisions || isDecision(item)) ? [todoRow(item)] : [] };
     }
     const items = query.section === 'incidents' ? (oa?.incidents?.list() ?? []).filter(item => query.id || item.state !== 'resolved').map(item => ({
-      id: item.id, owner: ownerLabel(item.owner), state: item.state,
+      id: item.id, state: item.state, owner: businessIncident(oa!, item) || typeof item.owner === 'string'
+        ? ownerLabel(item.notices[item.tier].recipient) : 'Super / user',
       text: `${item.notices[item.tier].id} · ${item.kind} · ${item.evidence.subject ?? item.subject}`,
-    })) : query.section === 'usage' ? usage(query).byRole.map(({ role, turns, requests, rawTokens, uncachedTokens }) => ({
-      id: role, text: `轮次 ${turns} · 原生请求 ${requests ?? '未知'} · 含缓存 ${rawTokens ?? '未知'} · 扣除缓存读 ${uncachedTokens ?? '未知'}`,
+    })) : query.section === 'usage' ? usage(query).byVendor.map(({ vendor, role, turns, requests, responsesPerTurn, rawTokens, uncachedInput, output, equivalentUsd }) => ({
+      id: `${vendor}/${role}`, text: `轮次 ${turns} · 响应 ${requests ?? '未知'} · 每轮 ${responsesPerTurn?.toFixed(2) ?? '未知'} · 净输入 ${uncachedInput ?? '未知'} · 输出 ${output ?? '未知'} · 等价 USD ${equivalentUsd?.toFixed(6) ?? '未知'} · 含缓存诊断 ${rawTokens ?? '未知'}`,
     })) : ['roles', 'roster'].includes(query.section) ? roster.map(item => ({ id: item.id, owner: item.role, text: ownerLabel(item.key) })) : [];
     return query.id ? { items: items.filter(item => item.id === query.id) } :
       { items: items.slice(page.offset, page.offset + page.limit), nextOffset: next(page, items.length) };
   };
-  return { status, statusSection, todoList, todoShow };
+  return { status, statusSection, todoList, todoShow, usageWarnings };
 }

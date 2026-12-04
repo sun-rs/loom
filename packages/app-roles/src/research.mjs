@@ -1,0 +1,298 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
+import { appP1Candidate, createLoomApp } from './orchestrator.ts';
+import { ensureDirectory, regular, researchRpc } from './research-rpc.mjs';
+import { runCli } from '@loom/app-cli/cli';
+import { openHist } from '@loom/cube';
+import { dispatchSessionAddress } from '@loom/orch';
+import { serve } from '../../pty-holder/dist/service.js';
+import { seniorLauncher } from './research-senior.mjs';
+import { createResearchMemory } from './research-memory.mjs';
+
+export async function startResearch({ mode = 'start', live, defaultProjectConfig, createMemoryProvider, prepareWorker, usageProviders, proxy, launchCommand,
+  codex, codexModel, goal, limits, project, target, workspace, settings, agyModel,
+  gateTaskId, expectedGitDirectory }) {
+  const root = join(workspace, '.pilot');
+  const statusPath = join(root, 'status.txt');
+  if (mode === 'status') {
+    const refresh = live;
+    do {
+      if (refresh) process.stdout.write('\x1b[H\x1b[2J');
+      const status = existsSync(statusPath) ? readFileSync(statusPath, 'utf8') : '研究启动中\n';
+      process.stdout.write(process.stdout.isTTY ? status : stripVTControlCharacters(status));
+      if (refresh) await delay(2000);
+    } while (refresh);
+    return;
+  }
+  if (!['start', 'boot-check'].includes(mode)) throw new Error('Usage: pilot.mjs start|boot-check|status [--live]');
+
+  process.umask(0o077);
+  mkdirSync(workspace, { recursive: true, mode: 0o700 });
+  if (realpathSync(workspace) !== workspace || realpathSync(target) !== target) throw new Error('Pilot paths must be canonical');
+  const projectConfig = JSON.parse(readFileSync(process.env.PILOT_PROJECT_CONFIG ?? defaultProjectConfig, 'utf8'));
+  const permissionMode = Object.fromEntries(['leader', 'auditor'].map(role =>
+    [role, projectConfig[role]?.permissionMode ?? 'auto']));
+  const used = {
+    agy: Number(process.env.PILOT_AGY_USED ?? 0), codex: Number(process.env.PILOT_CODEX_USED ?? 0),
+  };
+  if (Object.entries(used).some(([runtime, count]) => !Number.isSafeInteger(count) || count < 0 || count >= limits[runtime]))
+    throw new Error('Invalid remaining pilot turn budget');
+  const started = Date.now();
+  const deadline = Math.min(started + limits.wallMs, Number(process.env.PILOT_DEADLINE ?? Infinity));
+  if (!Number.isSafeInteger(deadline) || deadline <= started) throw new Error('Pilot wall-clock budget exhausted');
+  mkdirSync(root, { mode: 0o700 });
+  const scratch = realpathSync(mkdtempSync('/tmp/loom-research-'));
+  const runtimeDir = join(scratch, 'h'), workerRuntime = join(scratch, 'workers');
+  mkdirSync(runtimeDir, { mode: 0o700 });
+  mkdirSync(workerRuntime, { mode: 0o700 });
+  const logPath = join(root, 'events.jsonl');
+  const charter = join(root, 'charter.md');
+  const snapshot = value => createHash('sha256').update(value).digest('hex');
+  const git = (...args) => execFileSync('/usr/bin/git', ['--no-optional-locks', '-C', target, ...args],
+    { env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8', timeout: 5000 }).trimEnd();
+  if (expectedGitDirectory && git('rev-parse', '--path-format=absolute', '--git-common-dir') !== expectedGitDirectory)
+    throw new Error('Unexpected target Git metadata');
+  const base = git('rev-parse', 'HEAD');
+  const originalStatus = git('status', '--porcelain=v1', '--untracked-files=all');
+  if (originalStatus) throw new Error('Research target is not clean at launch');
+  const charterBody = `# ${project}\n\n${goal}\n\n- 固定目标 ${target} @ ${base}\n- 目标仓及现有会话只读，所有制品写到 ${workspace}\n- Leader / Auditor 用受管 agy，Worker 用受管 Codex Sol medium\n- WIP 常态 3，硬上限 5；无人工作为 Super\n`;
+  writeFileSync(charter, charterBody, { flag: 'wx' });
+  const log = (label, evidence = {}) => writeFileSync(logPath,
+    JSON.stringify({ at: new Date().toISOString(), label, ...evidence }) + '\n', { flag: 'a' });
+  const safeError = error => String(error?.message ?? error).replace(/Bearer\s+\S+/gi, '[redacted]')
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]+/gi, '[email]').slice(0, 360);
+  const fault = error => log('app.error', { error: safeError(error), source: error?.stack?.split('\n').slice(1, 5) });
+  const finished = Promise.withResolvers();
+  let stopping = false;
+  const lifetime = new AbortController();
+  function stop(reason) {
+    if (stopping) return;
+    stopping = true;
+    lifetime.abort();
+    log('app.stop', { reason });
+    finished.resolve();
+  }
+  const wall = setTimeout(() => stop('wall-clock limit'), deadline - started);
+  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => stop(signal));
+  const turns = { agy: new Set(), codex: new Set() };
+  function book(runtime, slot, input) {
+    const key = JSON.stringify([slot, input]);
+    if (turns[runtime].has(key)) return;
+    if (Date.now() >= deadline || used[runtime] + turns[runtime].size >= limits[runtime]) {
+      stop(runtime + ' turn limit');
+      throw new Error('Pilot turn limit reached');
+    }
+    turns[runtime].add(key);
+    log('turn.admitted', { runtime, slot, count: turns[runtime].size });
+  }
+  const history = openHist(join(root, 'hist.sqlite'));
+  let holder;
+  const senior = seniorLauncher(scratch, runtimeDir, log, lifetime.signal, { settings, agyModel, workspace });
+  const bindings = new Map(), inboxes = new Map(), tabs = [], watchers = [];
+  const version = execFileSync(codex, ['--version'], { encoding: 'utf8', timeout: 3000 }).trim().match(/\d+\.\d+\.\d+/)?.[0];
+  const sender = { runtime: 'pilot', nativeId: project };
+  const db = join(root, 'orch.sqlite');
+  const app = createLoomApp({
+    project, history, currentCharterSha256: () => snapshot(readFileSync(charter)),
+    approval: { candidate: appP1Candidate, project, charterSha256: snapshot(charterBody),
+      runtimes: Object.fromEntries(Object.entries(permissionMode).map(([role, value]) =>
+        [role, { runtime: 'agy', mode: 'tui', permissionMode: value }])),
+      readOnlyResearch: { runtimeDir: workerRuntime, executable: { command: fileURLToPath(proxy), version },
+        codex: { model: codexModel, effort: 'medium', artifactCwd: true } } },
+    tui: { runtimeDir, agySandbox: slot => senior.sandbox(slot.role), agy: slot => senior.options(slot.role, join(runtimeDir, slot.role, '.gemini', 'antigravity-cli')) },
+    decisions: projectConfig.decisions, usageProviders,
+    prepareResearchWorker({ id }, state) {
+      prepareWorker?.(state);
+      writeFileSync(join(state, '.pilot-worker.json'), JSON.stringify({ deadline, turns: limits.codex - used.codex }), { flag: 'wx' });
+      openInbox(id, 'worker', workerInbox(id));
+    },
+    notifySuper: intent => { log('oa.incident.super', { id: intent.id, kind: intent.kind }); },
+    delivery: { db, scheduling: { maxConcurrent: 3 }, onError: fault, transportTimeoutMs: 45_000 },
+    oa: { directory: root, sender, cards: {}, resultMs: 40_000, onEvent: event => log('oa.reminder', event), onError: fault,
+      incidents: { finalNotifier: intent => { log('oa.incident.user', { id: intent.id, kind: intent.kind }); } } },
+    beforePrompt: (slot, input) => book(slot.role === 'worker' ? 'codex' : 'agy', slot.id, input),
+  });
+  const runId = app.core.createRun({ objective: goal }).id;
+  let eventCursor = 0;
+  const memory = createResearchMemory({ storageDir: join(workspace, '.pilot-memory'), project, workspace, app, history, log, limits,
+    provider: createMemoryProvider(log) });
+  const commandPath = fileURLToPath(new URL('../../app-cli/src/research-command.mjs', import.meta.url));
+  const cli = directory => `${commandPath} ${directory}`;
+  const report = join(workspace, 'RESEARCH.md'), candidates = join(workspace, 'candidates');
+  const gateReport = join(workspace, 'AUDIT.md');
+  const roleAddress = role => dispatchSessionAddress(app.roles.who(bindings.get(role)).key);
+  const mail = ({ id, to, from = dispatchSessionAddress(sender), ...rest }) =>
+    app.core.insertMessage({ runId, id, to, from, ...rest });
+  function summarize() {
+    const { stdout, stderr = '' } = lastStatus;
+    const info = app.status();
+    const usage = app.usage();
+    const pyramid = [['厂商', '角色', '回合', '响应', '响应/轮', '净输入', '输出', '等价 USD', '含缓存诊断'], ...usage.byVendor.map(row =>
+      [row.vendor, row.role, row.turns, row.requests, row.responsesPerTurn?.toFixed(2), row.uncachedInput, row.output, row.equivalentUsd?.toFixed(6), row.rawTokens])];
+    const view = `${project}  ${new Date().toISOString()}\n${stdout}${stderr}` +
+      pyramid.map(row => row.map(value => value ?? '未知').join('\t')).join('\n') + '\n';
+    writeFileSync(statusPath + '.tmp', view);
+    renameSync(statusPath + '.tmp', statusPath);
+    return { info, usage };
+  }
+  let lastStatus = { stdout: '' };
+  let capture;
+  function verifyTarget() {
+    const finalStatus = git('status', '--porcelain=v1', '--untracked-files=all');
+    const finalBase = git('rev-parse', 'HEAD');
+    log('target.git-check', { clean: finalStatus === '', baseUnchanged: finalBase === base });
+    if (finalStatus || finalBase !== base) {
+      process.exitCode = 1;
+      stop('Research target Git state changed');
+    }
+    return { finalStatus, finalBase };
+  }
+  async function refresh() {
+    lastStatus = await runCli(['status', '--project', project], app.readPorts, { stderr: { isTTY: true } });
+    const { info, usage } = summarize();
+    const before = eventCursor;
+    let settled = false;
+    for (let rows; (rows = app.core.events.read(eventCursor)).length; eventCursor = rows.at(-1).sequence) {
+      for (const row of rows) {
+        log('orch.' + row.type, { sequence: row.sequence, id: row.objectId,
+          status: row.status, reason: row.reason, task: row.taskId, dispatch: row.dispatchId, from: row.from, to: row.to });
+        settled ||= row.type === 'turn.completed' || row.type === 'dispatch.settled';
+      }
+    }
+    if (settled) verifyTarget();
+    if (eventCursor !== before && !stopping) void memory.tick();
+    const tasks = app.core.listTasks({ runId }).map(task => ({ id: task.id, status: task.status,
+      result: task.result, dispatch: app.core.getDispatchContext(task.id), card: app.oa.cards.show(task.id) }));
+    capture = { info, usage, tasks, reminders: app.oa.history({ limit: 100 }), incidents: app.oa.incidents.list(),
+      decisions: app.oa.list({ owner: 'user', all: true }), tabs, turns: { codex: turns.codex.size, agy: turns.agy.size } };
+  }
+
+  const authoring = join(workspace, 'cards');
+  const evidenceRoot = join(workspace, 'evidence');
+  for (const directory of [authoring, evidenceRoot, candidates]) ensureDirectory(directory);
+  const putFile = (path, data) => {
+    const temporary = path + '.' + randomUUID();
+    writeFileSync(temporary, JSON.stringify(data, null, 2) + '\n', { flag: 'wx' });
+    try { renameSync(temporary, path); }
+    finally { rmSync(temporary, { force: true }); }
+  };
+  function openInbox(id, role, directory) {
+    ensureDirectory(directory);
+    inboxes.set(id, { role, directory });
+    const working = new Set();
+    const drain = () => {
+      if (stopping || !existsSync(directory)) return;
+      for (const name of readdirSync(directory)) {
+        if (!/^[a-f0-9-]{36}\.request$/.test(name) || working.has(name)) continue;
+        const request = join(directory, name), result = request.slice(0, -8) + '.result';
+        if (existsSync(result)) continue;
+        working.add(name);
+        void Promise.resolve().then(async () => {
+          if (!regular(request, directory) || lstatSync(request).size > 262_144) throw new Error('Invalid command envelope');
+          const args = JSON.parse(readFileSync(request, 'utf8'));
+          if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string')) throw new Error('Invalid command arguments');
+          return rpc.execute(id, role, args);
+        }).catch(error => { fault(error); return { stdout: '', stderr: safeError(error) + '\n', exitCode: 1 }; })
+          .then(output => putFile(result, output)).catch(fault).finally(() => working.delete(name));
+      }
+    };
+    watchers.push(watch(directory, drain));
+    drain();
+  }
+
+  const workerInbox = id => join(workerRuntime, id, '.rpc');
+  async function startWorker(task) {
+    const { id } = task;
+    if (bindings.has(id)) return;
+    if (used.codex + turns.codex.size >= limits.codex || Date.now() >= deadline) throw new Error('Codex pilot budget exhausted');
+    const caller = await app.roles.start({ id, role: 'worker', runId }, { taskId: id });
+    bindings.set(id, caller);
+    log('role.ready', { role: 'worker', id, key: caller.key });
+  }
+
+  const rpc = researchRpc({ app, runId, project, workspace, target, base, authoring, evidenceRoot, report, candidates, gateReport,
+    gateTaskId, bindings, inboxes, cli, log, safeError, snapshot, mail, roleAddress, startWorker, memory,
+    workerCommands: id => `可用入口 ${cli(workerInbox(id))} · ${rpc.commands('worker').join('，')}`,
+    onPass: () => setTimeout(() => stop('Auditor gate passed'), 30_000).unref(),
+    recall: role => startupMemory.get(role) ?? '' });
+  const startupMemory = new Map();
+
+  const node = process.execPath;
+  function tab(role, command) {
+    try { openTab(role, command); }
+    catch (error) { log('herdr.error', { role, error: safeError(error) }); }
+  }
+  function openTab(role, command) {
+    const output = execFileSync('/Users/sun/.local/bin/hc', ['run', '--bg', '--json', '--no-parent',
+      '--cwd', workspace, '--name', project + '-' + role.toLowerCase(), '--label', `where=${project} / ${role}`, '--', ...command],
+      { encoding: 'utf8', timeout: 7000 }).trim();
+    const row = JSON.parse(output);
+    const address = row.addr ?? row.address ?? row.id ?? row.terminal?.addr ?? row.terminal?.id;
+    if (!address) throw new Error('hc did not return a tab address');
+    tabs.push({ role, address });
+    log('herdr.tab', { role, address });
+  }
+  async function openSenior(role, input = '') {
+    const dir = join(root, 'rpc-' + role);
+    openInbox(role, role, dir);
+    const binding = { id: role, role, runId };
+    const injection = await memory.startup(binding);
+    startupMemory.set(role, injection);
+    const tools = `本试点终端桥接命令是 ${cli(dir)}，用法包括 ${rpc.commands(role).join('，')}。可多次调用工具并留在同一模型回合。仅用 worktree 外侧的制品目录，不操作目标仓文件、会话、进程或凭据。只读目标 ${target}，固定基线 ${base}；项目 ${workspace}。`;
+    const opening = app.roles.start(binding, { cwd: workspace });
+    const caller = await senior.bootstrap(role, opening, book);
+    bindings.set(role, caller);
+    log('role.ready', { role, key: caller.key });
+    if (input) mail({ id: 'pilot-user-goal', to: `run:${runId}`, from: 'user', type: 'status', subject: '用户研究目标',
+      body: tools + '\n' + (injection ? injection + '\n' : '') + input });
+    if (mode === 'start') tab(role === 'leader' ? 'Leader' : 'Auditor', [node,
+      fileURLToPath(new URL('../../pty-holder-mirror/src/loom-pty-mirror.mjs', import.meta.url)), 'attach', senior.sessions.get(role), '--observe', '--runtime-dir', runtimeDir]);
+    return caller;
+  }
+  const leaderInput = `【用户目标】${goal}
+
+  拆 2–3 张互补的真实研究卡，Worker 实做、你验收，不自己代写 Worker 取证。每张用大写卡号，先在 ${authoring}/<ID>.json 保存 JSON 卡面，然后对该 JSON 原样调用
+  ${cli(join(root, 'rpc-leader'))} card start <ID> --json --path ${authoring}/<ID>.json --cwd ${target} --base ${base} --write-path ${evidenceRoot}/<ID> --spec "\$(cat ${authoring}/<ID>.json)"。
+  Worker 只读目录和卡制品路径写进卡面。卡面字段 goal, permissions, commit, tests, red, green, acceptance, prerequisites 为非空字符串，lineBudget 为非负整数，artifacts 是独立卡目录下的绝对文件路径数组。prerequisites 明写用 ${commandPath} ${workerInbox('<ID>')} card check --json 首检，三行回执用同入口 card report <ID> --dispatch <从首检返回的派发ID> --receipt "三行回执"，使用 --json。Worker 的 cwd 是独立卡制品目录，目标用绝对路径。避免浏览任何凭据、联网、执行项目测试、旧 Loom、hc 或已有运行态。必要的日志和卡用静态文件引用。状态由邮件驱动，发卡后结束本轮等回执，不轮询。
+  只核对三行回执和卡面指定的证据行，再 card accept <ID> --json。把研究报告与 3–8 份独立候选任务交给综合 Worker 卡，验收后将声明的制品发布至 ${report} 与 ${candidates}/。报告内证据链接从报告所在目录解析，引用 evidence/<ID>/…；候选中的相同链接使用 ../evidence/<ID>/…。门禁 ${cli(join(root, 'rpc-leader'))} gate pack。需要项目授权人选择时使用 decision request '问题' ['章程内默认答案']。不要使用原生提问。研究范围保持只读，候选不施工。`;
+
+  let heartbeat;
+  try {
+    holder = await serve(runtimeDir);
+    log('app.start', { pid: process.pid, base, runtimeDir, runId, deadline, mode, permissionMode, used });
+    await refresh();
+    if (mode === 'start') tab('Status', [node, fileURLToPath(launchCommand), 'status', '--live']);
+    await openSenior('auditor');
+    if (mode === 'boot-check') stop('native agy boot confirmed');
+    else {
+      await openSenior('leader', leaderInput);
+      await refresh();
+      heartbeat = setInterval(() => void refresh().catch(fault), 1500);
+    }
+    await finished.promise;
+  } catch (error) {
+    fault(error);
+    stop('startup or host failure');
+    process.exitCode = 1;
+  } finally {
+    clearInterval(heartbeat);
+    clearTimeout(wall);
+    for (const watcher of watchers) watcher.close();
+    try {
+      await refresh();
+        putFile(join(root, 'final.json'), { ...capture, base, originalStatus, ...verifyTarget(), permissionMode, used,
+        memory: await memory.close(), started, ended: Date.now() });
+    } catch (error) { fault(error); process.exitCode = 1; }
+    await app.close();
+    history.close();
+    senior.client.disconnect();
+    await holder?.shutdown();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+
+}

@@ -39,3 +39,9 @@ P1-16 的 App 生产接线为 60 个新增或改写的非空行，计 `src/orche
 ## PILOT-FIX-1 OA 与角色用量接线
 
 `src/orchestrator.ts` 将可信的原生权限框写为项目授权人 Decision，等原生启动结束且 idle 后注册；`src/usage.ts`、`src/status.ts` 读取 agy 归一化样本并显示缓存口径。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)
+
+## APP-P2-CORE
+
+只读研究由 `src/research.mjs` 组合 App、角色 RPC、门禁邮箱和项目记忆。公开的 `app.decisions.request()` 按请求类型选择 SLA。可信用户入口使用 `app.decisions.answer()`。 `app.usage().byVendor` 和 `app.usage().turns` 分别给出厂商汇总与轮次证据。用量告警按原生业务轮起点及 Orch 邮件/派发证据归类，相同轮次计同一条预算。
+
+[试点迁移来源、胶水和验证](../../scripts/pilot/PROVENANCE.md#app-p2-core)
