@@ -18,5 +18,11 @@
     "pty-holder": "packages/pty-holder/PROVENANCE.md",
     "tui-runtime-agy": "packages/tui-runtime-agy/PROVENANCE.md",
     "tui-runtime": "packages/tui-runtime/PROVENANCE.md"
+  },
+  "orcaPtyCopies": {
+    "pty-holder": 948,
+    "pty-holder-mirror": 85,
+    "pty-holder-protocol": 127,
+    "pty-holder-write": 56
   }
 }

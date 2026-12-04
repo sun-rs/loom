@@ -210,9 +210,6 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/main/providers/foreground/windows/pty-job-membership.ts` | 原样 | `src/main/providers/foreground/windows/pty-job-membership.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/foreground/windows/shell-alone-in-job.ts` | 原样 | `src/main/providers/foreground/windows/shell-alone-in-job.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/local-pty/local-pty-executable-spawn.ts` | 原样 | `src/main/providers/local-pty/local-pty-executable-spawn.ts` | 仅来源头／目录导入。 |
-| `upstream/src/main/providers/pty/events.ts` | 原样 | `src/main/providers/pty/events.ts` | 仅来源头／目录导入。 |
-| `upstream/src/main/providers/pty/process-info.ts` | 原样 | `src/main/providers/pty/process-info.ts` | 仅来源头／目录导入。 |
-| `upstream/src/main/providers/pty/provider-contract.ts` | 裁剪 | `src/main/providers/pty/provider-contract.ts` | 被动恢复语义沿用原契约，删编排调用方示例。 |
 | `upstream/src/main/providers/pty/spawn-result.ts` | 原样 | `src/main/providers/pty/spawn-result.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/shell-launch/macos/login-session-pty-probe.ts` | 原样 | `src/main/providers/shell-launch/macos/login-session-pty-probe.ts` | 仅来源头／目录导入。 |
 | `upstream/src/main/providers/shell-launch/macos/tcc-login-shell.ts` | 原样 | `src/main/providers/shell-launch/macos/tcc-login-shell.ts` | 仅来源头／目录导入。 |
@@ -349,7 +346,6 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-launch/permissions/agent-permission-args.ts` | 原样 | `src/shared/agent-launch/permissions/agent-permission-args.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/permissions/agent-permission-env.ts` | 原样 | `src/shared/agent-launch/permissions/agent-permission-env.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/permissions/agent-workspace-trust-decision.ts` | 原样 | `src/shared/agent-launch/permissions/agent-workspace-trust-decision.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-launch/permissions/agent-workspace-trust-spawn-request.ts` | 原样 | `src/shared/agent-launch/permissions/agent-workspace-trust-spawn-request.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/permissions/copilot-launch-option-names.ts` | 原样 | `src/shared/agent-launch/permissions/copilot-launch-option-names.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/permissions/grok-launch-option-names.ts` | 原样 | `src/shared/agent-launch/permissions/grok-launch-option-names.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-launch/permissions/tui-agent-permission-choice.ts` | 原样 | `src/shared/agent-launch/permissions/tui-agent-permission-choice.ts` | 仅来源头／目录导入。 |
@@ -510,7 +506,6 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-session/requests/structured-agent-session-current-answer.ts` | 原样 | `src/shared/agent-session/requests/structured-agent-session-current-answer.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/requests/structured-agent-session-dispatch-rejection.ts` | 原样 | `src/shared/agent-session/requests/structured-agent-session-dispatch-rejection.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/requests/structured-agent-session-latest-request.ts` | 原样 | `src/shared/agent-session/requests/structured-agent-session-latest-request.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/requests/structured-agent-session-opening-send.ts` | 原样 | `src/shared/agent-session/requests/structured-agent-session-opening-send.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/requests/structured-agent-session-unanswered-dispatch.ts` | 原样 | `src/shared/agent-session/requests/structured-agent-session-unanswered-dispatch.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/view/agent-session-attention-capabilities.ts` | 原样 | `src/shared/agent-session/view/agent-session-attention-capabilities.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/view/agent-session-attention.ts` | 原样 | `src/shared/agent-session/view/agent-session-attention.ts` | 仅来源头／目录导入。 |
@@ -520,7 +515,6 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/agent-session/view/live-read/agent-session-frame-fields.ts` | 原样 | `src/shared/agent-session/view/live-read/agent-session-frame-fields.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/view/messages/codex-heartbeat-display-text.ts` | 原样 | `src/shared/agent-session/view/messages/codex-heartbeat-display-text.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/view/messages/structured-agent-session-tool-call-block.ts` | 原样 | `src/shared/agent-session/view/messages/structured-agent-session-tool-call-block.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/agent-session/view/revised-in-place-lists.ts` | 原样 | `src/shared/agent-session/view/revised-in-place-lists.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/view/structured-agent-session-awaited-prompt.ts` | 原样 | `src/shared/agent-session/view/structured-agent-session-awaited-prompt.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/view/structured-agent-session-item-blocks.ts` | 原样 | `src/shared/agent-session/view/structured-agent-session-item-blocks.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/agent-session/view/structured-agent-session-live-turn.ts` | 原样 | `src/shared/agent-session/view/structured-agent-session-live-turn.ts` | 仅来源头／目录导入。 |
@@ -620,13 +614,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/bots/bot-context-note.ts` | 原样 | `src/shared/bots/bot-context-note.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-failure-copy.ts` | 裁剪 | `src/shared/bots/bot-failure-copy.ts` | 将通用翻译回调类型移到其余调用方所在文件，以删除 worker 树。 |
 | `upstream/src/shared/bots/bot-folder-name.ts` | 原样 | `src/shared/bots/bot-folder-name.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-group-command-schemas.ts` | 原样 | `src/shared/bots/bot-group-command-schemas.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-group-journal.ts` | 裁剪 | `src/shared/bots/bot-group-journal.ts` | 删按派发 ID 合并 worker 启动行，保留按会话轮次索引。 |
-| `upstream/src/shared/bots/bot-group-mentions.ts` | 原样 | `src/shared/bots/bot-group-mentions.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/bots/bot-group-record-schema.ts` | 原样 | `src/shared/bots/bot-group-record-schema.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-group-remote-context.ts` | 裁剪 | `src/shared/bots/bot-group-remote-context.ts` | 整文件删除。Cube 无需通过远端邮箱记录为 agent 群组补配上下文。 |
-| `upstream/src/shared/bots/bot-group-schema.ts` | 裁剪 | `src/shared/bots/bot-group-schema.ts` | 删邮箱轮次、派发列表、同伴邮件和 worker 报告 schema，保留普通群组消息和轮次。 |
-| `upstream/src/shared/bots/bot-group.ts` | 裁剪 | `src/shared/bots/bot-group.ts` | 删远端同伴邮件的上下文和回执分支，保留本地会话轮次与回复。 |
 | `upstream/src/shared/bots/bot-import-cards.ts` | 原样 | `src/shared/bots/bot-import-cards.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-import.ts` | 原样 | `src/shared/bots/bot-import.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/bots/bot-item-ask.ts` | 原样 | `src/shared/bots/bot-item-ask.ts` | 仅来源头／目录导入。 |
@@ -725,7 +713,6 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/file-access/cross-platform-path.ts` | 原样 | `src/shared/file-access/cross-platform-path.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/file-access/wsl-paths.ts` | 原样 | `src/shared/file-access/wsl-paths.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/file-import/filesystem-import-result.ts` | 原样 | `src/shared/file-import/filesystem-import-result.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/file-links/file-uri-path.ts` | 原样 | `src/shared/file-links/file-uri-path.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/file-listing/directory-listing-budget.ts` | 原样 | `src/shared/file-listing/directory-listing-budget.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/file-preview/image-data-uri.ts` | 原样 | `src/shared/file-preview/image-data-uri.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/file-preview/raster-image-base64-preview.ts` | 原样 | `src/shared/file-preview/raster-image-base64-preview.ts` | 仅来源头／目录导入。 |
@@ -767,9 +754,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/markdown/markdown-plain-line.ts` | 原样 | `src/shared/markdown/markdown-plain-line.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat-message-sender-fields.ts` | 裁剪 | `src/shared/native-chat-message-sender-fields.ts` | 删从邮箱编辑记录投影条目归属，保留普通消息归因。 |
 | `upstream/src/shared/native-chat/attachments/native-chat-image-label.ts` | 原样 | `src/shared/native-chat/attachments/native-chat-image-label.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/attachments/native-chat-image-reference.ts` | 原样 | `src/shared/native-chat/attachments/native-chat-image-reference.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/bot-cards/native-chat-bot-card-fields.ts` | 原样 | `src/shared/native-chat/bot-cards/native-chat-bot-card-fields.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/input/composer/agent-image-paste.ts` | 原样 | `src/shared/native-chat/input/composer/agent-image-paste.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/input/native-chat-session-options.ts` | 原样 | `src/shared/native-chat/input/native-chat-session-options.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/input/session-options/native-chat-session-option-defaults.ts` | 裁剪 | `src/shared/native-chat/input/session-options/native-chat-session-option-defaults.ts` | 保留通用启动选项归一化，删上层编排参数说明。 |
 | `upstream/src/shared/native-chat/native-chat-types.ts` | 裁剪 | `src/shared/native-chat/native-chat-types.ts` | 删派发启动卡和邮箱归属的投影字段，保留普通消息形状。 |
@@ -784,13 +769,6 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/native-chat/tools/native-chat-tool-summary.ts` | 原样 | `src/shared/native-chat/tools/native-chat-tool-summary.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/transcript/continuation/native-chat-orca-stop-cut.ts` | 原样 | `src/shared/native-chat/transcript/continuation/native-chat-orca-stop-cut.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/transcript/notices/claude-model-fallback.ts` | 原样 | `src/shared/native-chat/transcript/notices/claude-model-fallback.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/transcript/pending-sends/native-chat-send-order.ts` | 原样 | `src/shared/native-chat/transcript/pending-sends/native-chat-send-order.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/transcript/turns/native-chat-live-turn-membership.ts` | 原样 | `src/shared/native-chat/transcript/turns/native-chat-live-turn-membership.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/transcript/turns/native-chat-messages-waiting-behind-live-turn.ts` | 原样 | `src/shared/native-chat/transcript/turns/native-chat-messages-waiting-behind-live-turn.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/transcript/turns/native-chat-provider-turn-start.ts` | 原样 | `src/shared/native-chat/transcript/turns/native-chat-provider-turn-start.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/transcript/turns/native-chat-turn-grouping.ts` | 原样 | `src/shared/native-chat/transcript/turns/native-chat-turn-grouping.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/transcript/turns/native-chat-turn-membership.ts` | 原样 | `src/shared/native-chat/transcript/turns/native-chat-turn-membership.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/native-chat/transcript/turns/native-chat-turn-row-attribution.ts` | 原样 | `src/shared/native-chat/transcript/turns/native-chat-turn-row-attribution.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/transcript/turns/native-chat-turn-status.ts` | 原样 | `src/shared/native-chat/transcript/turns/native-chat-turn-status.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/native-chat/visuals/native-chat-visual-directive.ts` | 原样 | `src/shared/native-chat/visuals/native-chat-visual-directive.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/network/tailnet-address.ts` | 原样 | `src/shared/network/tailnet-address.ts` | 仅来源头／目录导入。 |
@@ -928,7 +906,6 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/terminal/daemon/daemon-async-io-health.ts` | 原样 | `src/shared/terminal/daemon/daemon-async-io-health.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/daemon/daemon-audit-eligibility.ts` | 原样 | `src/shared/terminal/daemon/daemon-audit-eligibility.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/input/dsh-composer-draft.ts` | 原样 | `src/shared/terminal/input/dsh-composer-draft.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/input/image-paste-following-text.ts` | 原样 | `src/shared/terminal/input/image-paste-following-text.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/input/terminal-composer-draft.ts` | 裁剪 | `src/shared/terminal/input/terminal-composer-draft.ts` | 只迁移 TerminalCursorContext 声明到共享契约，原 composer 识别保持。 |
 | `upstream/src/shared/terminal/input/terminal-composer-stock-placeholder.ts` | 原样 | `src/shared/terminal/input/terminal-composer-stock-placeholder.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/input/terminal-cursor-line-context.ts` | 原样 | `src/shared/terminal/input/terminal-cursor-line-context.ts` | 仅来源头／目录导入。 |
@@ -1035,3 +1012,40 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `managed/orca/interactive-tool.ts` | 裁剪 | `src/shared/agent-hook-listener/interactive-tool.ts` · 保留结构化 hook 字段读取。 |
 | `managed/orca/posix-hook-command.ts` | 原样 | `src/main/agent-hooks/installation/commands/posix-hook-command.ts` · 搬迁导入，沿用 POSIX guard、参数引用和排空。 |
 | `managed/orca/tool-input-preview.ts` | 裁剪 | `src/shared/agent-hook-listener/tool-input-preview.ts` · 保留工具 JSON 解码依赖。 |
+
+## CUBE-V2-FIX-3 可达性清理
+
+共删除 23 个复制文件、2,569 物理行。行数包含来源头、空行和注释。按实际引用合并 TypeScript 文件列表和 esbuild 输入元数据，检查 holder 的包入口与服务入口、protocol 和 write 的包入口，以及 mirror 的 CLI 入口与经 `tsImport` 启动的 TS 文件。自动回归实际引用的复制件也计为使用。
+
+现有回归单独使用以下复制件。
+
+- `health/daemon-health.ts`
+- `upstream/src/shared/remote-runtime/orcad-distribution/orcad-health-types.ts`
+- `upstream/src/shared/remote-runtime/orcad-lifecycle/orcad-stop-request.ts`
+- `upstream/src/shared/remote-runtime/orcad-lifecycle/orcad-unexpected-exit.ts`
+
+| 包内路径 | 状态 | Orca 源路径 | 删除行数 |
+| --- | --- | --- | ---: |
+| `upstream/src/main/providers/pty/events.ts` | 已删除 | `src/main/providers/pty/events.ts` | 35 |
+| `upstream/src/main/providers/pty/process-info.ts` | 已删除 | `src/main/providers/pty/process-info.ts` | 44 |
+| `upstream/src/main/providers/pty/provider-contract.ts` | 已删除 | `src/main/providers/pty/provider-contract.ts` | 258 |
+| `upstream/src/shared/agent-launch/permissions/agent-workspace-trust-spawn-request.ts` | 已删除 | `src/shared/agent-launch/permissions/agent-workspace-trust-spawn-request.ts` | 8 |
+| `upstream/src/shared/agent-session/requests/structured-agent-session-opening-send.ts` | 已删除 | `src/shared/agent-session/requests/structured-agent-session-opening-send.ts` | 91 |
+| `upstream/src/shared/agent-session/view/revised-in-place-lists.ts` | 已删除 | `src/shared/agent-session/view/revised-in-place-lists.ts` | 44 |
+| `upstream/src/shared/bots/bot-group-command-schemas.ts` | 已删除 | `src/shared/bots/bot-group-command-schemas.ts` | 74 |
+| `upstream/src/shared/bots/bot-group-journal.ts` | 已删除 | `src/shared/bots/bot-group-journal.ts` | 175 |
+| `upstream/src/shared/bots/bot-group-mentions.ts` | 已删除 | `src/shared/bots/bot-group-mentions.ts` | 315 |
+| `upstream/src/shared/bots/bot-group-record-schema.ts` | 已删除 | `src/shared/bots/bot-group-record-schema.ts` | 160 |
+| `upstream/src/shared/bots/bot-group-schema.ts` | 已删除 | `src/shared/bots/bot-group-schema.ts` | 135 |
+| `upstream/src/shared/bots/bot-group.ts` | 已删除 | `src/shared/bots/bot-group.ts` | 189 |
+| `upstream/src/shared/file-links/file-uri-path.ts` | 已删除 | `src/shared/file-links/file-uri-path.ts` | 78 |
+| `upstream/src/shared/native-chat/attachments/native-chat-image-reference.ts` | 已删除 | `src/shared/native-chat/attachments/native-chat-image-reference.ts` | 53 |
+| `upstream/src/shared/native-chat/input/composer/agent-image-paste.ts` | 已删除 | `src/shared/native-chat/input/composer/agent-image-paste.ts` | 76 |
+| `upstream/src/shared/native-chat/transcript/pending-sends/native-chat-send-order.ts` | 已删除 | `src/shared/native-chat/transcript/pending-sends/native-chat-send-order.ts` | 25 |
+| `upstream/src/shared/native-chat/transcript/turns/native-chat-live-turn-membership.ts` | 已删除 | `src/shared/native-chat/transcript/turns/native-chat-live-turn-membership.ts` | 41 |
+| `upstream/src/shared/native-chat/transcript/turns/native-chat-messages-waiting-behind-live-turn.ts` | 已删除 | `src/shared/native-chat/transcript/turns/native-chat-messages-waiting-behind-live-turn.ts` | 91 |
+| `upstream/src/shared/native-chat/transcript/turns/native-chat-provider-turn-start.ts` | 已删除 | `src/shared/native-chat/transcript/turns/native-chat-provider-turn-start.ts` | 21 |
+| `upstream/src/shared/native-chat/transcript/turns/native-chat-turn-grouping.ts` | 已删除 | `src/shared/native-chat/transcript/turns/native-chat-turn-grouping.ts` | 241 |
+| `upstream/src/shared/native-chat/transcript/turns/native-chat-turn-membership.ts` | 已删除 | `src/shared/native-chat/transcript/turns/native-chat-turn-membership.ts` | 342 |
+| `upstream/src/shared/native-chat/transcript/turns/native-chat-turn-row-attribution.ts` | 已删除 | `src/shared/native-chat/transcript/turns/native-chat-turn-row-attribution.ts` | 46 |
+| `upstream/src/shared/terminal/input/image-paste-following-text.ts` | 已删除 | `src/shared/terminal/input/image-paste-following-text.ts` | 27 |

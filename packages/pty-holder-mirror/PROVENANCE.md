@@ -1,6 +1,6 @@
 # HOST-3 PROVENANCE
 
-Orca 源码以 MIT 授权复制，固定 `stablyai/orca@60f0d45851bd1ec1c630dc151082478f205988b6`。除 LICENSE 外，每个复制文件有 SPDX、版权、提交及源路径。镜像包现保留 87 个 Orca 源文件，其中 29 个正文原样，58 个裁剪或重接导入。
+Orca 源码以 MIT 授权复制，固定 `stablyai/orca@60f0d45851bd1ec1c630dc151082478f205988b6`。除 LICENSE 外，每个复制文件有 SPDX、版权、提交及源路径。镜像包现保留 85 个 Orca 源文件，其中 28 个正文原样，57 个裁剪或重接导入。
 
 上游 blob 没有变化的复制件沿用原文件头的出处提交。
 
@@ -81,7 +81,6 @@ R3 复审前，Super（hc `t46x`）批准生产胶水净增不超过 35 行及�
 | `vendor/src/main/daemon/launch/daemon-legacy-process-liveness.ts` | 裁剪 | `src/main/daemon/launch/daemon-legacy-process-liveness.ts` · 保留严格异步 PID 证据检查，复用 L0 路径和 errno 分类；裁去非严格同步版本。 |
 | `vendor/src/main/daemon/providers/adapter/daemon-preserved-endpoint-loss.ts` | 裁剪 | `src/main/daemon/providers/adapter/daemon-preserved-endpoint-loss.ts` · 删 PID 探测辅助函数，保留上游可中止重探与连续死亡判定；加 retryOn 回调让镜像在预算、拒绝或代际不符时结束本连接。 |
 | `vendor/src/main/daemon/providers/adapter/daemon-pty-adapter.ts` | 裁剪 | `src/main/daemon/providers/adapter/daemon-pty-adapter.ts` · 整文件复制后，留 setupEventRouting 的流事件解码与 rawLength/seq/变换元数据；去 Electron、WSL、terminal limit 与应用状态接线。 |
-| `vendor/src/main/daemon/providers/adapter/daemon-pty-daemon-recovery.ts` | 裁剪 | `src/main/daemon/providers/adapter/daemon-pty-daemon-recovery.ts` · 去桌面应用继承、终端数量设置、启动替换、平台探活、重生和单写历史锁；留上游恢复去重与撤销片段供对照，运行入口改接 preserved endpoint 原件。 |
 | `vendor/src/main/daemon/providers/adapter/daemon-pty-input-closed-incarnations.ts` | 原样 | `src/main/daemon/providers/adapter/daemon-pty-input-closed-incarnations.ts` · 上游原样记录 inputClosed 与 incarnation，覆盖 attach reply 前的关闭竞态。 |
 | `vendor/src/main/daemon/providers/adapter/daemon-pty-provider-sequence.ts` | 裁剪 | `src/main/daemon/providers/adapter/daemon-pty-provider-sequence.ts` · 返回值用结构类型替代桌面 PtySpawnResult 引用；保留 attach/reset 与快照 sequence 判断。 |
 | `vendor/src/main/daemon/providers/routing/daemon-legacy-adapters.ts` | 裁剪 | `src/main/daemon/providers/routing/daemon-legacy-adapters.ts` · 保留上游历史协议枚举、按代定位、探测与留存逻辑；用共享 L0 判明 missing/refused/unknown，去掉清理与桌面 adapter 生成，接入当前代和各代的镜像角色选项。 |
@@ -106,7 +105,6 @@ R3 复审前，Super（hc `t46x`）批准生产胶水净增不超过 35 行及�
 | `vendor/src/shared/file-content/node-bounded-file-reader.ts` | 原样 | `src/shared/file-content/node-bounded-file-reader.ts` · 正文逐字节一致，增补 MIT 及来源头。 |
 | `vendor/src/shared/file-write/windows-retry-file-operations.ts` | 原样 | `src/shared/file-write/windows-retry-file-operations.ts` · 正文逐字节一致，增补 MIT 及来源头。 |
 | `vendor/src/shared/file-write/windows-transient-lock-removal.ts` | 原样 | `src/shared/file-write/windows-transient-lock-removal.ts` · 正文逐字节一致，增补 MIT 及来源头。 |
-| `vendor/src/shared/git/commands/git-command-classification.ts` | 原样 | `src/shared/git/commands/git-command-classification.ts` · 正文逐字节一致，增补 MIT 及来源头。 |
 | `vendor/src/shared/open-directory.ts` | 原样 | `src/shared/open-directory.ts` · 正文逐字节一致，增补 MIT 及来源头。 |
 | `vendor/src/shared/program-status/protocol.ts` | 裁剪 | `src/shared/program-status/protocol.ts` · 仅重接相对导入、共享 HOST-1 类型/协议和独立 Node 入口所需的 .ts 后缀。 |
 | `vendor/src/shared/program-status/query-responder.ts` | 裁剪 | `src/shared/program-status/query-responder.ts` · 仅重接相对导入、共享 HOST-1 类型/协议和独立 Node 入口所需的 .ts 后缀。 |
@@ -128,3 +126,22 @@ R3 复审前，Super（hc `t46x`）批准生产胶水净增不超过 35 行及�
 | `vendor/src/shared/terminal/stream/terminal-multiplex-flow-control.ts` | 原样 | `src/shared/terminal/stream/terminal-multiplex-flow-control.ts` · 正文逐字节一致，增补 MIT 及来源头。 |
 | `vendor/src/shared/terminal/viewport/terminal-line-applied-columns.ts` | 原样 | `src/shared/terminal/viewport/terminal-line-applied-columns.ts` · 正文逐字节一致，增补 MIT 及来源头。 |
 | `vendor/src/shared/text/utf8-byte-limits.ts` | 原样 | `src/shared/text/utf8-byte-limits.ts` · 正文逐字节一致，增补 MIT 及来源头。 |
+
+## CUBE-V2-FIX-3 可达性清理
+
+共删除 2 个复制文件、242 物理行。行数包含来源头、空行和注释。按实际引用合并 TypeScript 文件列表和 esbuild 输入元数据，检查 holder 的包入口与服务入口、protocol 和 write 的包入口，以及 mirror 的 CLI 入口与经 `tsImport` 启动的 TS 文件。自动回归实际引用的复制件也计为使用。
+
+现有回归单独使用以下复制件。
+
+- `vendor/src/main/daemon/history/restoration/terminal-checkpoint-serializer.ts`
+- `vendor/src/main/daemon/history/storage/history-manager.ts`
+- `vendor/src/main/daemon/history/storage/terminal-history-manager-options.ts`
+- `vendor/src/main/daemon/history/storage/terminal-history-mutation-tracker.ts`
+- `vendor/src/main/daemon/history/storage/terminal-history-recovery-freezes.ts`
+- `vendor/src/main/daemon/history/storage/terminal-history-session-files.ts`
+- `vendor/src/main/daemon/history/storage/terminal-history-session-writer.ts`
+
+| 包内路径 | 状态 | Orca 源路径 | 删除行数 |
+| --- | --- | --- | ---: |
+| `vendor/src/main/daemon/providers/adapter/daemon-pty-daemon-recovery.ts` | 已删除 | `src/main/daemon/providers/adapter/daemon-pty-daemon-recovery.ts` | 60 |
+| `vendor/src/shared/git/commands/git-command-classification.ts` | 已删除 | `src/shared/git/commands/git-command-classification.ts` | 182 |

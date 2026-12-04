@@ -13,7 +13,6 @@
 | `protocol/daemon-checkpoint-file.ts` | 原样 | `src/main/daemon/protocol/daemon-checkpoint-file.ts` | 仅来源头／目录导入。 |
 | `protocol/daemon-create-or-attach-result.ts` | 原样 | `src/main/daemon/protocol/daemon-create-or-attach-result.ts` | 仅来源头／目录导入。 |
 | `protocol/daemon-errors.ts` | 原样 | `src/main/daemon/protocol/daemon-errors.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-fenced-kill-request.ts` | 原样 | `src/main/daemon/protocol/daemon-fenced-kill-request.ts` | 仅来源头／目录导入。 |
 | `protocol/daemon-foreground-process-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-foreground-process-protocol.ts` | 仅来源头／目录导入。 |
 | `protocol/daemon-hello-protocol.ts` | 裁剪 | `src/main/daemon/protocol/daemon-hello-protocol.ts` | 追加 63 在 hello 协商新增可选的 terminalSendReceipts。 |
 | `protocol/daemon-history-replay-pty.ts` | 原样 | `src/main/daemon/protocol/daemon-history-replay-pty.ts` | 仅来源头／目录导入。 |
@@ -22,7 +21,6 @@
 | `protocol/daemon-provider-process-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-provider-process-protocol.ts` | 仅来源头／目录导入。 |
 | `protocol/daemon-provider-relay-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-provider-relay-protocol.ts` | 仅来源头／目录导入。 |
 | `protocol/daemon-pty-owner-query-protocol.ts` | 原样 | `src/main/daemon/protocol/daemon-pty-owner-query-protocol.ts` | 仅来源头／目录导入。 |
-| `protocol/daemon-pty-router-events.ts` | 原样 | `src/main/daemon/protocol/daemon-pty-router-events.ts` | 仅来源头／目录导入。 |
 | `protocol/daemon-pty-size.ts` | 原样 | `src/main/daemon/protocol/daemon-pty-size.ts` | 仅来源头／目录导入。 |
 | `protocol/daemon-rpc-contract.ts` | 原样 | `src/main/daemon/protocol/daemon-rpc-contract.ts` | 仅来源头／目录导入。 |
 | `protocol/daemon-session-info.ts` | 原样 | `src/main/daemon/protocol/daemon-session-info.ts` | 仅来源头／目录导入。 |
@@ -117,7 +115,6 @@
 | `upstream/src/shared/terminal/pty/admission/spawn-admission-contract.ts` | 原样 | `src/shared/terminal/pty/admission/spawn-admission-contract.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-owner-color-query-colors.ts` | 裁剪 | `src/shared/terminal/pty/ingress/pty-owner-color-query-colors.ts` | 由同一个 Orca 默认深色主题条目提取颜色，去掉未使用的桌面/插件全局设置依赖；保留原 OSC 颜色查验。 |
 | `upstream/src/shared/terminal/pty/ingress/pty-startup-ingress-intent.ts` | 原样 | `src/shared/terminal/pty/ingress/pty-startup-ingress-intent.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/lifecycle/pty-fenced-termination.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-fenced-termination.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/pty-incarnation.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-incarnation.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/pty-owner-backend.ts` | 原样 | `src/shared/terminal/pty/lifecycle/pty-owner-backend.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/lifecycle/pty-write-settlement.ts` | 裁剪 | `src/shared/terminal/pty/lifecycle/pty-write-settlement.ts` | 保留写入接收、拒绝及结果不确定的结算契约，删编排邮箱举例。 |
@@ -140,3 +137,15 @@
 | `write-receipts.ts` | 裁剪 | HOST-2 回执模块 | 提取共享类型。 |
 | `write-port.ts`、`terminal-send-contract.ts` | 胶水 | Super 追加 63、64 | 共享接口和结果类型。 |
 | `index.ts`、`package.json`、`package-lock.json` | 胶水 | 包装与依赖接线 | 导出共享入口与类型依赖。 |
+
+## CUBE-V2-FIX-3 可达性清理
+
+共删除 3 个复制文件、118 物理行。行数包含来源头、空行和注释。按实际引用合并 TypeScript 文件列表和 esbuild 输入元数据，检查 holder 的包入口与服务入口、protocol 和 write 的包入口，以及 mirror 的 CLI 入口与经 `tsImport` 启动的 TS 文件。自动回归实际引用的复制件也计为使用。
+
+包内通配子路径供现有引用解析。可达性以被实际引用的子路径为准。
+
+| 包内路径 | 状态 | Orca 源路径 | 删除行数 |
+| --- | --- | --- | ---: |
+| `protocol/daemon-fenced-kill-request.ts` | 已删除 | `src/main/daemon/protocol/daemon-fenced-kill-request.ts` | 46 |
+| `protocol/daemon-pty-router-events.ts` | 已删除 | `src/main/daemon/protocol/daemon-pty-router-events.ts` | 26 |
+| `upstream/src/shared/terminal/pty/lifecycle/pty-fenced-termination.ts` | 已删除 | `src/shared/terminal/pty/lifecycle/pty-fenced-termination.ts` | 46 |

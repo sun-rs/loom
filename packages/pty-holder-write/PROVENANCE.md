@@ -91,3 +91,16 @@ Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。�
 | `tsconfig.json` | 胶水 | 本卡类型检查，通过 npm 的同仓共享协议包解析契约。 |
 | `PROVENANCE.md` | 胶水 | 逐文件来源和裁剪依据。 |
 | `REPORT.md` | 胶水 | 范围、验证及缺口。 |
+
+## CUBE-V2-FIX-3 可达性清理
+
+共删除 0 个复制文件、0 物理行。行数包含来源头、空行和注释。按实际引用合并 TypeScript 文件列表和 esbuild 输入元数据，检查 holder 的包入口与服务入口、protocol 和 write 的包入口，以及 mirror 的 CLI 入口与经 `tsImport` 启动的 TS 文件。自动回归实际引用的复制件也计为使用。
+
+包内通配子路径供现有引用解析。可达性以被实际引用的子路径为准。
+
+`test/prepare-node-pty.ts` 由 `postinstall` 调用。
+
+现有回归单独使用以下复制件。
+
+- `upstream/src/shared/terminal/input/terminal-cursor-line-context.ts`
+- `upstream/src/shared/terminal/input/terminal-grid-cursor-line-context.ts`

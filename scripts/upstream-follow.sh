@@ -11,8 +11,10 @@ if [[ "${1:-}" != --test-only ]]; then
   orca_tip=$(git -C "$orca_checkout" rev-parse --verify 'origin/main^{commit}')
   printf 'Orca tip: %s\n' "$orca_tip"
 
-  # Compare upstream blobs. Local differences also include the intentional package crops.
-  python3 - "$orca_checkout" "$orca_tip" "${ORCA_BASE:-}" <<'PY'
+  # Compare only retained, tracked copies. Keep the count used in the metadata
+  # on stdout and send the comparison report to stderr.
+  retained_pty_copies=$(python3 - "$orca_checkout" "$orca_tip" "${ORCA_BASE:-}" <<'PY'
+import json
 import re
 import subprocess
 import sys
@@ -22,6 +24,8 @@ from pathlib import Path
 
 orca, tip, base_override = sys.argv[1:]
 source_header = re.compile(r'(?m)^\s*(?://|\*)\s*(?:Orca [a-f0-9]{7,40}|Source):\s+(src/\S+)')
+pty_packages = {'pty-holder', 'pty-holder-protocol', 'pty-holder-write', 'pty-holder-mirror'}
+retained_pty_copies = {}
 
 @cache
 def blobs(revision):
@@ -39,17 +43,17 @@ for provenance in sorted(Path('packages').glob('*/PROVENANCE.md')):
     if package.name == 'cube-chat':
         continue  # Its vendored Pi release is pinned independently of Orca.
     document = provenance.read_text()
-    orca_pin = re.search(r'(?im)^.*\borca\b[^\n]*?\b([a-f0-9]{40})\b', document)
+    orca_pin = re.search(r'(?i)\borca\b[^\n。]*?\b([a-f0-9]{40})\b', document)
     if orca_pin is None:
         continue
     base = base_override or orca_pin[1]
     before, after = blobs(base), blobs(tip)
     upstream_paths = before.keys() | after.keys()
     tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', str(package)], text=True)
+    retained = {Path(filename) for filename in tracked.split('\0') if filename and Path(filename).is_file()}
     sources = {}
     files_by_name = defaultdict(list)
-    for filename in tracked.rstrip('\0').split('\0'):
-        local = Path(filename)
+    for local in retained:
         relative = local.relative_to(package)
         files_by_name[local.name].append(local)
         if local.name in ('LICENSE', 'ORCA-LICENSE'):
@@ -71,26 +75,33 @@ for provenance in sorted(Path('packages').glob('*/PROVENANCE.md')):
         columns = line.split('|')[1:-1]
         if len(columns) < 3:
             continue
-        local_name, _, source = columns[:3]
+        local_name, status, source = columns[:3]
+        if '删除' in status or '整文件删除' in line:
+            continue
         source = source.strip().split(' · ', 1)[0].strip('\x60')
         if source not in upstream_paths:
             continue
         local_name = local_name.strip().strip('\x60')
         local = package / local_name
-        if local.is_file():
+        if local in retained:
             sources[local] = source
-        elif len(files_by_name[local_name]) == 1:
+        elif local.parent == package and len(files_by_name[local_name]) == 1:
             sources[files_by_name[local_name][0]] = source
 
-    print(f'{package.name} ({base[:8]} → {tip[:8]}, {len(sources)} copies)')
+    if package.name in pty_packages:
+        retained_pty_copies[package.name] = sum(source != 'LICENSE' for source in sources.values())
+    print(f'{package.name} ({base[:8]} → {tip[:8]}, {len(sources)} copies)', file=sys.stderr)
     changed = 0
     for local, source in sorted(sources.items()):
         if before.get(source) != after.get(source):
             status = 'D' if source not in after else 'A' if source not in before else 'M'
-            print(f'  {status} {local} <- {source}')
+            print(f'  {status} {local} <- {source}', file=sys.stderr)
             changed += 1
-    print(f'  {changed} upstream changes')
+    print(f'  {changed} upstream changes', file=sys.stderr)
+
+print(json.dumps(retained_pty_copies, sort_keys=True))
 PY
+  )
 fi
 
 # Local file: links resolve imports from their own package directories.
@@ -99,13 +110,14 @@ for lock in packages/*/package-lock.json; do
 done
 
 if [[ "${1:-}" != --test-only ]]; then
-  node --input-type=module <<'JS'
+  node --input-type=module - "$retained_pty_copies" <<'JS'
 import { readFileSync, writeFileSync, globSync } from 'node:fs';
 const lock = JSON.parse(readFileSync('packages/cube/package-lock.json', 'utf8'));
 const packages = Object.fromEntries(globSync('packages/*/PROVENANCE.md').sort().map(path => [path.split('/')[1], path]));
 // The fetched tip is for comparison. The applied baseline is recorded in PROVENANCE.
 const orca = readFileSync(packages['pty-holder'], 'utf8').match(/stablyai\/orca@([a-f0-9]{40})/)[1];
-const upstream = { oar: lock.packages['node_modules/@botiverse/oar'].version, orca, syncedAt: new Date().toISOString(), packages };
+const orcaPtyCopies = JSON.parse(process.argv[2]);
+const upstream = { oar: lock.packages['node_modules/@botiverse/oar'].version, orca, syncedAt: new Date().toISOString(), packages, orcaPtyCopies };
 writeFileSync('UPSTREAM.json', JSON.stringify(upstream, null, 2) + '\n');
 JS
 fi
