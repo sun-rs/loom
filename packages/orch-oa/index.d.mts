@@ -152,7 +152,8 @@ export interface RemindersController {
   cards?: CardController;
   add<Owner extends TodoOwner>(input: AddInput & { owner: Owner }): Todo & { owner: Owner };
   done(id: string, reason: string): Todo | null;
-  list(options?: Page & { owner?: string | readonly string[]; all?: boolean; overdue?: boolean }): { count: number; overdue: number; items: Summary[] };
+  list(options?: Page & { owner?: string | readonly string[]; all?: boolean; overdue?: boolean;
+    filter?: (todo: Readonly<Todo>) => boolean }): { count: number; overdue: number; items: Summary[] };
   show(id: string): Todo | null;
   history(options?: Page): { count: number; items: Todo[] };
   bind(key: Binding, afterCursor?: number): () => void;

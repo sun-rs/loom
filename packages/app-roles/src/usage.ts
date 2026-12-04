@@ -57,6 +57,8 @@ function readTurns(history: History, key: RoleBinding['key']) {
     }
     const { spanId, receivedAt } = record;
     const start = (id: string) => {
+      // A cumulative sample can anchor the next turn only after an observed preceding turn.
+      if (current && (!current.ended || !current.after || current.gap)) total = undefined;
       const turn: Turn = { id, at: receivedAt, cursor: row.cursor, ended: false, gap: false, before: total,
         calls: codex ? 0 : null };
       rows.set(id, turn);
@@ -74,7 +76,7 @@ function readTurns(history: History, key: RoleBinding['key']) {
     const sample = events.find(event => event.kind === 'usage')?.usage.tokens;
     const priorTurn = spanId && spans.get(spanId);
     if (priorTurn && priorTurn !== current) {
-      if (sample && (sample.input !== total?.input || sample.output !== total?.output)) {
+      if (sample && (sample.input !== priorTurn.after?.input || sample.output !== priorTurn.after?.output)) {
         priorTurn.gap = coverageGap = true;
         if (current) current.gap = true;
         total = undefined;
@@ -157,19 +159,21 @@ export function createUsageMeter(project: string, database: string, history: His
         if (run !== undefined && runId !== run) return [];
         const { rows, coverageGap } = readTurns(history, key);
         if (coverageGap) gaps.add(role);
-        return rows.filter(turn => turn.at >= since && turn.at < until).map(turn => ({
-          project, runId, role, slot: id, turn: turn.span ?? turn.id, at: turn.at,
-          requests: turn.ended && !turn.gap && turn.callCursor !== undefined ? turn.calls : null,
-          tokens: tokensBetween(turn),
-          source: { key, turnCursor: turn.cursor, tokenCursor: turn.sourceCursor, requestCursor: turn.callCursor },
-        }));
+        return rows.filter(turn => turn.at >= since && turn.at < until).map(turn => {
+          const tokens = tokensBetween(turn);
+          return { project, runId, role, slot: id, turn: turn.span ?? turn.id, at: turn.at,
+            requests: turn.ended && !turn.gap && turn.callCursor !== undefined ? turn.calls : null,
+            tokens, coverageGap: tokens.input === null || tokens.output === null,
+            source: { key, turnCursor: turn.cursor, tokenCursor: turn.sourceCursor, requestCursor: turn.callCursor },
+          };
+        });
       });
       const byRole = roles.map(role => {
         const rows = turns.filter(turn => turn.role === role);
         const sumKnown = (values: (number | null)[]) => gaps.has(role) ? null : sum(values);
         const tokens = Object.fromEntries(tokenFields.map(field => [field, sumKnown(rows.map(row => row.tokens[field]))])) as Tokens;
         return { role, turns: rows.length, requests: sumKnown(rows.map(row => row.requests)), tokens,
-          rawTokens: sum([tokens.input, tokens.output]), coverageGap: gaps.has(role) };
+          rawTokens: sum([tokens.input, tokens.output]), coverageGap: gaps.has(role) || rows.some(row => row.coverageGap) };
       });
       return { project, turns, byRole };
     },
