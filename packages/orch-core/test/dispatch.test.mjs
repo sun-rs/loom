@@ -55,6 +55,11 @@ test('claims a task, exchanges mailbox messages and settles in the same database
   const report = { taskId, dispatchId: dispatch.id, outcome: 'succeeded', result: reply.message.body, callerEvidence }
   assert.equal(db.settleWorkerReport(report).action, 'settled')
   assert.equal(db.getTask(taskId).result, 'Proceed')
+  const events = db.events.read()
+  assert.deepEqual(events.map(event => event.type), [
+    'dispatch.claimed', 'question.opened', 'question.answered', 'dispatch.settled'
+  ])
+  assert(events.every(event => event.taskId === taskId && event.dispatchId === dispatch.id))
 })
 
 for (const pendingMail of [[], ['next', 'last']]) {
@@ -309,6 +314,10 @@ test('records each proven start failure once and opens the circuit on the third 
     [['dispatch.failed', 1], ['dispatch.failed', 2], ['dispatch.failed', 3], ['circuit_broken', 3]])
   assert.deepEqual(db.listDispatchFailureFacts(facts[2].sequence), [facts[3]])
   assert.equal(new Set(facts.map(fact => fact.event_id)).size, 4)
+  const events = db.events.read().filter(event => event.dispatchId === retryOf)
+  assert.deepEqual(events.map(event => event.type).sort(),
+    ['dispatch.circuit_broken', 'dispatch.claimed', 'dispatch.failed', 'dispatch.settled'])
+  assert.equal(events.find(event => event.type === 'dispatch.circuit_broken').reason, 'refused 3')
 })
 
 test('keeps a committed first result and its failure fact across database reopen', t => {

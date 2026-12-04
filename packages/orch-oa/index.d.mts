@@ -1,9 +1,11 @@
-import type { Address, Binding, DeliveryController, DeliveryEvent, Receipt } from '@loom/orch-delivery';
+import type { DispatchSessionAddress as Address, OrchestrationDb } from '@loom/orch-core';
 import type { HistReader } from '@loom/cube-hist';
 import type { createCubeState } from '@loom/cube-state';
 
+type Binding = Address & { openId: string };
+
 export type OwnerContext = {
-  type: 'blocked' | 'monitor-working';
+  type: 'blocked' | 'monitor-working' | 'dispatch-working' | 'mail-working';
   address: Address;
   defaultOwner: Address;
   stage: string;
@@ -30,7 +32,7 @@ export type Todo = {
   object?: readonly unknown[];
   deliveryId?: string;
   requestId?: string;
-  evidence?: Receipt | { openId: string; cursor: number; durable: boolean };
+  evidence?: { openId: string; cursor: number; durable?: boolean };
   cause?: string;
   pausedReason?: string;
   reachedDueAt?: number;
@@ -49,7 +51,7 @@ export type ReminderEvent = { id: string; owner: Address; at: number } & (
   { type: 'reminded' | 'escalated'; target: Address; deliveryId: string }
 );
 export type IncidentRecipient = Address | 'user';
-export type IncidentKind = 'exited' | 'error' | 'blocked' | 'delivery-failed' | 'todo-overdue';
+export type IncidentKind = 'exited' | 'error' | 'blocked' | 'delivery-failed' | 'dispatch-failed' | 'todo-overdue';
 export type IncidentNotice = {
   id: string;
   incidentId: string;
@@ -89,7 +91,7 @@ export type IncidentOptions = ({ peer: Address | ((owner: Address) => Address); 
 };
 export interface IncidentController {
   list(): Incident[];
-  ack(incidentId: string, by: IncidentRecipient): boolean;
+  ack(incidentId: string, by: IncidentRecipient, notice: { tier: number; noticeId: string }): boolean;
   resolve(incidentId: string, reason: string): boolean;
 }
 export type CardsOptions = { reviewMs?: number; forgottenMs?: number };
@@ -104,9 +106,9 @@ export type Card = NewCard & {
 };
 type CardList = { count: number; ids: string[] };
 export interface CardController {
-  add(input: NewCard): Card;
+  add(input: NewCard & { runId?: string; taskId?: string }): Card;
   note(id: string, note: string): Card | null;
-  close(id: string, reason: CardCloseReason): Card | null;
+  close(id: string, reason: CardCloseReason, by: Address): Card | null;
   show(id: string): Card | null;
   list(options?: { json?: false; offset?: number }): string;
   list(options: { json: true; offset?: number }): CardList;
@@ -132,7 +134,7 @@ export type RemindersOptions = {
 export type Options = RemindersOptions & {
   state: Pick<ReturnType<typeof createCubeState>, 'ready' | 'get' | 'snapshot' | 'subscribe'>;
   history: Pick<HistReader, 'read'>;
-  delivery: Pick<DeliveryController, 'send' | 'query'>;
+  core: OrchestrationDb;
 };
 type AddInput = { owner: Address; subject: string; type?: string; stage?: string;
   stageStartedAt?: number; dedupeKey?: string } &
@@ -149,7 +151,6 @@ export interface RemindersController {
   list(options?: Page): { count: number; overdue: number; items: Summary[] };
   show(id: string): Todo | null;
   history(options?: Page): { count: number; items: Todo[] };
-  onDeliveryEvent(event: DeliveryEvent): void;
   bind(key: Binding, afterCursor?: number): () => void;
   close(): void;
 }

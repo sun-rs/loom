@@ -7,7 +7,7 @@
   "exports": { ".": "./index.mjs" },
   "scripts": { "test": "node --test test/*.test.mjs" },
   "dependencies": {
-    "@loom/orch-delivery": "file:../orch-delivery",
+    "@loom/orch-core": "file:../orch-core",
     "@loom/cube-hist": "file:../cube-hist",
     "@loom/cube-state": "file:../cube-state"
   }

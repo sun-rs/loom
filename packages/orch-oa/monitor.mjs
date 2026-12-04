@@ -12,7 +12,7 @@ const resolves = (watch, { body: record }) => record.sessionId === watch.session
   record.kind === 'frame' && record.body.events.some(event =>
     event.kind === 'app_request_cancelled' && event.requestId === watch.requestId));
 
-export function createDeliveryMonitor(store, delivery, { history, blockTimes, workingMs, escalateTo, escalateMs }) {
+export function createDeliveryMonitor(store, managesTurn, { history, blockTimes, workingMs, escalateTo, escalateMs }) {
   const live = new Map();
   const coverage = key => live.get(addressOf(key));
 
@@ -45,7 +45,7 @@ export function createDeliveryMonitor(store, delivery, { history, blockTimes, wo
     binding.cursor = row.cursor;
   }
 
-  function project(row, binding, records = [], finish) {
+  function project(row, binding, records, finish) {
     const previous = store.monitor.all().filter(watch => addressOf(watch.address) === addressOf(row));
     const ended = row.status === 'exited' || row.status === 'released';
     const starts = row.pendingRequests.length || previous.some(watch => watch.type === 'blocked') ?
@@ -89,24 +89,25 @@ export function createDeliveryMonitor(store, delivery, { history, blockTimes, wo
     }
 
     const turn = row.currentTurn;
-    const record = turn?.inputId && delivery.query({ to: address }).find(record =>
-      record.attempts.some(attempt => attempt.inputId === turn.inputId && attempt.baseline.openId === row.openId));
-    const notification = record && record.id.startsWith(reminderPrefix);
-    if (!notification && !ended) for (const request of row.pendingRequests) {
+    const managed = managesTurn(row.openId, turn?.inputId);
+    if (!ended && !managed?.startsWith(reminderPrefix)) for (const request of row.pendingRequests) {
       if (request.kind === 'approval' || request.kind === 'question') watch('blocked', request.requestId,
         request.seq, request.kind === 'approval' ? '权限审批' : '问题待答', blockTimes[request.kind],
-        { requestId: request.requestId, sessionId: request.sessionId });
+        { requestId: request.requestId, sessionId: request.sessionId, inputId: turn?.inputId, openId: row.openId });
     }
-    if (turn && !notification && (!record || record.started)) {
-      watch('monitor-working', record?.id ?? turn.requestId ?? turn.inputId ?? addressOf(row),
-        turn.sinceSeq, '工作超时', workingMs, { receipt: record?.started, deliveryId: record?.id, escalateTo, escalateMs });
+    if (turn && !managed) {
+      watch('monitor-working', turn.requestId ?? turn.inputId ?? addressOf(row),
+        turn.sinceSeq, '工作超时', workingMs, { inputId: turn.inputId, openId: row.openId, escalateTo, escalateMs });
     }
     for (const old of previous) if (old.type !== 'blocked' && !seen.has(old.id)) store.monitor.remove(old.id);
   }
 
   function reconcile(now, open, finish) {
     let next = Infinity;
-    const watches = store.monitor.all();
+    const watches = store.monitor.all().filter(watch => {
+      const managed = managesTurn(watch.openId, watch.inputId);
+      return !managed || watch.type === 'blocked' && !managed.startsWith(reminderPrefix);
+    });
     const paused = (fields, watch) => {
       const binding = coverage(fields.address);
       const reason = coveragePause(binding, fields.pausedReason ?? '会话未挂接');
@@ -131,10 +132,5 @@ export function createDeliveryMonitor(store, delivery, { history, blockTimes, wo
     return next;
   }
 
-  function deliveryStarted(key) {
-    const binding = coverage(key);
-    if (binding?.current && !binding.reason) project(binding.current, binding);
-  }
-
-  return { observe, bind, coverage, reconcile, deliveryStarted };
+  return { observe, bind, coverage, reconcile };
 }

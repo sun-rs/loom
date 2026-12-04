@@ -1,3 +1,22 @@
+## ORCH-OA-REWIRE-1
+
+`createCubeReminders({ core, state, history, directory, sender, ...options })` 启动后按 OA SQLite 水位补读 Orca outbox。阶段投影、事件去重和水位同事务提交。实时唤醒覆盖进程内连接，重启时直接补读已提交事件。工作和投递待办在会话代次缺证时暂停，同代证据恢复后沿用原期限。
+
+通知以 OA 稳定 ID 写入当前 Dispatch 或协调者 Run 的 Orca 邮箱。事故收到对应地址的收件、开轮或完成凭据后启动确认时钟。确认用 `ack(incidentId, by, { tier, noticeId })`，超时只升一次档。
+
+`cards.add({ id, title, taskPath, owner, runId })` 在 Run 下创建 Task。传入 `taskId` 可关联已有 Task。任务卡以当前派发和 Orca 已结算结果推导状态。`cards.close(id, 'accepted' | 'dropped', owner)` 需要负责人地址，`accepted` 要求当前处于验收。文本和 JSON 开放卡列表每页至多 1 KiB。
+
+| 验证 | 结果 |
+| --- | --- |
+| `npm test --prefix packages/orch-core` | 12 个上游套件 47 项通过，本地 23 项通过 |
+| `npm test --prefix packages/orch-oa` | 22 项通过，邮件阶段通过合成 outbox 事件验证 |
+| `node --test scripts/cube-dependencies.test.mjs` | 2 项通过 |
+| `./scripts/upstream-follow.sh --test-only` | 其余包通过。旧组合根仍引用已删除的 `onDeliveryEvent` 和 `delivery` OA 参数，待与并行传输卡的组合根合流后复验 |
+
+历史卡片和投递账本按任务卡裁决留档。组合根接线和实传输联测由并行传输卡与合流阶段负责。
+
+---
+
 CUBE-CARDS-1 将任务卡接入同一份 OA 账本，由投递回执推进状态，并复用 OA 督办验收与遗忘。
 
 ## CUBE-CARDS-1

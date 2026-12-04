@@ -143,3 +143,15 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `test/coordinator.test.mjs` | 胶水 | — | 用 orch-session 名册及 SQLite 覆盖依赖、门禁、在途限制、退出回收和熔断 |
 | `test/orca-original/src/main/runtime/orchestration/db/orchestration-db-perf-contracts.performance.test.ts` | 原样 | `src/main/runtime/orchestration/db/orchestration-db-perf-contracts.performance.test.ts` | 保留含 DAG 收敛用例的完整上游套件 |
 | `test/orca-original/run-dag.sh` | 胶水 | — | 校验基线并在本卡隔离目录复验完整原测 |
+
+## ORCH-OA-REWIRE-1
+
+| 本地文件 | 分类 | 说明 |
+| --- | --- | --- |
+| `src/index.ts` | 胶水 | 导出统一事件类型 |
+| `upstream/src/main/runtime/orchestration/db/orchestration-events.ts` | 胶水 | 统一追加、按序补读、活动时间和同进程唤醒 |
+| `upstream/src/main/runtime/orchestration/db/schema/orchestration-events-sql.ts` | 胶水 | 在业务行变更所在事务追加派发、问答和门禁事实 |
+| `test/dispatch.test.mjs` | 本地测试 | 验证派发结算、问答及熔断事件 |
+| `test/orchestration-db.test.mjs` | 本地测试 | 验证回滚、跨连接唤醒、分页水位与重开 |
+
+传输端在自己的事务调用 `db.events.append(event)`。邮件对象 ID 是 Orca message ID，尝试 ID 是冻结的 input ID。事件携带业务阶段时间 `at`，已知代次、`openId`、收件人及证据游标随事件落库。`mail.accepted` 表示通道受理，`mail.received`、`turn.started` 或 `turn.completed` 提供有效收件证据。消费方按 `sequence` 补读，以 `eventId` 幂等。

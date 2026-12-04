@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { OrchestrationDb, dispatchSessionAddress } from '@loom/orch-core';
 import { createCubeReminders, readCubeReminders } from '../index.mjs';
 
 const start = 1_800_000_000_000;
@@ -18,7 +19,6 @@ function fixture(t, options = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
   const directory = mkdtempSync(join(tmpdir(), 'cube-reminders-test-'));
   const listeners = new Set();
-  const records = new Map();
   const sent = [];
   const events = [];
   const errors = [];
@@ -37,36 +37,44 @@ function fixture(t, options = {}) {
       yield* entries.filter(entry => entry.cursor >= from && entry.cursor <= to);
     },
   };
-  const delivery = {
-    send(message) {
-      if (!records.has(message.id)) {
-        sent.push(message);
-        records.set(message.id, { ...message, status: 'queued', queuedAt: Date.now(), attempts: [] });
-      }
-      return records.get(message.id);
-    },
-    query(filter = {}) {
-      return [...records.values()].filter(record => Object.entries(filter).every(([name, value]) =>
-        name === 'to' ? record.to.nativeId === value.nativeId && record.to.runtime === value.runtime : record[name] === value));
-    },
+  const core = new OrchestrationDb(':memory:', {
+    resolveTarget: key => ({ kind: 'live', target: { key, cursor: 1 } }),
+    writer: ({ key }) => ({ key, channel: 'prompt' }),
+    authenticateCaller: key => ({ key }),
+  });
+  const runs = new Map(['sender', 'recipient', 'peer', 'super', 't1', 't2', 'handler', 'lead', 'escalation'].map(nativeId => {
+    const handle = dispatchSessionAddress(address(nativeId));
+    const run = core.createRun({ objective: nativeId, coordinatorHandle: handle, coordinatorOrcaSessionId: handle });
+    return [run.id, address(nativeId)];
+  }));
+  const run = core.listRuns().runs.find(run => run.objective === 'sender');
+  const insert = core.insertMessage.bind(core);
+  core.insertMessage = message => {
+    const row = insert(message);
+    if (message.id?.startsWith('agent-reminders:')) {
+      const dispatch = message.to.startsWith('dispatch:') && core.getDispatchContextById(message.to.slice(9));
+      const to = dispatch ? address(JSON.parse(dispatch.assignee_handle)[1]) : runs.get(message.runId);
+      sent.push({ id: message.id, text: message.body, to });
+    }
+    return row;
   };
   let service, current;
   let eventId = 0;
   function open() {
-    service = createCubeReminders({ directory, state, history, delivery, sender: address('OA'), onEvent: event => events.push(event),
+    service = createCubeReminders({ directory, state, history, core, sender: address('OA'), onEvent: event => events.push(event),
       onError: error => errors.push(error), ...options });
     return service;
   }
   t.after(() => {
     service?.close();
+    core.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { open, directory, delivery, records, sent, events, errors,
-    record(id, type, fields = {}) {
-      const record = { id, from, to, order: records.size + 1, queuedAt: Date.now(), attempts: [], ...records.get(id), status: type, ...fields };
-      records.set(id, record);
-      const event = { eventId: ++eventId, id, type, at: Date.now(), record };
-      service.onDeliveryEvent(event);
+  return { open, directory, core, run, sent, events, errors,
+    emit(type, objectId, fields = {}) {
+      const event = { eventId: String(++eventId), type, objectId, at: Date.now(), from, to,
+        attemptId: objectId, openId: key.openId, generation: 1, ...fields };
+      core.transaction(() => core.events.append(event));
       return event;
     },
     row(status, fields = {}, raw = true, record = {}) {
@@ -81,10 +89,13 @@ function fixture(t, options = {}) {
   };
 }
 
+const ack = (incidents, incident, by, tier = incident.tier) =>
+  incidents.ack(incident.id, by, { tier, noticeId: incident.notices[tier].id });
+
 const incidentOptions = { peer: address('peer'), super: address('super'),
   healthAfter: 10, notifyDeliveryAfter: 20, confirmAfter: 12 };
 
-test('事故待办经 Delivery 首报，观察收件后按确认期升级，显式确认冻结升级', async t => {
+test('事故待办经 Orca 邮箱首报，观察收件后按确认期升级，显式确认冻结升级', async t => {
   const f = fixture(t, { incidents: incidentOptions });
   let reminders = f.open();
   const todo = reminders.add({ owner: to, subject: '待处理', delayMs: 1 });
@@ -98,7 +109,7 @@ test('事故待办经 Delivery 首报，观察收件后按确认期升级，显�
 
   await f.advance(5);
   const [notice] = first.notices;
-  f.record(notice.id, 'turn_started', { started: { at: Date.now() } });
+  f.emit('mail.received', notice.id);
   await flush();
   assert.equal(reminders.incidents.list()[0].notices[0].confirmBy, start + 18);
   reminders.close();
@@ -109,7 +120,13 @@ test('事故待办经 Delivery 首报，观察收件后按确认期升级，显�
   await f.advance(1);
   assert.deepEqual(f.sent.map(message => message.to), [to, incidentOptions.peer]);
   assert.equal(reminders.incidents.ack(first.id, to), false);
-  assert.equal(reminders.incidents.ack(first.id, incidentOptions.peer), true);
+  const upgraded = reminders.incidents.list()[0];
+  assert.equal(ack(reminders.incidents, upgraded, incidentOptions.peer), false);
+  f.emit('mail.received', upgraded.notices[1].id, { to: incidentOptions.peer });
+  await flush();
+  assert.equal(ack(reminders.incidents, upgraded, incidentOptions.peer, 0), false);
+  assert.equal(ack(reminders.incidents, upgraded, from), false);
+  assert.equal(ack(reminders.incidents, upgraded, incidentOptions.peer), true);
   await f.advance(200);
   assert.equal(reminders.incidents.list()[0].state, 'confirmed');
   assert.equal(f.sent.length, 2);
@@ -118,44 +135,43 @@ test('事故待办经 Delivery 首报，观察收件后按确认期升级，显�
   assert.equal(reminders.incidents.list()[0].state, 'resolved');
 });
 
-test('投递 stalled、failed 及重放合并，人工结案保留水位，真实复发使用新 ID', async t => {
+test('invariant [idempotency] 同尝试的滞留、重放和结案收敛，新的尝试可再次报警', async t => {
   const f = fixture(t, { incidents: incidentOptions });
-  const { incidents, onDeliveryEvent } = f.open();
-  const original = { attempts: [{ inputId: 'first-attempt' }] };
-  const event = f.record('d1', 'stalled', original);
-  onDeliveryEvent(event);
+  let { incidents, close } = f.open();
+  const event = f.emit('mail.stalled', 'd1', { reason: 'timeout' });
+  f.core.transaction(() => f.core.events.append(event));
   await flush();
   const [first] = incidents.list();
-  f.record('d1', 'failed', original);
-  await flush();
-  assert.deepEqual(incidents.list().map(row => row.id), [first.id]);
+  assert.equal(first.kind, 'delivery-failed');
   assert.equal(f.sent.length, 1);
   assert.equal(incidents.resolve(first.id, '人工接手'), true);
-  f.record('d1', 'failed', original);
+  f.emit('mail.stalled', 'd1', { reason: 'confirmation_timeout' });
   await flush();
   assert.equal(incidents.list().length, 1);
-  f.record('d1', 'turn_started', { started: { at: Date.now() } });
-  await flush();
-  f.record('d1', 'stalled', { attempts: [{ inputId: 'second-attempt' }], started: undefined });
+  close();
+  ({ incidents } = f.open());
+  f.emit('mail.accepted', 'd1', { attemptId: 'second' });
+  f.emit('mail.stalled', 'd1', { attemptId: 'second' });
+  f.emit('turn.completed', 'd1');
   await flush();
   const second = incidents.list().find(row => row.state === 'open');
   assert.notEqual(second.id, first.id);
-  assert.equal(f.sent.length, 2);
-  f.record('d1', 'closed');
+  f.emit('turn.completed', 'd1', { attemptId: 'second' });
   await flush();
   assert.equal(incidents.list().find(row => row.id === second.id).state, 'resolved');
 });
 
-test('只有传输受理不启动确认时钟，静默落盘的原生观察能启动', async t => {
+test('只有匹配收件人的 Orca 收件凭据才启动确认时钟', async t => {
   const f = fixture(t, { incidents: { ...incidentOptions, notifyDeliveryAfter: 100 } });
   const reminders = f.open();
   reminders.add({ owner: to, subject: '核对送达证据', delayMs: 0 });
   await flush();
   const [message] = f.sent;
-  const { record } = f.record(message.id, 'input_accepted', { accepted: { at: Date.now() } });
+  f.emit('mail.accepted', message.id);
+  f.emit('mail.received', message.id, { to: from });
   await flush();
   assert.equal(reminders.incidents.list()[0].notices[0].confirmBy, undefined);
-  f.records.set(message.id, { ...record, observed: { at: Date.now() } });
+  f.emit('mail.received', message.id);
   await f.advance(11);
   assert.equal(f.sent.length, 1);
   await f.advance(1);
@@ -199,7 +215,9 @@ for (const kind of ['blocked', 'exited']) test(`已确认的 ${kind} 复发后�
   fault(1);
   await f.advance(10);
   const [first] = reminders.incidents.list();
-  assert.ok(reminders.incidents.ack(first.id, to));
+  f.emit('mail.received', first.notices[0].id);
+  await flush();
+  assert.ok(ack(reminders.incidents, first, to));
   const [confirmed] = reminders.incidents.list();
   reminders.close();
   if (kind === 'blocked') f.row('idle', {}, true, { agentPath: [], kind: 'frame',
@@ -221,9 +239,9 @@ test('事故 outbox 跨入队回执断点续接，末档用户接口只调用一
     intents.push(intent);
     return Date.now();
   } } });
-  const { send } = f.delivery;
-  f.delivery.send = message => {
-    const record = send(message);
+  const insert = f.core.insertMessage;
+  f.core.insertMessage = message => {
+    const record = insert(message);
     if (f.sent.length === 1) throw new Error('模拟投递持久入队后回执丢失');
     return record;
   };
@@ -247,7 +265,7 @@ test('事故 outbox 跨入队回执断点续接，末档用户接口只调用一
   reminders.close();
   reminders = f.open();
   await flush();
-  assert.equal(reminders.incidents.ack(incident.id, 'user'), true);
+  assert.equal(ack(reminders.incidents, incident, 'user'), true);
   await f.advance(100);
   assert.equal(intents.length, 1);
 });
@@ -325,8 +343,8 @@ test('重启保留待办、结案历史和退避位置', async t => {
 
 test('投递已入队但确认前失败，重启对账不会重复发', async t => {
   const f = fixture(t, { repeatMs: [], sendRetryMs: 10 });
-  const send = f.delivery.send;
-  f.delivery.send = message => { send(message); throw new Error('模拟入队后中断'); };
+  const insert = f.core.insertMessage;
+  f.core.insertMessage = message => { insert(message); throw new Error('模拟入队后中断'); };
   let reminders = f.open();
   const todo = reminders.add({ owner: address('t1'), subject: '一次即可', delayMs: 0 });
   await flush();
@@ -360,24 +378,34 @@ test('默认 list 仅给计数和小摘要，详情及历史按需查询', async
   assert.equal(reminders.history().count, 10);
 });
 
-test('排队十分钟按每条投递开单，受理保留，进入对应回合或失败后结案', async t => {
-  const f = fixture(t);
+test('Orca 投递阶段分别计时，旧尝试终态只结旧单', async t => {
+  const f = fixture(t, { queueMs: 10, workingMs: 20, repeatMs: [] });
   const reminders = f.open();
-  f.record('one', 'queued');
-  f.record('two', 'queued');
+  reminders.bind(key);
+  f.row('idle');
+  f.emit('mail.queued', 'one');
   await flush();
-  await f.advance(10 * minute - 1);
-  assert.equal(reminders.list().count, 0);
-  f.record('one', 'input_accepted');
-  await f.advance(1);
-  const todos = reminders.list().items.map(({ id }) => reminders.show(id));
-  assert.deepEqual(todos.map(todo => [todo.deliveryId, todo.owner, todo.cause]), [
-    ['one', from, '投递目标未挂接'], ['two', from, '投递目标未挂接'],
-  ]);
-  f.record('one', 'turn_started', { started: { inputId: 'one', openId: key.openId, at: Date.now() } });
-  f.record('two', 'failed', { reason: 'rejected' });
-  assert.equal(reminders.history().count, 2);
-  assert.deepEqual(reminders.list().items.map(todo => todo.type), ['delivery-failed']);
+  await f.advance(10);
+  const [queued] = reminders.list().items;
+  assert.equal(reminders.show(queued.id).stage, '等待投递受理');
+  f.emit('mail.accepted', 'one');
+  await flush();
+  assert.equal(reminders.show(queued.id).status, 'done');
+  await f.advance(10);
+  const [accepted] = reminders.list().items;
+  assert.equal(reminders.show(accepted.id).stage, '等待回合开始');
+  f.emit('turn.started', 'one');
+  await flush();
+  assert.equal(reminders.show(accepted.id).status, 'done');
+  await f.advance(20);
+  const [working] = reminders.list().items;
+  assert.equal(working.type, 'mail-working');
+  f.emit('turn.completed', 'one', { attemptId: 'old' });
+  await flush();
+  assert.equal(reminders.show(working.id).status, 'open');
+  f.emit('turn.completed', 'one');
+  await flush();
+  assert.equal(reminders.show(working.id).status, 'done');
   assert.deepEqual(f.errors, []);
 });
 
@@ -483,10 +511,10 @@ test('工作超时从关联回合开始计二十分钟，十分钟后只升级�
   let unbind = reminders.bind(key);
   const receipt = { inputId: 'input-work', at: start, openId: key.openId, cursor: 1 };
   const currentTurn = { kind: 'running', sinceSeq: 1, inputId: receipt.inputId };
-  f.record('work', 'input_accepted', { attempts: [{ inputId: receipt.inputId, baseline: { openId: key.openId } }] });
+  f.emit('mail.accepted', 'work', { attemptId: receipt.inputId });
   f.row('running', { currentTurn });
   await flush();
-  f.record('work', 'turn_started', { started: receipt });
+  f.emit('turn.started', 'work', { attemptId: receipt.inputId, ...receipt });
   await flush();
   await f.advance(20 * minute - 1);
   assert.equal(reminders.list().count, 0);
@@ -509,282 +537,140 @@ test('工作超时从关联回合开始计二十分钟，十分钟后只升级�
   await f.advance(90 * minute);
   assert.equal(f.sent.length, 2);
   f.row('idle');
-  f.record('work', 'completed', { completion: { ...receipt, at: Date.now() } });
+  f.emit('turn.completed', 'work', { attemptId: receipt.inputId });
   await flush();
   assert.equal(reminders.show(todo.id).status, 'done');
   unbind();
   assert.deepEqual(f.errors, []);
 });
 
-test('回合结束十五分钟后等待显式回复，正文相同或仅受理均不结案', async t => {
-  const f = fixture(t);
-  const reminders = f.open();
-  f.record('ask', 'queued', { expectsReply: true, text: '相同' });
+function claim(f, taskId, target = key, retryOf) {
+  return f.core.createDispatchContext({ taskId, target, creator: { kind: 'system' }, maxDepth: 2, retryOf });
+}
+
+function report(f, dispatch, outcome = 'succeeded', callerEvidence = key) {
+  return f.core.settleWorkerReport({ taskId: dispatch.task_id, dispatchId: dispatch.id, outcome,
+    result: outcome === 'succeeded' ? '交付结果' : '工具报错', callerEvidence });
+}
+
+test('invariant [persistence] 启动补发问答与决策门，持久期限和精确结案', async t => {
+  const f = fixture(t, { resultMs: 10, workingMs: 1_000_000, repeatMs: [] });
+  const { core, run } = f;
+  const task = core.createTask({ runId: run.id, spec: '等待决策' });
+  const dispatch = claim(f, core.createTask({ runId: run.id, spec: '等待答复' }).id);
+  const { question } = core.createQuestion({ runId: run.id, dispatchId: dispatch.id,
+    askerHandle: dispatch.assignee_handle, consumerGeneration: dispatch.consumer_generation, question: '是否继续？' });
+  const gate = core.createGate({ taskId: task.id, question: '是否发布？' });
+  let reminders = f.open();
   await flush();
-  await f.advance(1);
-  const receipt = { inputId: 'input-ask', at: Date.now(), openId: key.openId, outcome: { kind: 'completed' } };
-  f.record('ask', 'completed', { completion: receipt });
-  f.record('unsolicited', 'completed', { from: to, to: from, text: '相同', completion: receipt });
-  f.record('handled', 'completed', { expectsReply: true, completion: { ...receipt, outcome: { kind: 'handled' } } });
+  const stages = () => reminders.list().items.map(todo => reminders.show(todo.id));
+  assert.deepEqual(stages().map(todo => todo.type).sort(), ['gate-waiting', 'question-waiting']);
+  const before = stages().map(({ id, dueAt }) => [id, dueAt]);
+  reminders.close();
+  reminders = f.open();
   await flush();
-  await f.advance(15 * minute - 1);
+  assert.deepEqual(stages().map(({ id, dueAt }) => [id, dueAt]), before);
+  core.resolveGate(gate.id, '同意');
+  await flush();
+  assert.deepEqual(stages().map(todo => todo.type), ['question-waiting']);
+  assert.throws(() => core.answerQuestion({ runId: run.id, messageId: question.message_id,
+    consumerGeneration: run.consumer_generation + 1, body: '错代次' }), { code: 'consumer_fenced' });
+  core.answerQuestion({ runId: run.id, messageId: question.message_id,
+    consumerGeneration: run.consumer_generation, body: '继续' });
+  await flush();
   assert.equal(reminders.list().count, 0);
+  assert.equal(reminders.history().count, 2);
+  assert.deepEqual(f.errors, []);
+});
+
+test('工作代次未知时跨重启暂停，同代证据沿用原期限，异代终态不能结案', async t => {
+  const f = fixture(t, { workingMs: 1, escalateTo: address('escalation'), escalateMs: 20 });
+  let reminders = f.open();
+  reminders.bind(key);
+  f.row('idle');
+  f.emit('turn.started', 'job');
+  await flush();
   await f.advance(1);
   const [todo] = reminders.list().items;
-  assert.deepEqual(todo.owner, from);
-  assert.equal(reminders.show(todo.id).stageStartedAt, start + 1);
-  f.record('reverse', 'input_accepted', { from: to, to: from, replyTo: 'ask', text: '另一段正文', accepted: receipt });
+  reminders.close();
+  reminders = f.open();
+  reminders.bind({ ...key, openId: 'other' });
+  f.row('idle', { openId: 'other' });
+  await f.advance(25);
+  assert.equal(reminders.show(todo.id).pausedReason, '等待当前会话代次');
+  assert.equal(reminders.show(todo.id).dueAt, start + 1);
+  f.emit('turn.completed', 'job', { openId: 'other' });
+  await flush();
   assert.equal(reminders.show(todo.id).status, 'open');
-  f.records.get('reverse').observed = receipt;
+  reminders.bind(key);
+  f.row('idle');
   await flush();
-  await f.advance(1_000);
+  assert.equal(reminders.show(todo.id).escalatedAt, Date.now());
+  f.emit('turn.completed', 'job');
+  await flush();
   assert.equal(reminders.show(todo.id).status, 'done');
-  assert.equal(reminders.list().count, 0);
-});
-
-test('已暂停的回复待办跨重启保留退避，当前挂接证据恢复后续办', async t => {
-  const f = fixture(t, { resultMs: 1, repeatMs: [20] });
-  let reminders = f.open();
-  const unbind = reminders.bind(key);
-  f.row('idle');
-  const completion = { inputId: 'ask', at: start, openId: key.openId, outcome: { kind: 'completed' } };
-  f.record('ask', 'completed', { expectsReply: true, completion });
-  await flush();
-  await f.advance(1);
-  const [todo] = reminders.list().items;
-  const first = reminders.show(todo.id);
-  assert.equal(first.reminders, 1);
-  unbind();
-  reminders.close();
-  reminders = f.open();
-  await flush();
-  await f.advance(21);
-  assert.equal(reminders.show(todo.id).pausedReason, '会话未挂接');
-  assert.deepEqual(reminders.show(todo.id).notificationIds, first.notificationIds);
-  const reopened = { ...key, openId: 'reopened' };
-  reminders.bind(reopened, 1);
-  f.row('idle');
-  await flush();
-  assert.equal(reminders.show(todo.id).reminders, 1);
-  f.row('idle', reopened);
-  await flush();
-  assert.equal(reminders.show(todo.id).pausedReason, undefined);
-  assert.equal(reminders.show(todo.id).reminders, 2);
-  assert.equal(f.sent.length, 2);
   assert.deepEqual(f.errors, []);
-});
-
-test('回复首报前断线，重启跨全部退避点保持安静，重挂沿用原期限', async t => {
-  const f = fixture(t);
-  let reminders = f.open();
-  const unbind = reminders.bind(key);
-  f.row('idle');
-  const completion = { inputId: 'ask', at: start, openId: key.openId, outcome: { kind: 'completed' } };
-  f.record('ask', 'completed', { expectsReply: true, completion });
-  await flush();
-  await f.advance(minute);
-  unbind();
-  await f.advance(13 * minute);
-  reminders.close();
-  reminders = f.open();
-  await flush();
-  for (const minutes of [1, 10, 30, 90]) {
-    await f.advance(minutes * minute);
-    assert.equal(reminders.list().count, 0);
-    assert.equal(f.sent.length, 0);
-  }
-
-  const reopened = { ...key, openId: 'reopened' };
-  reminders.bind(reopened, 1);
-  f.row('idle');
-  f.row('idle', reopened, false);
-  await flush();
-  assert.equal(f.sent.length, 0);
-  f.row('idle', reopened);
-  await flush();
-  const [todo] = reminders.list().items;
-  assert.equal(todo.dueAt, start + 15 * minute);
-  assert.equal(reminders.show(todo.id).stageStartedAt, start);
-  assert.equal(reminders.show(todo.id).reminders, 1);
-  assert.deepEqual(f.sent.map(message => message.to), [from]);
-  assert.deepEqual(f.errors, []);
-});
-
-test('invariant [idempotency] 失败立即开单，重放和重启收敛，通知失败可查询', async t => {
-  const f = fixture(t, { repeatMs: [] });
-  let reminders = f.open();
-  const attempt = { inputId: 'failed-input', baseline: { openId: key.openId, cursor: 3 } };
-  const event = f.record('stuck', 'stalled', { stalledAt: start, reason: 'confirmation_pending', attempts: [attempt] });
-  reminders.onDeliveryEvent(event);
-  await flush();
-  const [todo] = reminders.list().items;
-  assert.equal(todo.count, 1);
-  assert.equal(todo.cause, 'confirmation_pending');
-  assert.equal(reminders.show(todo.id).evidence.cursor, 3);
-  const [notification] = reminders.show(todo.id).notificationIds;
-  f.record(notification, 'failed', { reason: 'runtime_refused' });
-  assert.equal(f.delivery.query({ id: notification })[0].reason, 'runtime_refused');
-  reminders.close();
-  reminders = f.open();
-  reminders.onDeliveryEvent(event);
-  await flush();
-  assert.deepEqual(reminders.show(todo.id).notificationIds, [notification]);
-  assert.equal(reminders.list().count, 1);
-  f.record('stuck', 'turn_started', { reason: undefined, started: { ...attempt.baseline, inputId: attempt.inputId, at: start } });
-  assert.equal(reminders.show(todo.id).status, 'done');
-  f.record('cancel', 'stalled', { reason: 'confirmation_pending' });
-  const [cancel] = reminders.list().items;
-  f.record('cancel', 'cancelled');
-  assert.equal(reminders.show(cancel.id).status, 'done');
 });
 
 const cardInput = { id: 'CARD-1', title: '交付初稿', taskPath: 'tasks/CARD-1/TASK.md', owner: from };
-
-test('卡由受理和当前派发的完成回复推进，重启后去重并防止旧派发回退', async t => {
-  const f = fixture(t, { cards: {} });
-  let service = f.open();
-  const card = () => service.cards.show(cardInput.id);
-  const dispatch = { card: cardInput.id };
-  const reply = replyTo => ({ from: to, to: from, replyTo });
-  assert.equal(service.cards.add(cardInput).state, 'open');
-  assert.throws(() => service.cards.add(cardInput), /ID 已存在/);
-  f.record('first', 'queued', dispatch);
-  assert.equal(card().state, 'open');
-  await f.advance(10);
-  const first = f.record('first', 'input_accepted');
-  assert.equal(card().state, 'active');
-  assert.deepEqual(card().assignee, to);
-  f.record('first', 'completed');
-  assert.equal(card().state, 'active');
-  f.record('draft', 'input_accepted', reply('first'));
-  assert.equal(card().state, 'active');
-  f.record('draft', 'completed');
-  assert.equal(card().state, 'review');
-
-  const other = address('other-worker');
-  f.record('redo', 'input_accepted', { ...dispatch, to: other });
-  assert.equal(card().state, 'active');
-  assert.deepEqual(card().assignee, other);
-  service.close();
-  service = f.open();
-  assert.equal(card().state, 'active');
-  await f.advance(2);
-  service.onDeliveryEvent({ ...first, at: Date.now() });
-  assert.equal(card().lastActivityAt, start + 10);
-  f.record('first', 'input_accepted');
-  f.record('late-result', 'completed', reply('first'));
-  assert.equal(card().state, 'active');
-  assert.deepEqual(card().assignee, other);
-  assert.equal(card().lastActivityAt, start + 12);
-
-  f.record('question', 'queued', { from: other, to: from, replyTo: 'redo' });
-  f.record('clarification', 'completed', { to: other, replyTo: 'question' });
-  assert.equal(card().state, 'active');
-  f.record('final', 'completed', { from: other, to: from, replyTo: 'clarification' });
-  assert.equal(card().state, 'review');
-  assert.equal(service.cards.note(cardInput.id, '旧备注').note, '旧备注');
-  const note = '字'.repeat(200);
-  assert.equal(service.cards.note(cardInput.id, note).note, note);
-  assert.throws(() => service.cards.note(cardInput.id, note + '字'), /200/);
-  assert.equal(service.show(cardInput.id), null);
-  assert.equal(service.done(cardInput.id, '普通待办结案'), null);
-  assert.equal(service.cards.close(cardInput.id, 'accepted').closeReason, 'accepted');
-  assert.equal(service.cards.close(cardInput.id, 'dropped').closeReason, 'accepted');
-  f.record('closed-dispatch', 'input_accepted', dispatch);
-  assert.deepEqual(card(), { ...cardInput, state: 'closed', assignee: other, note,
-    lastActivityAt: start + 12, closeReason: 'accepted' });
-  assert.equal(service.cards.list(), '');
-  service.close();
-  assert.deepEqual(readCubeReminders(f.directory), []);
-  assert.deepEqual(f.errors, []);
-});
-
-test('worker 提问和负责人答复只刷新活动时间，最终交付才进入验收', async t => {
-  const f = fixture(t, { cards: { reviewMs: 20, forgottenMs: 100 }, repeatMs: [] });
-  const { cards } = f.open();
+test('卡状态投影当前 Task/Dispatch，负责人只验收当前有效结果，旧派发迟答不推进', async t => {
+  const f = fixture(t, { cards: {}, incidents: incidentOptions });
+  const { cards, incidents } = f.open();
   const card = () => cards.show(cardInput.id);
-  cards.add(cardInput);
-  f.record('dispatch', 'input_accepted', { card: cardInput.id });
-
-  await f.advance(5);
-  f.record('question', 'completed', { from: to, to: from, replyTo: 'dispatch', expectsReply: true });
+  assert.equal(cards.add({ ...cardInput, runId: f.run.id }).state, 'open');
+  assert.throws(() => cards.add({ ...cardInput, runId: f.run.id }), /ID 已存在/);
+  const old = claim(f, cardInput.id);
   assert.equal(card().state, 'active');
-  assert.equal(card().lastActivityAt, start + 5);
-  await f.advance(20);
-  assert.equal(f.sent.length, 0);
-
-  f.record('answer', 'completed', { replyTo: 'question' });
+  assert.throws(() => cards.close(cardInput.id, 'accepted', from), /负责人/);
+  assert.equal(report(f, old, 'failed').action, 'settled');
+  await flush();
+  assert.deepEqual(incidents.list().map(incident => incident.kind), ['dispatch-failed']);
+  const current = claim(f, cardInput.id, key, old.id);
+  assert.equal(report(f, old).code, 'stale_dispatch');
+  f.emit('turn.completed', 'old-mail', { taskId: cardInput.id, dispatchId: old.id });
+  await flush();
   assert.equal(card().state, 'active');
-  assert.equal(card().lastActivityAt, start + 25);
-  await f.advance(20);
-  assert.equal(f.sent.length, 0);
-
-  f.record('final', 'completed', { from: to, to: from, replyTo: 'answer' });
+  assert.equal(incidents.list()[0].state, 'resolved');
+  assert.equal(report(f, current).action, 'settled');
   assert.equal(card().state, 'review');
-  await flush();
-  await f.advance(20);
-  assert.equal(f.sent.length, 1);
-  assert.match(f.sent[0].text, /请验收任务卡 · CARD-1/);
+  assert.equal(cards.note(cardInput.id, '验收中').note, '验收中');
+  assert.throws(() => cards.close(cardInput.id, 'accepted', to), /负责人/);
+  assert.equal(cards.close(cardInput.id, 'accepted', from).closeReason, 'accepted');
+  assert.equal(cards.show(cardInput.id).taskPath, cardInput.taskPath);
+  assert.equal(cards.list(), '');
   assert.deepEqual(f.errors, []);
 });
 
-test('卡的验收 SLA 与无活动 SLA 独立计时，经 OA 向负责人发出', async t => {
-  const f = fixture(t, { cards: { reviewMs: 20, forgottenMs: 50 }, repeatMs: [] });
-  let service = f.open();
-  service.cards.add(cardInput);
-  f.record('dispatch', 'input_accepted', { card: cardInput.id });
-  await f.advance(5);
-  f.record('reply', 'completed', { from: to, to: from, replyTo: 'dispatch' });
-  await f.advance(10);
-  f.record('extra', 'queued', { from: to, to: from, replyTo: 'dispatch' });
-  service.close();
-  service = f.open();
+test('任务卡验收和无活动 SLA 独立计时，结案关闭两个待办', async t => {
+  const f = fixture(t, { cards: { reviewMs: 1, forgottenMs: 10 }, repeatMs: [] });
+  const reminders = f.open();
+  const { cards } = reminders;
+  cards.add({ ...cardInput, runId: f.run.id });
+  assert.equal(report(f, claim(f, cardInput.id)).action, 'settled');
   await flush();
+  await f.advance(1);
+  assert.deepEqual(reminders.list().items.map(todo => todo.type), ['card-review']);
   await f.advance(9);
-  assert.equal(f.sent.length, 0);
-  await f.advance(1);
-  assert.match(f.sent[0].text, /请验收任务卡 · CARD-1/);
-  await f.advance(39);
-  assert.equal(f.sent.length, 1);
-  await f.advance(1);
-  assert.match(f.sent[1].text, /卡被遗忘 · CARD-1/);
-  assert.deepEqual(f.sent.map(message => message.to), [from, from]);
-  service.cards.note(cardInput.id, '验收中');
+  assert.deepEqual(reminders.list().items.map(todo => todo.type), ['card-review', 'card-forgotten']);
+  assert.equal(cards.close(cardInput.id, 'dropped', from).closeReason, 'dropped');
   await flush();
-  assert.deepEqual(service.list().items.map(todo => todo.type), ['card-review']);
-  service.cards.close(cardInput.id, 'dropped');
-  await flush();
-  assert.equal(service.cards.show(cardInput.id).closeReason, 'dropped');
-  assert.equal(service.list().count, 0);
-  await f.advance(100);
-  assert.equal(f.sent.length, 2);
-  assert.deepEqual(f.errors, []);
+  assert.equal(reminders.list().count, 0);
+  assert.equal(reminders.history().count, 2);
 });
 
-test('开放卡清单按十行分页，人读限制 UTF-8 字节，JSON 只给列表字段', t => {
-  const { cards } = fixture(t, { cards: {} }).open();
+test('开放卡清单按十行分页，文本和 JSON 都小于 1 KiB', t => {
+  const f = fixture(t, { cards: {} });
+  const { cards } = f.open();
   for (let index = 0; index < 11; index++) {
-    cards.add({ ...cardInput, id: `CARD-${index}`, title: '长标题\n声'.repeat(50) + '\x1b',
-      owner: address('负责人'.repeat(40)) });
+    cards.add({ ...cardInput, runId: f.run.id, id: `CARD-${index}`, title: '长标题\n声'.repeat(50) + '\x1b' });
   }
-  cards.close('CARD-10', 'dropped');
+  cards.close('CARD-10', 'dropped', from);
   const listing = cards.list();
-  assert.ok(Buffer.byteLength(listing) <= 1024);
+  const json = cards.list({ json: true });
+  assert(Buffer.byteLength(listing) <= 1024);
+  assert(Buffer.byteLength(JSON.stringify(json)) <= 1024);
   assert.equal(listing.split('\n').length, 10);
   assert.equal(cards.list({ offset: 10 }), '');
-  assert.deepEqual(cards.list({ json: true }), {
-    count: 10, ids: Array.from({ length: 10 }, (_, index) => `CARD-${index}`),
-  });
+  assert.deepEqual(json, { count: 10, ids: Array.from({ length: 10 }, (_, i) => `CARD-${i}`) });
   assert.equal(cards.show('CARD-0').taskPath, cardInput.taskPath);
-});
-
-test('未启用卡账时，带卡投递仍走普通 OA', async t => {
-  const f = fixture(t, { queueMs: 1 });
-  const service = f.open();
-  assert.equal(service.cards, undefined);
-  f.record('tagged', 'queued', { card: cardInput.id });
-  await flush();
-  await f.advance(1);
-  assert.equal(service.list().items[0].type, 'long-queue');
-  assert.equal(f.sent.length, 1);
 });

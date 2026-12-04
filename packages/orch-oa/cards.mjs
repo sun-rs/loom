@@ -1,65 +1,70 @@
 import { listCards } from './card-list.mjs';
-import { addressOf, openEpisode } from './sources.mjs';
+import { addressOf, openEpisode, sessionAddress } from './sources.mjs';
 
-const fields = ({ id, title, taskPath, owner, assignee, state, note, lastActivityAt, closeReason }) =>
-  ({ id, title, taskPath, owner, assignee, state, note, lastActivityAt, closeReason });
+const time = value => value ? Date.parse(value.includes('T') ? value : value.replace(' ', 'T') + 'Z') : 0;
 
-export function createCards({ store, delivery, reviewMs, forgottenMs, assertOpen, schedule, validText, validAddress }) {
-  const get = id => {
-    if (!validText(id)) throw new TypeError('需提供卡 ID');
-    const card = store.get(id);
-    return card?.status === 'card' ? card : null;
-  };
-  const current = () => store.todos('card').filter(card => card.state !== 'closed');
-
-  function save(card) {
-    store.save(card);
-    schedule();
-    return fields(card);
+export function createCards({ core, reviewMs, forgottenMs, assertOpen, schedule, validText, validAddress }) {
+  const { db } = core;
+  db.exec(`CREATE TABLE IF NOT EXISTS oa_task_cards (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+    task_path TEXT NOT NULL, owner TEXT NOT NULL, note TEXT, edited_at INTEGER NOT NULL,
+    close_reason TEXT CHECK(close_reason IN ('accepted', 'dropped'))
+  )`);
+  const get = id => db.prepare('SELECT * FROM oa_task_cards WHERE id = ?').get(id);
+  function project(row) {
+    const task = core.getTask(row.task_id);
+    const dispatch = core.getDispatchContext(row.task_id);
+    const review = task.status === 'completed' && dispatch?.status === 'completed';
+    const state = row.close_reason ? 'closed' : review ? 'review' : dispatch?.status === 'dispatched' ? 'active' : 'open';
+    return { id: row.id, title: task.task_title || task.spec, taskPath: row.task_path, owner: sessionAddress(row.owner),
+      state, note: row.note, closeReason: row.close_reason, assignee: sessionAddress(dispatch?.assignee_handle) ?? null,
+      lastActivityAt: Math.max(row.edited_at, core.events.activity(task.id, dispatch?.id) ?? 0),
+      ...(review && { reviewAt: time(task.completed_at), resultId: dispatch.id }) };
   }
+  const current = () => db.prepare('SELECT * FROM oa_task_cards WHERE close_reason IS NULL ORDER BY rowid').all().map(project);
 
-  function change(id, patch) {
+  function change(id, update) {
     assertOpen();
-    const card = get(id);
-    if (!card || card.state === 'closed') return card && fields(card);
-    return save({ ...card, ...patch, lastActivityAt: Math.max(card.lastActivityAt, Date.now()) });
+    if (!validText(id)) throw new TypeError('需提供卡 ID');
+    return core.transaction(() => {
+      const row = get(id);
+      if (!row) return null;
+      if (!row.close_reason) update(project(row));
+      schedule();
+      return project(get(id));
+    });
   }
 
-  function ingest({ record, type, at }) {
-    let dispatch = record;
-    while (dispatch?.replyTo && !dispatch.card) [dispatch] = delivery.query({ id: dispatch.replyTo });
-    const card = dispatch?.card && get(dispatch.card);
-    if (!card || card.state === 'closed') return;
-    card.lastActivityAt = Math.max(card.lastActivityAt, at);
-    if (record === dispatch && ['input_accepted', 'turn_started', 'completed'].includes(type) &&
-        record.order > (card.dispatchOrder ?? 0)) {
-      Object.assign(card, { state: 'active', assignee: record.to, dispatchOrder: record.order });
-    } else if (record !== dispatch && type === 'completed' && !record.expectsReply && card.state === 'active' &&
-        dispatch.order === card.dispatchOrder && addressOf(record.from) === addressOf(card.assignee) &&
-        addressOf(record.to) === addressOf(card.owner)) {
-      Object.assign(card, { state: 'review', reviewAt: at, resultId: record.id });
-    }
-    store.save(card);
-  }
-
-  return { ingest, current, reviewMs, forgottenMs, api: {
-    add({ id, title, taskPath, owner } = {}) {
+  return { current, reviewMs, forgottenMs, owner: taskId => sessionAddress(
+    db.prepare('SELECT owner FROM oa_task_cards WHERE task_id = ?').get(taskId)?.owner), api: {
+    add({ id, title, taskPath, owner, runId, taskId = id } = {}) {
       assertOpen();
-      if (![id, title, taskPath].every(validText) || !validAddress(owner)) throw new TypeError('无效的任务卡');
-      if (store.get(id)) throw new Error(`ID 已存在 ${id}`);
-      const { runtime, nativeId } = owner;
-      return save({ id, title, taskPath, owner: { runtime, nativeId }, status: 'card', type: 'card',
-        key: JSON.stringify(['card', id]), assignee: null, state: 'open', note: null, lastActivityAt: Date.now(), closeReason: null });
+      if (![id, title, taskPath, taskId].every(validText) || Buffer.byteLength(JSON.stringify(id)) > 95 || !validAddress(owner)) throw new TypeError('无效的任务卡');
+      return core.transaction(() => {
+        if (get(id)) throw new Error(`ID 已存在 ${id}`);
+        const task = core.getTask(taskId);
+        if (task && runId && task.run_id !== runId) throw new Error('任务不属于指定 Run');
+        if (!task) core.createTask({ id: taskId, runId, taskTitle: title, spec: title });
+        db.prepare('INSERT INTO oa_task_cards VALUES (?, ?, ?, ?, NULL, ?, NULL)')
+          .run(id, taskId, taskPath, addressOf(owner), Date.now());
+        schedule();
+        return project(get(id));
+      });
     },
     note(id, note) {
       if (!validText(note) || [...note].length > 200) throw new TypeError('备注须为 1 到 200 字');
-      return change(id, { note });
+      return change(id, () => db.prepare('UPDATE oa_task_cards SET note = ?, edited_at = ? WHERE id = ?').run(note, Date.now(), id));
     },
-    close(id, closeReason) {
-      if (!['accepted', 'dropped'].includes(closeReason)) throw new TypeError('无效的结案理由');
-      return change(id, { state: 'closed', closeReason });
+    close(id, closeReason, by) {
+      if (!['accepted', 'dropped'].includes(closeReason) || !validAddress(by)) throw new TypeError('无效的结案确认');
+      return change(id, card => {
+        if (addressOf(by) !== addressOf(card.owner) || closeReason === 'accepted' && card.state !== 'review') {
+          throw new Error('只有负责人可确认当前任务结果或放弃任务');
+        }
+        db.prepare('UPDATE oa_task_cards SET close_reason = ? WHERE id = ?').run(closeReason, id);
+      });
     },
-    show(id) { assertOpen(); const card = get(id); return card && fields(card); },
+    show(id) { assertOpen(); const row = get(id); return row ? project(row) : null; },
     list(options) { assertOpen(); return listCards(current(), options); },
   } };
 }

@@ -1,115 +1,118 @@
 export const reminderPrefix = 'agent-reminders:';
-const reminder = id => id.startsWith(reminderPrefix);
 export const addressOf = ({ runtime, nativeId }) => JSON.stringify([runtime, nativeId]);
 export const coveragePause = (binding, fallback) => binding?.reason ?? (!binding?.attached ? fallback : undefined);
+export function sessionAddress(handle) {
+  if (typeof handle !== 'string' || !handle.startsWith('[')) return;
+  try {
+    const [runtime, nativeId] = JSON.parse(handle);
+    if (typeof runtime === 'string' && typeof nativeId === 'string') return { runtime, nativeId };
+  } catch {}
+}
 const keyOf = ({ type, object }) => JSON.stringify([type, object]);
-const deliveryTypes = new Set(['delivery-failed', 'long-queue', 'reply-waiting']);
-const failed = record => record.status === 'failed' || record.status === 'stalled';
-const settled = record => record.status === 'cancelled' || record.status === 'closed';
-const delivered = record => record.observed || record.started || record.completion;
-
 export function openEpisode(store, fields, open) {
   if (store.mark(keyOf(fields))) open(fields);
 }
 
-function episode(record, type, stage, stageStartedAt, delay, instance, cause) {
-  return { type, object: [record.id, instance], deliveryId: record.id, address: record.to,
-    defaultOwner: record.from, stage, subject: `${stage} · ${record.to.nativeId} · ${record.id}`,
-    stageStartedAt, dueAt: stageStartedAt + delay, cause };
-}
+const stages = {
+  'dispatch.claimed': ['dispatch-queue', '等待派发受理', 'queueMs'],
+  'dispatch.started': ['dispatch-working', '工作超时', 'workingMs'],
+  'mail.queued': ['mail-queue', '等待投递受理', 'queueMs'],
+  'mail.accepted': ['mail-queue', '等待回合开始', 'queueMs'],
+  'turn.started': ['mail-working', '工作超时', 'workingMs'],
+  'question.opened': ['question-waiting', '问题待答', 'resultMs'],
+  'gate.opened': ['gate-waiting', '决策待答', 'resultMs'],
+};
+const faultKinds = { 'mail.stalled': 'delivery-failed', 'dispatch.failed': 'dispatch-failed', 'dispatch.circuit_broken': 'dispatch-failed' };
+export const sourceTypes = [...new Set([...Object.values(stages).map(([type]) => type), ...Object.values(faultKinds)])];
+const receiptTypes = new Set(['mail.received', 'turn.started', 'turn.completed']);
 
-function failure(record, at) {
-  const attempt = record.attempts.at(-1);
-  return { ...episode(record, 'delivery-failed', '投递失败或滞留', record.stalledAt ?? at ?? attempt?.returnedAt ?? Date.now(),
-    0, attempt?.inputId ?? record.queuedAt, record.reason), evidence: record.started ?? record.observed ??
-    record.accepted ?? attempt?.baseline };
-}
-
-export function createSources({ store, delivery, resultMs, queueMs }) {
-  function ingest({ record, at }, open) {
-    if (failed(record)) openEpisode(store, failure(record, at), open);
-  }
-
-  function watchResult(record) {
-    if (store.mark(JSON.stringify(['result', record.id]))) {
-      const watch = { id: record.id, completion: record.completion };
-      store.watches.save(watch);
-      return watch;
+export function createSources({ store, core, sender, cards, coverage, ...timings }) {
+  const watches = store.watches;
+  function ingest(event) {
+    let { type, objectId, taskId, dispatchId, attemptId, generation, openId, at, from, to, reason, cursor } = event;
+    if (objectId.startsWith(reminderPrefix)) {
+      if (type.startsWith('mail.') || receiptTypes.has(type)) {
+        const old = watches.get(objectId);
+        const incidentId = objectId.split(':')[2];
+        const notice = store.incidents.get(incidentId)?.notices.find(notice => notice.id === objectId);
+        const receipt = receiptTypes.has(type) && to && openId && attemptId && Number.isSafeInteger(at) && notice && notice.recipient !== 'user' &&
+          at >= notice.eligibleAt && at < notice.deliverBy && addressOf(to) === addressOf(notice.recipient) ? at : undefined;
+        watches.save({ id: objectId, attemptId, openId, receipt: old?.receipt ?? receipt });
+      }
+      return;
+    }
+    if (type === 'mail.received' || type === 'dispatch.progress') return;
+    const family = type.split('.')[0];
+    const domain = family === 'turn' ? 'mail' : family;
+    const id = JSON.stringify([domain, domain === 'dispatch' ? taskId : objectId]);
+    if (['question.answered', 'question.closed', 'gate.resolved'].includes(type)) {
+      watches.remove(id);
+      return;
+    }
+    const previous = watches.get(id);
+    const dispatch = dispatchId && core.getDispatchContextById(dispatchId);
+    if (domain === 'dispatch' && core.getDispatchContext(taskId)?.id !== dispatchId) return;
+    const begins = ['dispatch.claimed', 'mail.queued', 'mail.accepted'].includes(type);
+    const attempt = [dispatchId, attemptId, generation, openId];
+    const attemptKey = JSON.stringify(attempt);
+    if (previous?.attempt !== attemptKey && (previous && !begins || !store.mark(JSON.stringify([id, attemptKey])))) return;
+    if (previous?.attempt === attemptKey && domain === 'mail' && (previous.ended ||
+        begins && (previous.type === 'mail-working' || type === 'mail.queued' && previous.stage === '等待回合开始'))) return;
+    if (type === 'dispatch.claimed' && event.status === 'dispatched') type = 'dispatch.started';
+    const fault = faultKinds[type];
+    const phase = stages[type] ?? (fault && [fault, '派发或投递失败']);
+    const run = event.runId && core.getRun(event.runId);
+    const runOwner = sessionAddress(run?.coordinator_handle) ??
+      (run?.consumer_generation === run?.coordinator_orca_session_id_generation ? sessionAddress(run?.coordinator_orca_session_id) : undefined);
+    const recipient = type === 'question.opened' && core.getMessageById(objectId)?.to_handle;
+    const recipientDispatch = recipient && recipient.startsWith('dispatch:') && core.getDispatchContextById(recipient.slice(9));
+    const address = to ?? sessionAddress(dispatch?.assignee_handle);
+    const owner = (type === 'question.opened' && (sessionAddress(recipientDispatch?.assignee_handle) || runOwner)) ||
+      from || (taskId && cards?.owner(taskId)) || runOwner || address || sender;
+    if (phase) {
+      const [type, stage, delay] = phase;
+      watches.save({ id, attempt: attemptKey, attemptId, openId, address, owner, objectId, reason, at, cursor,
+        type, stage, dueAt: at + (timings[delay] ?? 0), fault, episode: attemptKey });
+    } else if (type === 'dispatch.settled' && ['failed', 'circuit_broken'].includes(event.status) && previous?.fault) {
+      return;
+    } else {
+      watches.save({ id, attempt: attemptKey, attemptId, openId, ended: true });
     }
   }
 
-  function reconcile(now, open, finish, coverage) {
+  function reconcile(now, open, finish) {
     let next = Infinity;
-    const records = delivery.query().filter(record => !reminder(record.id));
-    const byId = new Map(records.map(record => [record.id, record]));
-    const replies = Map.groupBy(records.filter(record => record.replyTo), record => record.replyTo);
-    const current = new Map();
-    const replyWatches = new Map(store.watches.all().map(watch => [watch.id, watch]));
-
-    function pause(record, fields) {
-      if (['history_gap', 'incarnation_replaced'].includes(record.reason)) return record.reason;
-      const binding = coverage(record.to);
-      const saved = fields.type === 'reply-waiting' ? replyWatches.get(record.id)?.pausedReason : undefined;
-      if (saved && binding?.reason === '等待当前会话证据') return saved;
-      return coveragePause(binding, saved ?? store.find(keyOf(fields))?.pausedReason);
-    }
-
-    for (const record of records) {
-      if (settled(record)) continue;
-      let fields;
-      if (failed(record)) fields = failure(record);
-      else if (!record.started && !record.completion) {
-        fields = episode(record, 'long-queue', '等待回合开始', record.queuedAt, queueMs,
-          record.queuedAt, coverage(record.to)?.attached ? undefined : '投递目标未挂接');
-      }
-      if (fields) current.set(keyOf(fields), fields);
-      if (record.expectsReply && record.completion && record.completion.outcome?.kind !== 'handled' && !replyWatches.has(record.id)) {
-        const watch = watchResult(record);
-        if (watch) replyWatches.set(record.id, watch);
-      }
-    }
-
-    for (const watch of replyWatches.values()) {
-      const record = byId.get(watch.id);
-      const { at, inputId, openId } = watch.completion;
-      const fields = record && episode(record, 'reply-waiting', '等待显式回复', at, resultMs, [openId, inputId]);
-      const pausedReason = fields && pause(record, fields);
-      if (!record || settled(record) || (!pausedReason && replies.get(watch.id)?.some(reply =>
-        delivered(reply) && addressOf(reply.from) === addressOf(record.to) &&
-        addressOf(reply.to) === addressOf(record.from)))) {
-        store.watches.remove(watch.id);
-        continue;
-      }
-      if (watch.pausedReason !== pausedReason) store.watches.save({ ...watch, pausedReason });
-      current.set(keyOf(fields), fields);
-      // An input observation can be saved without emitting an event.
-      if (replies.get(watch.id)?.some(reply => !delivered(reply) &&
-        ['input_accepted', 'verifying', 'stalled'].includes(reply.status))) next = Math.min(next, now + 1_000);
-    }
-
-    const paused = fields => {
-      const record = byId.get(fields.deliveryId);
-      if (!record || settled(record) || fields.type === 'delivery-failed' && failed(record)) return;
-      const reason = pause(record, fields);
-      if (fields.type !== 'long-queue' || record.attempts.length || reason !== '会话未挂接') return reason;
-    };
-
-    for (const todo of store.todos('open')) {
-      if (!deliveryTypes.has(todo.type)) continue;
-      const pausedReason = paused(todo);
-      const active = current.get(todo.key);
-      if (!pausedReason && !active) finish(todo, '原投递已进入下一阶段或已处置');
-      else if (pausedReason !== todo.pausedReason || active && active.cause !== todo.cause) {
-        store.save({ ...todo, pausedReason, cause: active ? active.cause : todo.cause });
-      }
-    }
-    for (const fields of current.values()) {
-      if (paused(fields)) continue;
-      if (fields.dueAt > now) next = Math.min(next, fields.dueAt);
+    const pending = new Map();
+    for (const { id, type, attempt, address, owner, objectId, at, stage, dueAt, openId, reason, cursor } of watches.all()) {
+      if (!type) continue;
+      const object = [id, attempt, ...(type === 'mail-queue' ? [stage] : [])];
+      const binding = address && coverage(address);
+      const sessionStage = type.startsWith('mail-') || type.startsWith('dispatch-');
+      const pausedReason = sessionStage && (reason === 'history_gap' || reason === 'incarnation_replaced' ? reason :
+        !binding?.attached ? coveragePause(binding, '会话未挂接') :
+        binding.openId !== openId || !openId ? '等待当前会话代次' :
+        binding.reason ?? (['exited', 'released'].includes(binding.current?.status) ? binding.current.status :
+          type.endsWith('working') && binding.current?.status === 'blocked' ? '等待审批或答复' : undefined));
+      const fields = { type, object, stage, stageStartedAt: at, dueAt, address,
+        defaultOwner: owner, subject: `${stage} · ${objectId}`, cause: reason,
+        ...(openId && { evidence: { openId, cursor } }),
+        ...(type.startsWith('mail-') || type === 'delivery-failed' ? { deliveryId: objectId } : {}),
+        ...(type.endsWith('working') && { escalateTo: timings.escalateTo, escalateMs: timings.escalateMs }) };
+      pending.set(keyOf(fields), pausedReason || undefined);
+      if (pausedReason) continue;
+      if (dueAt > now) next = Math.min(next, dueAt);
       else openEpisode(store, fields, open);
+    }
+    for (const todo of store.todos('open')) {
+      if (!sourceTypes.includes(todo.type)) continue;
+      if (!pending.has(todo.key)) finish(todo, '原对象已进入下一阶段或已处置');
+      else if (todo.pausedReason !== pending.get(todo.key)) store.save({ ...todo, pausedReason: pending.get(todo.key) });
     }
     return next;
   }
 
-  return { ingest, reconcile };
+  return { ingest, reconcile, faults: () => watches.all().filter(watch => watch.fault),
+    receipt: ({ id }) => watches.get(id)?.receipt,
+    managesTurn: (openId, inputId) => inputId && watches.all().find(watch =>
+      watch.openId === openId && watch.attemptId === inputId)?.id };
 }
