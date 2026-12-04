@@ -11,7 +11,7 @@ if (!directory || !args.length) {
 }
 const id = randomUUID(), path = join(directory, id);
 writeFileSync(path + '.tmp', JSON.stringify(args), { mode: 0o600, flag: 'wx' });
-renameSync(path + '.tmp', path + '.call');
+renameSync(path + '.tmp', path + '.request');
 const deadline = Date.now() + 70_000;
 while (!existsSync(path + '.result') && Date.now() < deadline) await sleep(125);
 if (!existsSync(path + '.result')) {

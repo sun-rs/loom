@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DaemonClient, getDaemonSocketPath, getDaemonTokenPath } from '../../packages/pty-holder/dist/index.js';
@@ -11,8 +11,13 @@ export function seniorLauncher(root, runtimeDir, ledger, stop) {
   const path = join(root, 'launch-agy');
   const subpath = path => `(subpath ${JSON.stringify(path)})`;
   const literal = path => `(literal ${JSON.stringify(path)})`;
+  // agy runs shell tools through a new PTY. Existing devices remain fenced.
+  const existingTtys = readdirSync('/dev').filter(name => /^ttys\d+$/.test(name))
+    .map(name => literal(join('/dev', name))).join(' ');
   const profile = (role, outputs) => `(version 1) (allow default)
     (deny file-write*) (allow file-write* ${subpath(runtimeDir)} ${subpath(join(workspace, '.pilot', 'rpc-' + role))} ${outputs} ${literal('/dev/tty')})
+    (allow file-write* ${literal('/dev/ptmx')} (regex #"^/dev/ttys[0-9]+$"))
+    ${existingTtys && `(deny file-write* ${existingTtys})`}
     (allow file-write-data ${literal('/dev/null')})
     (deny file-read* ${subpath('/Users/sun/.codex')} ${subpath('/Users/sun/.claude')})
     (deny signal (target others))
@@ -65,6 +70,28 @@ exec /usr/bin/sandbox-exec -p "$profile" /Users/sun/.local/bin/agy --settings ${
   const sessions = new Map();
   return {
     client, sessions,
+    async usage() {
+      const totals = [];
+      for (const [role, sessionId] of sessions) {
+        const { agent } = await client.request('getSnapshot', { sessionId, scrollbackRows: 0 });
+        if (!agent?.path || !realpathSync(agent.path).startsWith(runtimeDir + '/')) continue;
+        const total = { role, responses: 0, metered: 0, input: 0, cacheRead: 0, output: 0 };
+        for (const line of readFileSync(agent.path, 'utf8').trim().split('\n')) {
+          let record;
+          try { record = JSON.parse(line); } catch { continue; }
+          if (record.type !== 'PLANNER_RESPONSE' || record.source !== 'MODEL' || record.status !== 'DONE') continue;
+          total.responses++;
+          if (![record.input_tokens, record.cache_read_tokens, record.output_tokens]
+            .every(value => Number.isSafeInteger(value) && value >= 0)) continue;
+          total.metered++;
+          total.input += record.input_tokens;
+          total.cacheRead += record.cache_read_tokens;
+          total.output += record.output_tokens;
+        }
+        totals.push(total);
+      }
+      return totals;
+    },
     options(role, data) {
       mkdirSync(data, { recursive: true, mode: 0o700 });
       return { executable: [path, '--settings', settings, '--model', agyModel], agyDataDir: data,

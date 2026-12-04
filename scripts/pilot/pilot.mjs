@@ -105,7 +105,7 @@ const app = createLoomApp({
 });
 const runId = app.core.createRun({ objective: goal }).id;
 let eventCursor = 0;
-const memory = createPilotMemory({ root, project, app, history, log });
+const memory = createPilotMemory({ storageDir: join(workspace, '.pilot-memory'), project, app, history, log });
 const cli = directory => `${join(pilot, 'loom.mjs')} ${directory}`;
 const report = join(workspace, 'RESEARCH.md'), candidates = join(workspace, 'candidates');
 const gateReport = join(workspace, 'AUDIT.md');
@@ -395,7 +395,8 @@ try {
   for (const watcher of watchers) watcher.close();
   try {
     await refresh();
-    putFile(join(root, 'final.json'), { ...capture, base, originalStatus, ...verifyTarget(), permissionMode, used,
+    const agyUsage = await senior.usage().catch(error => { fault(error); return []; });
+    putFile(join(root, 'final.json'), { ...capture, base, originalStatus, ...verifyTarget(), permissionMode, used, agyUsage,
       memory: await memory.close(), started, ended: Date.now() });
   } catch (error) { fault(error); process.exitCode = 1; }
   await app.close();

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { join, relative } from 'node:path';
+import { relative } from 'node:path';
 import { promisify } from 'node:util';
 import { createMemory } from '../../packages/app-memory/index.mjs';
 import { readMailTurns } from '../../packages/app-memory/src/history.ts';
@@ -10,7 +10,7 @@ const exec = promisify(execFile);
 const model = 'deepseek-flash';
 const service = 'loom-memory-extractor-deepseek';
 
-export function createPilotMemory({ root, project, app, history, log }) {
+export function createPilotMemory({ storageDir, project, app, history, log }) {
   let metrics, pending, sent = 0;
   const injections = [];
   const usage = { input: 0, output: 0, cachedInput: 0, measured: 0 };
@@ -59,7 +59,7 @@ export function createPilotMemory({ root, project, app, history, log }) {
     }
   }
   const binding = role => ({ sessionId: role.key?.nativeId ?? role.id, principal: role.id, role: role.role, project });
-  const memory = createMemory({ storageDir: join(root, 'memory'), project, evidence: { root: workspace },
+  const memory = createMemory({ storageDir, project, evidence: { root: workspace },
     extractors: { turn: extract, stage: extract } });
   let signature = '';
   async function tick() {
@@ -95,6 +95,9 @@ export function createPilotMemory({ root, project, app, history, log }) {
     },
     async command(actor, action, args) {
       const identity = binding(actor);
+      if (action === 'search') return memory.search(identity, args.join(' '));
+      if (action === 'show') return memory.get(identity, args[0]);
+      if (action === 'index') return memory.index(identity);
       if (action === 'write') {
         const [title, body, evidencePath] = args;
         return memory.write(identity, { requestId: randomUUID(), entry: { layer: 'project', kind: actor.role === 'auditor' ? 'ruling' : 'experience', title,
