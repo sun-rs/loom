@@ -90,6 +90,25 @@ test('authenticates four roles, fences takeovers, and reopens the same Orch and 
   assert.throws(() => app.roles.report({ ...report, callerEvidence: callers.get('auditor') }), /not authorized/);
   assert.equal(app.roles.report(report).action, 'settled');
 
+  let incumbent = leader;
+  for (const hostFirst of [false, true]) {
+    const successor = scriptedSession(hostFirst ? 'leader-host-first' : 'leader-role-first', { complete: true });
+    const coordinatorOrcaSessionId = dispatchSessionAddress(address(successor.session.id));
+    const generation = app.core.getRun(run.id)!.consumer_generation + 1;
+    if (hostFirst) {
+      app.core.bindRun({ runId: run.id, coordinatorOrcaSessionId });
+      assert.equal(app.roles.who(incumbent), undefined);
+      assert.ok(!app.roles.show().some(({ role }) => role === 'leader'));
+      assert.throws(() => app.roles.dispatch(incumbent, run.id), /not authorized/);
+    }
+    const fresh = await app.roles.start({ id: 'leader', role: 'leader', runId: run.id }, () => app.open(successor));
+    const bound = app.core.getRun(run.id)!;
+    assert.equal(bound.coordinator_orca_session_id, coordinatorOrcaSessionId);
+    assert.equal(bound.consumer_generation, generation);
+    assert.throws(() => app.roles.dispatch(incumbent, run.id), /not authorized/);
+    assert.equal(app.roles.authorize(fresh, 'dispatch', scope), true);
+    incumbent = fresh;
+  }
   const replaced = scriptedSession('worker-v2', { complete: true });
   let disconnect!: () => Promise<void>;
   const fresh = await app.roles.start({ id: 'worker', role: 'worker', runId: run.id }, async () => {
@@ -109,7 +128,15 @@ test('authenticates four roles, fences takeovers, and reopens the same Orch and 
   await assert.rejects(app.roles.start({ id: 'fake', role: 'super' }, async () => scriptedSession('unobserved').session), /observation/);
   const refused = scriptedSession('refused', { before: () => ({ kind: 'rejected', code: 'busy', reason: 'fixture busy' }) });
   await assert.rejects(app.roles.start({ id: 'refused', role: 'super' }, () => app.open(refused)), /not accepted/);
+  assert.equal(refused.calls.length, 1);
+  assert.equal(app.sessions.generation(address('refused'), refused.openId), 'needs-review');
   assert.equal(app.roles.show().length, roster.length);
+
+  // Returning to the same address cannot reauthorize a caller from an earlier consumer generation.
+  app.core.bindRun({ runId: run.id });
+  app.core.bindRun({ runId: run.id, coordinatorOrcaSessionId: dispatchSessionAddress(incumbent!.key) });
+  assert.throws(() => app.roles.dispatch(incumbent, run.id), /not authorized/);
+  assert.equal(app.roles.who(incumbent), undefined);
 
   const events = app.core.events.read();
   assert.ok(events.some(event => event.objectId === mail.id && event.type === 'turn.completed'));
