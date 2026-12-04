@@ -73,7 +73,7 @@ function fixture(t, options = {}) {
       const previous = current;
       const cursor = (previous?.cursor ?? 0) + 1;
       current = { ...key, status, cursor, pendingRequests: [], ...fields };
-      entries.push({ cursor, key: current, at: new Date().toISOString(), source: raw ? 'oar-record' : 'oar-event',
+      entries.push({ cursor, key: current, at: new Date(record.receivedAt ?? Date.now()).toISOString(), source: raw ? 'oar-record' : 'oar-event',
         body: { sessionId: current.nativeId, seq: cursor, ...record } });
       for (const listener of listeners) listener({ previous, current });
     },
@@ -216,12 +216,12 @@ test('五分钟后分别提醒审批和提问，断线与缺口保留待办，�
   let reminders = f.open();
   const approval = { kind: 'approval', requestId: 'approve', seq: 1, sessionId: to.nativeId };
   const question = { kind: 'question', requestId: 'question', seq: 2, sessionId: to.nativeId };
-  f.row('blocked', { pendingRequests: [approval] });
+  f.row('blocked', { pendingRequests: [approval] }, true, { kind: 'request', direction: 'toApp', id: approval.requestId });
   await flush();
   await f.advance(2 * minute);
   assert.equal(reminders.list().count, 0, '历史回放不能证明会话在线');
   reminders.bind(key);
-  f.row('blocked', { pendingRequests: [approval, question] });
+  f.row('blocked', { pendingRequests: [approval, question] }, true, { kind: 'request', direction: 'toApp', id: question.requestId });
   await flush();
   await f.advance(3 * minute - 1);
   assert.equal(reminders.list().count, 0);
@@ -268,6 +268,39 @@ test('五分钟后分别提醒审批和提问，断线与缺口保留待办，�
     { kind: 'frame', body: { events: [{ kind: 'app_request_cancelled', requestId: question.requestId }] } });
   await flush();
   assert.equal(reminders.history().count, 2);
+  assert.deepEqual(f.errors, []);
+});
+
+test('同毫秒复用请求 ID，重挂回放旧撤回后仅保留第二单', async t => {
+  const f = fixture(t, { blockedMs: { question: 1 } });
+  const reminders = f.open();
+  const unbind = reminders.bind(key);
+  const first = { kind: 'question', requestId: 'q', sessionId: to.nativeId, seq: 1 };
+  const second = { ...first, seq: 3 };
+  const begin = { kind: 'request', direction: 'toApp', id: first.requestId, receivedAt: start };
+  const cancel = { kind: 'frame', body: { events: [{ kind: 'app_request_cancelled', requestId: first.requestId }] } };
+  f.row('blocked', { pendingRequests: [first] }, true, begin);
+  f.row('idle', {}, true, cancel);
+  f.row('blocked', { pendingRequests: [second] }, true, begin);
+  await flush();
+  await f.advance(1);
+  const [todo] = reminders.list().items;
+  const before = reminders.show(todo.id);
+
+  unbind();
+  const reopened = { ...key, openId: 'reopened' };
+  reminders.bind(reopened, 3);
+  f.row('blocked', { ...reopened, pendingRequests: [first] }, true, { ...begin, seq: 1 });
+  f.row('idle', reopened, true, { ...cancel, seq: 2 });
+  f.row('blocked', { ...reopened, pendingRequests: [second] }, true, { ...begin, seq: 3 });
+  await flush();
+  assert.equal(reminders.history().count, 0);
+  assert.deepEqual(reminders.list().items.map(item => item.id), [todo.id]);
+  assert.deepEqual(reminders.show(todo.id), before);
+  assert.equal(f.sent.length, 1);
+  f.row('idle', reopened, true, cancel);
+  await flush();
+  assert.deepEqual(reminders.history().items.map(item => item.id), [todo.id]);
   assert.deepEqual(f.errors, []);
 });
 
@@ -367,6 +400,42 @@ test('已暂停的回复待办跨重启保留退避，当前挂接证据恢复�
   assert.equal(reminders.show(todo.id).pausedReason, undefined);
   assert.equal(reminders.show(todo.id).reminders, 2);
   assert.equal(f.sent.length, 2);
+  assert.deepEqual(f.errors, []);
+});
+
+test('回复首报前断线，重启跨全部退避点保持安静，重挂沿用原期限', async t => {
+  const f = fixture(t);
+  let reminders = f.open();
+  const unbind = reminders.bind(key);
+  f.row('idle');
+  const completion = { inputId: 'ask', at: start, openId: key.openId, outcome: { kind: 'completed' } };
+  f.record('ask', 'completed', { expectsReply: true, completion });
+  await flush();
+  await f.advance(minute);
+  unbind();
+  await f.advance(13 * minute);
+  reminders.close();
+  reminders = f.open();
+  await flush();
+  for (const minutes of [1, 10, 30, 90]) {
+    await f.advance(minutes * minute);
+    assert.equal(reminders.list().count, 0);
+    assert.equal(f.sent.length, 0);
+  }
+
+  const reopened = { ...key, openId: 'reopened' };
+  reminders.bind(reopened, 1);
+  f.row('idle');
+  f.row('idle', reopened, false);
+  await flush();
+  assert.equal(f.sent.length, 0);
+  f.row('idle', reopened);
+  await flush();
+  const [todo] = reminders.list().items;
+  assert.equal(todo.dueAt, start + 15 * minute);
+  assert.equal(reminders.show(todo.id).stageStartedAt, start);
+  assert.equal(reminders.show(todo.id).reminders, 1);
+  assert.deepEqual(f.sent.map(message => message.to), [from]);
   assert.deepEqual(f.errors, []);
 });
 

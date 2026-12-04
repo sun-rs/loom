@@ -6,9 +6,9 @@ Loom 原件取自任务卡指定的 `/Users/sun/Code/exp-relay/agent-reminders`�
 | --- | ---: | --- |
 | `store.mjs` | 77／77／77 | 原样复制。独占 SQLite、待办、去重、两类 watch 和 outbox。 |
 | `index.mjs` | 406／373／284 | 保留待办 API、单定时器、到期合并、退避、次数上限、一级升级、outbox 先入投递再确认。把地址和发送信封换成 Cube 契约，剪额度和 Loom 角色映射。 |
-| `sources.mjs` | 180／111／21 | 保留投递事件开单、持久结果 watch、到期扫描和按证据结案。剪额度分支及正文和数字 turn 关联。审批、提问的 State watch 并入 `monitor.mjs`，复用同一份当前代次检查。 |
-| `monitor.mjs` | 244／129／19 | 保留持久 watch、工作回合时钟、无状态保留及恢复后结案。剪短回合推测、Loom 角色联席、provider 告警和自动恢复。 |
-| `test/reminders.test.mjs` | 508／399／159 | 保留到期合并、退避上限、重启续接、跨库对账和分页用例。工作升级用单目标，阶段用 Cube State、投递回执及假时钟。 |
+| `sources.mjs` | 180／115／21 | 保留投递事件开单、持久结果 watch、到期扫描和按证据结案。剪额度分支及正文和数字 turn 关联。审批、提问的 State watch 并入 `monitor.mjs`，复用同一份当前代次检查。 |
+| `monitor.mjs` | 244／140／19 | 保留持久 watch、工作回合时钟、无状态保留及恢复后结案。剪短回合推测、Loom 角色联席、provider 告警和自动恢复。 |
+| `test/reminders.test.mjs` | 508／468／166 | 保留到期合并、退避上限、重启续接、跨库对账和分页用例。工作升级用单目标，阶段用 Cube State、投递回执及假时钟。 |
 | `test/recovery.test.mjs` | — | 取 Loom 二库对账用例的入队与确认边界，改为实 SQLite 上的本地子进程中断。 |
 
 逐字行按原文件顺序对齐统计，含空白与括号。下表记录 `9113b93c` 的原开发估算。审计对同一版按逐行口径估算为 168 行。逐字复制、保留原行为的裁剪、导入、类型、注释、空白、独立括号、测试和配置另计。
@@ -32,5 +32,16 @@ Loom 原件取自任务卡指定的 `/Users/sun/Code/exp-relay/agent-reminders`�
 | `monitor.mjs` | 48 | 27 | 21 |
 | `sources.mjs` | 9 | 6 | 3 |
 | `index.mjs` | 7 | 2 | 5 |
+
+## FIX-2 增量
+
+沿用当前 `openId` 的 Hist 取证和原 watch 的结案流程。获答或撤回按 Hist 顺序回溯到同一来源、同一 ID 的上一条 `toApp` 请求起始记录，再以起始时间和已持久化的 OAR `seq` 匹配原 watch。既有 watch 可用起始时间续接，同毫秒复用 ID 时后续实例的事项键附带 `seq`。回复监视把暂停原因存入原有 `result_watches`，首报前断线也可恢复，等当前挂接有有效证据后沿用原回合期限。既有已首报待办仍可提供暂停原因。
+
+相对 `0bc93544`，沿用 FIX-1 的有效业务行口径，增加或改写 23 行，移去 8 行，净增 15 行。
+
+| 文件 | 增加或改写 | 移去 | 净增 |
+| --- | ---: | ---: | ---: |
+| `monitor.mjs` | 17 | 6 | 11 |
+| `sources.mjs` | 6 | 2 | 4 |
 
 `index.d.mts` 复用 Cube State、Hist 和 Delivery 类型，公开统一待办 API。`package.json` 与锁文件沿用 Cube 的私有 Node ESM 包约定。`../cube/tsconfig.json` 仅检查组合根及其类型依赖，holder 运行时仍从现有 bundle 导入，类型检查解析到工作区内对应源码。组合根测试复用 `cube-delivery/test/scripted.ts` 的显式输入和回合证据。

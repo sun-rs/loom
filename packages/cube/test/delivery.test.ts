@@ -210,7 +210,23 @@ if (!phase) test('reopening an unanswered approval keeps its original reminder a
   let nextTodo;
   while (!(nextTodo = reminders.list().items.find(item => item.type === 'blocked')) || !reminders.show(nextTodo.id)?.reminders) await wait();
   assert.notEqual(nextTodo.id, first.id);
-  assert.equal(reminders.show(nextTodo.id)?.stageStartedAt, next.receivedAt);
+  const second = reminders.show(nextTodo.id)!;
+  assert.equal(second.stageStartedAt, next.receivedAt);
   assert.equal(reminders.history().count, 1);
+  assert.equal(delivery.query().length, 2);
+
+  await session.dispose();
+  assert.ok(reminders.show(second.id)?.pausedReason);
+  session = await runtime.session(installed, { cwd, resume: original.session.id });
+  while (reminders.show(second.id)?.pausedReason) await wait();
+  assert.deepEqual(reminders.list().items.map(item => item.id), [second.id]);
+  assert.deepEqual(reminders.show(second.id), second);
+  assert.deepEqual(delivery.query().map(item => item.id), [...first.notificationIds!, ...second.notificationIds!]);
+  assert.deepEqual(reminders.history().items.map(item => item.id), [first.id]);
+
+  original.kernel.respond(next.id, { kind: 'answered', native: {} });
+  while (reminders.show(second.id)?.status !== 'done') await wait();
+  assert.deepEqual(new Set(reminders.history().items.map(item => item.id)), new Set([first.id, second.id]));
+  assert.equal(reminders.history().count, 2);
   assert.equal(delivery.query().length, 2);
 });

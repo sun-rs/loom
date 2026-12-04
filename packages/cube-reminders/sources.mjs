@@ -49,7 +49,9 @@ export function createSources({ store, delivery, resultMs, queueMs }) {
     function pause(record, fields) {
       if (['history_gap', 'incarnation_replaced'].includes(record.reason)) return record.reason;
       const binding = coverage(record.to);
-      return coveragePause(binding, binding ? undefined : store.find(keyOf(fields))?.pausedReason);
+      const saved = fields.type === 'reply-waiting' ? replyWatches.get(record.id)?.pausedReason : undefined;
+      if (saved && binding?.reason === '等待当前会话证据') return saved;
+      return coveragePause(binding, saved ?? store.find(keyOf(fields))?.pausedReason);
     }
 
     for (const record of records) {
@@ -71,12 +73,14 @@ export function createSources({ store, delivery, resultMs, queueMs }) {
       const record = byId.get(watch.id);
       const { at, inputId, openId } = watch.completion;
       const fields = record && episode(record, 'reply-waiting', '等待显式回复', at, resultMs, [openId, inputId]);
-      if (!record || settled(record) || (!pause(record, fields) && replies.get(watch.id)?.some(reply =>
+      const pausedReason = fields && pause(record, fields);
+      if (!record || settled(record) || (!pausedReason && replies.get(watch.id)?.some(reply =>
         delivered(reply) && addressOf(reply.from) === addressOf(record.to) &&
         addressOf(reply.to) === addressOf(record.from)))) {
         store.watches.remove(watch.id);
         continue;
       }
+      if (watch.pausedReason !== pausedReason) store.watches.save({ ...watch, pausedReason });
       current.set(keyOf(fields), fields);
       // An input observation can be saved without emitting an event.
       if (replies.get(watch.id)?.some(reply => !delivered(reply) &&

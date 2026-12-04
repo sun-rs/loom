@@ -2,7 +2,9 @@ import { addressOf, coveragePause, openEpisode, reminderPrefix } from './sources
 
 export const monitorTypes = ['monitor-working'];
 const unavailable = new Set(['unknown', 'disconnected', 'unavailable', 'error']);
-const sameRequest = (watch, request) => watch.sessionId === request.sessionId && watch.requestId === request.requestId;
+const startsRequest = ({ body }, request) => body.sessionId === request.sessionId && body.id === request.requestId;
+const sameInstance = (watch, start) => start && startsRequest(start, watch) &&
+  watch.stageStartedAt === Date.parse(start.at) && (watch.requestSeq == null || watch.requestSeq === start.body.seq);
 const requestObject = (address, { requestId, sessionId }, startedAt) => [requestId, addressOf(address), sessionId, startedAt];
 const gapReason = ({ gap }) => gap && `历史缺口 · ${gap.reason}`;
 const resolves = (watch, { body: record }) => record.sessionId === watch.sessionId && (
@@ -46,32 +48,41 @@ export function createDeliveryMonitor(store, delivery, { history, blockTimes, wo
   function project(row, binding, records = [], finish) {
     const previous = store.monitor.all().filter(watch => addressOf(watch.address) === addressOf(row));
     const ended = row.status === 'exited' || row.status === 'released';
+    const starts = row.pendingRequests.length || previous.some(watch => watch.type === 'blocked') ?
+      [...history.read({ key: row, to: row.cursor })].filter(entry => entry.key.openId === row.openId &&
+        entry.source === 'oar-record' && entry.body.kind === 'request' && entry.body.direction === 'toApp') : [];
     for (const old of previous) {
-      if (old.type !== 'blocked' || !records.some(entry => ended || resolves(old, entry))) continue;
+      if (old.type !== 'blocked' || !records.some(entry => ended || resolves(old, entry) &&
+        sameInstance(old, starts.findLast(start => start.cursor < entry.cursor && startsRequest(start, old))))) continue;
       const todo = store.find(old.id);
       if (todo) finish({ ...todo, pausedReason: undefined }, '原请求已解除或会话已结束');
-      store.mark(JSON.stringify(['blocked', requestObject(old.address, old, old.stageStartedAt)]));
+      store.mark(old.requestSeq == null ? JSON.stringify(['blocked', requestObject(old.address, old, old.stageStartedAt)]) : old.id);
       store.monitor.remove(old.id);
     }
     if (binding.reason) return;
+    binding.requests = row.pendingRequests.map(request =>
+      starts.findLast(start => start.body.seq === request.seq && startsRequest(start, request))).filter(Boolean);
     const seen = new Set();
     const address = { runtime: row.runtime, nativeId: row.nativeId };
     function watch(type, id, seq, stage, delay, extra = {}) {
       const workingObject = [id, addressOf(address), row.openId, seq];
+      const start = binding.requests.find(entry => entry.body.seq === seq && startsRequest(entry, extra));
       if (type === 'blocked') {
-        if (previous.some(watch => watch.type === type && sameRequest(watch, extra))) return;
+        if (!start || previous.some(watch => watch.type === type && sameInstance(watch, start))) return;
+        extra.requestSeq = seq;
       } else {
         const workingKey = JSON.stringify([type, workingObject]);
         seen.add(workingKey);
         if (previous.some(watch => watch.id === workingKey)) return;
       }
-      let startedAt = extra.receipt?.at;
+      let startedAt = start ? Date.parse(start.at) : extra.receipt?.at;
       if (startedAt == null) for (const entry of history.read({ key: address, to: row.cursor })) {
         if (entry.key.openId === row.openId && entry.source === 'oar-record' && entry.body.seq === seq &&
           entry.body.sessionId === (extra.sessionId ?? row.nativeId)) { startedAt = Date.parse(entry.at); break; }
       }
       startedAt = Number.isFinite(startedAt) ? startedAt : Date.now();
       const object = type === 'blocked' ? requestObject(address, extra, startedAt) : workingObject;
+      if (start && starts.some(entry => entry.cursor < start.cursor && entry.at === start.at && startsRequest(entry, extra))) object.push(seq);
       const key = JSON.stringify([type, object]);
       store.monitor.save({ id: key, type, object, address, defaultOwner: address, stage,
         subject: `${address.nativeId} · ${stage}`, stageStartedAt: startedAt, dueAt: startedAt + delay, ...extra });
@@ -100,7 +111,7 @@ export function createDeliveryMonitor(store, delivery, { history, blockTimes, wo
       const binding = coverage(fields.address);
       const reason = coveragePause(binding, fields.pausedReason ?? '会话未挂接');
       if (reason || !binding.current) return reason;
-      if (fields.type === 'blocked' && (!watch || !binding.current.pendingRequests.some(request => sameRequest(watch, request)))) {
+      if (fields.type === 'blocked' && (!watch || !binding.requests?.some(start => sameInstance(watch, start)))) {
         return gapReason(binding.current) ?? '等待当前请求证据';
       }
       if (watch?.type === 'monitor-working' && binding.current.status === 'blocked') return '等待审批或答复';
