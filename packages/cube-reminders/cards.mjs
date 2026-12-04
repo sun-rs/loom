@@ -34,7 +34,7 @@ export function createCards({ store, delivery, reviewMs, forgottenMs, assertOpen
     if (record === dispatch && ['input_accepted', 'turn_started', 'completed'].includes(type) &&
         record.order > (card.dispatchOrder ?? 0)) {
       Object.assign(card, { state: 'active', assignee: record.to, dispatchOrder: record.order });
-    } else if (record !== dispatch && type === 'completed' && card.state === 'active' &&
+    } else if (record !== dispatch && type === 'completed' && !record.expectsReply && card.state === 'active' &&
         dispatch.order === card.dispatchOrder && addressOf(record.from) === addressOf(card.assignee) &&
         addressOf(record.to) === addressOf(card.owner)) {
       Object.assign(card, { state: 'review', reviewAt: at, resultId: record.id });

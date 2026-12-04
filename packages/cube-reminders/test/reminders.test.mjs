@@ -699,6 +699,35 @@ test('卡由受理和当前派发的完成回复推进，重启后去重并防�
   assert.deepEqual(f.errors, []);
 });
 
+test('worker 提问和负责人答复只刷新活动时间，最终交付才进入验收', async t => {
+  const f = fixture(t, { cards: { reviewMs: 20, forgottenMs: 100 }, repeatMs: [] });
+  const { cards } = f.open();
+  const card = () => cards.show(cardInput.id);
+  cards.add(cardInput);
+  f.record('dispatch', 'input_accepted', { card: cardInput.id });
+
+  await f.advance(5);
+  f.record('question', 'completed', { from: to, to: from, replyTo: 'dispatch', expectsReply: true });
+  assert.equal(card().state, 'active');
+  assert.equal(card().lastActivityAt, start + 5);
+  await f.advance(20);
+  assert.equal(f.sent.length, 0);
+
+  f.record('answer', 'completed', { replyTo: 'question' });
+  assert.equal(card().state, 'active');
+  assert.equal(card().lastActivityAt, start + 25);
+  await f.advance(20);
+  assert.equal(f.sent.length, 0);
+
+  f.record('final', 'completed', { from: to, to: from, replyTo: 'answer' });
+  assert.equal(card().state, 'review');
+  await flush();
+  await f.advance(20);
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0].text, /请验收任务卡 · CARD-1/);
+  assert.deepEqual(f.errors, []);
+});
+
 test('卡的验收 SLA 与无活动 SLA 独立计时，经 OA 向负责人发出', async t => {
   const f = fixture(t, { cards: { reviewMs: 20, forgottenMs: 50 }, repeatMs: [] });
   let service = f.open();

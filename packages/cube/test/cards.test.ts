@@ -61,3 +61,39 @@ test('卡账从 Cube 组合根消费持久投递事件并在重启后接续结�
   assert.equal(reminders.cards.close(id, 'accepted')?.closeReason, 'accepted');
   assert.equal(reminders.cards.list(), '');
 });
+
+test('显式关闭卡账后，普通投递完成回调与普通 OA 到期通知各一次', { timeout: 5_000 }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'cube-cards-disabled-'));
+  const history = openHist(join(directory, 'hist.sqlite'));
+  const worker = scriptedSession('worker', { complete: true });
+  const to = { runtime: 'fixture', nativeId: worker.session.id };
+  const key = { ...to, openId: worker.openId };
+  const from = { runtime: 'fixture', nativeId: 'owner' };
+  const detach = await history.attach(worker.session, key);
+  const completed: string[] = [];
+  const errors: unknown[] = [];
+  const { delivery, reminders } = cubeRuntimes({ history, delivery: { directory, onEvent(event) {
+    if (event.type === 'completed') completed.push(event.id);
+  } }, reminders: { directory, sender: from, cards: false, repeatMs: [], onError: error => errors.push(error) } });
+  t.after(async () => {
+    await delivery?.close();
+    detach();
+    history.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  assert.ok(delivery && reminders);
+  assert.equal(reminders.cards, undefined);
+  delivery.bind(key, worker.session);
+  const todo = reminders.add({ owner: to, subject: '普通到期待办', delayMs: 0 });
+  delivery.send({ id: 'ordinary', from, to, text: '普通消息' });
+  while (!errors.length && (!completed.includes('ordinary') || !reminders.show(todo.id)?.reminders)) {
+    await delay(10, undefined, { signal: t.signal });
+  }
+  assert.deepEqual(errors, []);
+  assert.equal(completed.filter(id => id === 'ordinary').length, 1);
+  assert.equal(reminders.show(todo.id)?.reminders, 1);
+  const notices = delivery.query().filter(record => record.id !== 'ordinary');
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].text, /普通到期待办/);
+  assert.deepEqual(notices[0].to, to);
+});
