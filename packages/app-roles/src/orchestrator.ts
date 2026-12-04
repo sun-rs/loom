@@ -8,6 +8,8 @@ import { cubeRuntimes, isTuiSession, type CubeRegistry } from '@loom/cube';
 import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
 import { roleCore } from '../lib/role-skill.mjs';
 import { cardCheckPrefix, mailCommands } from './mail.ts';
+import { projectStatus } from './status.ts';
+import { createUsageMeter } from './usage.ts';
 
 export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from '@loom/app-memory/cube';
 
@@ -161,6 +163,8 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
   const { core, sessions, coordinator, delivery: transport } = app;
   if (!core || !sessions || !coordinator || !transport) throw new Error('Loom requires Orch delivery and history');
   const live: LiveOrch = { core, sessions, coordinator, delivery: transport };
+  const meter = createUsageMeter(project, delivery.db, history, delivery.onError);
+  const readPorts = projectStatus(project, app, approved.authority, show, meter.read);
 
   function coordinatedRun(runId: string, key: Key) {
     return core!.getCoordinatedRun({ orcaSessionId: dispatchSessionAddress(key), paneKey: null, terminalHandle: null }, runId);
@@ -272,7 +276,12 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       finally { pending.ready.resolve(false); }
     });
   }
-  const roles = { start, show, who, authorize, escalationOf,
+  const roles = { async start(...args: Parameters<typeof start>): Promise<Caller> {
+    const caller = await start(...args);
+    const binding = who(caller);
+    if (binding) meter.bind(binding);
+    return caller;
+  }, show, who, authorize, escalationOf,
     stop: (id: string) => change(id, async () => {
       const entry = active.get(id);
       if (entry) await release(entry);
@@ -392,10 +401,12 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       receipt: core.getTask(id)?.result ?? blocked };
   };
   const mailLifetime = new AbortController();
-  return Object.assign(app, live, { approved, roles, cards, mail: mailCommands(core, app.oa, roles, mailLifetime.signal), close: () => closing ??= (async () => {
+  return Object.assign(app, live, { approved, roles, cards, status: readPorts.status, readPorts, usage: meter.read,
+    mail: mailCommands(core, app.oa, roles, mailLifetime.signal), close: () => closing ??= (async () => {
     mailLifetime.abort();
     await Promise.allSettled(changing.values());
     try { await transport.close(); }
-    finally { const entries = [...active.values()]; active.clear(); await Promise.all(entries.map(({ session }) => session.dispose())); }
+    finally { const entries = [...active.values()]; active.clear();
+      try { meter.close(); } finally { await Promise.all(entries.map(({ session }) => session.dispose())); } }
   })() });
 }

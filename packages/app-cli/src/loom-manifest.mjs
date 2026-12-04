@@ -27,7 +27,7 @@ function group(path, summary, spec) {
   command(path, summary, { subcommandsOnly: true, ...spec });
 }
 
-export const statusSections = Object.freeze(/** @type {const} */ (['deliveries', 'todos', 'roles', 'roster']));
+export const statusSections = Object.freeze(/** @type {const} */ (['deliveries', 'todos', 'roles', 'roster', 'decisions', 'incidents', 'usage']));
 const page = [option('offset', 'Skip entries.', positive), option('limit', 'Limit entries.', positive)];
 group('', 'Work with Loom projects.', { examples: [example('status')] });
 command('status', 'Summarize the current project or run, or show one section.', {
@@ -39,7 +39,7 @@ command('status', 'Summarize the current project or run, or show one section.', 
   examples: [example('--section', 'todos'), example('--run', 'RUN')],
 });
 
-const todoRead = [project, run, all, pick('owner', 'Filter by owner.', roles), flag('overdue', 'Include only overdue items.'), ...page];
+const todoRead = [project, run, all, pick('owner', 'Filter by owner.', [...roles, 'user']), flag('overdue', 'Include only overdue items.'), ...page];
 group('todo', 'Read project to-dos.', {
   dispatch: 'todo list', json: 'todo-v1', human: 'list', topics: ['work'], options: todoRead,
   examples: [example('--owner', 'leader'), example('--overdue')],

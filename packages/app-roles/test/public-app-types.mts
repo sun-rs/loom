@@ -1,4 +1,5 @@
 import { createLoomApp, type LoomAppOptions, type RoleBinding, type RoleSlot } from '@loom/app-roles/orchestrator';
+import { runCli, type ReadPorts } from '@loom/app-cli/cli';
 
 export function openApp(options: LoomAppOptions, slot: RoleSlot) {
   const app = createLoomApp(options);
@@ -8,5 +9,6 @@ export function openApp(options: LoomAppOptions, slot: RoleSlot) {
   const taskStatus = async (id: string) => (await showCard('show', { id, run: slot.runId })).taskStatus;
   const send = async (id: string, target: string, body: string) =>
     (await app.mail(undefined)('send', { id, target, body })).status;
-  return { app, shown, admitted, taskStatus, send };
+  const reads: ReadPorts = app.readPorts;
+  return { app, shown, admitted, taskStatus, send, status: runCli(['status'], reads) };
 }

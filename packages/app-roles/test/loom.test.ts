@@ -60,6 +60,68 @@ test('binds the single-project configuration before any role can open', async t 
   assert.deepEqual(app.roles.show(), []);
 });
 
+test('status and CLI share the overdue user decision without a model write', async t => {
+  const dir = mkdtempSync('/tmp/loom-app-oa-');
+  const history = openHist(':memory:');
+  const { cube, open } = fakeCube(history);
+  const due = Promise.withResolvers<string>();
+  const agent = scriptedSession('leader', { complete: true });
+  const app = createLoomApp({ project, approval, currentCharterSha256, history, cube, delivery: { db: ':memory:' },
+    oa: { directory: dir, sender: address('leader'), onEvent: event => { if (event.type === 'due') due.resolve(event.id); } } });
+  t.after(async () => { await app.close(); history.close(); rmSync(dir, { recursive: true, force: true }); });
+  const run = app.core.createRun({ objective: 'Decision' });
+  await app.roles.start({ id: 'leader', role: 'leader', runId: run.id }, () => open(agent));
+  const item = app.oa!.add({ owner: 'user', type: 'decision', subject: '批准后续研究', delayMs: 0 });
+  assert.equal(await due.promise, item.id);
+  const incident = app.oa!.incidents!.list().find(row => row.subject === item.id)!;
+  assert.deepEqual(incident.route, ['user']);
+  assert.equal(app.oa!.incidents!.ack(incident.id, 'user', { tier: 0, noticeId: incident.notices[0].id }), false);
+  assert.equal(agent.calls.length, 1);
+  assert.equal(app.status, app.readPorts.status);
+  const cli = async (...argv: string[]) => JSON.parse(String((await runCli([...argv, '--json'], app.readPorts)).stdout));
+  assert.deepEqual((await cli('status')).decisions, app.status().decisions);
+  assert.equal((await cli('status', '--section', 'decisions', '--id', item.id)).items[0].id, item.id);
+  assert.equal((await cli('todo', 'list', '--owner', 'user', '--overdue')).items[0].owner, 'user');
+  assert.equal((await cli('todo', 'show', item.id)).dueAt, item.dueAt);
+  app.oa!.done(item.id, '已裁决');
+  assert.equal(app.status().decisions.count, 0);
+});
+
+test('native token evidence survives replay and retains unknowns by role', async t => {
+  const dir = mkdtempSync('/tmp/loom-usage-');
+  const history = openHist(join(dir, 'hist.sqlite'));
+  const { cube, open } = fakeCube(history);
+  const options = { project, approval, currentCharterSha256, history, cube, delivery: { db: join(dir, 'orch.sqlite') } };
+  let app = createLoomApp(options);
+  t.after(async () => { await app.close(); history.close(); rmSync(dir, { recursive: true, force: true }); });
+  const run = app.core.createRun({ objective: 'Measure' });
+  for (const [role, input] of [['worker', 400], ['leader', 200], ['auditor', 100]] as const) {
+    const agent = scriptedSession(role);
+    await app.roles.start({ id: role, role, runId: run.id }, () => open(agent));
+    const id = agent.writes[0].inputId;
+    agent.start(id, id);
+    const tokens = { input, output: 10, cacheRead: 20 };
+    const native = { tokenUsage: { last: { inputTokens: input, outputTokens: 10 } } };
+    const event = { type: 'thread/tokenUsage/updated', native, events: [{ kind: 'usage', usage: { tokens } }] } as const;
+    agent.kernel.frame(event, { spanId: id });
+    agent.kernel.frame(event, { spanId: id });
+    agent.finish(id, id);
+  }
+  const report = app.usage({ project, run: run.id });
+  assert.deepEqual(report.byRole.map(row => [row.role, row.requests, row.rawTokens, row.tokens.cacheWrite]),
+    [['worker', 1, 410, null], ['leader', 1, 210, null], ['auditor', 1, 110, null]]);
+  assert.equal(report.turns.every(turn => turn.source.tokenCursor && turn.source.requestCursor), true);
+  assert.match(String((await runCli(['status', '--section', 'usage'], app.readPorts)).stdout), /410/);
+  assert.throws(() => app.usage({ project: 'other' }), /项目不匹配/);
+  await app.close();
+  app = createLoomApp(options);
+  assert.deepEqual(app.usage({ run: run.id }), report);
+  const agent = scriptedSession('worker-new', { complete: true });
+  await app.roles.start({ id: 'worker', role: 'worker', runId: run.id }, () => open(agent));
+  const worker = app.usage({ run: run.id }).byRole[0];
+  assert.deepEqual([worker.turns, worker.requests, worker.rawTokens], [2, null, null]);
+});
+
 test('authenticates the three approved roles, fences takeovers, and reopens the same Orch and Hist databases', { timeout: 8000 }, async t => {
   const dir = realpathSync(mkdtempSync('/tmp/loom-app-b-'));
   const due = Promise.withResolvers<string>();

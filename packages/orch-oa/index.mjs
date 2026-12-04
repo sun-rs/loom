@@ -213,7 +213,7 @@ export function createCubeReminders({
   function add({ owner, subject, type = 'scheduled', stage = '等待期限',
     dueAt, delayMs, stageStartedAt = Date.now(), dedupeKey } = {}) {
     assertOpen();
-    if (!validAddress(owner) || ![subject, type, stage].every(validText) || automaticTypes.has(type) ||
+    if (!(validAddress(owner) || validText(owner)) || ![subject, type, stage].every(validText) || automaticTypes.has(type) ||
       !validTime(stageStartedAt) || (dueAt == null) === (delayMs == null) ||
       delayMs != null && !validTime(delayMs) || dedupeKey != null && !validText(dedupeKey)) {
       throw new TypeError('无效的待办');
@@ -222,7 +222,8 @@ export function createCubeReminders({
     if (!validTime(deadline) || deadline < stageStartedAt && delayMs != null) throw new TypeError('无效的待办期限');
     const todo = open({
       owner: structuredClone(owner), subject: subject.trim(), type, stage, stageStartedAt, dueAt: deadline,
-      key: JSON.stringify(['explicit', addressOf(owner), type, dedupeKey ?? subject.trim()]),
+      key: JSON.stringify([typeof owner === 'string' ? 'external' : 'explicit',
+        typeof owner === 'string' ? owner : addressOf(owner), type, dedupeKey ?? subject.trim()]),
     });
     schedule();
     return todo;
@@ -236,13 +237,17 @@ export function createCubeReminders({
     return todo;
   }
 
-  function list(options) {
+  function list(options = {}) {
     assertOpen();
     const { limit, offset } = pagination(options);
-    const todos = store.todos('open');
-    todos.sort((a, b) => a.dueAt - b.dueAt || a.createdAt - b.createdAt);
+    const { owner, all, overdue: dueOnly } = options;
+    const owners = owner === undefined ? undefined : new Set(Array.isArray(owner) ? owner : [owner]);
     const now = Date.now();
-    const overdue = todos.filter(todo => todo.dueAt <= now).length;
+    const todos = [...store.todos('open'), ...(all ? store.todos('done') : [])].filter(todo =>
+      (!owners || owners.has(typeof todo.owner === 'string' ? todo.owner : addressOf(todo.owner))) &&
+      (!dueOnly || todo.status === 'open' && todo.dueAt <= now));
+    todos.sort((a, b) => a.dueAt - b.dueAt || a.createdAt - b.createdAt);
+    const overdue = todos.filter(todo => todo.status === 'open' && todo.dueAt <= now).length;
     return {
       count: todos.length, overdue,
       items: todos.slice(offset, offset + limit).map(todo => {
@@ -268,7 +273,7 @@ export function createCubeReminders({
   }
 
   function targetFor(todo, escalate) {
-    return escalate ? todo.escalateTo : todo.owner;
+    return escalate ? todo.escalateTo : typeof todo.owner === 'string' ? undefined : todo.owner;
   }
 
   function submit(batch, now) {

@@ -1,12 +1,13 @@
 import { parseInvocation, renderOutput, renderSkillIndex, type Terminal } from './index.mjs';
 import { skillSections } from './help.mjs';
 import { loomManifest, type statusSections } from './loom-manifest.mjs';
+import { compactGroups, humanDocument, jsonDocument, jsonPage, outputBudget } from './budget.mjs';
 
-const labels = { runs: '运行', tasks: '任务', dispatches: '派发', deliveries: '投递', todos: '待办', roles: '角色', roster: '名册' };
+const labels = { decisions: 'Decisions', incidents: '事故', runs: '运行', tasks: '任务', dispatches: '派发', deliveries: '投递', todos: '待办', roles: '角色', roster: '名册' };
 type Scope = { project?: string; run?: string };
 type PageQuery = Scope & { offset?: string; limit?: string };
 type Section = typeof statusSections[number];
-type Row = { id: string; text: string; state?: string; owner?: string };
+type Row = { id: string; text: string; state?: string; owner?: string; dueAt?: number };
 type Page = { items: readonly Row[]; nextOffset?: string };
 type Count = { count: number; ids: readonly string[] };
 type Awaitable<T> = T | Promise<T>;
@@ -30,8 +31,7 @@ type Options = PageQuery & View & { json?: boolean; view?: 'roster'; section?: S
 type Output = { stdout: string | Buffer; stderr: string; exitCode: number };
 type Stream = Terminal & { write(chunk: string | Buffer): unknown };
 
-const jsonDocument = (value: unknown) => JSON.stringify(value) + '\n';
-const row = ({ id, text, state, owner }: Row) => ({ id, text, state, owner });
+const row = ({ id, text, state, owner, dueAt }: Row) => ({ id, text, state, owner, dueAt });
 const list = (items: readonly Row[], title: string) => ({
   title, columns: ['编号', '负责人', '状态', '事项'], empty: '暂无记录。',
   rows: items.map(({ id, text, state, owner }) => [id, owner, state, text]),
@@ -39,12 +39,14 @@ const list = (items: readonly Row[], title: string) => ({
 
 export async function runCli(argv: string[], ports?: Ports, terminals: Terminals = {}, view: View = {}): Promise<Output> {
   const invocation = parseInvocation(loomManifest, argv, view);
-  const emit = (human?: string | ReturnType<typeof list>, data?: unknown) => renderOutput(loomManifest, invocation,
-    invocation.mode === 'json' ? { jsonDocument: jsonDocument(data) } : { human }, terminals);
-  const fail = (code: string, message: string, exitCode: number) => renderOutput(loomManifest, invocation,
-    { error: { message }, jsonDocument: jsonDocument({ error: { code, message } }), exitCode }, terminals);
-  const page = ({ items, nextOffset }: Page, title: string) => emit(
-    list(items, nextOffset ? `${title}（下一页 --offset ${nextOffset}）` : title), { items: items.map(row), nextOffset });
+  const render = (result: Parameters<typeof renderOutput>[2]) =>
+    outputBudget(renderOutput(loomManifest, invocation, result, terminals), invocation.mode);
+  const emit = (human?: string | ReturnType<typeof list>, data?: unknown) => render(
+    invocation.mode === 'json' ? { jsonDocument: jsonDocument(data) } : { human });
+  const fail = (code: string, message: string, exitCode: number) => render(
+    { error: { message }, jsonDocument: jsonDocument({ error: { code, message } }), exitCode });
+  const page = ({ items, nextOffset }: Page, title: string, offset?: string) => emit(
+    list(items, nextOffset ? `${title}（下一页 --offset ${nextOffset}）` : title), jsonPage(items.map(row), nextOffset, Number(offset ?? 0)));
 
   if (invocation.kind === 'help') return emit();
   if (invocation.kind === 'error') return fail(invocation.error.code, invocation.error.message, invocation.exitCode);
@@ -55,7 +57,8 @@ export async function runCli(argv: string[], ports?: Ports, terminals: Terminals
     const selection = { ...view, ...values };
     if (invocation.mode === 'human') {
       const stdout = renderSkillIndex(loomManifest, selection);
-      return terminals.stdout?.isTTY || terminals.stdout?.width !== undefined ? emit(stdout) : { stdout, stderr: '', exitCode: 0 };
+      return terminals.stdout?.isTTY || terminals.stdout?.width !== undefined ? emit(stdout) :
+        { stdout: humanDocument(stdout), stderr: '', exitCode: 0 };
     }
     return emit(undefined, { sections: skillSections(loomManifest, selection).map(section => ({
       role: section.role, topics: section.topics.map(({ topic, commands }) => ({
@@ -97,19 +100,15 @@ export async function runCli(argv: string[], ports?: Ports, terminals: Terminals
   try {
     switch (route) {
       case 'status': {
-        if (section) return page(await ports.statusSection({ ...query, section }), '状态明细');
+        if (section) return page(await ports.statusSection({ ...query, section }), section === 'decisions' ? 'Decisions' : '状态明细', query.offset);
         const snapshot = await ports.status(query);
-        const compact = Object.fromEntries((Object.keys(labels) as (keyof typeof labels)[]).flatMap(key => {
-          const group = snapshot[key];
-          if (!group) return [];
-          const ids = group.ids.slice(0, 20);
-          const omitted = group.count - ids.length;
-          return [[key, { count: group.count, ids, ...(omitted > 0 && { omitted }) }]];
-        }));
-        const lines = Object.entries(labels).map(([key, label]) => `${label} ${compact[key]?.count ?? 0}`);
+        const keys = Object.keys(labels) as (keyof typeof labels)[];
+        const compact = compactGroups(keys, snapshot);
+        const lines = keys.map(key => `${labels[key]} ${compact[key]?.count ?? 0}` +
+          (key === 'decisions' && compact.decisions?.ids.length ? ` · user · ${compact.decisions.ids.slice(0, 3).join(' ')}` : ''));
         return emit(['项目状态', ...lines].join('\n'), compact);
       }
-      case 'todo list': return page(await ports.todoList(values), '待办');
+      case 'todo list': return page(await ports.todoList(values), '待办', query.offset);
       case 'todo show': {
         const item = await ports.todoShow({ ...values, id: invocation.params.id as string });
         return item ? emit(list([item], '待办'), row(item)) : fail('not-found', '待办不存在。', 1);

@@ -3,6 +3,7 @@ import type { HistReader } from '@loom/cube-hist';
 import type { createCubeState } from '@loom/cube-state';
 
 type Binding = Address & { openId: string };
+type TodoOwner = Address | string;
 
 export type OwnerContext = {
   type: 'blocked' | 'monitor-working' | 'dispatch-working' | 'mail-working';
@@ -17,7 +18,7 @@ export type OwnerContext = {
 
 export type Todo = {
   id: string;
-  owner: Address;
+  owner: TodoOwner;
   subject: string;
   type: string;
   stage: string;
@@ -46,7 +47,7 @@ export type Todo = {
   reason?: string;
 };
 
-export type ReminderEvent = { id: string; owner: Address; at: number } & (
+export type ReminderEvent = { id: string; owner: TodoOwner; at: number } & (
   { type: 'due' } | { type: 'closed' | 'silenced'; reason: string } |
   { type: 'reminded' | 'escalated'; target: Address; deliveryId: string }
 );
@@ -68,7 +69,7 @@ export type Incident = {
   id: string;
   subject: string;
   kind: IncidentKind;
-  owner: Address;
+  owner: IncidentRecipient;
   triggeredAt: number;
   evidence: { openId?: string; cursor?: number; reason?: string; subject?: string };
   state: 'open' | 'confirmed' | 'resolved';
@@ -139,7 +140,7 @@ export type Options = RemindersOptions & {
   history: Pick<HistReader, 'read'>;
   core: OrchestrationDb;
 };
-type AddInput = { owner: Address; subject: string; type?: string; stage?: string;
+type AddInput = { owner: TodoOwner; subject: string; type?: string; stage?: string;
   stageStartedAt?: number; dedupeKey?: string } &
   ({ dueAt: number; delayMs?: never } | { dueAt?: never; delayMs: number });
 type Page = { limit?: number; offset?: number };
@@ -149,9 +150,9 @@ type Summary = Pick<Todo, 'id' | 'owner' | 'subject' | 'type' | 'dueAt' | 'count
 export interface RemindersController {
   incidents?: IncidentController;
   cards?: CardController;
-  add(input: AddInput): Todo;
+  add<Owner extends TodoOwner>(input: AddInput & { owner: Owner }): Todo & { owner: Owner };
   done(id: string, reason: string): Todo | null;
-  list(options?: Page): { count: number; overdue: number; items: Summary[] };
+  list(options?: Page & { owner?: string | readonly string[]; all?: boolean; overdue?: boolean }): { count: number; overdue: number; items: Summary[] };
   show(id: string): Todo | null;
   history(options?: Page): { count: number; items: Todo[] };
   bind(key: Binding, afterCursor?: number): () => void;
