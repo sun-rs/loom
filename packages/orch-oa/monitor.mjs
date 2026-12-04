@@ -89,7 +89,7 @@ export function createDeliveryMonitor(store, managesTurn, { history, blockTimes,
     }
 
     const turn = row.currentTurn;
-    const managed = managesTurn(row.openId, turn?.inputId);
+    const managed = managesTurn(address, row.openId, turn?.inputId);
     if (!ended && !managed?.startsWith(reminderPrefix)) for (const request of row.pendingRequests) {
       if (request.kind === 'approval' || request.kind === 'question') watch('blocked', request.requestId,
         request.seq, request.kind === 'approval' ? '权限审批' : '问题待答', blockTimes[request.kind],
@@ -105,7 +105,7 @@ export function createDeliveryMonitor(store, managesTurn, { history, blockTimes,
   function reconcile(now, open, finish) {
     let next = Infinity;
     const watches = store.monitor.all().filter(watch => {
-      const managed = managesTurn(watch.openId, watch.inputId);
+      const managed = managesTurn(watch.address, watch.openId, watch.inputId);
       return !managed || watch.type === 'blocked' && !managed.startsWith(reminderPrefix);
     });
     const paused = (fields, watch) => {

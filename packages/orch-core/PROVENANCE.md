@@ -116,7 +116,8 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `build.mjs` | 胶水 | — | 产出纯 Node 模块和声明 |
 | `package.json` | 胶水 | — | 包入口与测试脚本 |
 | `package-lock.json` | 胶水 | — | 构建与测试依赖锁定 |
-| `src/index.ts` | 胶水 | — | 包根导出 |
+| `src/index.ts` | 胶水 | — | 包根导出，包含独立的 Task 调度撤销 API |
+| `src/task-scheduling-revocation.ts` | 胶水 | — | 复用 Orca 的写事务、活动派发查询和生命周期迁移，持久化撤销并约束后续迁移 |
 | `test/mailbox.test.mjs` | 胶水 | — | 包根验收，覆盖换手、重放、跨连接预约与确认、超时和门禁恢复 |
 | `test/consumer.mts` | 胶水 | — | 验证包根 TypeScript 类型入口和 Coordinator 端口 |
 | `test/orca-original/src/main/runtime/orchestration/db/messages/message-batch-atomicity.test.ts` | 原样 | `src/main/runtime/orchestration/db/messages/message-batch-atomicity.test.ts` | 固定提交基线用例，由实验隔离运行器复验 |

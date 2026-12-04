@@ -1,3 +1,4 @@
+import { revokeTaskScheduling } from '@loom/orch-core';
 import { listCards } from './card-list.mjs';
 import { addressOf, openEpisode, sessionAddress } from './sources.mjs';
 
@@ -10,6 +11,13 @@ export function createCards({ core, reviewMs, forgottenMs, assertOpen, schedule,
     task_path TEXT NOT NULL, owner TEXT NOT NULL, note TEXT, edited_at INTEGER NOT NULL,
     close_reason TEXT CHECK(close_reason IN ('accepted', 'dropped'))
   )`);
+  core.transaction(() => {
+    for (const { id, task_id } of db.prepare("SELECT id, task_id FROM oa_task_cards WHERE close_reason = 'dropped'").all()) {
+      if (['pending', 'dispatched'].includes(core.getDispatchContext(task_id)?.status)) {
+        db.prepare('UPDATE oa_task_cards SET close_reason = NULL WHERE id = ?').run(id);
+      } else revokeTaskScheduling(core, task_id);
+    }
+  });
   const get = id => db.prepare('SELECT * FROM oa_task_cards WHERE id = ?').get(id);
   function project(row) {
     const task = core.getTask(row.task_id);
@@ -29,7 +37,7 @@ export function createCards({ core, reviewMs, forgottenMs, assertOpen, schedule,
     return core.transaction(() => {
       const row = get(id);
       if (!row) return null;
-      if (!row.close_reason) update(project(row));
+      if (!row.close_reason) update(project(row), row);
       schedule();
       return project(get(id));
     });
@@ -57,10 +65,11 @@ export function createCards({ core, reviewMs, forgottenMs, assertOpen, schedule,
     },
     close(id, closeReason, by) {
       if (!['accepted', 'dropped'].includes(closeReason) || !validAddress(by)) throw new TypeError('无效的结案确认');
-      return change(id, card => {
+      return change(id, (card, row) => {
         if (addressOf(by) !== addressOf(card.owner) || closeReason === 'accepted' && card.state !== 'review') {
           throw new Error('只有负责人可确认当前任务结果或放弃任务');
         }
+        if (closeReason === 'dropped') revokeTaskScheduling(core, row.task_id);
         db.prepare('UPDATE oa_task_cards SET close_reason = ? WHERE id = ?').run(closeReason, id);
       });
     },

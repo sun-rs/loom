@@ -42,18 +42,13 @@ function fixture(t, options = {}) {
     writer: ({ key }) => ({ key, channel: 'prompt' }),
     authenticateCaller: key => ({ key }),
   });
-  const runs = new Map(['sender', 'recipient', 'peer', 'super', 't1', 't2', 'handler', 'lead', 'escalation'].map(nativeId => {
-    const handle = dispatchSessionAddress(address(nativeId));
-    const run = core.createRun({ objective: nativeId, coordinatorHandle: handle, coordinatorOrcaSessionId: handle });
-    return [run.id, address(nativeId)];
-  }));
-  const run = core.listRuns().runs.find(run => run.objective === 'sender');
+  const run = core.createRun({ objective: 'sender', coordinatorHandle: dispatchSessionAddress(from) });
   const insert = core.insertMessage.bind(core);
   core.insertMessage = message => {
     const row = insert(message);
     if (message.id?.startsWith('agent-reminders:')) {
       const dispatch = message.to.startsWith('dispatch:') && core.getDispatchContextById(message.to.slice(9));
-      const to = dispatch ? address(JSON.parse(dispatch.assignee_handle)[1]) : runs.get(message.runId);
+      const to = address(JSON.parse(dispatch ? dispatch.assignee_handle : core.getRun(message.runId).coordinator_handle)[1]);
       sent.push({ id: message.id, text: message.body, to });
     }
     return row;
@@ -95,7 +90,7 @@ const ack = (incidents, incident, by, tier = incident.tier) =>
 const incidentOptions = { peer: address('peer'), super: address('super'),
   healthAfter: 10, notifyDeliveryAfter: 20, confirmAfter: 12 };
 
-test('事故待办经 Orca 邮箱首报，观察收件后按确认期升级，显式确认冻结升级', async t => {
+test('事故首报及升级投给无 Run 收件人，收到第二档后计时，显式确认冻结升级', async t => {
   const f = fixture(t, { incidents: incidentOptions });
   let reminders = f.open();
   const todo = reminders.add({ owner: to, subject: '待处理', delayMs: 1 });
@@ -122,8 +117,11 @@ test('事故待办经 Orca 邮箱首报，观察收件后按确认期升级，�
   assert.equal(reminders.incidents.ack(first.id, to), false);
   const upgraded = reminders.incidents.list()[0];
   assert.equal(ack(reminders.incidents, upgraded, incidentOptions.peer), false);
+  await f.advance(3);
   f.emit('mail.received', upgraded.notices[1].id, { to: incidentOptions.peer });
   await flush();
+  const notice2 = reminders.incidents.list()[0].notices[1];
+  assert.equal(notice2.confirmBy, notice2.receivedAt + incidentOptions.confirmAfter);
   assert.equal(ack(reminders.incidents, upgraded, incidentOptions.peer, 0), false);
   assert.equal(ack(reminders.incidents, upgraded, from), false);
   assert.equal(ack(reminders.incidents, upgraded, incidentOptions.peer), true);
@@ -568,6 +566,42 @@ function report(f, dispatch, outcome = 'succeeded', callerEvidence = key) {
     result: outcome === 'succeeded' ? '交付结果' : '工具报错', callerEvidence });
 }
 
+test('invariant [idempotency] 派发和原生监视合并同一工作回合，人工回合仍单独提醒', async t => {
+  const f = fixture(t, { workingMs: 1, ownerFor: () => from, incidents: { route: () => [] } });
+  const { core, run } = f;
+  const { dispatch } = core.createStartingWorkerDispatch({ taskSpec: '派发任务', taskRunId: run.id, target: key,
+    creator: { kind: 'system' }, maxDepth: 1, startOptions: { inputId: 'assigned-turn' } });
+  let oa = f.open();
+  oa.bind(key);
+  f.row('running', { currentTurn: { inputId: 'assigned-turn', sinceSeq: 1 } });
+  core.markWorkerDispatchReady(dispatch.id);
+  await flush();
+  const startedAt = core.events.read().find(event => event.type === 'dispatch.started').at;
+  await f.advance(Math.max(1, startedAt - Date.now() + 1));
+  const [todo] = oa.list().items;
+  assert.deepEqual(oa.list().items.map(item => item.type), ['dispatch-working']);
+  assert.equal(oa.show(todo.id).evidence.inputId, 'assigned-turn');
+  assert.equal(oa.incidents.list().length, 1);
+  assert.equal(f.sent.length, 1);
+  oa.close();
+  oa = f.open();
+  const resumed = { ...key, openId: 'resumed' };
+  // Simulate the core's verified reassociation of the same live Dispatch.
+  core.db.prepare('UPDATE dispatch_contexts SET process_incarnation = ? WHERE id = ?').run(resumed.openId, dispatch.id);
+  oa.bind(resumed);
+  f.row('running', { openId: resumed.openId, currentTurn: { inputId: 'assigned-turn', sinceSeq: 2 } });
+  await f.advance(1);
+  assert.deepEqual(oa.list().items.map(item => item.id), [todo.id]);
+  assert.equal(oa.show(todo.id).pausedReason, undefined);
+  assert.equal(oa.incidents.list().length, 1);
+  assert.equal(f.sent.length, 1);
+  assert.equal(report(f, dispatch, 'succeeded', resumed).action, 'settled');
+  f.row('running', { openId: resumed.openId, currentTurn: { inputId: 'manual-turn', sinceSeq: 3 } });
+  await f.advance(1);
+  assert.equal(oa.show(todo.id).status, 'done');
+  assert.deepEqual(oa.list().items.map(item => item.type), ['monitor-working']);
+});
+
 test('invariant [persistence] 启动补发问答与决策门，持久期限和精确结案', async t => {
   const f = fixture(t, { resultMs: 10, workingMs: 1_000_000, repeatMs: [] });
   const { core, run } = f;
@@ -628,6 +662,41 @@ test('工作代次未知时跨重启暂停，同代证据沿用原期限，异�
 });
 
 const cardInput = { id: 'CARD-1', title: '交付初稿', taskPath: 'tasks/CARD-1/TASK.md', owner: from };
+test('放弃与两种派发认领互斥，依赖任务继续等待', t => {
+  const f = fixture(t, { cards: {} });
+  const { core, run } = f;
+  const { cards } = f.open();
+  cards.add({ ...cardInput, runId: run.id });
+  const taskId = cardInput.id;
+  const dependent = core.createTask({ runId: run.id, spec: '下游', deps: [taskId] });
+  const params = { taskId, target: key, creator: { kind: 'system' }, maxDepth: 2, startOptions: {} };
+  const { dispatch } = core.createStartingWorkerDispatch(params);
+  assert.throws(() => cards.close(taskId, 'dropped', from), { code: 'task_not_startable' });
+  assert.equal(cards.show(taskId).closeReason, null);
+  core.failWorkerStart(dispatch.id, 'confirmed_failure', '未写入');
+  assert.equal(cards.close(taskId, 'dropped', from).closeReason, 'dropped');
+  assert.equal(core.getTask(taskId).result, 'dropped');
+  assert.equal(core.getTask(dependent.id).status, 'pending');
+  assert.throws(() => claim(f, taskId, key, dispatch.id), /scheduling has been revoked/);
+  assert.throws(() => core.createStartingWorkerDispatch({ ...params, retryOf: dispatch.id }), /scheduling has been revoked/);
+  assert.equal(core.getDispatchContext(taskId).id, dispatch.id);
+});
+
+test('旧库中的放弃记录撤销待派任务，仍在途的卡恢复开放', t => {
+  const f = fixture(t, { cards: {} });
+  const { core, run } = f;
+  const oa = f.open();
+  for (const id of ['legacy-ready', 'legacy-active']) oa.cards.add({ ...cardInput, id, runId: run.id });
+  claim(f, 'legacy-active');
+  core.db.exec("UPDATE oa_task_cards SET close_reason = 'dropped'");
+  oa.close();
+  const { cards } = f.open();
+  assert.equal(core.getTask('legacy-ready').result, 'dropped');
+  assert.equal(cards.show('legacy-ready').state, 'closed');
+  assert.equal(cards.show('legacy-active').state, 'active');
+  assert.throws(() => cards.close('legacy-active', 'dropped', cardInput.owner), { code: 'task_not_startable' });
+});
+
 test('卡状态投影当前 Task/Dispatch，负责人只验收当前有效结果，旧派发迟答不推进', async t => {
   const f = fixture(t, { cards: {}, incidents: incidentOptions });
   const { cards, incidents } = f.open();

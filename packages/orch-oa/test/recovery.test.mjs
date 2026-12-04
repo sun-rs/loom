@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { OrchestrationDb, dispatchSessionAddress } from '@loom/orch-core';
+import { OrchestrationDb } from '@loom/orch-core';
 import { createCubeReminders } from '../index.mjs';
 
 const state = { ready: Promise.resolve(), snapshot: () => [], get: () => undefined, subscribe: () => () => {} };
@@ -15,7 +15,6 @@ const childDirectory = process.argv[2];
 
 if (childDirectory) {
   const core = new OrchestrationDb(join(childDirectory, 'orca.sqlite'));
-  core.createRun({ objective: '接收待办', coordinatorHandle: dispatchSessionAddress(owner) });
   const insert = core.insertMessage.bind(core);
   core.insertMessage = message => {
     insert(message);
@@ -40,6 +39,11 @@ if (childDirectory) {
     assert.deepEqual(reminders.show(todo.id).notificationIds, [id]);
     assert.equal(reminders.show(todo.id).reminders, 1);
     assert.deepEqual(rows(), [id]);
+    reminders.add({ owner, subject: '同一邮箱的新通知', delayMs: 0 });
+    await Promise.resolve();
+    const [, nextId] = rows();
+    assert.equal(core.getMessageById(nextId).run_id, core.getMessageById(id).run_id);
+    assert.equal(core.listRuns().runs.length, 1);
   } finally {
     reminders.close();
     core.close();

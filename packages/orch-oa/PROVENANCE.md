@@ -1,5 +1,16 @@
 # Cube OA 文件来源
 
+## ORCH-FIX-B
+
+基线 `b24868b1`，沿用 Orca 的 Dispatch 启动预约、Run 邮箱和结构化发送预约。
+
+| 本地文件 | 变更 |
+| --- | --- |
+| `sources.mjs`、`monitor.mjs`、`index.d.mts` | 用已持久化的启动 inputId、会话地址和当前 openId 归并派发与原生工作监视，沿用换开段前的待办，原生人工回合仍单独计时 |
+| `index.mjs` | 无现有路由时按 OA 收件地址建立持久的 Orca Run 邮箱，复用已有通知 ID、重启对账、发送预约和收件凭据 |
+| `cards.mjs` | 在同一写事务内撤销未派发 Task 的调度资格并结案，拒绝关闭仍有活动派发的卡；旧放弃记录在启动时按同一约束补齐 |
+| `test/reminders.test.mjs`、`test/recovery.test.mjs` | 核对原生回合归并、无预建邮箱的升级和对账、派发与放弃互斥及依赖状态 |
+
 ## ORCH-OA-REWIRE-1
 
 基线 `e4027690`。以下为 Cube 本地接线与测试，沿用下文的 Loom 和 Orca 原件追溯。

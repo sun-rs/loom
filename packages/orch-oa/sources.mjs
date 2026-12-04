@@ -28,6 +28,11 @@ const receiptTypes = new Set(['mail.received', 'turn.started', 'turn.completed']
 
 export function createSources({ store, core, sender, cards, coverage, ...timings }) {
   const watches = store.watches;
+  const dispatchInputId = id => {
+    const inputId = JSON.parse(core.getWorkerDispatch(id)?.start_options ?? 'null')?.inputId;
+    if (typeof inputId === 'string') return inputId;
+  };
+
   function ingest(event) {
     let { type, objectId, taskId, dispatchId, attemptId, generation, openId, at, from, to, reason, cursor } = event;
     if (objectId.startsWith(reminderPrefix)) {
@@ -52,10 +57,11 @@ export function createSources({ store, core, sender, cards, coverage, ...timings
     const previous = watches.get(id);
     const dispatch = dispatchId && core.getDispatchContextById(dispatchId);
     if (domain === 'dispatch' && core.getDispatchContext(taskId)?.id !== dispatchId) return;
+    const inputId = domain === 'dispatch' ? dispatchInputId(dispatchId) : undefined;
     const begins = ['dispatch.claimed', 'mail.queued', 'mail.accepted'].includes(type) ||
       (type === 'mail.stalled' && previous?.type === 'mail-queue' && !previous.attemptId);
     const attempt = [dispatchId, attemptId, generation, openId];
-    const attemptKey = JSON.stringify(attempt);
+    const attemptKey = domain === 'dispatch' && previous?.objectId === objectId ? previous.attempt : JSON.stringify(attempt);
     if (previous?.attempt !== attemptKey && (previous && !begins || !store.mark(JSON.stringify([id, attemptKey])))) return;
     if (previous?.attempt === attemptKey && domain === 'mail' && (previous.ended ||
         begins && (previous.type === 'mail-working' || type === 'mail.queued' && previous.stage === '等待回合开始'))) return;
@@ -72,19 +78,25 @@ export function createSources({ store, core, sender, cards, coverage, ...timings
       from || (taskId && cards?.owner(taskId)) || runOwner || address || sender;
     if (phase) {
       const [type, stage, delay] = phase;
-      watches.save({ id, attempt: attemptKey, attemptId, openId, address, owner, objectId, reason, at, cursor,
+      watches.save({ id, attempt: attemptKey, attemptId, openId, inputId, address, owner, objectId, reason, at, cursor,
         type, stage, dueAt: at + (timings[delay] ?? 0), fault, episode: attemptKey });
     } else if (type === 'dispatch.settled' && ['failed', 'circuit_broken'].includes(event.status) && previous?.fault) {
       return;
     } else {
-      watches.save({ id, attempt: attemptKey, attemptId, openId, ended: true });
+      watches.save({ id, attempt: attemptKey, attemptId, openId, inputId, address, objectId, ended: true });
     }
   }
 
   function reconcile(now, open, finish) {
     let next = Infinity;
     const pending = new Map();
-    for (const { id, type, attempt, address, owner, objectId, at, stage, dueAt, openId, reason, cursor } of watches.all()) {
+    for (let watch of watches.all()) {
+      const dispatch = watch.type?.startsWith('dispatch-') && core.getDispatchContextById(watch.objectId);
+      if (dispatch && dispatch.process_incarnation !== watch.openId) {
+        watch = { ...watch, openId: dispatch.process_incarnation, cursor: dispatch.hist_cursor };
+        watches.save(watch);
+      }
+      const { id, type, attempt, address, owner, objectId, at, stage, dueAt, openId, inputId, reason, cursor } = watch;
       if (!type) continue;
       const object = [id, attempt, ...(type === 'mail-queue' ? [stage] : [])];
       const binding = address && coverage(address);
@@ -96,7 +108,7 @@ export function createSources({ store, core, sender, cards, coverage, ...timings
           type.endsWith('working') && binding.current?.status === 'blocked' ? '等待审批或答复' : undefined));
       const fields = { type, object, stage, stageStartedAt: at, dueAt, address,
         defaultOwner: owner, subject: `${stage} · ${objectId}`, cause: reason,
-        ...(openId && { evidence: { openId, cursor } }),
+        ...(openId && { evidence: { openId, cursor, ...(inputId && { inputId }) } }),
         ...(type.startsWith('mail-') || type === 'delivery-failed' ? { deliveryId: objectId } : {}),
         ...(type.endsWith('working') && { escalateTo: timings.escalateTo, escalateMs: timings.escalateMs }) };
       pending.set(keyOf(fields), pausedReason || undefined);
@@ -114,6 +126,7 @@ export function createSources({ store, core, sender, cards, coverage, ...timings
 
   return { ingest, reconcile, faults: () => watches.all().filter(watch => watch.fault),
     receipt: ({ id }) => watches.get(id)?.receipt,
-    managesTurn: (openId, inputId) => inputId && watches.all().find(watch =>
-      watch.openId === openId && watch.attemptId === inputId)?.id };
+    managesTurn: (address, openId, inputId) => inputId && watches.all().find(watch =>
+      watch.openId === openId && (!watch.address || addressOf(watch.address) === addressOf(address)) &&
+      (watch.inputId ?? watch.attemptId ?? (watch.type === 'dispatch-working' && dispatchInputId(watch.objectId))) === inputId)?.id };
 }
