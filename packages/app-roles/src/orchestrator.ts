@@ -6,7 +6,7 @@ import { resolve, sep } from 'node:path';
 import { createCubeMemory, type CubeMemoryOptions } from '@loom/app-memory/cube';
 import { cubeRuntimes, isTuiSession, type CubeOptions, type CubeRegistry } from '@loom/cube';
 import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
-import { businessInput } from './business-input.ts';
+import { businessInput, cardError, parseCardTemplate } from './business-input.ts';
 import { cardCheckPrefix, mailCommands } from './mail.ts';
 import { projectStatus } from './status.ts';
 import { createUsageMeter } from './usage.ts';
@@ -85,13 +85,10 @@ type CardView = { id: string; runId: string; dispatchId?: string; taskPath: stri
   closeReason: 'accepted' | 'dropped' | null; checkout?: Checkpoint; receipt?: string; warning?: string;
   handoff?: Pick<CardInput, 'wip' | 'passed' | 'pending' | 'path'> };
 const cardSpec = '{"card":1,';
-const cardError = (message: string): never => { throw Object.assign(new Error(message), { name: 'CardCommandError' }); };
 const canonicalPaths = (paths: readonly string[]) => [...new Set(paths)].sort();
 
 function validateCardTemplate(spec: string, paths: readonly string[]) {
-  let fields: Record<string, unknown>;
-  try { fields = JSON.parse(spec); }
-  catch { throw cardError('新卡 --spec 需要 JSON 卡面。'); }
+  const fields = parseCardTemplate(spec);
   const required = ['goal', 'permissions', 'commit', 'tests', 'red', 'green', 'acceptance', 'prerequisites'];
   if (!fields || typeof fields !== 'object' || required.some(name => {
     const value = fields[name];
@@ -437,8 +434,8 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         const card = store.show(id);
         // The approved App uses one project's Orch database across all its Runs.
         const occupied = store.list({ json: true }).count;
+        if ((!prior && !card) || prior?.spec === taskSpec) validateCardTemplate(spec, face.writePaths);
         if (!prior && !card) {
-          validateCardTemplate(spec, face.writePaths);
           if (occupied >= max) cardError(`项目在途卡已达硬上限 ${max}，请先结案。`);
           core.createTask({ id, runId, taskTitle: id, spec: taskSpec });
           store.add({ id, runId, title: id, taskPath: path, owner: actor.key });

@@ -2,6 +2,14 @@ import type { RawEvent } from '@botiverse/oar';
 import type { DeliveryInput } from '@loom/orch';
 import { roleCore, skillModules } from '../lib/role-skill.mjs';
 
+export const cardError = (message: string): never => { throw Object.assign(new Error(message), { name: 'CardCommandError' }); };
+export function parseCardTemplate(spec: string): Record<string, unknown> {
+  let fields: Record<string, unknown>;
+  try { fields = JSON.parse(spec); } catch { throw cardError('新卡 --spec 需要 JSON 卡面。'); }
+  if (fields && Object.hasOwn(fields, 'event') && fields.event !== 'integration') cardError('卡面 event 仅支持 integration。');
+  return fields;
+}
+
 function eventName(json: string | null | undefined) {
   try { return JSON.parse(json ?? '{}')?.event; } catch { return undefined; }
 }
@@ -9,8 +17,10 @@ function eventName(json: string | null | undefined) {
 function modulesFor(role: string, event: DeliveryInput) {
   if (event.kind === 'task') {
     const { task, dispatch } = event.start;
-    const template = task.spec.startsWith('{"card":1,') ? task.spec.split('\n', 2)[1] : undefined;
-    return [eventName(template) === 'integration' && 'worker-integration', dispatch.retry_of_dispatch_id && 'worker-resume'];
+    const end = task.spec.indexOf('\n'), body = task.spec.slice(end + 1);
+    const header = task.spec.startsWith('{"card":1,') && JSON.parse(task.spec.slice(0, end));
+    const template = header && (header.template === 1 || body.trimStart().startsWith('{')) ? parseCardTemplate(body) : undefined;
+    return [template?.event === 'integration' && 'worker-integration', dispatch.retry_of_dispatch_id && 'worker-resume'];
   }
   const { message } = event;
   switch (eventName(message.payload)) {
@@ -65,8 +75,8 @@ export function businessInput(role: string, runtime: string, records: Iterable<{
   return {
     format(prompt: string, inputId: string, event?: DeliveryInput) {
       const initial = !first;
-      first ??= inputId;
       const modules = event && skillModules(modulesFor(role, event)).text;
+      first ??= inputId;
       const body = [prompt, initial && marker + core, cardActions(event), modules].filter(Boolean).join('\n\n');
       return !event && initial ? core + '\n\n' + prompt : body;
     },

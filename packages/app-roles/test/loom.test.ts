@@ -40,7 +40,8 @@ function fakeCube(history: ReturnType<typeof openHist>) {
   } };
 }
 
-test('business delivery injects each role once and take, receipt, replay and empty wake add zero requests', { timeout: 8000 }, async t => {
+for (const [indent, newline] of [[0, '\n'], [2, '\n'], [4, '\n'], [2, '\r\n']] as const) test(
+  `business delivery is once-only with card JSON (${indent} spaces, ${JSON.stringify(newline)})`, { timeout: 8000 }, async t => {
   const dir = realpathSync(mkdtempSync('/tmp/loom-business-'));
   const git = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: dir, env: {}, encoding: 'utf8' }).trim();
   git('init', '-q', '--initial-branch=fixture');
@@ -80,14 +81,24 @@ test('business delivery injects each role once and take, receipt, replay and emp
     return write.input;
   };
   const input = { id: 'INTEGRATION', path: join(dir, 'card.md'), cwd: dir, base: git('rev-parse', 'HEAD'),
-    'write-path': [dir], spec: JSON.stringify({ ...JSON.parse(cardTemplate(dir)), event: 'integration' }) };
+    'write-path': [dir], spec: JSON.stringify({ ...JSON.parse(cardTemplate(dir)), event: 'integration' }, null, indent).replaceAll('\n', newline) };
   const card = app.cards(leader), workerCard = app.cards(builder);
-  const { dispatchId } = await card('start', input);
+  const start = (spec: string) => runCli(['card', 'start', input.id, '--cwd', dir, '--base', input.base, '--path', input.path,
+    '--write-path', dir, '--spec', spec, '--json'], { card });
+  for (const [spec, error] of [[input.spec.slice(0, -1), /需要 JSON 卡面/], [input.spec.replace('"integration"', '"unsupported"'), /event 仅支持 integration/]] as const) {
+    const rejected = await start(spec);
+    assert.equal(rejected.exitCode, 1);
+    assert.match(String(rejected.stdout), error);
+  }
+  assert.equal(app.core.getTask(input.id), undefined);
+  const { stdout, exitCode } = await start(input.spec);
+  const { dispatchId, dispatchStatus } = JSON.parse(String(stdout));
+  assert.deepEqual([exitCode, dispatchStatus], [0, 'dispatched']);
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.match(turn(audit, 1), /\[loom-skill:gate-judgment\]/);
   const decision = turn(lead, 1);
   assert.deepEqual([...decision.matchAll(/\[loom-skill:([^\]]+)\]/g)].map(match => match[1]), ['needs-decision', 'escalation']);
-  assert.match(turn(worker, 1), /\[loom-skill:worker-integration\]/);
+  assert.deepEqual([...turn(worker, 1).matchAll(/\[loom-skill:([^\]]+)\]/g)].map(match => match[1]), ['worker-integration']);
   const count = () => app.usage().byRole.map(row => [row.role, row.turns, row.requests]);
   assert.deepEqual(count(), [['worker', 1, 1], ['leader', 1, 1], ['auditor', 1, 1]]);
   await workerCard('check', { id: input.id });
