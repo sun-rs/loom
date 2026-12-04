@@ -9,7 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { Runtime, Session } from '@botiverse/oar';
 import { AppServerHost, cubeRuntimes, isTuiSession, openHist } from '@loom/cube';
-import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow } from '@loom/orch';
+import { dispatchSessionAddress, type DispatchContextRow } from '@loom/orch';
+import { createAppOrchestrator, loomIncidentOptions } from '@loom/app-roles/orchestrator';
 
 const mockServer = fileURLToPath(new URL('../../codex-hosted/test/mock-app-server.ts', import.meta.url));
 const fakeTui = fileURLToPath(new URL('../../cube/test/fake-tui.ts', import.meta.url));
@@ -31,7 +32,7 @@ async function openSession(runtime: Runtime, cwd: string, resume?: string) {
   return runtime.session(installed, { cwd, resume });
 }
 
-test('public Orch drives headless and PTY dispatch, worker exit, host replay, and card acceptance', { timeout: 30_000 }, async t => {
+test('public App composition drives dispatch, worker exit, host replay, memory, and card acceptance', { timeout: 30_000 }, async t => {
   const cwd = realpathSync(mkdtempSync('/tmp/orch-w3-'));
   const runtimeDir = join(cwd, 'h');
   const holder = spawn(process.execPath, ['--input-type=module', '-e', `
@@ -52,28 +53,30 @@ test('public Orch drives headless and PTY dispatch, worker exit, host replay, an
   const fixtureErrors: unknown[] = [];
   const released: string[] = [];
   const startCodex = () => new AppServerHost({ cwd, scope: 'w3', codexHome: join(cwd, 'codex'), stateDir: cwd,
-    command: mockServer, env: { MOCK_AUTO_COMPLETE: 'yes' } });
+    command: mockServer, env: { MOCK_AUTO_COMPLETE: 'yes', MOCK_FINAL_ANSWER: 'REMEMBER: Record the fixture review' } });
   let codex = startCodex();
   const coordinatorThread = (await codex.createThread({ name: 'coordinator' })).threadId;
   const workerThread = (await codex.createThread({ name: 'first worker' })).threadId;
   const owner = { runtime: 'codex-hosted', nativeId: coordinatorThread };
+  const memoryActor = { sessionId: owner.nativeId, principal: 'fixture-owner', project: 'fixture', role: 'leader' } as const;
   const reportError = (error: unknown) => { fixtureErrors.push(error); };
   function start() {
     const history = openHist(join(cwd, 'hist.sqlite'));
     const cube = cubeRuntimes({ history, codex, tui: () => ({
       runtimeDir, agent: 'claude', executable: [process.execPath, fakeTui, 'claude'], claudeHome: join(cwd, 'claude'),
     }) });
-    const { core, sessions, coordinator, oa, delivery } = createOrchestrator({ cube, history, delivery: {
+    const { core, sessions, coordinator, oa, delivery, memory } = createAppOrchestrator({ cube, history, delivery: {
       db: join(cwd, 'orch.sqlite'), onError: reportError,
       scheduling: { maxConcurrent: 1, releaseWorker: async dispatch => { released.push(dispatch.id); } },
     }, oa: {
       directory: cwd, sender: owner, onError: reportError, cards: { reviewMs: 10 },
-      incidents: { ownerFor: () => owner, route: () => [] },
-    } });
-    assert.ok(core && sessions && coordinator && oa?.cards && oa.incidents && delivery);
+      incidents: loomIncidentOptions({ ownerFor: () => owner, peer: owner, super: owner }),
+    }, memory: { storageDir: cwd, project: memoryActor.project, bindingFor: key =>
+      key.runtime === owner.runtime && key.nativeId === owner.nativeId ? memoryActor : undefined } });
+    assert.ok(core && sessions && coordinator && oa?.cards && oa.incidents && delivery && memory);
     const opened: Session[] = [];
     return {
-      core, sessions, coordinator, oa, cards: oa.cards, incidents: oa.incidents,
+      core, sessions, coordinator, oa, memory, cards: oa.cards, incidents: oa.incidents,
       async open(runtime: string, resume?: string) {
         const session = await openSession(cube.require(runtime), cwd, resume);
         opened.push(session);
@@ -175,6 +178,9 @@ test('public Orch drives headless and PTY dispatch, worker exit, host replay, an
     to: `run:${run.id}`, senderDispatchId: dispatch.id, subject: 'Review result', body: 'Ready for acceptance' });
   const resultProof = await completeMail(result.id);
   assert.equal(resultProof.taskId, second.id);
+  assert.ok(resultProof.openId);
+  assert.ok(await app.memory.importHistory({ ...owner, openId: resultProof.openId }) > 0);
+  assert.match((await app.memory.recall(memoryActor)).prompt, /Record the fixture review/);
   assert.equal(settle(dispatch, replacementCaller, result.body).action, 'settled');
   assert.equal(await app.coordinator.tick(run.id), 'all-done');
   assert.equal(app.cards.show('review')?.state, 'review');

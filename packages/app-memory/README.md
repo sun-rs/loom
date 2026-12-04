@@ -1,13 +1,13 @@
-# @loom/orch-memory
+# @loom/app-memory
 
 独立的 agent 记忆库。写入时校验证据，读取时按调用者身份授权，提取器产生的候选由相应角色审核。需要 Node.js 24 或更新版本，运行时只用 Node.js 内建模块。
 
 ## 安装
 
-在消费方项目中执行 `npm install --offline --no-audit --no-fund /path/to/orch-memory`。工作目录内也可直接导入 `index.mjs`。
+在消费方项目中执行 `npm install --offline --no-audit --no-fund /path/to/app-memory`。工作目录内也可直接导入 `index.mjs`。
 
 ```js
-import { createMemory } from '@loom/orch-memory'
+import { createMemory } from '@loom/app-memory'
 
 const memory = createMemory({
   storageDir: '/var/lib/my-agent/memory',

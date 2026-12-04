@@ -11,7 +11,8 @@ import { scriptedRuntime } from '@botiverse/oar/testing';
 import type { InputOrigin, RawEvent, Session } from '@botiverse/oar';
 import { openHist } from '@loom/cube-hist';
 import { cubeRuntimes, type CubeRegistry } from '@loom/cube';
-import { createOrchestrator, dispatchSessionAddress, type MemoryBinding } from '@loom/orch';
+import { dispatchSessionAddress } from '@loom/orch';
+import { createAppOrchestrator, type MemoryBinding } from '@loom/app-roles/orchestrator';
 import { scriptedSession } from '../../orch-delivery/test/scripted.ts';
 
 const actor: MemoryBinding = { sessionId: 'agent', principal: 'release-lead', role: 'leader', project: 'cube' };
@@ -38,13 +39,13 @@ async function setup(t: TestContext, gate?: Promise<void>) {
   const config = { storageDir, project: 'cube', evidenceRoot: cwd,
     bindingFor: (open: typeof key) => open.runtime === key.runtime && open.nativeId === key.nativeId &&
       open.openId === key.openId ? actor : undefined };
-  const memory = createOrchestrator({ cube: cubeRuntimes({ history }), history, memory: config }).memory!;
+  const memory = createAppOrchestrator({ cube: cubeRuntimes({ history }), history, memory: config }).memory!;
   return { cwd, path, history, session, key, config, memory, calls: () => calls };
 }
 
 test('replays a completed user root turn into startup recall with a persistent Hist backlink', { timeout: 5000 }, async t => {
   const { cwd, history, session, key, config, memory, calls } = await setup(t);
-  assert.equal(createOrchestrator({ cube: cubeRuntimes({ history }), history }).memory, undefined);
+  assert.equal(createAppOrchestrator({ cube: cubeRuntimes({ history }), history }).memory, undefined);
   assert.equal((await promptToEnd(session, 'Verify the release manifest', user)).kind, 'completed');
   assert.equal((await promptToEnd(session, 'Unattributed input')).kind, 'completed');
   const terminal = [...history.read({ key })].find(row => {
@@ -55,7 +56,7 @@ test('replays a completed user root turn into startup recall with a persistent H
 
   assert.equal(await memory.importHistory({ ...key, openId: 'unbound' }), 0);
   assert.equal(await memory.importHistory(key), 1);
-  const app = createOrchestrator({ cube: cubeRuntimes({ history }), history, memory: config, delivery: { db: ':memory:' } });
+  const app = createAppOrchestrator({ cube: cubeRuntimes({ history }), history, memory: config, delivery: { db: ':memory:' } });
   t.after(() => app.delivery!.close());
   const reopened = app.memory!;
   assert.equal(await reopened.importHistory(key), 1);
@@ -87,7 +88,7 @@ test('a Hist gap invalidates the affected turn and keeps a later complete turn',
   db.close();
   const recovered = openHist(path);
   t.after(() => recovered.close());
-  const memory = createOrchestrator({ cube: cubeRuntimes({ history: recovered }), history: recovered, memory: config }).memory!;
+  const memory = createAppOrchestrator({ cube: cubeRuntimes({ history: recovered }), history: recovered, memory: config }).memory!;
   assert.equal(await memory.importHistory(key), 1);
   const { rows, prompt } = await memory.recall(actor);
   assert.equal(rows.length, 1);
@@ -125,7 +126,7 @@ test('Orca mail memory indexes the task and message with the exact Hist backlink
   const options = { cube, history, delivery: { db: join(cwd, 'orch.sqlite') }, memory: {
     storageDir: cwd, project: actor.project!, bindingFor: (open: typeof key) => open.openId === key.openId ? binding : undefined,
   } };
-  let app = createOrchestrator(options);
+  let app = createAppOrchestrator(options);
   const detach = await history.attach(agent.session, key);
   t.after(async () => { detach(); await app.delivery!.close(); history.close(); rmSync(cwd, { recursive: true, force: true }); });
   for (const listen of listeners) listen(key, agent.session, 0);
@@ -159,7 +160,7 @@ test('Orca mail memory indexes the task and message with the exact Hist backlink
   const source = (await app.memory!.get(actor, item.id)).item?.source.hist;
   assert.deepEqual(JSON.parse(source!.turnId), { ...key, cursor: proof.cursor, taskId: task.id, messageId: message.id });
   await app.delivery!.close();
-  app = createOrchestrator(options);
+  app = createAppOrchestrator(options);
   assert.equal(await app.memory!.importHistory(key), 1);
   const { rows, prompt } = await app.memory!.recall(actor);
   assert.deepEqual(rows.map(row => row.id), [item.id]);

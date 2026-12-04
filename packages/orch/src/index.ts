@@ -4,10 +4,8 @@ import { createCubeState } from '@loom/cube-state';
 import { connectStructuredMail, Coordinator, dispatchSessionAddress, OrchestrationDb, type CoordinatorOptions, type CoordinatorRuntime } from '@loom/orch-core';
 import { cubeMailTransport } from '@loom/orch-delivery';
 import { createSessionRoster, type SessionRoster } from '@loom/orch-session';
-import { createCubeMemory, type CubeMemoryOptions } from '@loom/orch-memory/cube';
 import { createCubeReminders, type RemindersOptions } from '@loom/orch-oa';
 
-export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from '@loom/orch-memory/cube';
 export { dispatchSessionAddress, sessionMailTaker, type DispatchContextRow, type OrchEvent } from '@loom/orch-core';
 
 export type OrchestratorOptions = {
@@ -22,7 +20,6 @@ export type OrchestratorOptions = {
     onError?: (error: unknown) => void;
   };
   oa?: RemindersOptions | false;
-  memory?: CubeMemoryOptions | false;
 };
 
 type OA = ReturnType<typeof createCubeReminders>;
@@ -33,14 +30,12 @@ export type Orchestrator = {
   coordinator?: Pick<Coordinator, 'tick'>;
   delivery?: { close(): Promise<void> };
   oa?: Omit<OA, 'bind' | 'close'>;
-  memory?: ReturnType<typeof createCubeMemory>;
 };
 
-export function createOrchestrator({ cube, history, delivery: options, oa: reminders, memory }: OrchestratorOptions): Orchestrator {
+export function createOrchestrator({ cube, history, delivery: options, oa: reminders }: OrchestratorOptions): Orchestrator {
   if (options && history === false) throw new Error('Delivery requires history');
   if (reminders && !options) throw new Error('OA requires delivery');
-  const recall = (core?: OrchestrationDb) => memory ? createCubeMemory(memory, () => history || undefined, core) : undefined;
-  if (!options || !history) return { cube, memory: recall() };
+  if (!options || !history) return { cube };
 
   const transport = (binding: Parameters<typeof cubeMailTransport>[1]) =>
     cubeMailTransport(history, binding, options.transportTimeoutMs);
@@ -52,7 +47,6 @@ export function createOrchestrator({ cube, history, delivery: options, oa: remin
   let oa: OA | undefined;
   try {
     const db = core = new OrchestrationDb(options.db, sessions);
-    const memoryService = recall(db);
     const coordinator = new Coordinator(db, {
       candidates: sessions.candidates,
       permitsWorker: options.scheduling?.permitsWorker ?? (() => true),
@@ -99,7 +93,7 @@ export function createOrchestrator({ cube, history, delivery: options, oa: remin
         }
       }
     })() };
-    return { cube, core: db, sessions, coordinator, delivery, oa, memory: memoryService };
+    return { cube, core: db, sessions, coordinator, delivery, oa };
   } catch (error) {
     try { oa?.close(); } finally { sessions.close(); core?.close(); void state.close(); }
     throw error;

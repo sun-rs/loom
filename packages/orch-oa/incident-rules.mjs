@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { addressOf, reminderPrefix } from './sources.mjs';
 
-const identity = recipient => recipient === 'user' ? recipient : addressOf(recipient);
+const identity = recipient => typeof recipient === 'string' ? recipient : addressOf(recipient);
 const inactive = row => ['unknown', 'disconnected', 'unavailable'].includes(row.status);
 export const incidentPrefix = `${reminderPrefix}incident:`;
 
@@ -110,7 +110,8 @@ export function incidentRules(config) {
   function confirm(incident, actor, { tier, noticeId }, now) {
     const notice = incident.notices[incident.tier];
     if (incident.state !== 'open' || tier !== incident.tier || noticeId !== notice.id ||
-        notice.receivedAt == null || now >= notice.confirmBy || identity(notice.recipient) !== identity(actor)) return;
+        notice.receivedAt == null || now >= notice.confirmBy || typeof notice.recipient !== typeof actor ||
+        identity(notice.recipient) !== identity(actor)) return;
     return { state: 'confirmed', confirmedAt: now, confirmedBy: actor };
   }
   return { proposals, confirm };

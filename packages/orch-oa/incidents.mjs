@@ -2,14 +2,15 @@ import { incidentRules } from './incident-rules.mjs';
 import { addressOf } from './sources.mjs';
 
 export function createIncidents({ store, sources, history, sendNotice, sender, options, validAddress, report, schedule, sendRetryMs }) {
-  const { peer, super: supervisor, route, notifyUser, healthAfter = 300_000,
+  const { escalation, finalNotifier, finalRecipient = finalNotifier && 'final', healthAfter = 300_000,
     notifyDeliveryAfter = 60_000, confirmAfter = 300_000, ownerFor } = options;
   const rules = incidentRules({ healthAfter, notifyDeliveryAfter, confirmAfter, ownerFor, routes(owner) {
-    const escalation = route ? route(owner) : [typeof peer === 'function' ? peer(owner) : peer, supervisor, 'user'];
-    if (!validAddress(owner) || !Array.isArray(escalation) || escalation.some(to => to !== 'user' && !validAddress(to))) {
+    const addresses = escalation(owner);
+    if (!validAddress(owner) || !Array.isArray(addresses) || addresses.some(to => !validAddress(to))) {
       throw new TypeError('无效的事故升级链');
     }
-    return [...new Map([owner, ...escalation].map(to => [to === 'user' ? to : addressOf(to), to])).values()];
+    const route = [...new Map([owner, ...addresses].map(to => [addressOf(to), to])).values()];
+    return finalRecipient ? [...route, finalRecipient] : route;
   } });
   const rows = store.incidents;
 
@@ -45,10 +46,10 @@ export function createIncidents({ store, sources, history, sendNotice, sender, o
     }
     let receivedAt;
     try {
-      if (recipient === 'user') {
-        receivedAt = notifyUser?.({ ...incident.notices[tier], kind: incident.kind, subject: incident.subject });
+      if (typeof recipient === 'string') {
+        receivedAt = finalNotifier?.({ ...incident.notices[tier], kind: incident.kind, subject: incident.subject });
         if (receivedAt !== undefined && (!Number.isSafeInteger(receivedAt) || receivedAt < 0)) {
-          throw new TypeError('用户通知送达时间须为毫秒时间戳');
+          throw new TypeError('末级通知送达时间须为毫秒时间戳');
         }
       } else {
         const subject = incident.evidence.subject ?? incident.subject;
@@ -83,7 +84,7 @@ export function createIncidents({ store, sources, history, sendNotice, sender, o
 
   return { reconcile, submit, api: {
     list: rows.all,
-    ack: (id, by, notice = {}) => (by === 'user' || Boolean(validAddress(by))) &&
+    ack: (id, by, notice = {}) => (typeof by === 'string' || Boolean(validAddress(by))) &&
       change(id, (incident, now) => rules.confirm(incident, by, notice ?? {}, now)),
     resolve: (id, reason) => typeof reason === 'string' && Boolean(reason.trim()) &&
       change(id, (incident, now) => incident.state !== 'resolved' && { state: 'resolved', resolvedAt: now, resolution: reason.trim() }),

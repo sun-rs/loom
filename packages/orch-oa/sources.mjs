@@ -40,7 +40,7 @@ export function createSources({ store, core, sender, cards, coverage, ...timings
         const old = watches.get(objectId);
         const incidentId = objectId.split(':')[2];
         const notice = incidentId && store.incidents.get(incidentId)?.notices.find(notice => notice.id === objectId);
-        const receipt = receiptTypes.has(type) && to && openId && attemptId && Number.isSafeInteger(at) && notice && notice.recipient !== 'user' &&
+        const receipt = receiptTypes.has(type) && to && openId && attemptId && Number.isSafeInteger(at) && notice && typeof notice.recipient !== 'string' &&
           at >= notice.eligibleAt && at < notice.deliverBy && addressOf(to) === addressOf(notice.recipient) ? at : undefined;
         watches.save({ id: objectId, attemptId, openId, receipt: old?.receipt ?? receipt });
       }

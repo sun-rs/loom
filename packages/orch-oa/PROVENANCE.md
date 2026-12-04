@@ -1,5 +1,9 @@
 # Cube OA 文件来源
 
+## ORCH-BOUNDARY-1
+
+按追加 112，`index.mjs`、`incidents.mjs` 和公开声明接收通用升级路由和末级通知器。规则和来源投影以字符串识别外部收件人，以会话地址匹配邮件回执。原事故路由及通知 ID 继续从既有账本读取，Loom 的末级标识由 App 配置。
+
 ## ORCH-FIX-B
 
 基线 `b24868b1`，沿用 Orca 的 Dispatch 启动预约、Run 邮箱和结构化发送预约。

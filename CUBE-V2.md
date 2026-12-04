@@ -18,16 +18,16 @@ Cube 给应用层留的唯一挂钩是 `cube.onSession(history, listener)`。应
 
 ## Orch 能力
 
-`@loom/orch` 的 `createOrchestrator({ cube, history, delivery?, oa?, memory? })` 是组合入口。运行时和 Hist 写者与 Cube 共用。各能力按需启用。
+`@loom/orch` 的 `createOrchestrator({ cube, history, delivery?, oa? })` 是编排组合入口。运行时和 Hist 写者与 Cube 共用。需要 Loom 角色策略或记忆时，使用 `@loom/app-roles/orchestrator` 的 `createAppOrchestrator`。
 
 | 部件 | 内容与启用方式 |
 | --- | --- |
 | Orca 内核 | `delivery: { db }` 接收 SQLite 文件路径，返回 `core`、`sessions`、`coordinator` 和 `delivery`。通过 `core` 创建 Run 和带显式依赖的 Task，执行邮箱收取、问答、决策门和 worker 结算。业务事实与带稳定 `eventId` 的 outbox 同事务提交，`core.events.read(after)` 按水位读取。 |
 | 会话与 DAG | 宿主用 `sessions.resolveTarget(address)` 查当前打开段，以 `sessions.bind(target)` 准入并取得结算所需的调用身份。宿主在任务、门或会话证据变化后调用 `await coordinator.tick(runId)`。调度只使用当前已绑定、可写且经 Run 许可的会话，遵守依赖、待答门和在途上限。重启后按原库续接，宿主重新准入会话。 |
 | Cube 通道 | `core.insertMessage` 向 `run:<id>` 或 `dispatch:<id>` 写邮件。耐久队列使用 `deliver(..., { inputId, when: 'after_turn' })`，其它无头会话用 `prompt`，TUI 用 `promptVerified` 与 holder 的写入回执。受理、消费、开轮和完成分阶段写入 outbox。可能已经写入的尝试保留原预约并等 Hist 证据。 |
-| OA 待办和事故 | 配置 `oa: { directory, sender }`。OA 从 Orca outbox 补读阶段事件，从 Cube State 和 Hist 读取原生证据，持久化待办、事故和消费水位。通过 `oa.list/show/history` 查询，`oa.add/done` 办理。配置 `oa.incidents` 后，通知从 Orca 邮箱发出，按收件凭据开始确认计时。以 `incidents.ack(id, by, { tier, noticeId })` 确认当前档，或以 `resolve(id, reason)` 结案。 |
+| OA 待办和事故 | 配置 `oa: { directory, sender }`。OA 从 Orca outbox 补读阶段事件，从 Cube State 和 Hist 读取原生证据，持久化待办、事故和消费水位。通过 `oa.list/show/history` 查询，`oa.add/done` 办理。配置 `oa.incidents.escalation(owner)` 指定负责人之后的会话收件人，可注入 `finalNotifier`。Loom App 用 `loomIncidentOptions({ peer, super, notifyUser })` 生成该配置。以 `incidents.ack(id, by, { tier, noticeId })` 确认当前档，或以 `resolve(id, reason)` 结案。 |
 | OA 任务卡 | 配置 `oa.cards: {}`。 `cards.add({ id, title, taskPath, owner, runId })` 创建关联 Task，也可给出既有 `taskId`。当前 Dispatch 受理时进入 `active`，成功结算时进入 `review`，负责人用 `cards.close(id, 'accepted' \| 'dropped', owner)` 结案。验收和遗忘的默认期限分别为 1 小时和 24 小时。列表每页最多 1 KiB。 |
-| 记忆 | `memory.bindingFor` 提供打开段的可信角色和项目。宿主调用 `importHistory(key)` 导入已完成的普通根轮和 Orca 邮件回合。新邮件回链保存 `taskId`（若关联 Task）、`messageId` 和原有 Hist 打开段、游标。旧回链格式仍可查询。通过 `recall/get/write` 召回、查阅或带证据写入。每条消息增加零次模型请求。 |
+| App 记忆 | `createAppOrchestrator` 的 `memory.bindingFor` 提供打开段的可信角色和项目。宿主调用 `importHistory(key)` 导入已完成的普通根轮和 Orca 邮件回合。新邮件回链保存 `taskId`（若关联 Task）、`messageId` 和原有 Hist 打开段、游标。旧回链格式仍可查询。通过 `recall/get/write` 召回、查阅或带证据写入。每条消息增加零次模型请求。 |
 
 ## 用法
 

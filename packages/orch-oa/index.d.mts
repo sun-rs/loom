@@ -50,7 +50,7 @@ export type ReminderEvent = { id: string; owner: Address; at: number } & (
   { type: 'due' } | { type: 'closed' | 'silenced'; reason: string } |
   { type: 'reminded' | 'escalated'; target: Address; deliveryId: string }
 );
-export type IncidentRecipient = Address | 'user';
+export type IncidentRecipient = Address | string;
 export type IncidentKind = 'exited' | 'error' | 'blocked' | 'delivery-failed' | 'dispatch-failed' | 'todo-overdue';
 export type IncidentNotice = {
   id: string;
@@ -63,7 +63,7 @@ export type IncidentNotice = {
   confirmBy?: number;
   state: 'awaiting-delivery' | 'awaiting-confirmation' | 'unreachable' | 'unacknowledged';
 };
-export type UserIncidentIntent = IncidentNotice & { recipient: 'user'; kind: IncidentKind; subject: string };
+export type FinalIncidentIntent = IncidentNotice & { recipient: string; kind: IncidentKind; subject: string };
 export type Incident = {
   id: string;
   subject: string;
@@ -80,14 +80,17 @@ export type Incident = {
   resolvedAt?: number;
   resolution?: string;
 };
-export type IncidentOptions = ({ peer: Address | ((owner: Address) => Address); super: Address; route?: never } |
-  { route: (owner: Address) => readonly IncidentRecipient[] }) & {
+export type IncidentOptions = {
+  /** Session addresses to notify after the owner, in order. */
+  escalation: (owner: Address) => readonly Address[];
   healthAfter?: number;
   notifyDeliveryAfter?: number;
   confirmAfter?: number;
   ownerFor?: (subject: Address) => Address;
-  /** Deduplicate at the user adapter by intent.id. Return a verified delivery time in milliseconds if available. */
-  notifyUser?: (intent: UserIncidentIntent) => number | void;
+  /** Stable external recipient ID. Defaults to 'final' when a notifier is supplied. */
+  finalRecipient?: string;
+  /** Deduplicate by intent.id. Return a verified delivery time in milliseconds if available. */
+  finalNotifier?: (intent: FinalIncidentIntent) => number | void;
 };
 export interface IncidentController {
   list(): Incident[];

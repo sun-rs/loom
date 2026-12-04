@@ -4,3 +4,5 @@
 - `lib/role-skill.mjs` 原样取自 `/Users/sun/Code/repos/loom_new` 的 `main@ca8d7e629950e851154cecad9b32f9e4f951a85a`。它仅引用 Node 内置模块，保留 `../skills/loom` 布局。包根导出原入口，未接入会话或角色注入。
 - [MANIFEST.sha256](MANIFEST.sha256) 以本包目录为相对路径，记录入口和 36 个技能文件的原样字节。可在本包运行 `shasum -a 256 -c MANIFEST.sha256` 复核。
 - 上述 Loom 提交的仓库根和项目清单未声明项目级许可证。本包为私有工作区包。
+
+按追加 112，`src/orchestrator.ts` 从原 Orch 组合根迁入记忆接线，通过公开 Hist 和 Orch 事件读取回链，同时从 OA 迁入 Loom 事故升级链配置。`test/memory.test.ts` 与 `test/wave-three.test.ts` 从 `packages/orch/test/` 迁入，保留模拟运行时和持久化回归。由 `build-types.mjs` 为 App 组合入口及记忆适配器生成公开声明。

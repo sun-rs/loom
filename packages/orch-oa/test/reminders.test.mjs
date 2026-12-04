@@ -87,7 +87,9 @@ function fixture(t, options = {}) {
 const ack = (incidents, incident, by, tier = incident.tier) =>
   incidents.ack(incident.id, by, { tier, noticeId: incident.notices[tier].id });
 
-const incidentOptions = { peer: address('peer'), super: address('super'),
+const secondary = address('secondary');
+const tertiary = address('tertiary');
+const incidentOptions = { escalation: () => [secondary, tertiary],
   healthAfter: 10, notifyDeliveryAfter: 20, confirmAfter: 12 };
 
 test('事故首报及升级投给无 Run 收件人，收到第二档后计时，显式确认冻结升级', async t => {
@@ -113,18 +115,18 @@ test('事故首报及升级投给无 Run 收件人，收到第二档后计时，
   await f.advance(11);
   assert.equal(f.sent.length, 1);
   await f.advance(1);
-  assert.deepEqual(f.sent.map(message => message.to), [to, incidentOptions.peer]);
+  assert.deepEqual(f.sent.map(message => message.to), [to, secondary]);
   assert.equal(reminders.incidents.ack(first.id, to), false);
   const upgraded = reminders.incidents.list()[0];
-  assert.equal(ack(reminders.incidents, upgraded, incidentOptions.peer), false);
+  assert.equal(ack(reminders.incidents, upgraded, secondary), false);
   await f.advance(3);
-  f.emit('mail.received', upgraded.notices[1].id, { to: incidentOptions.peer });
+  f.emit('mail.received', upgraded.notices[1].id, { to: secondary });
   await flush();
   const notice2 = reminders.incidents.list()[0].notices[1];
   assert.equal(notice2.confirmBy, notice2.receivedAt + incidentOptions.confirmAfter);
-  assert.equal(ack(reminders.incidents, upgraded, incidentOptions.peer, 0), false);
+  assert.equal(ack(reminders.incidents, upgraded, secondary, 0), false);
   assert.equal(ack(reminders.incidents, upgraded, from), false);
-  assert.equal(ack(reminders.incidents, upgraded, incidentOptions.peer), true);
+  assert.equal(ack(reminders.incidents, upgraded, secondary), true);
   await f.advance(200);
   assert.equal(reminders.incidents.list()[0].state, 'confirmed');
   assert.equal(f.sent.length, 2);
@@ -189,7 +191,7 @@ test('只有匹配收件人的 Orca 收件凭据才启动确认时钟', async t 
   assert.equal(f.sent.length, 1);
   await f.advance(1);
   assert.equal(reminders.incidents.list()[0].notices[0].confirmBy, start + 12);
-  assert.deepEqual(f.sent.map(notice => notice.to), [to, incidentOptions.peer]);
+  assert.deepEqual(f.sent.map(notice => notice.to), [to, secondary]);
 });
 
 test('空闲和普通待批没有健康告警，原生超阈值与进程退出产生事故，恢复后可复发', async t => {
@@ -243,12 +245,12 @@ for (const kind of ['blocked', 'exited']) test(`已确认的 ${kind} 复发后�
   assert.notEqual(next.id, old.id);
   assert.deepEqual(f.sent.map(message => message.id), [old.notices[0].id, next.notices[0].id]);
   await f.advance(20);
-  assert.deepEqual(f.sent.map(message => message.to), [to, to, incidentOptions.peer]);
+  assert.deepEqual(f.sent.map(message => message.to), [to, to, secondary]);
 });
 
-test('事故 outbox 跨入队回执断点续接，末档用户接口只调用一次', async t => {
+test('事故 outbox 跨入队回执断点续接，末级通知器只调用一次', async t => {
   const intents = [];
-  const f = fixture(t, { sendRetryMs: 1, incidents: { ...incidentOptions, notifyUser(intent) {
+  const f = fixture(t, { sendRetryMs: 1, incidents: { ...incidentOptions, finalNotifier(intent) {
     intents.push(intent);
     return Date.now();
   } } });
@@ -259,7 +261,7 @@ test('事故 outbox 跨入队回执断点续接，末档用户接口只调用一
     return record;
   };
   let reminders = f.open();
-  reminders.add({ owner: to, subject: '需用户裁定', delayMs: 0 });
+  reminders.add({ owner: to, subject: '需确认', delayMs: 0 });
   await flush();
   assert.equal(f.errors.length, 1);
   reminders.close();
@@ -270,7 +272,7 @@ test('事故 outbox 跨入队回执断点续接，末档用户接口只调用一
   await f.advance(19);
   await f.advance(20);
   await f.advance(20);
-  assert.deepEqual(f.sent.map(message => message.to), [to, incidentOptions.peer, incidentOptions.super]);
+  assert.deepEqual(f.sent.map(message => message.to), [to, secondary, tertiary]);
   const [incident] = reminders.incidents.list();
   assert.equal(intents.length, 1);
   assert.equal(intents[0].id, incident.notices[3].id);
@@ -278,7 +280,7 @@ test('事故 outbox 跨入队回执断点续接，末档用户接口只调用一
   reminders.close();
   reminders = f.open();
   await flush();
-  assert.equal(ack(reminders.incidents, incident, 'user'), true);
+  assert.equal(ack(reminders.incidents, incident, 'final'), true);
   await f.advance(100);
   assert.equal(intents.length, 1);
 });
@@ -567,7 +569,7 @@ function report(f, dispatch, outcome = 'succeeded', callerEvidence = key) {
 }
 
 test('invariant [idempotency] 派发和原生监视合并同一工作回合，人工回合仍单独提醒', async t => {
-  const f = fixture(t, { workingMs: 1, ownerFor: () => from, incidents: { route: () => [] } });
+  const f = fixture(t, { workingMs: 1, ownerFor: () => from, incidents: { escalation: () => [] } });
   const { core, run } = f;
   const { dispatch } = core.createStartingWorkerDispatch({ taskSpec: '派发任务', taskRunId: run.id, target: key,
     creator: { kind: 'system' }, maxDepth: 1, startOptions: { inputId: 'assigned-turn' } });

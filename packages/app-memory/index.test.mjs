@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import * as entryPoint from '@loom/orch-memory';
+import * as entryPoint from '@loom/app-memory';
 
 const { createMemory } = entryPoint;
 const project = 'fixture-project';
@@ -187,7 +187,7 @@ test('all module source and test imports locate builtins or files inside the pac
       const code = readFileSync(path, 'utf8');
       for (const pattern of foreignPath) assert.doesNotMatch(code, pattern, path);
       for (const [, specifier] of code.matchAll(imports)) {
-        if (specifier.startsWith('node:') || specifier === '@loom/orch-memory') continue;
+        if (specifier.startsWith('node:') || specifier === '@loom/app-memory') continue;
         assert.ok(specifier.startsWith('.'), `External specifier ${specifier} in ${path}`);
         assert.ok(realpathSync(resolve(dirname(path), specifier)).startsWith(root + sep),
           `Outside module import ${specifier} in ${path}`);

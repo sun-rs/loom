@@ -62,9 +62,9 @@ export function createCubeReminders({
   sender = structuredClone(sender);
   escalateTo = structuredClone(escalateTo);
   if (incidentOptions) {
-    const { peer, super: supervisor, route, notifyUser, ownerFor, healthAfter, notifyDeliveryAfter, confirmAfter } = incidentOptions;
-    if (!(typeof route === 'function' || route == null && (validAddress(peer) || typeof peer === 'function') && validAddress(supervisor)) ||
-        [notifyUser, ownerFor].some(value => value != null && typeof value !== 'function') ||
+    const { escalation, finalNotifier, finalRecipient, ownerFor, healthAfter, notifyDeliveryAfter, confirmAfter } = incidentOptions;
+    if (typeof escalation !== 'function' || (finalRecipient !== undefined && !validText(finalRecipient)) ||
+        [finalNotifier, ownerFor].some(value => value != null && typeof value !== 'function') ||
         [healthAfter, notifyDeliveryAfter, confirmAfter].some(value => value !== undefined && !positiveTime(value))) {
       throw new TypeError('无效的事故配置');
     }

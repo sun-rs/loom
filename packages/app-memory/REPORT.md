@@ -4,7 +4,7 @@ Cube 已原样复用 Loom 记忆核心，接通可选的 Hist 导入、启动召
 
 ## 用法
 
-在 `createOrchestrator({ cube, history, memory })` 传入 `memory: { storageDir, project, evidenceRoot, bindingFor }` 即可启用。`storageDir` 使用绝对路径，每个目录由一个活动记忆实例写入。`bindingFor` 由宿主按 `{ runtime, nativeId, openId }` 返回已认证的角色和项目绑定。启动时调用 `orch.memory.recall(binding)`，取 `indexText` 作为短索引。通过 `orch.memory.get(binding, id)` 展开条目，通过 `orch.memory.write(binding, { requestId, entry })` 按 Loom 的角色权限显式写入。文件证据使用真实绝对目录 `evidenceRoot` 下的相对路径。
+在 `createAppOrchestrator({ cube, history, memory })` 传入 `memory: { storageDir, project, evidenceRoot, bindingFor }` 即可启用。`storageDir` 使用绝对路径，每个目录由一个活动记忆实例写入。`bindingFor` 由宿主按 `{ runtime, nativeId, openId }` 返回已认证的角色和项目绑定。启动时调用 `orch.memory.recall(binding)`，取 `indexText` 作为短索引。通过 `orch.memory.get(binding, id)` 展开条目，通过 `orch.memory.write(binding, { requestId, entry })` 按 Loom 的角色权限显式写入。文件证据使用真实绝对目录 `evidenceRoot` 下的相对路径。
 
 宿主可调用 `orch.memory.importHistory({ runtime, nativeId, openId })` 回放指定打开段。返回值是映射出的完成轮数。适配器只用 `oar-record`，沿用 Cube State 使用的 OAR 会话归约，并核对根轮终止事件、已接受的用户输入和最终回复。在 Hist 游标缺口处重新归约，缺口后的完备新轮仍可导入。Loom 按原有规则写入有权角色回复中的 `REMEMBER:`，重放同一打开段可去重。条目 `source.hist.turnId` 是 `{ runtime, nativeId, openId, cursor }` 的 JSON，游标指向完成记录。
 
@@ -25,7 +25,7 @@ Cube 以 `config: null` 调用 Loom 提取入口。启用记忆后，导入、�
 ## 验证
 
 - `node --test packages/orch/test/memory.test.ts` 通过 3 项，覆盖 Hist 回放、持久化回链、重放去重、显式写入、启动召回、缺口恢复及进行中轮次的跳过。
-- `npm test --prefix packages/orch-memory` 通过原模块 533 项。macOS 的默认临时目录存在别名，测试入口解析真实路径后恢复证据校验用例。
+- `npm test --prefix packages/app-memory` 通过原模块 533 项。macOS 的默认临时目录存在别名，测试入口解析真实路径后恢复证据校验用例。
 - `./scripts/upstream-follow.sh --test-only` 全量通过 879 项，含原有 343 项、Loom 533 项和新增 3 项，失败和跳过均为 0。测试使用脚本运行时或本地夹具。
 - TypeScript 5.9.3 以 `strict`、`noEmit`、`moduleResolution: Bundler`、`target: ES2024`、`lib: ESNext` 检查 Cube 组合根、记忆适配器和 Cube 测试。配置沿用 holder 的源码映射并将 Cube 的 holder 导入解析到源码。严格检查通过。
 

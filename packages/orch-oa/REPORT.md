@@ -50,7 +50,7 @@ CUBE-CARDS-1 将任务卡接入同一份 OA 账本，由投递回执推进状态
 
 CUBE-INCIDENT-1 已实现默认关闭的 OA 事故确认、固定升级链和持久去重。
 
-配置 `createOrchestrator({ cube, history, delivery, oa: { ...options, incidents: { peer, super: supervisor } } })` 启用。默认链依次为负责人、同项目另一高级、Super、用户。用 `route(owner)` 可指定负责人之后的各档。通过 `orch.oa.incidents.list()` 读取事故、通知 ID 和时限，当前办理人调用 `ack(id, by)` 停止升级，也可调用 `resolve(id, reason)` 人工结案。
+配置 `createOrchestrator({ cube, history, delivery, oa: { ...options, incidents: { escalation, finalNotifier } } })` 启用。`escalation(owner)` 返回负责人之后的会话地址，`finalNotifier` 接收末级通知意图。Loom 的升级链由 App 生成。通过 `orch.oa.incidents.list()` 读取事故、通知 ID 和时限，当前办理人调用 `ack(id, by, { tier, noticeId })` 停止升级，也可调用 `resolve(id, reason)` 人工结案。
 
 - 进程退出即时触发。原生 `error` 或 `blocked` 持续 5 分钟时触发，可用 `healthAfter` 修改门槛，用 `ownerFor` 指定健康事故负责人。投递 `stalled/failed` 和到期未处理的 OA 待办同样触发。
 - 每档默认给 1 分钟送达窗口。取得原生观察或回合回执后，按回执时间起算 5 分钟确认窗口。超时推进一档。同一原生故障周期的重复信号合并，明确恢复后的复发和独立进程的退出使用新 ID。
@@ -60,7 +60,7 @@ CUBE-INCIDENT-1 已实现默认关闭的 OA 事故确认、固定升级链和持
 
 ### 已知缺口
 
-- 用户档为同步 `notifyUser(intent)` 接口，本卡以 mock 验收。真实适配器需按 `intent.id` 去重，以覆盖外部发送成功与 SQLite 回执提交之间的进程中断。
+- 末级为同步 `finalNotifier(intent)` 接口，本卡以 mock 验收。真实适配器需按 `intent.id` 去重，以覆盖外部发送成功与 SQLite 回执提交之间的进程中断。
 - 显式确认停止后续升级。Delivery 已持久入队的通知继续由 Delivery 处理。
 - State 重启后按最新快照续接。停机期间发生并已恢复的短暂状态保留在 Hist，事故链按当前有证据的状态处理。会话缺证时保留既有事故。
 - 原生 `error/blocked` 取自 State 当前识别的 TUI 状态记录。其他运行时的 OAR 进程退出、投递和待办事实同样进入事故链。
