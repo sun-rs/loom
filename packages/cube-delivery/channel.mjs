@@ -84,22 +84,40 @@ export function createChannels(history) {
       const end = /** @type {RawEvent} */ (entry.body);
       if (!root(end, key) || end.kind !== 'frame' ||
         !end.body.events.some(event => event.kind === 'turn_ended' && event.outcome.kind === 'completed')) return;
-      if (!end.spanId || end.body.type === 'tui/turn-ended') {
+      if (end.body.type === 'tui/turn-ended') {
         return end.body.events.filter(part => part.kind === 'text_delta').map(part => part.text).join('');
       }
       let text = '';
-      let expected = 1;
-      for (const row of history.read({ key, to: cursor })) {
+      let expected = end.spanId ? 1 : cursor;
+      let phased = false;
+      /** @type {Map<string, string>} */
+      const messages = new Map();
+      /** @type {Map<string, string>} */
+      const phases = new Map();
+      for (const row of end.spanId ? history.read({ key, to: cursor }) : [entry]) {
         if (row.cursor !== expected++) return;
         if (row.key.openId !== openId) continue;
         const event = /** @type {RawEvent} */ (row.body);
         if (row.source !== 'oar-record' || !root(event, key) || event.kind !== 'frame' || event.spanId !== end.spanId) continue;
         for (const part of event.body.events) {
-          if (part.kind === 'text_delta') text += part.text;
-          if (part.kind === 'turn_ended' && row.cursor !== cursor) text = '';
+          if (part.kind === 'text_delta') {
+            text += part.text;
+            phased ||= Boolean(part.phase);
+            if (part.messageId) messages.set(part.messageId, (messages.get(part.messageId) ?? '') + part.text);
+            if (part.messageId && part.phase) phases.set(part.messageId, part.phase);
+          }
+          if (part.kind === 'turn_ended' && row.cursor !== cursor) {
+            text = '';
+            phased = false;
+            messages.clear();
+            phases.clear();
+          }
         }
       }
-      return expected === cursor + 1 ? text : undefined;
+      if (expected !== cursor + 1) return;
+      if (!phased) return text;
+      const final = [...messages.keys()].findLast(messageId => phases.get(messageId) === 'final_answer');
+      return final === undefined ? undefined : messages.get(final);
     },
   };
 }

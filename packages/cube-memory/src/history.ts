@@ -34,7 +34,7 @@ function completedTurn(view: SessionView, frame: Extract<RawEvent, { kind: 'fram
 
   // Loom preserves turn.id in source.hist.turnId. Encode the Hist address there to keep the store format intact.
   const id = JSON.stringify(backlink);
-  return { backlink, turn: { id, status: 'completed' as const, startedAt: attempt.request.receivedAt,
+  return { turn: { id, status: 'completed' as const, startedAt: attempt.request.receivedAt,
     endedAt, reply: tail.text, prompts: [input.input], deliveryIds: [id] } };
 }
 

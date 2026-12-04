@@ -4,13 +4,7 @@ import { escapeTerminalControlCharacters } from './card-list-escape.ts';
 
 export function listCards(cards, { json = false, offset = 0 } = {}) {
   if (!Number.isSafeInteger(offset) || offset < 0) throw new TypeError('无效的分页参数');
-  const items = cards.slice(offset, offset + 10).map((task) => ({
-    id: task.id,
-    title: task.title,
-    owner: task.owner,
-    assignee: task.assignee,
-    state: task.state,
-  }));
+  const items = cards.slice(offset, offset + 10);
   if (json) return { count: cards.length, ids: items.map(({ id }) => id) };
   // Each row uses at most 100 UTF-8 bytes, excluding its newline.
   return items.map(({ id, title, owner, assignee, state }) =>

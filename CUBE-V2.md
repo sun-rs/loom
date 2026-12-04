@@ -51,9 +51,9 @@ if (card) {
 
 | 范围 | 仍需留意的边界 | 审计 |
 | --- | --- | --- |
-| 记忆 | 宿主负责可信绑定、导入时点和启动注入。无来源、跨打开段或归属不明的轮次会跳过。缺消息阶段标记时取完成段最后一段根回复。扫描按逻辑会话进行，Hist 过保留期后回链可能无法展开。`importHistory` 计映射成功的轮数，实际写入以 `recall/get` 为准。多写者共享目录未经验证。 | [记忆审计](/Users/sun/Code/exp-relay/gates/CUBE-MEMORY-1-AUDIT.md) |
-| 投递 | 非持久队列目标仍忙时，人工处置解除队头阻塞，次封等运行时可写。跨帧定稿依赖连续 Hist，早段过保留期可能拒绝取文。底层 `dispose()` 抛错时，组合根仍释放 Hist 附着。审计记录的 TS5097 与 holder TS7016 已在本轮通过公开声明解决。 | [投递复审](/Users/sun/Code/exp-relay/gates/CUBE-DELIVERY-1-REAUDIT.md) |
+| 记忆 | 宿主负责可信绑定、导入时点和启动注入。当前 `cube-chat` 的普通 prompt 未标注用户来源，记忆导入会跳过这些轮次。跨打开段或归属不明的轮次也会跳过。缺消息阶段标记时取完成段最后一段根回复。扫描按逻辑会话进行，Hist 过保留期后回链可能无法展开。`importHistory` 计映射成功的轮数，实际写入以 `recall/get` 为准。多写者共享目录未经验证。 | [记忆审计](/Users/sun/Code/exp-relay/gates/CUBE-MEMORY-1-AUDIT.md) |
+| 投递 | 非持久队列目标仍忙时，人工处置解除队头阻塞，次封等运行时可写。跨帧定稿依赖连续 Hist，早段过保留期可能拒绝取文。底层 `dispose()` 抛错时，组合根仍释放 Hist 附着。历史复审首行因严格 NodeNext 调用方报 TS5097 判为 REJECT。v2 的公开声明已解决该诊断和 holder 的 TS7016。 | [投递复审](/Users/sun/Code/exp-relay/gates/CUBE-DELIVERY-1-REAUDIT.md) |
 | 待办与 SLA | 原生 blocked 缺少请求标识时可暂停工作提醒，独立审批或提问单仍需要可归属的请求证据。测试以通知入队为准，忙碌或离线仍会推迟送达。大账本对账和历史匹配延迟未经测量。 | [提醒复审](/Users/sun/Code/exp-relay/gates/CUBE-REMINDERS-1-REAUDIT2.md) |
-| 事故 | 停机期间发生且恢复的短故障可能只留在 Hist。确认前已入队的通知仍可能到达。用户通知适配器需按意图 ID 去重，覆盖外部发送成功后、持久化回执前中断的窗口。 | [事故复审](/Users/sun/Code/exp-relay/gates/CUBE-INCIDENT-1-REAUDIT.md) |
+| 事故 | 持续的原生 `error` 或 `blocked` 事故依赖托管 TUI（`runtime: 'tui'`）的原生状态证据。停机期间发生且恢复的短故障可能只留在 Hist。确认前已入队的通知仍可能到达。用户通知适配器需按意图 ID 去重，覆盖外部发送成功后、持久化回执前中断的窗口。 | [事故复审](/Users/sun/Code/exp-relay/gates/CUBE-INCIDENT-1-REAUDIT.md) |
 | 任务卡 | 验收依赖当前派发的 `replyTo` 链和回送负责人的 `completed` 回执。仅有受理时继续等待，由遗忘 SLA 督办。停用期间已消费的投递事件在重新启用后不会补投。来源表的许可简称省略了 Raft 的 Part I 附加条件和 Orbital 的 “or later”。 | [任务卡复审](/Users/sun/Code/exp-relay/gates/CUBE-CARDS-1-REAUDIT.md) |
 | 验证范围 | 五份审计和本轮回归使用仓内受控 Session、模拟运行时、本地持久化及假时钟等夹具。真实供应商、终端与用户端送达、线上部署均未实测。 | 同上 |
