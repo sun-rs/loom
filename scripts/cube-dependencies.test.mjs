@@ -8,29 +8,41 @@ const packages = fileURLToPath(new URL('../packages', import.meta.url));
 const cubePackage = /^(?:cube(?:-|$)|pty-|tui-|codex-hosted$)/;
 const orchestrationDependencies = /\b(?:orch(?:-[\w-]+)?|cube-(?:delivery|memory|reminders)|agent-(?:memory|reminders)|createCube(?:Delivery|Memory|Reminders)|(?:Delivery|Reminders)Options|MemoryBinding|TaskCard)\b/;
 const orchestrationVocabulary = /orchestration|mailbox|mail[-_]?notice|coordinator|dispatch[_-]?id|dispatch[_ -]?capabilit|orca[-_]dispatch\b|nested[-_]?worker|structworker_|worker(?:StartReadsComposerMarker|Dock)|\bdcap_/i;
+const appPackageReference = /(?<![\w.-])app-(?:roles|cli)(?![\w.-])/;
+const loomAssets = /\b(?:skills[/\\]+loom(?![\w-])|LOOM_ROLE\b|(?:role-skill|roleCore|assembleRoleCore|loom-manifest|loomManifest|agent-cli-render)(?![\w-]))/;
+const cubeBoundary = [orchestrationDependencies, orchestrationVocabulary, appPackageReference, loomAssets];
 const generated = new Set(['node_modules', 'build', 'dist']);
 
-function checkContent(path) {
+function checkContent(path, patterns) {
   const content = readFileSync(path, 'utf8');
-  const match = orchestrationDependencies.exec(content) ?? orchestrationVocabulary.exec(content);
+  const match = patterns.map(pattern => pattern.exec(content)).find(Boolean);
   assert.equal(match?.[0], undefined, relative(packages, path));
 }
 
-test('Cube source and manifests have no orchestration dependencies or vocabulary', () => {
-  function check(directory) {
+function checkPackages(packagePattern, patterns) {
+  function checkTree(directory) {
     for (const item of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, item.name);
-      if (item.isDirectory() && !generated.has(item.name)) check(path);
+      if (item.isDirectory() && !generated.has(item.name)) checkTree(path);
+      // Check literal package/path references in source and all manifest fields.
       if (item.isFile() && /\.(?:[cm]?[jt]sx?|json|rs|sh)$/.test(item.name)) {
-        checkContent(path);
+        checkContent(path, patterns);
       }
     }
   }
   for (const item of readdirSync(packages, { withFileTypes: true })) {
-    if (item.isDirectory() && cubePackage.test(item.name)) check(join(packages, item.name));
+    if (item.isDirectory() && packagePattern.test(item.name)) checkTree(join(packages, item.name));
   }
+}
+
+test('Cube source and manifests exclude orchestration dependencies and app assets', () => {
+  checkPackages(cubePackage, cubeBoundary);
 });
 
-test('Holder service bundle has no orchestration dependencies or vocabulary', () => {
-  checkContent(join(packages, 'pty-holder', 'dist', 'service.js'));
+test('Orch source and manifests exclude app package references', () => {
+  checkPackages(/^orch/, [appPackageReference]);
+});
+
+test('Holder service bundle excludes orchestration dependencies and app assets', () => {
+  checkContent(join(packages, 'pty-holder', 'dist', 'service.js'), cubeBoundary);
 });

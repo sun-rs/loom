@@ -1,0 +1,9 @@
+{
+  "name": "@loom/app-roles",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./lib/role-skill.mjs" },
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test" }
+}
