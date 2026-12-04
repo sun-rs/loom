@@ -65,6 +65,8 @@ Super 的 FIX-7 授权限定共用单链证明，新增自写上限 40 行。生
 
 追加 71 的 FIX-8 限于 Claude 工具轮耗时元数据。沿用 Orca `833d887e:src/main/claude/transcripts/claude-transcript-import-plan.ts` 的 `system/turn_duration` 原条件。新增侧共 15 行，其中生产接线 7 行，录制测试改写 8 行。 [FIX-7 复审](</Users/sun/Code/exp-relay/gates/TUI-RUNTIME-FIX-7-AUDIT.md>)
 
+CUBE-CLAUDE-FIX-1 沿用 Orca 的终稿和耗时元数据识别。Cube 的父链复核仅在后续宿主轮次已观测到、根时间晚于旧边界、且根接在旧终稿之后时允许这条接续。已知部分粘贴且 Enter 为零时，旧动作仍可核销，下一条新动作重新经过物理空草稿检查。运行时接线 13 行，连同 holder、协议和写侧共 40 行非空生产改动。 [写侧来源](../pty-holder-write/PROVENANCE.md)
+
 | 本地文件 | 标记 | 行数 | 为什么 Orca／OAR 没有可直接复制的对应实现 |
 | --- | --- | ---: | --- |
 | `src/index.ts` | 获批自写 | 87 | 已用 OAR `defineRuntime` 和 registry。OAR 把拥有者仲裁交给应用，Orca 的终端拥有权绑定其运行时与终端实例。这里的两种应用租约和同进程跨 open 未决账本槽是项目规则。 |
@@ -88,4 +90,5 @@ Super 的 FIX-7 授权限定共用单链证明，新增自写上限 40 行。生
 | `fixtures/claude.jsonl` | 原样 | `exp-relay/fixture-lab/samples/claude.jsonl`。 |
 | `fixtures/claude-2.1.331-complete.jsonl` | 裁剪（实录） | 本次 CCP 真机短问答，保留记录类型、时间、父链、终态和正文 `42`，替换身份字段并省去请求载荷。 |
 | `fixtures/claude-2.1.331-interrupted.jsonl` | 裁剪（实录） | 同一会话的长回复后缀，保留父链、原生中断字段和文本标记，替换身份和其他正文。 |
+| `fixtures/claude-2.1.331-consecutive.jsonl` | 裁剪（实录） | `cube-live/claude2/run-1` 原生转录的前两轮，保留类型、父链、提交时间、终稿和尾部元数据。用替身 ID 与正文，省去附件及请求载荷。回放宿主时间取自同次 Hist。 |
 | `fixtures/recorded-oar-claude.ndjson` | 原样 | `exp-relay/agent-activity/test/fixtures/recorded-oar-claude.ndjson`。 |

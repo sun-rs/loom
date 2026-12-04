@@ -85,7 +85,8 @@ export function matchesInput(text: string, attempt: Attempt): boolean {
     sha256(text.slice(breakAt + 1)) === attempt.digest;
 }
 
-function proveChain(entries: readonly NativeEntry[], root: NativeInput, time: number, done: number): NativeEntry[] | null {
+function proveChain(entries: readonly NativeEntry[], root: NativeInput, time: number, done: number,
+  startsAfterEnd: (entry: NativeEntry, parent: NativeEntry) => boolean): NativeEntry[] | null {
   const ids = new Set(entries.map((entry) => entry.id));
   const neutral = new Map(entries.filter((entry) => entry.kind === 'neutral').map((entry) => [entry.id, entry.parentId]));
   const chainRecords = entries.filter((entry) => entry.kind !== 'neutral');
@@ -105,7 +106,7 @@ function proveChain(entries: readonly NativeEntry[], root: NativeInput, time: nu
     time = Math.max(time, entry.observedAt ?? Infinity);
     if (visited.has(entry.id) || time > Math.min(done, latestNativeTime(entry) ?? -Infinity)) return null;
     visited.add(entry.id);
-    const [next, fork] = children.get(entry.id) ?? [];
+    const [next, fork] = children.get(entry.id)?.filter((child) => !startsAfterEnd(child, entry)) ?? [];
     if (!next) continue;
     if (fork || entry.kind === 'end' || (next.kind !== 'link' && next.kind !== 'end') ||
         (entry.sequence !== undefined && next.sequence !== entry.sequence + 1)) return null;
@@ -143,8 +144,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
   }
 
   function hasUnresolved(except?: Attempt): boolean {
-    for (const attempt of attempts.values()) if (attempt !== except && unresolved(attempt)) return true;
-    return false;
+    return attempts.values().some(a => a !== except && unresolved(a) && !(a.enter === 'not_sent' && a.issue === 'partial_write'));
   }
 
   function markConflict(attempt: Attempt | undefined, reason: string, position?: NativePosition): void {
@@ -315,6 +315,8 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     const chainRecords = batch.entries.filter((entry) => entry.kind !== 'neutral');
     const roots = batch.entries.filter(isRoot);
     const independent = roots.filter((entry) => isIndependentRoot(entry, r));
+    const startsAfterEnd = (entry: NativeEntry, parent: NativeEntry) =>
+      parent.kind === 'end' && entry.position.start >= parent.position.end && independent.some(root => root === entry);
     const boundaryTime = r.boundary?.observedAt ?? Infinity;
     const candidates = roots.filter((entry) => !isIndependentRoot(entry, r) &&
       ((entry.observedAt ?? -Infinity) <= boundaryTime || (entry.kind === 'input' && matchesInput(entry.text, a))));
@@ -342,7 +344,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       return;
     }
     const linkedRoot = roots.find((entry) => entry !== root && chainRecords.some((parent) =>
-      parent.id === entry.parentId && (parent.observedAt ?? -Infinity) <= boundaryTime));
+      parent.id === entry.parentId && (parent.observedAt ?? -Infinity) <= boundaryTime && !startsAfterEnd(entry, parent)));
     if (linkedRoot) return markConflict(a, 'multiple_native_root_candidates', linkedRoot.position);
     const rootWatermark = batch.watermarkAt(root.position.end);
     if (a.receipt && (!samePosition(root.position, a.receipt.nativePosition) ||
@@ -366,7 +368,8 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!a.receipt) publishReceipt(a, r, root, root.observedAt, rootWatermark);
     if (stopped || readRevision !== revision || a.conflict || a.resolution || !r.boundary) return;
 
-    const entries = !batch.unexplained && Number.isFinite(boundaryTime) && proveChain(batch.entries, root, a.sentAfter, boundaryTime);
+    const entries = !batch.unexplained && Number.isFinite(boundaryTime) &&
+      proveChain(batch.entries, root, a.sentAfter, boundaryTime, startsAfterEnd);
     if (!entries) return setEndIssue('conflicting_native_turn_end');
     const anchor = entries[entries.length - 1];
     const end = anchor.kind === 'end' ? anchor : profile.resolveEnd?.({ input: root, entries, started: r.started, boundary: r.boundary });

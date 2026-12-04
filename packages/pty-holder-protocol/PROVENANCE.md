@@ -137,7 +137,7 @@ CUBE-V2-FIX-4 清扫后保留 97 份上游源码或规则文件。现行逐文�
 | `terminal-cursor-context.ts` | 裁剪 | `src/shared/terminal/input/terminal-composer-draft.ts` | 仅保留原样的 TerminalCursorContext 声明。 |
 | `pty-host-contract.ts` | 原样 | 卡面提供的 PtyHost 契约 | 原样迁移。 |
 | `write-receipts.ts` | 裁剪 | HOST-2 回执模块 | 提取共享类型。 |
-| `write-port.ts`、`terminal-send-contract.ts` | 胶水 | Super 追加 63、64 | 共享接口和结果类型。 |
+| `write-port.ts`、`terminal-send-contract.ts` | 胶水 | Super 追加 63、64 | 共享接口和结果类型。CUBE-CLAUDE-FIX-1 将现有准入校验传入粘贴，供背压续写前重验。 |
 | `index.ts`、`package.json`、`package-lock.json` | 胶水 | 包装与依赖接线 | 导出共享入口与类型依赖。 |
 
 ## CUBE-V2-FIX-3 可达性清理

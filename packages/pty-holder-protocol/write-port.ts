@@ -25,7 +25,7 @@ export interface WritePort {
   observeOutput(): void
   invalidate(): void
   inspectDraft(actionId: string, expect: PtySnapshot, pastedText?: string, isCurrent?: () => boolean): Promise<DraftState>
-  paste(actionId: string, expect: PtySnapshot, text: string): Promise<PtyEffect>
+  paste(actionId: string, expect: PtySnapshot, text: string, isCurrent?: () => boolean): Promise<PtyEffect>
   submit(actionId: string, expect: PtySnapshot): Promise<PtyEffect>
   releaseWrite(actionId: string): Promise<void>
   skipWrite(actionId: string, stage: WriteStage, reason: string): Promise<WriteReceipt>

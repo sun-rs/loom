@@ -232,6 +232,75 @@ test('a duplicate root appended after settlement still invalidates the same cand
   assert.equal(s.host.writes.length, 2);
 });
 
+test('recorded Claude Stop and late transcript tail permit consecutive prompts', async (t) => {
+  const s = await setup(t);
+  const data = await readFile(new URL('../fixtures/claude-2.1.331-consecutive.jsonl', import.meta.url), 'utf8');
+  const rows = data.trimEnd().split('\n').map(line => JSON.parse(line));
+  const firstEnd = rows.findIndex(row => row.type === 'assistant') + 1;
+  const secondRoot = rows.findIndex(row => row.message?.content === '<request-2>');
+  const secondEnd = rows.findLastIndex(row => row.type === 'assistant') + 1;
+  const base = Date.parse('2026-12-04T10:06:53.963Z');
+  for (const row of rows) if (row.timestamp) {
+    row.timestamp = new Date(startAt + Date.parse(row.timestamp) - base).toISOString();
+  }
+  const wire = () => s.host.writes.findLast(write => write.kind === 'paste')!.text;
+  const firstId = randomUUID();
+  const first = await s.session.prompt(body, { inputId: firstId });
+  rows[0].message.content = wire();
+  s.advance('working', 688);
+  await s.write(rows.slice(0, firstEnd));
+  s.advance('idle', 4924, 1);
+  await s.session.refresh();
+  assert.equal(s.session.turnEndAfter(first.seq, firstId).kind, 'ended');
+
+  await s.write(rows.slice(firstEnd, secondRoot));
+  const secondId = randomUUID();
+  const second = await s.session.prompt(body, { inputId: secondId });
+  assert.equal(second.kind, 'accepted');
+  rows[secondRoot].message.content = wire();
+  s.advance('working', 5228, 1);
+  await s.write(rows.slice(secondRoot, secondEnd));
+  s.advance('idle', 8241, 2);
+  await s.session.refresh();
+  assert.equal(s.session.turnEndAfter(second.seq, secondId).kind, 'ended');
+  await s.write(rows.slice(secondEnd));
+
+  const thirdId = randomUUID();
+  const third = await s.session.prompt(body, { inputId: thirdId });
+  assert.equal(third.kind, 'accepted');
+  assert.equal((await s.session.prompt(body, { inputId: thirdId })).requestId, third.requestId);
+  assert.equal(s.session.turnEndAfter(first.seq, firstId).kind, 'ended');
+  assert.deepEqual(s.events().filter(e => e.kind === 'turn_ended').map(e => e.inputId), [firstId, secondId]);
+  assert.equal(s.host.writes.filter(write => write.kind === 'submit').length, 3);
+});
+
+test('recorded 994/4282-byte partial paste retains its receipt and releases the next input', async (t) => {
+  const s = await setup(t);
+  const send = s.host.send.bind(s.host);
+  s.host.send = async (_sessionId, actionId, text) => {
+    assert.equal(Buffer.byteLength(text) + 12, 4282);
+    s.host.draft = text.slice(0, 988);
+    return { actionId, outcome: 'unknown',
+      paste: { outcome: 'partial', requested: 4282, written: 994, reason: 'partial_write' },
+      submit: { outcome: 'zero', requested: 1, written: 0, reason: 'paste_not_accepted' } };
+  };
+  const inputId = randomUUID();
+  const text = 'x'.repeat(4282 - 12 - Buffer.byteLength(`[tui-oar:v1 attempt=${inputId} input=${inputId} sha256=${sha256('')}]\n`));
+  const partial = await s.session.promptVerified(text, { inputId });
+  assert.equal(partial.kind, 'verifying');
+  assert.equal(partial.reason, 'partial_write');
+  assert.equal(partial.enter, 'not_sent');
+  assert.equal(partial.retryable, false);
+  assert.equal((await s.session.promptVerified(text, { inputId })).requestId, partial.requestId);
+  s.host.send = send;
+  assert.equal((await s.session.prompt('draft still present')).kind, 'rejected');
+  assert.deepEqual(s.host.writes, []);
+  s.host.draft = '';
+  assert.equal((await s.session.prompt('composer clear')).kind, 'accepted');
+  assert.deepEqual(s.host.writes.map(write => write.kind), ['paste', 'submit']);
+  verifyNoReceipt(s, inputId, partial.seq);
+});
+
 test('Claude considers old-root contradictions regardless of when they flush', async (t) => {
   for (const mode of ['marker-before-first-end', 'root-before-first-end', 'end-before-first-end',
     'root-new-parent-control', 'root-old-parent-first', 'timed-old-parent-control', 'end-unique-control',
@@ -1048,7 +1117,7 @@ test('lookup failures and uncertain stage receipts cannot claim native input', a
       await s.write([root, s.final(root.uuid)]);
       s.advance('done', 500, 1);
       await s.session.refresh();
-      assert.equal(s.session.inputStatus(inputId)?.enter, 'unknown');
+      assert.equal(s.session.inputStatus(inputId)?.enter, mode === 'partial paste' ? 'not_sent' : 'unknown');
       verifyNoReceipt(s, inputId, prompt.seq);
       assert.equal(sends, 1);
       assert.equal(reads, 1);

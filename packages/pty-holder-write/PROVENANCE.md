@@ -10,6 +10,8 @@ Orca 基线为 `60f0d45851bd1ec1c630dc151082478f205988b6`。先从该提交整�
 
 Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。按同批要求将水位块从 116 行减为 80 行，合并后 owner-input 五块共 284 行。 [裁决账本追加 62](/Users/sun/Code/loom-pilot2/.project/notes/super-decision-2026-11-30-state-from-hc.md:347)
 
+CUBE-CLAUDE-FIX-1 复用 `agent-prompt-injection.ts` 的 Orca 分块和时间预算，以及 `agent-prompt-signals.ts` 的等待。背压等待让出事件循环后重验票据、准入和画面水位，只续写剩余字节。Claude 粘贴前复用写侧已有的有界画面轮询，等待可信空草稿。写侧与上游裁剪件改写 25 行。 [运行时来源](../tui-runtime/PROVENANCE.md)
+
 | Orca 源路径 | 分类 | 对比及裁剪依据 |
 | --- | --- | --- |
 | `LICENSE` | 原样 | 内容与上游相同。 |

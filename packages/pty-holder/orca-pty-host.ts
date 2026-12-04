@@ -154,7 +154,7 @@ export class OrcaPtyHost implements PtyHost {
     if (this.writeScope !== scope || !this.writeFenceIsCurrent(expected)) {
       return { kind: 'refused', reason: 'PTY write scope expired' }
     }
-    return this.owner.paste(scope.actionId, expected, text)
+    return this.owner.paste(scope.actionId, expected, text, () => this.writeScope === scope && this.writeFenceIsCurrent(expected))
   }
 
   async submit(expected: PtySnapshot): Promise<PtyEffect> {

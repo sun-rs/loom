@@ -73,6 +73,7 @@ async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude'
     outputUnapplied: false,
     maxWrite: Infinity,
     remainingWrite: Infinity,
+    pausedAfterShortWrite: false,
     backpressureAt: 0,
     zeroSystemWrite: false,
     writeFault: false,
@@ -113,6 +114,9 @@ async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude'
       }
       if (controls.backpressureAt === writes.length && writes.length !== 0) {
         controls.backpressureAt = 0
+        throw Object.assign(new Error('injected PTY backpressure'), { code: 'EAGAIN' })
+      }
+      if (controls.pausedAfterShortWrite && writes.length) {
         throw Object.assign(new Error('injected PTY backpressure'), { code: 'EAGAIN' })
       }
       const length = Math.min(bytes.length, controls.maxWrite, controls.remainingWrite)
@@ -391,6 +395,38 @@ test('a short system write is recorded by byte count and does not authorize subm
   assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, 'refused')
   assert.equal(f.writes.length, 1)
   assert.deepEqual(f.submitted, [])
+})
+
+test('Claude post-trust replay waits for caught-up screen before admitting a paste', async (t) => {
+  const f = await fakeOwner(t)
+  const port = createWritePort(f.owner)
+  f.controls.outputUnapplied = true
+  const ready = port.inspectDraft(fixtureAction, f.status, undefined, () => true)
+  await delay(10)
+  assert.equal(f.writes.length, 0)
+  f.controls.outputUnapplied = false
+  assert.equal(await ready, 'empty')
+})
+
+test('Claude 994/4282-byte replay yields to PTY progress and resumes at the unwritten byte', async (t) => {
+  for (const revoked of [false, true]) await t.test(revoked ? 'admission revoked' : 'still admitted', async (t) => {
+    const f = await fakeOwner(t)
+    assert.equal(await f.owner.inspectDraft(fixtureAction, f.status), 'empty')
+    f.controls.maxWrite = 994
+    f.controls.pausedAfterShortWrite = true
+    const payload = 'x'.repeat(4282 - 12)
+    let current = true
+    const write = f.owner.paste(fixtureAction, f.status, payload, () => current)
+    await delay(15)
+    current = !revoked
+    f.controls.pausedAfterShortWrite = false
+    assert.deepEqual(await write, revoked
+      ? { outcome: 'partial', requested: 4282, written: 994, reason: 'partial_write' }
+      : { outcome: 'full', requested: 4282, written: 4282 })
+    const frame = `\x1b[200~${payload}\x1b[201~`
+    assert.equal(Buffer.concat(f.writes).toString(), revoked ? frame.slice(0, 994) : frame)
+    assert.deepEqual(f.submitted, [])
+  })
 })
 
 test('a zero return and a thrown syscall settle differently', async (t) => {

@@ -3,15 +3,14 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/runtime/terminal/input/terminal-agent-prompt.ts
 
 import { AGENT_PROMPT_SUBMIT, getAgentPromptSubmitDelayMs, iterateAgentPromptPasteChunks } from '../../../../shared/agent-launch/startup/agent-prompt-injection.ts'
+import { waitForAgentPromptDelay } from './agent-prompt-signals.ts'
 
 type PromptWrite = {
   assertWritable(): void
   write(bytes: Buffer): number
 }
 
-const backpressureWait = new Int32Array(new SharedArrayBuffer(4))
-
-export function writeTerminalAgentPromptPaste(text: string, byteLength: number, options: PromptWrite): number {
+export async function writeTerminalAgentPromptPaste(text: string, byteLength: number, options: PromptWrite): Promise<number> {
   options.assertWritable()
   const deadline = performance.now() + getAgentPromptSubmitDelayMs(process.platform, byteLength)
   let total = 0
@@ -25,7 +24,8 @@ export function writeTerminalAgentPromptPaste(text: string, byteLength: number, 
       } catch (error) {
         if (!['EAGAIN', 'EWOULDBLOCK', 'EINTR'].includes((error as NodeJS.ErrnoException)?.code ?? '')) throw error
         if (performance.now() >= deadline) return total
-        Atomics.wait(backpressureWait, 0, 0, 1)
+        await waitForAgentPromptDelay(1)
+        try { options.assertWritable() } catch { return total }
       }
     }
   }

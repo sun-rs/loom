@@ -159,7 +159,7 @@ export class OwnerInput {
     })
   }
 
-  paste(actionId: string, expected: PtySnapshot, input: string): Promise<WriteReceipt> {
+  async paste(actionId: string, expected: PtySnapshot, input: string, isCurrent?: () => boolean): Promise<WriteReceipt> {
     const fence = snapshotFence(expected)
     return this.queue.run(() => {
       const paste = preparePaste(input)
@@ -167,13 +167,13 @@ export class OwnerInput {
       const fingerprint = createHash('sha256')
         .update(JSON.stringify([fence.binding.programEpoch, paste !== null, paste?.text ?? input]))
         .digest('hex')
-      return this.withReceipt(actionId, 'paste', fingerprint, requested, (write) => {
+      return this.withReceipt(actionId, 'paste', fingerprint, requested, async (write) => {
         const ticket = this.ticket
         if (!paste || !ticket || ticket.pasted) return zero(requested, 'paste_without_empty_ticket')
-        const written = writeTerminalAgentPromptPaste(paste.text, requested, {
+        const written = await writeTerminalAgentPromptPaste(paste.text, requested, {
           assertWritable: () => {
             const checked = this.checkTicket(ticket, actionId, fence)
-            if (!checked || this.inspectContent(checked) !== 'empty' || this.ticket !== ticket) {
+            if (!checked || this.inspectContent(checked) !== 'empty' || this.ticket !== ticket || isCurrent?.() === false) {
               throw new Error('empty_composer_fence_changed')
             }
           },
@@ -192,11 +192,11 @@ export class OwnerInput {
     })
   }
 
-  submit(actionId: string, expected: PtySnapshot): Promise<WriteReceipt> {
+  async submit(actionId: string, expected: PtySnapshot): Promise<WriteReceipt> {
     const fence = snapshotFence(expected)
-    return this.queue.run(() => {
+    return this.queue.run(async () => {
       let writtenAndNotified = false
-      const receipt = this.withReceipt(actionId, 'submit', fence.binding.programEpoch, 1, (write) => {
+      const receipt = await this.withReceipt(actionId, 'submit', fence.binding.programEpoch, 1, (write) => {
         const ticket = this.ticket
         const pasted = ticket?.pasted
         if (!ticket || !pasted) {
@@ -315,10 +315,8 @@ export class OwnerInput {
     return 'empty'
   }
 
-  private withReceipt(
-    actionId: string, stage: WriteStage, fingerprint: string, requested: number,
-    attempt: (write: (bytes: Buffer) => number) => WriteReceipt
-  ): WriteReceipt {
+  private async withReceipt(actionId: string, stage: WriteStage, fingerprint: string, requested: number,
+    attempt: (write: (bytes: Buffer) => number) => WriteReceipt | Promise<WriteReceipt>): Promise<WriteReceipt> {
     const { receipts, sessionId } = this.options
     let result: WriteReceipt
     try {
@@ -326,10 +324,11 @@ export class OwnerInput {
       if (claim.kind === 'existing') return claim.receipt
       let systemWriteInvoked = false
       try {
-        result = attempt((bytes) => {
+        const pending = attempt((bytes) => {
           systemWriteInvoked = true
           return this.options.writeSync(bytes)
         })
+        result = pending instanceof Promise ? await pending : pending
       } catch {
         result = systemWriteInvoked
           ? unknownReceipt('system_write_threw', requested)
