@@ -2,6 +2,7 @@ import { dropReaderlessRunQuestions } from '../questions/readerless-run-question
 import { runBoundToCoordinator } from '../../addressing/orchestration-caller-identity'
 import type { RunRow } from '../orchestration-records'
 import type { OrchestrationDb } from '../orchestration-db'
+import { noteQuestionEdge } from '../messages/question-edges'
 import { currentRunCoordinatorOrcaSessionId } from './run-coordinator-orca-session'
 import type { RunCoordinatorParams } from './run-create'
 
@@ -56,6 +57,7 @@ export function bindRun(
          WHERE id = ?`
       ).run(coordinator.orcaSessionId, run.id)
     }
+    noteQuestionEdge(this, { kind: 'mailbox', mailbox: `run:${run.id}` })
     return this.getRun(run.id)
   })
 }

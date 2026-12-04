@@ -12,6 +12,7 @@
   },
   "devDependencies": { "@botiverse/oar": "0.143.0", "@types/node": "24.10.1", "typescript": "5.9.3" },
   "dependencies": {
+    "@loom/orch-core": "file:../orch-core",
     "@loom/cube": "file:../cube",
     "@loom/cube-hist": "file:../cube-hist",
     "@loom/cube-state": "file:../cube-state",

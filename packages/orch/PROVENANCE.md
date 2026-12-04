@@ -1,9 +1,12 @@
 # Orch 组合根来源
 
-组合代码来自 Cube 基线 `97b159f0` 的 `packages/cube/src/index.ts`。投递、OA、State 和记忆的组装迁入 `src/index.ts`。由宿主传入 Cube 注册表和共用的 Hist 写者，组合根订阅 Cube 的会话生命周期并沿用原有绑定与释放顺序。
+| 文件 | 分类 | 来源及实施边界 |
+| --- | --- | --- |
+| `src/index.ts` | 裁剪、胶水 | 基于 Cube `97b159f0` 的会话绑定和本仓库 `e4027690` 的组合根。将 Cube 通道和 OA 接到同一个 Orca 数据库，由会话生命周期释放观察。 |
+| `test/delivery.test.ts` | 胶水 | 沿用本仓库的 Codex app-server 模拟器，检查单次写入、Hist 归属、OA 入箱和解绑。 |
+| `test/public-types.mts` | 胶水 | 独立调用方检查包根类型。 |
+| `package.json` | 胶水 | 增加 orch-core 包根依赖。 |
+| `package-lock.json` | 生成 | npm 锁定依赖。 |
+| `PROVENANCE.md` | 胶水 | 固定来源与逐文件记录。 |
 
-编排集成测试从原 `packages/cube/test/` 迁至 `test/`。投递、OA 和记忆分别保留各自的来源记录。
-
-- [投递](../orch-delivery/PROVENANCE.md)
-- [OA](../orch-oa/PROVENANCE.md)
-- [记忆](../orch-memory/PROVENANCE.md)
+[投递](../orch-delivery/PROVENANCE.md) · [OA](../orch-oa/PROVENANCE.md) · [记忆](../orch-memory/PROVENANCE.md)

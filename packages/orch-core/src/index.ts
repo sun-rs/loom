@@ -53,7 +53,9 @@ export {
   type QuestionAnswerPort
 } from '../upstream/src/main/runtime/orchestration/mailbox/questions/question-answer-delivery'
 export { RestoredMailRedrive } from '../upstream/src/main/runtime/orchestration/mailbox/notifications/restored-mail-redrive'
-export type { StructuredMailTransport } from '../upstream/src/main/runtime/orchestration/mailbox/notifications/structured-mail-transport'
+export { connectStructuredMail, type StructuredMailTransport, type MailAttempt,
+  type MailEvidence, type MailReceipt, type MailWrite } from '../upstream/src/main/runtime/orchestration/mailbox/notifications/structured-mail-transport'
+export type { OrchEvent, OrchEventInput } from '../upstream/src/main/runtime/orchestration/db/orchestration-events'
 
 export { Coordinator, type CoordinatorOptions } from '../upstream/src/main/runtime/orchestration/coordinator/coordinator'
 export type { DagConvergence } from '../upstream/src/main/runtime/orchestration/coordinator/coordinator-dag-convergence'

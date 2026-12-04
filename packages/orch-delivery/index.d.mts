@@ -1,16 +1,6 @@
-import type { Session } from '@botiverse/oar';
-import type { Binding, DeliveryMessage, DeliveryRecord, Disposition, Options, Query } from './contract.ts';
+import type { HistReader } from '@loom/cube-hist';
+import type { StructuredMailTransport } from '@loom/orch-core';
+import type { LiveSession } from './contract.ts';
 
-export type { Address, Attempt, Binding, Completion, DeliveryEvent, DeliveryMessage, DeliveryRecord,
-  Disposition, Options as DeliveryOptions, Query, Receipt, Source, Stage, Status } from './contract.ts';
-
-export interface DeliveryController {
-  send(message: DeliveryMessage): DeliveryRecord;
-  query(filter?: Query): DeliveryRecord[];
-  bind(key: Binding, session: Session): () => void;
-  applyDisposition(id: string, disposition: Disposition): boolean;
-  close(): Promise<void>;
-  wake(): void;
-}
-
-export function createCubeDelivery(options: Options): DeliveryController;
+export type { Address, Binding, Receipt, Source } from './contract.ts';
+export function cubeMailTransport(history: HistReader, binding: LiveSession, timeout?: number): StructuredMailTransport;

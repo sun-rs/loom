@@ -50,7 +50,7 @@ try {
 
 - `insertMessage` 将消息写入指定 Run，按 `sequence` 排序。`id` 可由调用方稳定提供。同 ID 和同载荷返回原消息，异载荷返回 `idempotency_conflict`。`replyTo` 必须指向同一 Run 的消息。
 - `getOrCreateMailboxDelivery` 预留有序批次。`acknowledgeMailboxDelivery` 按批次 ID 确认，重复确认返回原结果和 `duplicate: true`。`takeMailboxDelivery` 在一个事务内选批、记录首位问答接收者并确认。提供 `operationId` 后，包括空批在内的结果均可按原 ID 重放。Run 和 Dispatch 邮箱在写事务内校验各自的消费者代次。
-- `reserveStructuredMailSend` 在调用传输前保存消息、会话和操作 ID。后续按原预约释放或结算。替换后，旧尝试的迟到结算不会修改新预约。`StructuredMailTransport` 的 `accepted` 表示传输入队受理，读确认由独立的消费操作记账。
+- `connectStructuredMail` 按 Run 或 Dispatch 邮箱选信。每次预约在调用 Cube 前冻结 UUID、正文、`openId`、Hist 水位和消费者代次。明确零写可重排，写入不明保留预约供 Hist 对账。入队、传输受理、消费、开轮、完成和滞留与各自的邮箱状态在同一个事务写入 `db.events`。
 - `createQuestion` 校验发问者绑定和 Dispatch 代次。`answerQuestion` 允许当前收件方提交答复。相同答案重放同一回复，异答返回 `answer_conflict`。`QuestionReconciler` 可根据会话事实补写未答通知，并在启动时重查持久化的待对账记录。`waitForQuestionAnswer` 的超时结束这次等待，问题可继续接受迟到的有效答复。
 - `createGate` 将 Task 置为 `blocked`。`resolveGate` 接受首个答案，并在门禁全部解决后按依赖状态推进至 `pending` 或 `ready`。`timeoutGate` 记录超时并保持阻塞。活动派发结束后可以建立门禁。传入 `consumer` 时，创建和解门均校验 Run 归属及代次。
 

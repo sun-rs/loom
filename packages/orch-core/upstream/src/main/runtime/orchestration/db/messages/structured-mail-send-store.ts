@@ -12,19 +12,21 @@ export type StructuredMailSendRow = {
   session_id: string
   operation_id: string
   minted_at_ms: number
+  binding?: string
 }
 
-const SEND_COLUMNS = 'mailbox_handle, message_id, session_id, operation_id, minted_at_ms'
+const SEND_COLUMNS = 'mailbox_handle, message_id, session_id, operation_id, minted_at_ms, binding'
 
 /** A saved send, read column by column: a row whose values don't fit is not one this build wrote. */
 function readStructuredMailSendRow(row: SqliteRow): StructuredMailSendRow | undefined {
-  const { mailbox_handle, message_id, session_id, operation_id, minted_at_ms } = row
+  const { mailbox_handle, message_id, session_id, operation_id, minted_at_ms, binding } = row
   return typeof mailbox_handle === 'string' &&
     typeof message_id === 'string' &&
     typeof session_id === 'string' &&
     typeof operation_id === 'string' &&
     typeof minted_at_ms === 'number'
-    ? { mailbox_handle, message_id, session_id, operation_id, minted_at_ms }
+    ? { mailbox_handle, message_id, session_id, operation_id, minted_at_ms,
+        ...(typeof binding === 'string' && { binding }) }
     : undefined
 }
 
@@ -127,7 +129,7 @@ export function reserveStructuredMailSend(
   return runLifecycleWriteTransaction(this.db, 'reserve_structured_mail_send', () => {
     const existing = this.getStructuredMailSend(row.mailbox_handle, row.message_id)
     if (existing?.operation_id === row.operation_id) {
-      if (existing.session_id !== row.session_id) {
+      if (existing.session_id !== row.session_id || existing.binding !== row.binding) {
         throw new OrchestrationError('idempotency_conflict', 'Send operation changed its session.')
       }
       return false
@@ -140,8 +142,8 @@ export function reserveStructuredMailSend(
         ? this.db
             .prepare(
               `INSERT INTO structured_mail_sends
-                 (mailbox_handle, message_id, session_id, operation_id, minted_at_ms)
-               VALUES (?, ?, ?, ?, ?)
+                 (mailbox_handle, message_id, session_id, operation_id, minted_at_ms, binding)
+               VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(mailbox_handle, message_id) DO NOTHING`
             )
             .run(
@@ -149,18 +151,20 @@ export function reserveStructuredMailSend(
               row.message_id,
               row.session_id,
               row.operation_id,
-              row.minted_at_ms
+              row.minted_at_ms,
+              row.binding ?? null
             ).changes === 1
         : this.db
             .prepare(
               `UPDATE structured_mail_sends
-                  SET session_id = ?, operation_id = ?, minted_at_ms = ?
+                  SET session_id = ?, operation_id = ?, minted_at_ms = ?, binding = ?
                 WHERE mailbox_handle = ? AND message_id = ? AND operation_id = ?`
             )
             .run(
               row.session_id,
               row.operation_id,
               row.minted_at_ms,
+              row.binding ?? null,
               row.mailbox_handle,
               row.message_id,
               replacing
@@ -202,18 +206,20 @@ export function releaseStructuredMailSend(
 }
 
 /** The send ended: release its reservation and stamp delivery in the same transaction.
+ *  Omit the ending when transport evidence or a stale consumer has already settled mailbox state.
  *  `read` means the recipient also consumed the message.
  *  `taker`: who the attempt handed a question to, read or not; null when it goes to another owner. */
 export function retireStructuredMailSend(
   this: OrchestrationDb,
   row: StructuredMailSendRow,
-  ending: { read: true; taker: MailTaker } | { read: false; taker: MailTaker | null }
+  ending?: { read: true; taker: MailTaker } | { read: false; taker: MailTaker | null }
 ): boolean {
   return runLifecycleWriteTransaction(this.db, 'retire_structured_mail_send', () => {
     const retired = deleteCurrentAttempt(this, row)
-    if (retired && ending.read) {
+    if (!retired || !ending) return retired
+    if (ending.read) {
       this.markAsReadAndDelivered([row.message_id], ending.taker)
-    } else if (retired) {
+    } else {
       if (ending.taker) {
         stampQuestionTakes(this, [row.message_id], ending.taker)
       }
