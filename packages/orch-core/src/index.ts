@@ -7,6 +7,7 @@ export type {
   TaskRow,
   TaskStatus
 } from '../upstream/src/main/runtime/orchestration/db/orchestration-records'
+export { revokeTaskScheduling } from './task-scheduling-revocation'
 export type {
   RunCoordinatorParams
 } from '../upstream/src/main/runtime/orchestration/db/runs/run-create'

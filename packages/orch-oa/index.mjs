@@ -87,10 +87,16 @@ export function createCubeReminders({
   function sendNotice({ id, from, to, text }) {
     if (core.getMessageById(id)) return;
     const handle = addressOf(to);
-    const dispatch = core.findActiveDispatchForAssignee(handle);
-    const runId = dispatch?.run_id ?? core.listRuns().runs.find(run => run.coordinator_handle === handle ||
-      run.coordinator_orca_session_id === handle && run.coordinator_orca_session_id_generation === run.consumer_generation)?.id;
-    if (!runId) throw new Error(`收件人没有 Orca 邮箱 ${handle}`);
+    let runId = `oa:${handle}`, dispatch;
+    if (!core.getRun(runId)) {
+      dispatch = core.findActiveDispatchForAssignee(handle);
+      const existing = dispatch?.run_id ?? core.listRuns().runs.find(run => run.coordinator_handle === handle ||
+        run.coordinator_orca_session_id === handle && run.coordinator_orca_session_id_generation === run.consumer_generation)?.id;
+      if (existing) runId = existing;
+      else core.transaction(() => {
+        if (!core.getRun(runId)) core.insertRunRow(runId, { objective: 'OA 通知', coordinatorHandle: handle });
+      });
+    }
     core.insertMessage({ id, runId, from: addressOf(from), to: dispatch ? `dispatch:${dispatch.id}` : `run:${runId}`,
       subject: 'OA', body: text });
   }

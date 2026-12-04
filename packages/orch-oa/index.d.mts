@@ -32,7 +32,7 @@ export type Todo = {
   object?: readonly unknown[];
   deliveryId?: string;
   requestId?: string;
-  evidence?: { openId: string; cursor: number; durable?: boolean };
+  evidence?: { openId: string; cursor: number; durable?: boolean; inputId?: string };
   cause?: string;
   pausedReason?: string;
   reachedDueAt?: number;
