@@ -143,4 +143,5 @@ for manifest in "${ordered[@]}"; do
     printf '%s has no test script\n' "$package"
   fi
 done
+node --test scripts/pilot/*.test.mjs || status=1
 exit "$status"

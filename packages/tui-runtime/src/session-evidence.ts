@@ -128,6 +128,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
   let retired = false;
   let closed = false;
   let stopped = false;
+  let approval: { requestId: string; summary: string } | undefined;
   let promptInFlight: string | undefined;
   const deferredActivity: Round[] = [];
   let validUntil = 0;
@@ -212,6 +213,15 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
         next.turn !== previous?.turn) validUntil = now() + 45_000;
     revision++;
     frame('status', { snapshot: next, historicalGap }, [], next.observedAt);
+    const summary = next.state === 'blocked' ? next.approval?.summary : undefined;
+    if (next.state !== 'unknown' && approval && approval.summary !== summary) {
+      frame('approval-closed', { requestId: approval.requestId }, [], next.observedAt);
+      approval = undefined;
+    }
+    if (!approval && summary && round && !round.leftWorking) {
+      approval = { requestId: `${openId}:${next.connection}:${next.seq}`, summary };
+      frame('approval', { ...approval, nativeId: binding.nativeId, rootTurnId: round.id }, [], next.observedAt);
+    }
     if (next.state === 'closed') {
       closed = true;
       if (!active?.round?.boundary) markConflict(active, 'native_process_closed');
@@ -279,9 +289,16 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
   }
 
   function finalFrame(a: Attempt, observed: Round, root: NativeInput, anchor: NativeEntry,
-    end: Pick<NativeEnd, 'id' | 'text' | 'messageId' | 'outcome' | 'observedAt'>): void {
+    end: Pick<NativeEnd, 'id' | 'text' | 'messageId' | 'outcome' | 'observedAt'>, entries: readonly NativeEntry[]): void {
     const terminalEvents: RuntimeEventBody[] = [];
     if (end.text !== undefined) terminalEvents.push({ kind: 'text_delta', text: end.text, messageId: end.messageId });
+    const samples = entries.flatMap(entry => entry.usage === undefined ? [] : [entry.usage]);
+    const usageSource = profile.nativeUsageSource;
+    if (usageSource && samples.length && samples.every(sample => sample !== null)) {
+      const tokens = samples.reduce<{ input: number; output: number; cacheRead: number }>((total, sample) => ({ input: total.input + sample.input, output: total.output + sample.output,
+        cacheRead: total.cacheRead + (sample.cacheRead ?? 0) }), { input: 0, output: 0, cacheRead: 0 });
+      terminalEvents.push({ kind: 'usage', usage: { tokens } });
+    }
     terminalEvents.push({ kind: 'turn_ended', outcome: end.outcome, inputId: a.inputId, inputIds: [a.inputId] });
     // Complete the ledger before notifying synchronous record observers.
     const seq = (kernel.records().at(-1)?.seq ?? -1) + 1;
@@ -289,7 +306,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     a.issue = undefined;
     if (active === a) active = undefined;
     frame('turn-ended', { rootTurnId: observed.id, rootOpenId: a.openId, requestOpenId: a.openId,
-      root: root.position, end: anchor.position, endId: end.id, anchorId: anchor.id, boundary: observed.boundary },
+      root: root.position, end: anchor.position, endId: end.id, anchorId: anchor.id, boundary: observed.boundary, usageSource, nativeResponses: samples.length },
       terminalEvents, end.observedAt, a.request.id);
   }
 
@@ -391,7 +408,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       return;
     }
     a.audited = batch.watermark;
-    if (!a.result) finalFrame(a, r, root, anchor, end);
+    if (!a.result) finalFrame(a, r, root, anchor, end, entries);
     reportReuse();
     function setEndIssue(issue: string): void {
       if (a.result) return markConflict(a, issue);

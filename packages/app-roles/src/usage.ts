@@ -10,7 +10,7 @@ type UsageQuery = { project?: string; run?: string; since?: number; until?: numb
 type History = LoomAppOptions['history'];
 type Turn = {
   id: string; at: number; cursor: number; span?: string; ended: boolean; gap: boolean;
-  before?: TokenTotals; after?: TokenTotals; sourceCursor?: number;
+  before?: TokenTotals; after?: TokenTotals; sourceCursor?: number; tokenSource?: string;
   calls: number | null; callCursor?: number;
 };
 const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
@@ -92,7 +92,14 @@ function readTurns(history: History, key: RoleBinding['key']) {
       spans.set(spanId, current);
     }
     const turn = current && (spanId ? current.span === spanId : !current.ended) ? current : undefined;
-    if (sample) {
+    const usageEvidence = (native as { evidence?: { usageSource?: string; nativeResponses?: number } })?.evidence;
+    if (sample && turn && type === 'tui/turn-ended' && usageEvidence?.usageSource === 'agy-transcript-jsonl') {
+      turn.before = zero;
+      turn.after = sample;
+      turn.sourceCursor = turn.callCursor = row.cursor;
+      turn.tokenSource = usageEvidence.usageSource;
+      turn.calls = usageEvidence.nativeResponses ?? null;
+    } else if (sample) {
       if (turn) {
         turn.after = sample;
         turn.sourceCursor = row.cursor;
@@ -164,7 +171,7 @@ export function createUsageMeter(project: string, database: string, history: His
           return { project, runId, role, slot: id, turn: turn.span ?? turn.id, at: turn.at,
             requests: turn.ended && !turn.gap && turn.callCursor !== undefined ? turn.calls : null,
             tokens, coverageGap: tokens.input === null || tokens.output === null,
-            source: { key, turnCursor: turn.cursor, tokenCursor: turn.sourceCursor, requestCursor: turn.callCursor },
+            source: { key, turnCursor: turn.cursor, tokenCursor: turn.sourceCursor, requestCursor: turn.callCursor, tokenSource: turn.tokenSource },
           };
         });
       });
@@ -173,7 +180,10 @@ export function createUsageMeter(project: string, database: string, history: His
         const sumKnown = (values: (number | null)[]) => gaps.has(role) ? null : sum(values);
         const tokens = Object.fromEntries(tokenFields.map(field => [field, sumKnown(rows.map(row => row.tokens[field]))])) as Tokens;
         return { role, turns: rows.length, requests: sumKnown(rows.map(row => row.requests)), tokens,
-          rawTokens: sum([tokens.input, tokens.output]), coverageGap: gaps.has(role) || rows.some(row => row.coverageGap) };
+          rawTokens: sum([tokens.input, tokens.output]),
+          uncachedTokens: tokens.input === null || tokens.output === null || tokens.cacheRead === null ||
+            tokens.cacheRead > tokens.input ? null : tokens.input + tokens.output - tokens.cacheRead,
+          coverageGap: gaps.has(role) || rows.some(row => row.coverageGap) };
       });
       return { project, turns, byRole };
     },

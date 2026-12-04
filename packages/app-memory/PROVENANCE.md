@@ -64,3 +64,7 @@
 | `../app-roles/src/orchestrator.ts` | 胶水 | 在 App 组合根可选创建记忆接口，使用同一个 Hist 来源和 Orch 公开事件。 |
 | `../app-roles/build-types.mjs` | 胶水 | 生成 `./cube` 的公开类型声明。 |
 | `../app-roles/test/memory.test.ts` | 胶水 | 经组合根验证 Hist 导入、回链、写入和召回，以及缺口和未完成轮的处理。 |
+
+## PILOT-FIX-1 组织器裁剪
+
+`organizer/memory-extractor.mjs` 复用脱敏、字节估算和账本。在试点配置输入预算时裁剪正文，保留证据 ID 与输出预算。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)

@@ -68,6 +68,8 @@ function receive(data: string): void {
       enters += 1
       draft = ''
       modal = false
+    } else if (scenario === 'agy-preflight-replay' && (key === '\x15' || key === '\x0b')) {
+      draft = ''
     } else if (key === '\x1b') {
       modal = false
     } else {

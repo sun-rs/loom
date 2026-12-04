@@ -19,6 +19,7 @@ export interface PtySnapshot {
   readonly turn: number;
   readonly state: PtyState;
   readonly reason?: string;
+  readonly approval?: { readonly summary: string };
   readonly observedAt?: number;
   readonly exitCode?: number | null;
 }

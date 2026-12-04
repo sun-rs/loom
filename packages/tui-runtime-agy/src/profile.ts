@@ -1,4 +1,4 @@
-import type { TurnOutcome } from '@botiverse/oar';
+import type { TokenTotals, TurnOutcome } from '@botiverse/oar';
 import type { PtyBinding, PtySnapshot } from './pty-host.ts';
 
 export interface NativePosition {
@@ -17,6 +17,7 @@ interface NativeEntryBase {
   readonly observedAtPrecisionMs?: number;
   /** Native monotonic position when the format numbers its entries. */
   readonly sequence?: number;
+  readonly usage?: TokenTotals | null;
 }
 
 export type NativeEntry =
@@ -48,6 +49,7 @@ export interface NativeTurnEvidence {
 
 export interface TuiProfile {
   readonly id: string;
+  readonly nativeUsageSource?: string;
   /** Check the format-specific path of a transcript already authorized by the host resolver. */
   matchesTranscriptPath?(path: string, binding: PtyBinding): boolean;
   /** Decode one complete native record from the authorized log. A missing row contributes no edge. */

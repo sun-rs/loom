@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type { RequestBody, Runtime } from '@botiverse/oar';
 import { openHist } from '@loom/cube-hist';
 import { createCubeState, type SessionState } from '@loom/cube-state';
+import { DaemonClient, getDaemonSocketPath, getDaemonTokenPath } from '@loom/pty-holder';
 import { openChatSwitch } from '@loom/cube-switch';
 import { AppServerHost } from 'agent-codex-host';
 import { isTuiSession } from 'agent-tui-runtime';
@@ -88,6 +89,22 @@ for (const agent of ['claude', 'agy'] as const) test(`registry ${agent} through 
   const sent = await session.prompt('answer normally');
   assert.equal(sent.kind, 'accepted', JSON.stringify(sent.response.body));
   assert.equal((await session.awaitTurnEnd(sent.seq, promptInputId(sent.request.body), 5000)).kind, 'ended');
+  const approval = await session.prompt('approval replay');
+  assert.equal(approval.kind, 'accepted');
+  await until(() => session.records().some(row => row.kind === 'frame' && row.body.type === 'tui/approval'), 'native permission produces approval fact');
+  assert.equal(session.nativeStatus().state, 'blocked');
+  const promptFacts = session.records().filter(row => row.kind === 'frame' && row.body.type === 'tui/approval');
+  assert.equal(promptFacts.length, 1);
+  assert.match(JSON.stringify(promptFacts[0]), /ls -la fixture/);
+  const terminal = session.nativeStatus().snapshot!.binding;
+  const client = new DaemonClient({ socketPath: getDaemonSocketPath(runtimeDir), tokenPath: getDaemonTokenPath(runtimeDir) });
+  try {
+    await client.ensureConnected();
+    await client.request('createOrAttach', { sessionId: terminal.address, attachOnly: true, cols: 240, rows: 30 });
+    await client.request('write', { sessionId: terminal.address, data: '1' });
+  } finally { client.disconnect(); }
+  assert.equal((await session.awaitTurnEnd(approval.seq, promptInputId(approval.request.body), 5000)).kind, 'ended');
+  assert.equal(session.records().filter(row => row.kind === 'frame' && row.body.type === 'tui/approval-closed').length, 1);
   const nativeId = session.id;
   const firstOpenId = session.openId;
   const historyKey = { runtime: 'tui', nativeId };
@@ -350,6 +367,32 @@ for (const scenario of ['retry-succeeds', 'clear-ignored', 'second-preflight-fai
     assert.equal(await readFile(path, 'utf8'), recorded);
   });
 }
+
+test('agy recorded full-paste zero-Enter failure safely retries once and releases the next input', { timeout: 20000 }, async t => {
+  const { cwd, codex } = await setup(t);
+  const runtimeDir = await startHolder(t, cwd);
+  const runtime = cubeRuntimes({ codex, tui: () => ({
+    runtimeDir, agent: 'agy', executable: [process.execPath, fixture, 'agy', '--recorded-preflight=agy-preflight'],
+    agyDataDir: join(cwd, 'agy'),
+  }) }).require('tui');
+  const session = await runtime.session(await available(runtime), { cwd });
+  assert.ok(isTuiSession(session));
+  t.after(() => session.dispose());
+  await until(() => session.nativeStatus().state === 'idle', 'agy fixture is idle');
+  const inputId = randomUUID();
+  const input = ('Worker DONE: ' + 'x'.repeat(48) + '\n').repeat(10).padEnd(645, 'x');
+  const result = await session.promptVerified(input, { inputId });
+  assert.equal(result.kind, 'accepted', JSON.stringify(result.response.body));
+  assert.equal((await session.awaitTurnEnd(result.seq, inputId, 5000)).kind, 'ended');
+  const log = join(cwd, 'recorded-input.log');
+  const recorded = await readFile(log, 'utf8');
+  assert.deepEqual(recorded.trim().split('\n').map(line => JSON.parse(line).kind), ['paste', 'clear', 'paste', 'enter']);
+  assert.deepEqual((await session.promptVerified(input, { inputId })).response.body, result.response.body);
+  assert.equal(await readFile(log, 'utf8'), recorded);
+  const next = await session.prompt('next Worker notification');
+  assert.equal(next.kind, 'accepted', JSON.stringify(next.response.body));
+  assert.equal((await session.awaitTurnEnd(next.seq, promptInputId(next.request.body), 5000)).kind, 'ended');
+});
 
 test('Claude without hooks completes, retries and interrupts across clients', { timeout: 25000 }, async t => {
   const { cwd, codex } = await setup(t);

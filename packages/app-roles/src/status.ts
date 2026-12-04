@@ -54,8 +54,8 @@ export function projectStatus(project: string, app: Pick<AppOrchestrator, 'oa' |
     const items = query.section === 'incidents' ? (oa?.incidents?.list() ?? []).filter(item => query.id || item.state !== 'resolved').map(item => ({
       id: item.id, owner: ownerLabel(item.owner), state: item.state,
       text: `${item.notices[item.tier].id} · ${item.kind} · ${item.evidence.subject ?? item.subject}`,
-    })) : query.section === 'usage' ? usage(query).byRole.map(({ role, turns, requests, rawTokens }) => ({
-      id: role, text: `轮次 ${turns} · 原生请求 ${requests ?? '未知'} · token ${rawTokens ?? '未知'}`,
+    })) : query.section === 'usage' ? usage(query).byRole.map(({ role, turns, requests, rawTokens, uncachedTokens }) => ({
+      id: role, text: `轮次 ${turns} · 原生请求 ${requests ?? '未知'} · 含缓存 ${rawTokens ?? '未知'} · 扣除缓存读 ${uncachedTokens ?? '未知'}`,
     })) : ['roles', 'roster'].includes(query.section) ? roster.map(item => ({ id: item.id, owner: item.role, text: ownerLabel(item.key) })) : [];
     return query.id ? { items: items.filter(item => item.id === query.id) } :
       { items: items.slice(page.offset, page.offset + page.limit), nextOffset: next(page, items.length) };

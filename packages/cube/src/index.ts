@@ -14,10 +14,11 @@ export { openHist };
 export { isTuiSession };
 
 type SessionListener = (key: Required<SessionKey>, session: Session, cursor: number | undefined) => () => void;
+type TuiLaunch = Omit<ManagedTuiOptions, 'cwd' | 'resume'> & { beforeObserve?: () => Promise<void> };
 
 export type CubeOptions = {
   codex?: AppServerHost;
-  tui?: (session: Parameters<TuiResolver>[0]) => Omit<ManagedTuiOptions, 'cwd' | 'resume'>;
+  tui?: (session: Parameters<TuiResolver>[0]) => TuiLaunch;
   history?: HistWriter | false;
 };
 const defaultHistories = new Map<string, HistWriter>();
@@ -103,7 +104,10 @@ export function cubeRuntimes({ codex, tui, history }: CubeOptions = {}): CubeReg
     ...defaultRuntimes.list(),
     createCodexHostedRuntime(codex),
     createTuiRuntime(tui && (async (session) => {
-      const host = await openManagedTui({ ...tui(session), ...session });
+      const { beforeObserve, ...launch } = tui(session);
+      const host = await openManagedTui({ ...launch, ...session });
+      try { await beforeObserve?.(); }
+      catch (error) { await host.dispose(); throw error; }
       return { host, profile: host.binding.profile === 'agy' ? agyProfile : claudeProfile };
     })),
   ];

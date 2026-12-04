@@ -608,3 +608,15 @@ test('the factory passes authorized keys and resize to the same owner', async (t
   await f.waitForPaint('❯ m')
   assert.deepEqual(events, ['authorized', 'manual:m', 'resize:90x30'])
 })
+
+test('agy replay: full paste with failed submit preflight clears and verifies zero Enter', async t => {
+  const f = await fakeOwner(t, 'agy-preflight-replay', 'agy')
+  const prompt = ('x'.repeat(55) + '\n').repeat(14) + 'x'.repeat(34)
+  await paste(f, prompt)
+  await f.waitForPaint('Paste bytes 818')
+  const receipt = await f.owner.skipWrite(fixtureAction, 'submit', 'submit_preflight_failed', () => true)
+  assert.deepEqual(receipt, { outcome: 'zero', requested: 1, written: 0, reason: 'submit_preflight_failed_draft_cleared' })
+  assert.deepEqual(f.submitted, [])
+  await f.owner.releaseWrite(fixtureAction)
+  assert.equal(await f.owner.inspectDraft('next-action', f.status), 'empty')
+})

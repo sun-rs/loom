@@ -35,3 +35,7 @@ APP-D 原审胶水为 120/95 行。保留同 Run 及当前派发校验、稳定�
 只读研究在获批配置 `approval.readOnlyResearch` 中启用。无头 Worker 在该配置中声明绝对路径和版本 `executable: { command, version }`，TUI 沿既有受管启动入口。宿主用 `roles.start(workerSlot, { taskId })` 按冻结卡面启动。卡的 `cwd` 必须是规范 Git 根，`write-path` 必须是一个已存在的、独立于目标仓和 Git 元数据的规范制品目录。macOS 用内核沙箱约束实际进程及后代，仅开放该制品目录的文件写入。无头启动使用 App 管理的沙箱启动器，AGY 的数据目录随卡绑定。首检从实际执行配置取 cwd 和写范围。其他平台在启动前拒绝该配置。
 
 P1-16 的 App 生产接线为 60 个新增或改写的非空行，计 `src/orchestrator.ts`。事件选取、沙箱执行策略和下层通用投递端口各自独立验证。
+
+## PILOT-FIX-1 OA 与角色用量接线
+
+`src/orchestrator.ts` 将可信的原生权限框写为项目授权人 Decision，等原生启动结束且 idle 后注册；`src/usage.ts`、`src/status.ts` 读取 agy 归一化样本并显示缓存口径。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)
