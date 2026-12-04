@@ -22,7 +22,6 @@
     "@xterm/headless": "6.1.0-beta.338",
     "@xterm/xterm": "6.1.0-beta.340",
     "node-pty": "1.1.0",
-    "smol-toml": "1.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -30,7 +29,6 @@
     "@types/node": "24.10.1",
     "esbuild": "0.27.3",
     "tsx": "4.21.0",
-    "tweetnacl": "1.0.3",
     "typescript": "5.9.3"
   },
   "files": [

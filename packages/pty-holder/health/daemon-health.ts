@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/health/daemon-health.ts
 
 import { randomUUID } from 'node:crypto'
-import type { OrcadDaemonHealthVerdict } from '../upstream/src/shared/remote-runtime/orcad-distribution/orcad-health-types'
+import type { DaemonHealth } from './daemon-health-verdict'
 import { existsSync, readFileSync } from 'node:fs'
 import { connect, type Socket } from 'node:net'
 import { encodeNdjson } from '@loom/pty-holder-protocol/upstream/src/shared/json-stream/main-process-ndjson-framer'
@@ -19,10 +19,10 @@ import type {
 const HEALTH_CHECK_TIMEOUT_MS = 3_000
 const RESOLVER_HEALTH_CHECK_TIMEOUT_MS = 3_000
 // SIGSTOP also blocks listSessions; inject failure so e2e can test preserving live sessions reliably.
-export const E2E_FORCE_DAEMON_HEALTH_UNREACHABLE_ENV = 'ORCA_E2E_FORCE_DAEMON_HEALTH_UNREACHABLE'
+export const E2E_FORCE_DAEMON_HEALTH_UNREACHABLE_ENV = 'CUBE_PTY_E2E_FORCE_DAEMON_HEALTH_UNREACHABLE'
 
 // Rejected means handshake refusal or malformed reply; unreachable includes live but slow daemons.
-export type DaemonHealth = OrcadDaemonHealthVerdict
+export type { DaemonHealth } from './daemon-health-verdict'
 
 export type DaemonHealthCheck = {
   verdict: DaemonHealth
@@ -92,7 +92,6 @@ export function checkDaemonHealthWithCoverage(
         token,
         clientId: 'health-check',
         role: 'control',
-        windowsProviderRelay: true
       }
       sock?.write(encodeNdjson(hello))
     }
@@ -222,7 +221,6 @@ export function getMacDaemonSystemResolverHealth(
         // Unique per probe: the daemon evicts an older control socket that reuses a clientId.
         clientId: `resolver-health-check-${randomUUID()}`,
         role: 'control',
-        windowsProviderRelay: true
       }
       sock?.write(encodeNdjson(hello))
     }

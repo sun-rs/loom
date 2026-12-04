@@ -27,8 +27,6 @@ export type DaemonCreateOrAttachResult = {
   cwdReadableByDaemon?: boolean
   /** The live child can no longer take input through its PTY; older daemons omit this field. */
   inputClosed?: true
-  /** A new shell recorded itself as a user of the runtime releases it names; older daemons omit this field. */
-  releaseUsersRecorded?: true
   /** Terminals on this machine after a new spawn; older daemons omit this field. */
   hostTerminalUsage?: HostTerminalUsage
 }

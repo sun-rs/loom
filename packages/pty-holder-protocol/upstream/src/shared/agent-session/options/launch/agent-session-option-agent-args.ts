@@ -176,7 +176,7 @@ export function removeAgentArgOption(
 export function agentRequiredValueOptions(agent: string): readonly string[] {
   const value: unknown = Object.getOwnPropertyDescriptor(
     AGENT_REQUIRED_VALUE_OPTIONS,
-    agent === 'claude-agent-teams' ? 'claude' : agent
+    agent
   )?.value
   return Array.isArray(value) && value.every((item): item is string => typeof item === 'string')
     ? value

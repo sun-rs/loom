@@ -2,9 +2,14 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/protocol/daemon-launch-note-protocol.ts
 
-import type { SleepingAgentLaunchConfig } from '../upstream/src/shared/agent-session/lifecycle/agent-session-resume'
+export type SleepingAgentLaunchConfig = {
+  agentCommand?: string
+  agentArgs: string
+  agentEnv: Record<string, string>
+  ompResumeFilePath?: string
+}
 
-/** The Orca launch running in a session, kept by the daemon so it outlives a main restart. */
+/** The launch running in a PTY, retained across client restarts. */
 export type DaemonLaunchNote = { launchToken: string; launchConfig: SleepingAgentLaunchConfig }
 
 /** Main arms the launch it admits and retires it by token, so a stale retire cannot clear a newer launch. */

@@ -2,9 +2,6 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/protocol/daemon-rpc-contract.ts
 
-import type { HostedProviderRequest } from './daemon-provider-process-protocol'
-import type { ProviderRelayRequest } from './daemon-provider-relay-protocol'
-import type { ToolRelayFrontRequest } from './daemon-tool-relay-front-protocol'
 import type { TerminalStartFailure } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-start-failure'
 import type {
   AsyncIoHealthRequest,
@@ -263,9 +260,6 @@ export type TakePendingOutputResult = {
 }
 
 export type DaemonRequest =
-  | HostedProviderRequest
-  | ProviderRelayRequest
-  | ToolRelayFrontRequest
   | CreateOrAttachRequest
   | HistorySeedProtocol.TerminalHistorySeedTransferRequest
   | CancelCreateOrAttachRequest

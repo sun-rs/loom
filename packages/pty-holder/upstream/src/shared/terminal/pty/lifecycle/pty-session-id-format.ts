@@ -9,13 +9,6 @@ import { parseWorkspaceKey } from '../../../workspace/identity/workspace-scope'
 export const PTY_SESSION_ID_SEPARATOR = '@@'
 export const WORKTREE_ID_SEPARATOR = '::'
 
-/** Saved local bindings may be qualified by a newer build; provider/history IDs stay raw. */
-export function decodeSavedLocalPtyId(sessionId: string): string {
-  return sessionId.startsWith('local|') && sessionId.length > 'local|'.length
-    ? sessionId.slice('local|'.length)
-    : sessionId
-}
-
 /** Require @@ plus a valid Git/folder workspace identity; arbitrary UUIDs must not invent memory owners. Return null for unminted IDs. */
 export function parsePtySessionId(sessionId: string): { worktreeId: string | null } {
   const idx = sessionId.lastIndexOf(PTY_SESSION_ID_SEPARATOR)
@@ -32,32 +25,4 @@ export function parsePtySessionId(sessionId: string): { worktreeId: string | nul
     return { worktreeId: null }
   }
   return { worktreeId: candidate }
-}
-
-/** False only for an id minted for another worktree; an id in no minted form names no owner. */
-export function isPtySessionIdOwnedByWorktree(sessionId: string, worktreeId: string): boolean {
-  const separatorIdx = sessionId.lastIndexOf(PTY_SESSION_ID_SEPARATOR)
-  return separatorIdx === -1 || sessionId.slice(0, separatorIdx) === worktreeId
-}
-
-/** Bare counter ids from the in-process local provider; a start never reattaches one by id alone, only through a pane main already binds it to. */
-export function isLocalCounterPtyId(sessionId: string): boolean {
-  return /^\d+$/.test(sessionId)
-}
-
-const SERVE_PTY_SESSION_TAG = 'serve-'
-
-/** Serve ids carry their workspace like daemon-minted ids so inventory never re-files them by cwd (#36716). */
-export function mintServePtySessionId(worktreeId: string, uuid: string): string {
-  return `${worktreeId}${PTY_SESSION_ID_SEPARATOR}${SERVE_PTY_SESSION_TAG}${uuid}`
-}
-
-/** Accepts the workspace-less `serve-<uuid>` ids that older hosts minted and still restore. */
-export function isServeMintedPtySessionId(sessionId: string): boolean {
-  const separatorIdx = sessionId.lastIndexOf(PTY_SESSION_ID_SEPARATOR)
-  const tag =
-    separatorIdx === -1
-      ? sessionId
-      : sessionId.slice(separatorIdx + PTY_SESSION_ID_SEPARATOR.length)
-  return tag.startsWith(SERVE_PTY_SESSION_TAG)
 }

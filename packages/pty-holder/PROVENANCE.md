@@ -1,5 +1,7 @@
 # PTY holder 文件来源
 
+CUBE-V2-FIX-4 清扫后保留 374 份上游源码或规则文件。现行逐文件状态、删除与拆分原因见 [边界清扫清单](BOUNDARY-SWEEP.md)。下方来源表保留原审核记录。
+
 Orca 基线为 `stablyai/orca@60f0d45851bd1ec1c630dc151082478f205988b6`，MIT 见 [LICENSE](LICENSE)。每份 Orca 源文件都是先复制完整文件，再调整导入或裁剪。逐文件复核用 `git -C <orca-upstream> show 60f0d45851bd1ec1c630dc151082478f205988b6:<上游路径>`。「原样」表示除 SPDX 头和搬迁导入外无内容变化。
 
 上游 blob 没有变化的复制件沿用原文件头的出处提交。

@@ -60,7 +60,7 @@ export async function openManagedTui(options: ManagedTuiOptions): Promise<OrcaPt
       writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
       const endpoint = join(directory, 'endpoint.env')
       if (launchToken) writeFileSync(endpoint, '', { mode: 0o600 })
-      const env = { ORCA_PANE_KEY: sessionId, ORCA_AGENT_HOOK_ENDPOINT: endpoint, ORCA_AGENT_LAUNCH_TOKEN: launchToken,
+      const env = { CUBE_PTY_PANE_KEY: sessionId, CUBE_PTY_AGENT_HOOK_ENDPOINT: endpoint, CUBE_PTY_AGENT_LAUNCH_TOKEN: launchToken,
         ...(agent === 'claude' ? { CLAUDE_CONFIG_DIR: claudeHome } : {}) }
       applyScrubSafeAgentEnvAliases(env)
       await client.request('createOrAttach', { sessionId, cwd, cols: 240, rows: 30, shellOverride,

@@ -6,15 +6,7 @@ import {
   terminalOscColorQueryReplies,
   type TerminalOscColorQueryReplyColors
 } from '../../protocol/queries/terminal-osc-color-reply'
-import { TERMINAL_THEME_CATALOG } from '../../../terminal-themes/terminal-theme-catalog'
-import { DEFAULT_TERMINAL_THEME_DARK } from '../../../terminal-themes/terminal-theme-defaults'
-
-// Last resort before this process is told anything: Orca's default dark terminal theme.
-const { foreground, background } = TERMINAL_THEME_CATALOG[DEFAULT_TERMINAL_THEME_DARK] ?? {}
-export const ORCA_DEFAULT_COLOR_QUERY_REPLY_COLORS: TerminalOscColorQueryReplyColors = {
-  ...(foreground ? { foreground } : {}),
-  ...(background ? { background } : {})
-}
+const DEFAULT_COLOR_QUERY_REPLY_COLORS = { foreground: '#ffffff', background: '#282c34' }
 
 function answersBothSlots(
   colors: TerminalOscColorQueryReplyColors | null | undefined
@@ -64,5 +56,5 @@ export function resolvePtyOwnerColorQueryColors(
   spawn: TerminalOscColorQueryReplyColors | null | undefined,
   launcher?: TerminalOscColorQueryReplyColors | null
 ): TerminalOscColorQueryReplyColors {
-  return [launcher, host, spawn].find(answersBothSlots) ?? ORCA_DEFAULT_COLOR_QUERY_REPLY_COLORS
+  return [launcher, host, spawn].find(answersBothSlots) ?? DEFAULT_COLOR_QUERY_REPLY_COLORS
 }

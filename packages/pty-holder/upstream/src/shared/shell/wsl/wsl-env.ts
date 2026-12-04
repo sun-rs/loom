@@ -2,12 +2,6 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/shell/wsl/wsl-env.ts
 
-import {
-  RUNTIME_SOURCE_ID_ENV,
-  RUNTIME_SOURCE_INCARNATION_ENV,
-  RUNTIME_SOURCE_PROFILE_PATH_ENV
-} from '../../remote-runtime/host-catalog/runtime-source-env'
-
 export function addWslEnvKeys(
   env: Record<string, string | undefined>,
   keys: readonly string[]
@@ -26,23 +20,4 @@ export function addWslEnvKeys(
   }
 
   env.WSLENV = tokens.join(':')
-}
-
-// The runtime-source stamp travels with the handle so a guest CLI on another runtime is fenced off.
-const PANE_IDENTITY_WSLENV_KEYS = [
-  'ORCA_TERMINAL_HANDLE',
-  RUNTIME_SOURCE_ID_ENV,
-  RUNTIME_SOURCE_INCARNATION_ENV,
-  RUNTIME_SOURCE_PROFILE_PATH_ENV
-] as const
-
-/** A Windows shell can spawn WSL tools that inherit only WSLENV-listed variables. */
-export function addTerminalHandleToWslEnv(env: Record<string, string | undefined>): void {
-  if (!env.ORCA_TERMINAL_HANDLE) {
-    return
-  }
-  addWslEnvKeys(
-    env,
-    PANE_IDENTITY_WSLENV_KEYS.filter((key) => env[key]).map((key) => `${key}/u`)
-  )
 }

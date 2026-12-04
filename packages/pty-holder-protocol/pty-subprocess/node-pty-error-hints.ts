@@ -3,7 +3,6 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/pty-subprocess/node-pty-error-hints.ts
 
 import {
-  LEGACY_PTY_ALLOCATION_HINT,
   LEGACY_TERMINAL_PROCESS_LIMIT_HINT,
   PTY_ALLOCATION_HINT,
   TERMINAL_PROCESS_LIMIT_HINT
@@ -51,7 +50,7 @@ export function parseNodePtyDiagnostic(message: string): NodePtyDiagnostic | nul
 
 export function getNodePtyRecoveryHint(diagnostic: NodePtyDiagnostic): string | null {
   if (diagnostic.step === 'posix_spawn' && diagnostic.errno === 2) {
-    return "Daemon's node-pty install is gone (worktree deleted?). Restart Orca."
+    return "Daemon's node-pty install is gone (worktree deleted?). Restart the terminal holder."
   }
   if (
     PTY_ALLOCATION_STEPS.has(diagnostic.step) &&
@@ -66,7 +65,7 @@ export function getNodePtyRecoveryHint(diagnostic: NodePtyDiagnostic): string | 
 }
 
 function hasPtyAllocationHint(message: string): boolean {
-  return message.startsWith(PTY_ALLOCATION_HINT) || message.startsWith(LEGACY_PTY_ALLOCATION_HINT)
+  return message.startsWith('Your system cannot allocate any more pty devices.')
 }
 
 export function addNodePtyRecoveryHint(message: string): string {

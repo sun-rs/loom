@@ -2,13 +2,6 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/pty/shell-startup/zsh-startup-wrapper-builder.ts
 
-import { ORCA_CLI_POSIX_PATH_RESTORE } from '../../../shared/shell/launch/orca-cli-shell-path'
-import { MANAGED_DATA_ACCOUNT_POSIX_RESTORE } from '../../../shared/shell/launch/agents/managed-data-account-shell'
-/** Restore ZDOTDIR before user startup; define functions first so .zshenv emulation cannot change their parsing. */
-import { getPosixOmpShellWrapper } from './omp-shell-wrapper'
-import { WSL_MANAGED_CLI_PATH_RESTORE } from '../../wsl/execution/wsl-managed-cli-path-restore'
-import { getPosixCodexShellLaunchPreflight } from '../../../shared/shell/launch/agents/codex-shell-function'
-import { getPosixClaudeShellFunction } from '../../../shared/shell/launch/agents/claude-shell-function'
 import {
   ZSH_DEFERRED_LINE_INIT_BLOCK,
   ZSH_DEFERRED_LINE_INIT_CLEANUP_BLOCK,
@@ -23,15 +16,6 @@ import {
 } from './shell-templates'
 import { ZSH_CWD_REPORT_BLOCK } from './shell-cwd-report'
 
-export type ZshWrapperRestoreSpec = {
-  /** Local-only PATH restore; inert outside WSL. */
-  managedWslCli: boolean
-  agentTeamsPath: boolean
-  /** Relay-only CLI PATH restore. */
-  remoteCliBinDir: boolean
-  codexHome: boolean
-}
-
 export type ZshStartupHookSpec = {
   /** First generated line; omit the # prefix. */
   headerLabel: string
@@ -40,24 +24,7 @@ export type ZshStartupHookSpec = {
   osc133CommandMarkers: boolean
   /** Local-only command delivery from the first zle line editor. */
   startupCommandDelivery: boolean
-  overlayRestoreComment: string
-  restores: ZshWrapperRestoreSpec
 }
-
-const AGENT_TEAMS_PATH_RESTORE_BLOCK = `__orca_restore_agent_teams_path() {
-  [[ -n "\${ORCA_AGENT_TEAMS_SHIM_DIR:-}" ]] || return 0
-  case "$PATH" in
-    "\${ORCA_AGENT_TEAMS_SHIM_DIR}"|"\${ORCA_AGENT_TEAMS_SHIM_DIR}:"*) return 0 ;;
-  esac
-  export PATH="\${ORCA_AGENT_TEAMS_SHIM_DIR}:$PATH"
-}
-__orca_restore_agent_teams_path`
-
-const OPENCODE_CONFIG_DIR_RESTORE = `[[ -n "\${ORCA_OPENCODE_CONFIG_DIR:-}" ]] && export OPENCODE_CONFIG_DIR="\${ORCA_OPENCODE_CONFIG_DIR}"`
-const MIMOCODE_CONFIG_DIR_RESTORE = `[[ -n "\${ORCA_MIMOCODE_CONFIG_DIR:-}" ]] && export MIMOCODE_CONFIG_DIR="\${ORCA_MIMOCODE_CONFIG_DIR}"`
-const REMOTE_CLI_BIN_DIR_RESTORE = `[[ -n "\${ORCA_REMOTE_CLI_BIN_DIR:-}" ]] && case ":$PATH:" in *:"\${ORCA_REMOTE_CLI_BIN_DIR}":*) ;; *) export PATH="\${ORCA_REMOTE_CLI_BIN_DIR}:$PATH" ;; esac`
-const CODEX_HOME_RESTORE = `# Restore the runtime CODEX_HOME after user rc files.
-[[ -n "\${ORCA_CODEX_HOME:-}" ]] && export CODEX_HOME="\${ORCA_CODEX_HOME}"`
 
 const ZSH_OSC133_FUNCTION_BLOCK = `__orca_osc133_precmd() {
   local exit_code=$?
@@ -91,19 +58,6 @@ function featureGuard(name: string, body: (string | null)[]): string | null {
     return null
   }
   return `  if __orca_has_feature ${name}; then\n${indentBlock(joinBlocks(blocks).replace(/\n$/, ''), '    ')}\n  fi`
-}
-
-function getOverlayRestoreBlocks(spec: ZshStartupHookSpec): (string | null)[] {
-  return [
-    spec.overlayRestoreComment,
-    spec.restores.agentTeamsPath ? AGENT_TEAMS_PATH_RESTORE_BLOCK : null,
-    OPENCODE_CONFIG_DIR_RESTORE,
-    MANAGED_DATA_ACCOUNT_POSIX_RESTORE,
-    MIMOCODE_CONFIG_DIR_RESTORE,
-    spec.restores.remoteCliBinDir ? REMOTE_CLI_BIN_DIR_RESTORE : null,
-    getPosixOmpShellWrapper(),
-    spec.restores.codexHome ? CODEX_HOME_RESTORE : null
-  ]
 }
 
 function buildDeferredInit(spec: ZshStartupHookSpec): string {
@@ -142,14 +96,6 @@ ${permanentPrecmd}
     __orca_cwd_report
   fi
 ${joinBlocks([
-  spec.restores.managedWslCli ? indentBlock(WSL_MANAGED_CLI_PATH_RESTORE, '  ') : null,
-  indentBlock(ORCA_CLI_POSIX_PATH_RESTORE, '  ').replace(/\n$/, ''),
-  featureGuard('overlay', getOverlayRestoreBlocks(spec)),
-  // A system-default Codex home has no overlay key, but still needs the launch preflight.
-  indentBlock(getPosixCodexShellLaunchPreflight() + getPosixClaudeShellFunction(), '  ').replace(
-    /\n$/,
-    ''
-  ),
   `  if [[ -n "\${_orca_histfile:-}" ]]; then
     HISTFILE="$_orca_histfile"
   fi`,

@@ -3,10 +3,6 @@
 // Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/agent-launch/catalog/tui-agent-config.ts
 
 import type { TuiAgent } from './tui-agent'
-import {
-  getOrcaCliCommandNameForPlatform,
-  skipsLinuxOrcaCliRename
-} from '../../cli/orca-cli-command-name'
 import type { TuiAgentConfig, TuiAgentConfigSource } from './tui-agent-config-types'
 
 function resolveTuiAgentConfig(source: TuiAgentConfigSource): TuiAgentConfig {
@@ -26,30 +22,8 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
     pasteNeedsTypedRequest: true,
     // Native --prefill avoids paste-after-ready races (https://github.com/stablyai/orca/pull/926).
     draftPromptFlag: '--prefill',
-    preflightTrust: 'claude',
     draftPasteReadySignal: 'claude-composer-prompt',
     // Why: Claude decodes CSI-u Ctrl+Enter on local ConPTY; CR made a remapped ctrl+enter act as Enter (#29711).
-    ctrlEnterEncoding: 'csi-u'
-  },
-  'claude-agent-teams': {
-    // This launch mode uses Orca’s CLI wrapper rather than a separate agent binary.
-    detectCmd: 'orca',
-    detectCmdAliases: ['orca-dev', 'orca-ide'],
-    // Orca’s always-present shim alone must not report installed Agent Teams without Claude.
-    detectRequiredCommands: ['claude'],
-    // Windows/WSL use Claude’s in-process fallback, not this native-pane/tmux wrapper.
-    detectUnsupportedRuntimes: ['win32', 'wsl'],
-    launchCmd: 'orca claude-teams',
-    launchCmdByPlatform: {
-      linux: `${getOrcaCliCommandNameForPlatform('linux')} claude-teams`,
-      win32: `${getOrcaCliCommandNameForPlatform('win32')} claude-teams`
-    },
-    expectedProcess: 'claude',
-    promptInjectionMode: 'stdin-after-start',
-    pasteNeedsTypedRequest: true,
-    preflightTrust: 'claude',
-    draftPasteReadySignal: 'claude-composer-prompt',
-    // Why: runs the same Claude binary, so Ctrl+Enter must match `claude`.
     ctrlEnterEncoding: 'csi-u'
   },
   codebuddy: {
@@ -66,7 +40,6 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
     detectCmd: 'codex',
     promptInjectionMode: 'argv',
     windowsInputRecordPasteNewline: 'alt-enter',
-    preflightTrust: 'codex',
     draftPasteReadySignal: 'codex-composer-prompt',
     draftPasteReadyTimeoutMs: 20_000,
     submitRetryDelayMs: 1200
@@ -131,15 +104,12 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
   pi: {
     detectCmd: 'pi',
     promptInjectionMode: 'argv',
-    // Pi has no prefill flag; the managed extension seeds env to avoid its long startup paste race.
-    draftPromptEnvVar: 'ORCA_PI_PREFILL',
     // Why: Pi decodes CSI-u; Esc+CR submits after tool subprocesses reset live KKP state (#9703).
     windowsShiftEnterEncoding: 'csi-u'
   },
   omp: {
     detectCmd: 'omp',
     promptInjectionMode: 'argv',
-    draftPromptEnvVar: 'ORCA_OMP_PREFILL',
     // OMP embeds Pi’s CSI-u reader; preserve newline encoding after live Kitty state resets.
     windowsShiftEnterEncoding: 'csi-u'
   },
@@ -155,20 +125,16 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
     detectCmd: 'qodercli',
     // The documented `qoder` dispatcher still launches the legacy CLI binary.
     detectCmdAliases: ['qoder'],
-    promptInjectionMode: 'flag-prompt-interactive',
-    preflightTrust: 'qoder'
+    promptInjectionMode: 'flag-prompt-interactive'
   },
   'qoder-cn': {
     detectCmd: 'qoderclicn',
     detectCmdAliases: ['qodercn'],
-    promptInjectionMode: 'flag-prompt-interactive',
-    preflightTrust: 'qoder-cn'
+    promptInjectionMode: 'flag-prompt-interactive'
   },
   antigravity: {
     detectCmd: 'agy',
     promptInjectionMode: 'flag-prompt-interactive',
-    // Antigravity trust is exact-path, so every child workspace can show a menu that consumes paste; pre-write trust (agent-trust-presets.ts).
-    preflightTrust: 'antigravity',
     // The shell's own 2004h armed the quiet window, so a slow agy start got the paste in cooked mode (#18088).
     draftPasteReadySignal: 'antigravity-composer-prompt',
     draftPasteReadyTimeoutMs: 20_000,
@@ -234,9 +200,7 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
   },
   cursor: {
     detectCmd: 'cursor-agent',
-    promptInjectionMode: 'argv',
-    // Why: first-launch trust menu swallows the bracketed paste; pre-write the .workspace-trusted marker so it skips (agent-trust-presets.ts).
-    preflightTrust: 'cursor'
+    promptInjectionMode: 'argv'
   },
   droid: {
     detectCmd: 'droid',
@@ -246,7 +210,6 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
     ctrlEnterEncoding: 'csi-u'
   },
   kimi: {
-    preflightTrust: 'kimi',
     // The kimi launcher runs as kimi-code; recognize the alias for reuse and dispatch --inject.
     detectCmd: 'kimi',
     detectCmdAliases: ['kimi-code'],
@@ -260,7 +223,7 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
   },
   // Qwen 0.24.7 drops Enter for 500ms after paste on Windows/Node <20; delayed retry is harmless if the first submit landed.
   // prettier-ignore
-  'qwen-code': { detectCmd: 'qwen', promptInjectionMode: 'stdin-after-start', preflightTrust: 'qwen-code', submitRetryDelayMs: 1200 },
+  'qwen-code': { detectCmd: 'qwen', promptInjectionMode: 'stdin-after-start', submitRetryDelayMs: 1200 },
   rovo: {
     // Rovo is an acli subcommand; passing an instruction there would run one-shot.
     detectCmd: 'acli',
@@ -280,8 +243,6 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
     detectCmd: 'copilot',
     // Why: `--prompt` exits on completion (kills the hosted session); `-i/--interactive` keeps it interactive.
     promptInjectionMode: 'flag-interactive',
-    // Why: first-launch trust menu swallows the bracketed paste; pre-write trust so it skips (see agent-trust-presets.ts).
-    preflightTrust: 'copilot',
     draftPasteReadySignal: 'copilot-composer-prompt',
     // Why: org-managed Copilot accounts reject early Enter while policy loads, holding [Paste #1 - N lines] (#44248).
     submitRetryBudgetMs: 15_000
@@ -360,11 +321,7 @@ export function getTuiAgentDetectCommands(config: TuiAgentConfig): string[] {
 
 export function getTuiAgentLaunchCommand(
   config: TuiAgentConfig,
-  platform: NodeJS.Platform,
-  opts?: { isRemote?: boolean }
+  platform: NodeJS.Platform
 ): string {
-  if (platform === 'linux' && skipsLinuxOrcaCliRename(opts?.isRemote)) {
-    return config.launchCmd
-  }
   return config.launchCmdByPlatform?.[platform] ?? config.launchCmd
 }

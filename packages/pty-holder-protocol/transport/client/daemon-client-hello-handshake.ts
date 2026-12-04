@@ -24,9 +24,7 @@ import { startResponsiveDeadline } from './daemon-responsive-deadline'
 export type DaemonHelloRequest = {
   socket: Socket
   token: string
-  role: 'control' | 'stream' | 'tool-relay'
-  /** `tool-relay` only: the held front connection this one answers. */
-  frontConnectionId?: string
+  role: 'control' | 'stream'
   timeoutMs: number
   protocolVersion: number
   clientId: string
@@ -34,7 +32,7 @@ export type DaemonHelloRequest = {
   requestBinaryStream?: boolean
 }
 
-const REQUEST_BINARY_STREAM_BY_DEFAULT = process.env.ORCA_DAEMON_BINARY_STREAM !== '0'
+const REQUEST_BINARY_STREAM_BY_DEFAULT = process.env.CUBE_PTY_DAEMON_BINARY_STREAM !== '0'
 
 export type DaemonHelloOutcome = {
   identity: DaemonEndpointIdentity | null
@@ -58,11 +56,7 @@ export function sendDaemonHello(request: DaemonHelloRequest): Promise<DaemonHell
       token,
       clientId,
       role,
-      ...(request.frontConnectionId !== undefined
-        ? { frontConnectionId: request.frontConnectionId }
-        : {}),
-      ...(requestBinaryStream ? { streamFraming: BINARY_STREAM_FRAMING } : {}),
-      ...(role === 'control' ? { windowsProviderRelay: true as const } : {})
+      ...(requestBinaryStream ? { streamFraming: BINARY_STREAM_FRAMING } : {})
     }
 
     const chunks: Buffer[] = []
@@ -172,11 +166,6 @@ function parseDaemonEndpointIdentity(value: unknown): DaemonEndpointIdentity | n
     entryPath?: unknown
     appVersion?: unknown
     spawnerExecPath?: unknown
-    providerSpawn?: unknown
-    providerRelay?: unknown
-    providerRelayKeep?: unknown
-    providerRelayAcks?: unknown
-    toolRelayFront?: unknown
   }
   if (
     !Number.isSafeInteger(identity.pid) ||
@@ -190,13 +179,6 @@ function parseDaemonEndpointIdentity(value: unknown): DaemonEndpointIdentity | n
     return null
   }
   return {
-    ...(identity.providerSpawn === true ? { providerSpawn: true as const } : {}),
-    ...(identity.providerRelay === true ? { providerRelay: true as const } : {}),
-    ...(identity.providerRelay === true && identity.providerRelayKeep === true
-      ? { providerRelayKeep: true as const }
-      : {}),
-    ...(identity.providerRelayAcks === true ? { providerRelayAcks: true as const } : {}),
-    ...(identity.toolRelayFront === true ? { toolRelayFront: true as const } : {}),
     pid: identity.pid as number,
     startedAtMs: identity.startedAtMs,
     launchNonce: identity.launchNonce,

@@ -8,7 +8,7 @@ import {
   assertSafeAgentStartupCwd
 } from '../upstream/src/main/providers/working-directory/default-cwd'
 import { resolveUnixShellPath } from '../upstream/src/main/providers/local-pty/local-pty-executable-spawn'
-import { selectShellStartupFeatures } from '../upstream/src/main/pty/shell-startup/shell-startup-features'
+import { selectShellStartupFeatures, SHELL_STARTUP_FEATURE_ENV } from '../upstream/src/main/pty/shell-startup/shell-startup-features'
 import {
   recognizeAgentProcessFromCommandLine,
   type RecognizedAgentProcess
@@ -45,7 +45,7 @@ export function createPtyShellLaunchPlan(
     )
   }
   const waitsForShellReady = Boolean(opts.command)
-  delete env.ORCA_SHELL_FEATURES
+  delete env[SHELL_STARTUP_FEATURE_ENV]
   const userShellArgs = !opts.command && !opts.launchAgent ? opts.terminalShellArgs : undefined
   const shellLaunch = getShellLaunchConfig(
     shellPath,

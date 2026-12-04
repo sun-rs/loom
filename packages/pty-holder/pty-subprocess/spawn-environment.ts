@@ -2,62 +2,26 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/pty-subprocess/spawn-environment.ts
 
-import { getLegacyOpenCodeEnvKeysToDelete } from '../upstream/src/main/opencode/status-hooks/legacy-shared-config-dir'
-import { restoreManagedDataAccountEnvironment } from '../upstream/src/shared/agent-launch/environment/managed-data-account-environment'
-import { restoreOrStripOverlayEnv } from '../upstream/src/shared/agent-launch/startup/agent-overlay-env'
-import { delimiter } from 'node:path'
-import { dropInheritedOrcaFishHistory } from '../upstream/src/main/pty/history/fish-history-session'
-import { removeAppImageRuntimeEnv } from '../upstream/src/main/pty/shell-startup/appimage-terminal-env'
-import { removeChromiumDisabledSessionBus } from '../upstream/src/main/pty/shell-startup/chromium-session-bus-env'
-import { removeChromiumCrashpadPipeName } from '../upstream/src/main/pty/shell-startup/chromium-crashpad-pipe-env'
 import { stripInheritedBuildModeEnv } from '../upstream/src/main/pty/shell-startup/build-mode-env'
-import { stripPiProcessOwnerEnv } from '../upstream/src/main/pty/shell-startup/pi-process-owner-env'
 import { dropIncoherentCondaActivationEnv } from '../upstream/src/main/pty/shell-startup/conda-activation-env'
-import { stripLegacyTerminalShimEnv } from '../upstream/src/main/pty/shell-startup/legacy-terminal-shim-dir'
 import { removeInheritedNoColor } from '../upstream/src/main/pty/shell-startup/terminal-color-env'
-import { stampInheritedTmuxEnv } from '../upstream/src/main/pty/shell-startup/inherited-tmux-env'
-import { resolvePathEnvKey } from '../upstream/src/main/pty/environment/windows-path-segment-merge'
-import { dropInheritedOrcaHistFile } from '../upstream/src/main/pty/history/worktree-history-file-path'
 import {
   gitCredentialPromptGuardEnv,
   mergeGitConfigEnvProtocol
 } from '../upstream/src/shared/git/commands/git-credential-prompt-env'
-import { TERMINAL_GIT_CREDENTIAL_GUARD_POLICY_ENV } from '../upstream/src/shared/shell/launch/terminal-git-credential-guard'
-import { ORCA_IMAGE_PROTOCOL_ENV } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/images/terminal-image-protocol'
-import {
-  expandWindowsEnvironmentVariables,
-  expandWindowsPathEnvironmentVariables
-} from '../upstream/src/shared/shell/launch/windows-environment-expansion'
-import { applyScrubSafeAgentEnvAliases } from '../upstream/src/shared/agent-hook-listener/transport/agent-hook-scrub-safe-env'
+import { expandWindowsPathEnvironmentVariables } from '../upstream/src/shared/shell/launch/windows-environment-expansion'
 import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
+import { applyScrubSafeAgentEnvAliases } from '../upstream/src/shared/agent-hook-listener/transport/agent-hook-scrub-safe-env'
 import type { PtySubprocessOptions } from './pty-subprocess'
-import { REMOTE_VIEWER_CLIPBOARD_ENV } from '../upstream/src/shared/clipboard/remote-viewer-clipboard-env'
-import { ORCAD_SERVER_LAUNCH_ENV_KEYS } from '../upstream/src/shared/remote-runtime/serve-supervisor/orcad-server-launch-env'
 import { stripInheritedAgentSessionEnv } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/startup/parent-agent-session-env'
 
-const PANE_IDENTITY_ENV_KEYS = [
-  'ORCA_PANE_KEY',
-  'ORCA_TAB_ID',
-  'ORCA_WORKTREE_ID',
-  'ORCA_AGENT_LAUNCH_TOKEN',
-  // Not identity but equally per-spawn: an inherited copy names another launch's CLI.
-  'ORCA_WSL_CLI_DIR',
-  'JCODE_RUNTIME_DIR',
-  // Per-viewer: an Orca started from a remote viewer's pane must not mark its own local panes.
-  REMOTE_VIEWER_CLIPBOARD_ENV,
-  // A server's own launch env; a user's `orcad` in this shell is not that server.
-  ...ORCAD_SERVER_LAUNCH_ENV_KEYS
-] as const
 const WINDOWS_PATH_ENV_KEY_RE = /^path$/i
 
 function composeGuardedDaemonGitConfigEnv(
   env: Record<string, string>,
-  explicitEnv: Record<string, string> | undefined,
   launchAgent: TuiAgent | undefined
 ): void {
-  const policy = explicitEnv?.[TERMINAL_GIT_CREDENTIAL_GUARD_POLICY_ENV]
-  delete env[TERMINAL_GIT_CREDENTIAL_GUARD_POLICY_ENV]
-  if (policy !== 'guard' && launchAgent === undefined) {
+  if (launchAgent === undefined) {
     return
   }
   // Apply the guard after the inherited-env merge so it reflects the pane's final askpass values.
@@ -68,49 +32,8 @@ function deleteRequestedDaemonEnvKeys(
   env: Record<string, string>,
   keys: readonly string[] | undefined
 ): void {
-  const userDataPath = process.env.ORCA_USER_DATA_PATH
-  if (userDataPath) {
-    for (const key of getLegacyOpenCodeEnvKeysToDelete(env, userDataPath, {})) {
-      delete env[key]
-    }
-  }
-  // Persistent daemon state may differ from Electron; remove CODEX_HOME only if its Orca overlay owns it.
-  const deleteOrcaOwnedCodexHome =
-    keys?.includes('ORCA_CODEX_HOME') === true &&
-    env.ORCA_CODEX_HOME !== undefined &&
-    env.CODEX_HOME === env.ORCA_CODEX_HOME
-  // A merged caller config can supersede the daemon's recorded overlay source.
-  if (
-    keys?.includes('ORCA_OPENCODE_CONFIG_DIR') &&
-    (env.OPENCODE_CONFIG_DIR === undefined ||
-      env.OPENCODE_CONFIG_DIR === env.ORCA_OPENCODE_CONFIG_DIR)
-  ) {
-    restoreOrStripOverlayEnv(
-      env,
-      {
-        primary: 'OPENCODE_CONFIG_DIR',
-        overlay: 'ORCA_OPENCODE_CONFIG_DIR',
-        source: 'ORCA_OPENCODE_SOURCE_CONFIG_DIR'
-      },
-      {}
-    )
-  }
   for (const key of keys ?? []) {
     delete env[key]
-  }
-  if (deleteOrcaOwnedCodexHome) {
-    delete env.CODEX_HOME
-  }
-}
-
-function removeUnspecifiedPaneIdentityEnv(
-  env: Record<string, string>,
-  explicitEnv: Record<string, string> | undefined
-): void {
-  for (const key of PANE_IDENTITY_ENV_KEYS) {
-    if (!explicitEnv || !Object.hasOwn(explicitEnv, key)) {
-      delete env[key]
-    }
   }
 }
 
@@ -144,80 +67,28 @@ function collapseWindowsPathEnvKeys(
   }
 }
 
-function promoteAgentTeamsShimPath(
-  env: Record<string, string>,
-  requestedPath: string | undefined
-): void {
-  if (!env.ORCA_AGENT_TEAMS_TEAM_ID || !requestedPath) {
-    return
-  }
-  const normalizedRequestedPath =
-    process.platform === 'win32'
-      ? expandWindowsEnvironmentVariables(requestedPath, env)
-      : requestedPath
-  const pathDelimiter = process.platform === 'win32' ? ';' : delimiter
-  const shimDir = normalizedRequestedPath.split(pathDelimiter)[0]
-  if (!shimDir) {
-    return
-  }
-  const pathKey = resolvePathEnvKey(env, process.platform)
-  const currentParts = env[pathKey]?.split(pathDelimiter).filter(Boolean) ?? []
-  env[pathKey] = [shimDir, ...currentParts.filter((part) => part !== shimDir)].join(pathDelimiter)
-}
-
-/** A dev receiver without an endpoint file must not fall back to another runtime's file. */
-function removeInheritedDevAgentHookEndpoint(
-  env: Record<string, string>,
-  explicitEnv: Record<string, string> | undefined
-): void {
-  if (explicitEnv?.ORCA_AGENT_HOOK_ENV === 'development' && !explicitEnv.ORCA_AGENT_HOOK_ENDPOINT) {
-    // Preserve explicit endpoints used by hooks that scrub token-like environment variables.
-    delete env.ORCA_AGENT_HOOK_ENDPOINT
-  }
-}
-
 /** A persistent daemon's inherited environment cannot supply ownership for a new pane. */
 export function createDaemonPtyEnvironment(opts: PtySubprocessOptions): Record<string, string> {
   const inheritedEnv = stripInheritedBuildModeEnv(process.env)
-  restoreManagedDataAccountEnvironment(inheritedEnv)
-  removeChromiumCrashpadPipeName(inheritedEnv)
   const env: Record<string, string> = {
     ...mergeGitConfigEnvProtocol(inheritedEnv, opts.env),
     TERM: 'xterm-256color',
     COLORTERM: 'truecolor',
-    TERM_PROGRAM: 'Orca',
-    TERM_PROGRAM_VERSION: process.env.ORCA_APP_VERSION ?? '0.0.0-dev',
     FORCE_HYPERLINK: '1'
   } satisfies Record<string, string>
-  if (opts.env?.[ORCA_IMAGE_PROTOCOL_ENV] === undefined) {
-    delete env[ORCA_IMAGE_PROTOCOL_ENV]
-  }
-  stripLegacyTerminalShimEnv(env, process.platform)
   stripInheritedAgentSessionEnv(env, { launchEnv: opts.env, envToDelete: opts.envToDelete })
-  composeGuardedDaemonGitConfigEnv(env, opts.env, opts.launchAgent)
+  composeGuardedDaemonGitConfigEnv(env, opts.launchAgent)
+  for (const key of ['CUBE_PTY_PANE_KEY', 'CUBE_PTY_AGENT_HOOK_ENDPOINT', 'CUBE_PTY_AGENT_LAUNCH_TOKEN', 'CUBE_PTY_HISTFILE']) {
+    if (opts.env?.[key] === undefined) {
+      delete env[key]
+    }
+  }
   deleteRequestedDaemonEnvKeys(env, opts.envToDelete)
+  applyScrubSafeAgentEnvAliases(env)
   if (opts.env?.TERM) {
     env.TERM = opts.env.TERM
   }
-  removeUnspecifiedPaneIdentityEnv(env, opts.env)
-  stampInheritedTmuxEnv(env, opts.env)
-  stripPiProcessOwnerEnv(env)
-  if (opts.env?.fish_history === undefined) {
-    dropInheritedOrcaFishHistory(env)
-  }
-  if (opts.env?.HISTFILE === undefined) {
-    dropInheritedOrcaHistFile(env)
-  }
-  if (opts.env?.ORCA_HISTFILE === undefined) {
-    delete env.ORCA_HISTFILE
-  }
-  removeInheritedDevAgentHookEndpoint(env, opts.env)
-  delete env.ELECTRON_RUN_AS_NODE
-  removeAppImageRuntimeEnv(env)
-  removeChromiumDisabledSessionBus(env)
   removeInheritedNoColor(env)
-  // Mirror pane identity only after stripping, so aliases cannot retain removed ownership.
-  applyScrubSafeAgentEnvAliases(env)
   env.LANG ??= 'en_US.UTF-8'
   return env
 }
@@ -242,20 +113,5 @@ export function finalizeDaemonPtyEnvironment(
   stripInheritedAgentSessionEnv(env, { launchEnv: requestedEnv, envToDelete })
   expandWindowsPathEnvironmentVariables(env)
   collapseWindowsPathEnvKeys(env, requestedEnv)
-  const requestedPath = requestedEnv
-    ? requestedEnv[resolvePathEnvKey(requestedEnv, process.platform)]
-    : undefined
-  promoteAgentTeamsShimPath(env, requestedPath)
-  stripLegacyTerminalShimEnv(env, process.platform)
   dropIncoherentCondaActivationEnv(env, process.platform)
-  stripPiProcessOwnerEnv(env)
-  // A live daemon pins this runtime across app updates; callers cannot name the host executable.
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase() === 'ORCA_AGENT_HOOK_NODE') {
-      delete env[key]
-    }
-  }
-  if (process.platform === 'win32') {
-    env.ORCA_AGENT_HOOK_NODE = process.execPath
-  }
 }

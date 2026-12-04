@@ -1,6 +1,8 @@
 # HOST-3 PROVENANCE
 
-Orca 源码以 MIT 授权复制，固定 `stablyai/orca@60f0d45851bd1ec1c630dc151082478f205988b6`。除 LICENSE 外，每个复制文件有 SPDX、版权、提交及源路径。镜像包现保留 85 个 Orca 源文件，其中 28 个正文原样，57 个裁剪或重接导入。
+CUBE-V2-FIX-4 清扫后保留 84 份上游源码或规则文件。现行逐文件状态、删除与拆分原因见 [边界清扫清单](../pty-holder/BOUNDARY-SWEEP.md)。下方来源表保留原审核记录。
+
+Orca 源码以 MIT 授权复制，固定 `stablyai/orca@60f0d45851bd1ec1c630dc151082478f205988b6`。除 LICENSE 外，每个复制文件有 SPDX、版权、提交及源路径。清扫前镜像包保留 85 个 Orca 源文件，其中 28 个正文原样，57 个裁剪或重接导入。
 
 上游 blob 没有变化的复制件沿用原文件头的出处提交。
 

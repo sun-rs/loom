@@ -18,8 +18,8 @@ export const ZSH_FEATURE_CHANNEL_BLOCK = `builtin typeset -ga _orca_shell_featur
 _orca_shell_features=(\${(s:,:)\${${SHELL_STARTUP_FEATURE_ENV}:-}})
 builtin unset ${SHELL_STARTUP_FEATURE_ENV}
 # Consume now: user config can drop the deferred hook, leaving exported history state to leak into children.
-builtin typeset -g _orca_histfile="\${ORCA_HISTFILE:-}"
-builtin unset ORCA_HISTFILE
+builtin typeset -g _orca_histfile="\${CUBE_PTY_HISTFILE:-}"
+builtin unset CUBE_PTY_HISTFILE
 __orca_has_feature() { (( \${_orca_shell_features[(Ie)$1]} )) }`
 
 export const BASH_FEATURE_CHANNEL_BLOCK = `_orca_shell_features=",\${${SHELL_STARTUP_FEATURE_ENV}:-},"
@@ -40,12 +40,12 @@ export const ZSH_ZDOTDIR_HANDBACK_BLOCK = `__orca_usable_zdotdir() {
   done
   return 1
 }
-if __orca_usable_zdotdir "\${ORCA_ORIG_ZDOTDIR:-}"; then
-  builtin export ZDOTDIR="$ORCA_ORIG_ZDOTDIR"
+if __orca_usable_zdotdir "\${CUBE_PTY_ORIG_ZDOTDIR:-}"; then
+  builtin export ZDOTDIR="$CUBE_PTY_ORIG_ZDOTDIR"
 else
   builtin unset ZDOTDIR
 fi
-builtin unset ORCA_ORIG_ZDOTDIR ORCA_ZSHENV_SOURCE_DIR
+builtin unset CUBE_PTY_ORIG_ZDOTDIR CUBE_PTY_ZSHENV_SOURCE_DIR
 builtin unfunction __orca_usable_zdotdir`
 
 // Parse registration before user code can switch emulation; source at top level to preserve scope.

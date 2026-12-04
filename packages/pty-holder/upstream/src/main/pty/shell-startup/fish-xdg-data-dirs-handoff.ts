@@ -3,14 +3,10 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/pty/shell-startup/fish-xdg-data-dirs-handoff.ts
 
 import { FISH_CWD_REPORT_BLOCK } from '../../../shared/shell/fish-cwd-report'
-/** Use vendor_conf.d to restore XDG_DATA_DIRS and defer agent hooks until after user config. */
-import { getFishCodexShellLaunchPreflight } from '../../../shared/shell/launch/agents/codex-shell-function'
-import { getFishClaudeShellFunction } from '../../../shared/shell/launch/agents/claude-shell-function'
-import { MANAGED_DATA_ACCOUNT_FISH_RESTORE } from '../../../shared/shell/launch/agents/managed-data-account-shell'
 import type { ShellWrapperFile } from './shell-wrapper-file-writer'
 
 /** Exactly what Orca prepended, so the snippet can remove that and nothing else. */
-export const FISH_XDG_DATA_DIRS_PREFIX_ENV = 'ORCA_FISH_XDG_DATA_DIRS_PREFIX'
+export const FISH_XDG_DATA_DIRS_PREFIX_ENV = 'CUBE_PTY_FISH_XDG_DATA_DIRS_PREFIX'
 
 // XDG defaults also apply when fish 4.7+ sees an unset or empty XDG_DATA_DIRS.
 const XDG_DATA_DIRS_DEFAULT = '/usr/local/share:/usr/share'
@@ -49,7 +45,6 @@ export function getFishXdgDataDirsLaunchEnv(
 }
 
 // Scope temporary variables to the function; only the restored env and hooks should survive.
-// Wait for fish_prompt so user-defined functions and PATH changes take precedence.
 export function getFishVendorConfSnippet(): string {
   return `# Orca-generated. Loaded only because Orca put this directory on
 # XDG_DATA_DIRS for one fish launch; the first thing it does is take it off.
@@ -68,11 +63,6 @@ function __orca_fish_xdg_handoff
 
     status is-interactive; or return 0
 ${FISH_CWD_REPORT_BLOCK}
-    function __orca_define_codex --on-event fish_prompt
-        functions -e __orca_define_codex
-${MANAGED_DATA_ACCOUNT_FISH_RESTORE}
-${getFishCodexShellLaunchPreflight()}${getFishClaudeShellFunction()}
-    end
 end
 __orca_fish_xdg_handoff
 functions -e __orca_fish_xdg_handoff

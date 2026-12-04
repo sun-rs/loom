@@ -3,8 +3,8 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/process-scopes/terminal-memory-limits.ts
 
 /** Memory limits are opt-in and applied only after a probe confirms kernel enforcement. */
-export const TERMINAL_MEMORY_MAX_ENV = 'ORCA_TERMINAL_MEMORY_MAX'
-export const TERMINAL_MEMORY_SWAP_MAX_ENV = 'ORCA_TERMINAL_MEMORY_SWAP_MAX'
+export const TERMINAL_MEMORY_MAX_ENV = 'CUBE_PTY_TERMINAL_MEMORY_MAX'
+export const TERMINAL_MEMORY_SWAP_MAX_ENV = 'CUBE_PTY_TERMINAL_MEMORY_SWAP_MAX'
 
 /** Reserve headroom for shell and agent startup. */
 const MIN_MEMORY_MAX_BYTES = 256 * 1024 ** 2

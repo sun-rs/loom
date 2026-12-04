@@ -10,8 +10,6 @@ import {
   getPowerShellOsc133Bootstrap,
   isPowerShellExecutableName
 } from '../upstream/src/main/pty/shell-startup/powershell-osc133-bootstrap'
-import { getFishCodexShellLaunchPreflight } from '../upstream/src/shared/shell/launch/agents/codex-shell-function'
-import { getFishClaudeShellFunction } from '../upstream/src/shared/shell/launch/agents/claude-shell-function'
 import { getFishXdgDataDirsLaunchEnv } from '../upstream/src/main/pty/shell-startup/fish-xdg-data-dirs-handoff'
 import { getFishShellReadyInitCommand } from '../upstream/src/main/pty/shell-startup/shell-templates'
 import {
@@ -31,17 +29,17 @@ import {
 } from '../upstream/src/main/pty/shell-startup/zsh-wrapper-dir-ownership'
 import { SHELL_READY_MARKER } from './daemon-shell-ready-marker'
 
-const ORCA_USER_DATA_PATH_ENV = 'ORCA_USER_DATA_PATH'
+const CUBE_PTY_USER_DATA_PATH_ENV = 'CUBE_PTY_USER_DATA_PATH'
 
 function getShellReadyWrapperBaseDir(): string {
-  const userDataPath = process.env[ORCA_USER_DATA_PATH_ENV]
+  const userDataPath = process.env[CUBE_PTY_USER_DATA_PATH_ENV]
   // Isolate content-addressed trees from older daemons that overwrite the legacy shell-ready directory.
-  // Temp fallback serves old/test launchers; production supplies ORCA_USER_DATA_PATH.
+  // Temp fallback serves old/test launchers; production supplies CUBE_PTY_USER_DATA_PATH.
   // Only file sizes are checked, so do not use the shared-temp fallback in production.
   return join(userDataPath || tmpdir(), userDataPath ? 'shell-wrappers' : 'orca-shell-wrappers')
 }
 
-// Cache the digest per base directory so changing ORCA_USER_DATA_PATH selects a fresh root.
+// Cache the digest per base directory so changing CUBE_PTY_USER_DATA_PATH selects a fresh root.
 let cachedShellReadyWrapperRoot: { baseDir: string; root: string } | null = null
 
 export function getShellReadyWrapperRoot(): string {
@@ -91,7 +89,7 @@ function ensureShellReadyWrappers(): boolean {
 
 export function resolvePtyShellPath(env: Record<string, string>): string {
   if (process.platform === 'win32') {
-    return env.ORCA_TERMINAL_WINDOWS_SHELL || 'powershell.exe'
+    return env.CUBE_PTY_TERMINAL_WINDOWS_SHELL || 'powershell.exe'
   }
   return env.SHELL || process.env.SHELL || '/bin/zsh'
 }
@@ -186,7 +184,7 @@ export function getShellLaunchConfig(
       args: [
         '-l',
         '-C',
-        `${getFishShellReadyInitCommand(SHELL_READY_MARKER, features.includes('ready'))}\n${getFishCodexShellLaunchPreflight() + getFishClaudeShellFunction()}`
+        getFishShellReadyInitCommand(SHELL_READY_MARKER, features.includes('ready'))
       ],
       env: {},
       supportsReadyMarker: features.includes('ready')

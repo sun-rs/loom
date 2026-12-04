@@ -12,7 +12,6 @@ import type {
 } from '../../../shared/crash-reporting/crash-reporting'
 
 const MAX_BREADCRUMBS = 30
-const MAX_RETAINED_BREADCRUMBS = 10
 // Keys include arbitrary agent types, so cap the map for long multi-agent/SSH sessions.
 const MAX_COALESCE_KEYS = 128
 
@@ -36,21 +35,7 @@ type CoalescedBreadcrumbState = {
 }
 
 let breadcrumbs: CrashReportBreadcrumb[] = []
-let retainedBreadcrumbs = new Map<string, CrashReportBreadcrumb>()
 let coalescedBreadcrumbs = new Map<string, CoalescedBreadcrumbState>()
-
-function retainedBreadcrumbKey(breadcrumb: CrashReportBreadcrumb): string | null {
-  if (breadcrumb.name !== 'renderer_memory_highwater') {
-    return null
-  }
-  const surface = breadcrumb.data?.rendererSurface
-  // Heap ratios and private-memory thresholds are separate ladders; keep their keys distinct.
-  const threshold =
-    breadcrumb.data?.thresholdPct !== undefined
-      ? `pct${String(breadcrumb.data.thresholdPct)}`
-      : `privMB${String(breadcrumb.data?.thresholdPrivateMB)}`
-  return `${breadcrumb.name}:${String(surface)}:${threshold}:${breadcrumb.origin ?? 'global'}`
-}
 
 /** Returns the stored breadcrumb so coalescing can refresh the entry it owns. */
 export function recordCrashBreadcrumb(
@@ -69,19 +54,6 @@ export function recordCrashBreadcrumb(
   const breadcrumb = sanitized?.[0]
   if (!breadcrumb) {
     return
-  }
-  const retainedKey = retainedBreadcrumbKey(breadcrumb)
-  if (retainedKey) {
-    retainedBreadcrumbs.delete(retainedKey)
-    retainedBreadcrumbs.set(retainedKey, breadcrumb)
-    while (retainedBreadcrumbs.size > MAX_RETAINED_BREADCRUMBS) {
-      const oldestKey = retainedBreadcrumbs.keys().next()
-      if (oldestKey.done) {
-        break
-      }
-      retainedBreadcrumbs.delete(oldestKey.value)
-    }
-    return breadcrumb
   }
   breadcrumbs.push(breadcrumb)
   if (breadcrumbs.length > MAX_BREADCRUMBS) {
@@ -209,16 +181,10 @@ function isCoalescedCrumbStillInEvidence(
   crumb: CrashReportBreadcrumb,
   reporterOrigin?: string
 ): boolean {
-  const retained = [...retainedBreadcrumbs.values()].filter((breadcrumb) =>
-    isVisibleToReporter(breadcrumb, reporterOrigin)
-  )
-  if (retained.some((retainedBreadcrumb) => retainedBreadcrumb === crumb)) {
-    return true
-  }
   const visibleRecent = breadcrumbs.filter((breadcrumb) =>
     isVisibleToReporter(breadcrumb, reporterOrigin)
   )
-  return visibleReportWindow(visibleRecent, MAX_BREADCRUMBS - retained.length).some(
+  return visibleReportWindow(visibleRecent, MAX_BREADCRUMBS).some(
     (recentBreadcrumb) => recentBreadcrumb === crumb
   )
 }
@@ -294,14 +260,11 @@ function isVisibleToReporter(
 
 export function getCrashBreadcrumbSnapshot(reporterOrigin?: string): CrashReportBreadcrumb[] {
   resolveAllPendingCoalescedBreadcrumbs(reporterOrigin)
-  const retained = [...retainedBreadcrumbs.values()].filter((breadcrumb) =>
-    isVisibleToReporter(breadcrumb, reporterOrigin)
-  )
   const visibleRecent = breadcrumbs.filter((breadcrumb) =>
     isVisibleToReporter(breadcrumb, reporterOrigin)
   )
-  const recent = visibleReportWindow(visibleRecent, MAX_BREADCRUMBS - retained.length)
-  return [...retained, ...recent]
+  const recent = visibleReportWindow(visibleRecent, MAX_BREADCRUMBS)
+  return recent
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
     .map((breadcrumb) => ({
       ...breadcrumb,

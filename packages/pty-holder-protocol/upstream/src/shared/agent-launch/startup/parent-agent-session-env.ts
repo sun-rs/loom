@@ -2,8 +2,6 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/shared/agent-launch/startup/parent-agent-session-env.ts
 
-import { CLAUDE_ENTRYPOINT_ENV } from './claude-chat-entrypoint'
-
 // A launching Claude or Codex task's identity, messaging access and runtime selection do not belong to independent processes.
 export const PARENT_AGENT_SESSION_STAMP_ENV_KEYS = [
   'CLAUDECODE',
@@ -15,7 +13,7 @@ export const PARENT_AGENT_SESSION_STAMP_ENV_KEYS = [
   'CLAUDE_CODE_MESSAGING_SOCKET',
   'CLAUDE_CODE_MESSAGING_TOKEN',
   'CLAUDE_CODE_EXECPATH',
-  CLAUDE_ENTRYPOINT_ENV,
+  'CLAUDE_CODE_ENTRYPOINT',
   'CLAUDE_CODE_DESKTOP_APP_VERSION',
   'CLAUDE_EFFORT',
   'CLAUDE_PID',

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import {
   parseLinuxStartTicks,
   readBootIdentity
-} from '../../upstream/src/main/agent-hooks/installation/locking/managed-hook-owner-identity'
+} from './daemon-linux-process-identity'
 
 /** Self-reported identity avoids relying on launcher PIDs that may belong to wrappers. */
 export type DaemonReadyIdentity = {

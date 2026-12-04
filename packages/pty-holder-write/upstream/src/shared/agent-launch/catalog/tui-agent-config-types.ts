@@ -44,21 +44,8 @@ export type TuiAgentConfig = {
   argvPromptSeparator?: '--'
   /** Native CLI flag that seeds the input without submitting (e.g. Claude's `--prefill <text>`); preferred over the paste-after-ready path. */
   draftPromptFlag?: string
-  /** Startup env var that seeds the input without submitting, for agents with no `--prefill`-style flag (e.g. pi); avoids the paste-after-ready race. */
-  draftPromptEnvVar?: string
   /** The pasted instructions need a typed request before the composer submits them. */
   pasteNeedsTypedRequest?: boolean
-  /** Trust Orca pre-writes at PTY spawn (agent-workspace-trust.ts) so the agent's first-launch "trust this folder?" menu doesn't consume the bracketed paste. */
-  preflightTrust?:
-    | 'claude'
-    | 'cursor'
-    | 'copilot'
-    | 'codex'
-    | 'antigravity'
-    | 'qoder'
-    | 'qoder-cn'
-    | 'qwen-code'
-    | 'kimi'
   /** Agent-specific signal that the composer is ready for paste, stronger than the default quiet-render window. */
   draftPasteReadySignal?: DraftPasteMarkerSignal
   /** Signal before a paste that Enter follows, for agents that show their composer before it can submit; defaults to `draftPasteReadySignal`. */

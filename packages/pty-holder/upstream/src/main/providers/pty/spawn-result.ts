@@ -4,21 +4,15 @@
 
 import type { DaemonLaunchNote } from '@loom/pty-holder-protocol/protocol/daemon-launch-note-protocol'
 import type { TerminalExitCause } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
-import type { TerminalLaunchResult } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/agent-session-resume'
 import type { TerminalOscLinkRange } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/links/terminal-osc-link-ranges'
 import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import type { AgentSessionClaimedSpawnResult } from '@loom/pty-holder-protocol/upstream/src/shared/agent-session/lifecycle/operations/agent-session-host-authority'
 import type { PtyIncarnationId } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/pty-incarnation'
 import type { TerminalOwner } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/pty/lifecycle/terminal-owner'
-import type { OpenCodeCliCapabilities } from '../../../shared/agent-launch/startup/opencode-cli-version'
 import type { HostTerminalUsage } from '@loom/pty-holder-protocol/upstream/src/shared/terminal/runtime-policy/terminal-limit-policy'
 
-export type PtySpawnResult = TerminalLaunchResult & {
-  /** Execution-host probe; absent on older hosts and reattachments. */
-  openCodeCapabilities?: OpenCodeCliCapabilities
+export type PtySpawnResult = {
   agentSessionEnsure?: AgentSessionClaimedSpawnResult
-  /** The host recorded the shell as a user of the runtime releases it names; older daemons omit it. */
-  releaseUsersRecorded?: true
   /** Terminals on the spawning host after this spawn; absent from older and remote hosts. */
   hostTerminalUsage?: HostTerminalUsage
   /** App-routable id; remote relay-local handles cannot route renderer/runtime IPC. */

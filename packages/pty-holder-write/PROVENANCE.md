@@ -1,5 +1,7 @@
 # HOST-2 源码来源
 
+CUBE-V2-FIX-4 清扫后保留 55 份上游源码或规则文件。现行逐文件状态、删除与拆分原因见 [边界清扫清单](../pty-holder/BOUNDARY-SWEEP.md)。下方来源表保留原审核记录。
+
 Orca 基线为 `60f0d45851bd1ec1c630dc151082478f205988b6`。先从该提交整文件取出，再在 `upstream/` 内裁剪。TypeScript 保留 MIT、源路径和提交头。JSON 规则保持逐字节一致。MIT 全文见 [LICENSE](LICENSE)。
 
 上游 blob 没有变化的复制件沿用原文件头的出处提交。

@@ -3,7 +3,7 @@
 // Orca 60f0d45851bd1ec1c630dc151082478f205988b6: src/shared/agent-launch/startup/agent-prompt-injection.ts
 
 import { iterateTerminalInputChunks, TERMINAL_INPUT_CHUNK_MAX_BYTES } from '../../terminal/input/terminal-input.ts'
-import { TEXT_PASTE_CHIP } from '../../../renderer/src/components/native-chat/session/terminal/send/native-chat-paste-landed.ts'
+import { TEXT_PASTE_CHIP } from './agent-paste-chip.ts'
 import { countAgentTuiInputLines } from './agent-tui-input-clear.ts'
 import type { TerminalAgent } from '../../agent-status/identity/terminal-agent.ts'
 import { isTuiAgent, TUI_AGENT_CONFIG } from '../catalog/tui-agent-config.ts'

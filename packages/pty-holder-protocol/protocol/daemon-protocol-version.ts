@@ -3,17 +3,8 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/protocol/daemon-protocol-version.ts
 
 // Why: daemons survive app updates, so wire behavior must be version-gated.
-// v68 adds byte-credit flow control and attachment IDs for kept provider relays.
-// v67 combines PTY idle-termination verification and color-query suppression at the PTY owner.
-// v66 adds color-query suppression at the PTY owner.
-// v65 adds the tool relay front, so a bot chat's tools outlive the app.
-// v64 guarantees the relay keep and batched-ack capabilities, which some v63 bundles lacked.
-// v63 adds the provider relay (`relaySpawn` and friends) so a chat agent can outlive the app.
 // v62 asks a reattached Windows ConPTY program to redraw too, so new terminals start on that daemon.
-// v61 enables image previews in the Codex shell function for new terminals.
 // v60 accepts `requestRepaint`, which asks a reattached program to redraw without sending it input.
-// v59 lets the signed macOS host start native provider owners whose pipes stay with the app;
-// it skips v58, which ad hoc builds of an earlier host route used.
 // v57 starts a session's output sequence at its first attach, so a Windows restore snapshot no longer lands 20 chars past the stream.
 // v56 accepts `reportFocusLost`; v55 daemons from 1.4.251 predate it and reject the request.
 // v55 observes the foreground group at the physical PTY owner.
@@ -21,28 +12,17 @@
 // v53 rolls the daemon-side terminal fixes since v1.4.241 (foreground confirmation for chat continuation, ConPTY reflow, WSL malloc tunables) into a fresh daemon.
 // v52 rolls the daemon-side terminal fixes since v1.4.240 (ConPTY, teardown, spawn pane keys) into a fresh daemon.
 // v51 checks terminal identity, ownership and attachments before reserving teardown.
-// v50 makes the `codex` function keep Orca's terminal identity under a filtering shell_environment_policy.
-// v49 makes the `claude` function follow the selection over the user's own CLAUDE_CONFIG_DIR.
 // v48 skips v47, which the 1.4.227 release (1.4.224 plus picks) took; its daemon is adopted as previous.
 // v46 starts each new Linux terminal in its own systemd scope beside the daemon's.
 // v45 starts new macOS tabs in the update-safe terminal host helper beside an existing daemon.
-// v44 gives every pane the `claude` function that follows the selected Claude account (v42 had it,
-// v43 dropped it with the revert); v41 stages long startup commands as sourced scripts; v40 rolled
-// the #25130/#24636 shell-wrapper changes and the wider agent list into a fresh daemon; older owners
-// stay attachable.
 export const PROTOCOL_VERSION = 68
 export const IDLE_FENCED_TERMINATION_PROTOCOL_VERSION = 67
 export const REPAINT_REQUEST_PROTOCOL_VERSION = 60
 export const FOCUS_LOSS_REPORT_PROTOCOL_VERSION = 56
 export const PTY_FOREGROUND_OBSERVATION_PROTOCOL_VERSION = 55
 export const FENCED_TERMINATION_PROTOCOL_VERSION = 51
-export const CLAUDE_ACCOUNT_FUNCTION_DAEMON_PROTOCOL_VERSION = 42
-export const CLAUDE_ACCOUNT_FUNCTION_REVERTED_DAEMON_PROTOCOL_VERSION = 43
-// v39 gives plain fish panes Orca's codex function through XDG_DATA_DIRS.
-export const CODEX_FISH_SHELL_FUNCTION_DAEMON_PROTOCOL_VERSION = 39
 // Why: older daemons reject `setColorQueryReplyColors` as an unknown request type.
 export const COLOR_QUERY_REPLY_COLORS_DAEMON_PROTOCOL_VERSION = 38
-export const CODEX_NO_DAEMON_SHELL_LAUNCH_DAEMON_PROTOCOL_VERSION = 37
 export const ASYNC_CWD_VALIDATION_DAEMON_PROTOCOL_VERSION = 35
 export const SNAPSHOT_SERIALIZER_FIDELITY_DAEMON_PROTOCOL_VERSION = 32
 export const STABLE_PANE_ATTACH_ONLY_DAEMON_PROTOCOL_VERSION = 31
@@ -54,7 +34,6 @@ export const GET_SIZE_PROTOCOL_VERSION = 18
 export const PTY_STARTUP_INGRESS_PROTOCOL_VERSION = 25
 export const AGENT_SESSION_CLAIM_DAEMON_PROTOCOL_VERSION = 26
 export const AGENT_SESSION_CREATE_OPERATION_DAEMON_PROTOCOL_VERSION = 26
-export const GIT_CREDENTIAL_GUARD_HOST_PROTOCOL_VERSION = 22
 export const CLEAN_DISCONNECT_PROTOCOL_VERSION = 24
 // Why (#9993): a gate-managed pane's bytes never reach the renderer, so main's
 // transient facts are the only thing that can retire a 2031 subscription for it.

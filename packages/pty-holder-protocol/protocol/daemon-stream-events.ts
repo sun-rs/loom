@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/protocol/daemon-stream-events.ts
 
-import type { TerminalGitHubPRLink } from '../upstream/src/shared/terminal/links/terminal-github-pr-link-detector'
 import type { PtyIncarnationId } from '../upstream/src/shared/terminal/pty/lifecycle/pty-incarnation'
 import type { TerminalExitCause } from '../upstream/src/shared/terminal/pty/lifecycle/terminal-exit-cause'
 
@@ -61,7 +60,6 @@ export type DataGapEvent = {
 export type DaemonTransientFact =
   | { kind: 'bell' }
   | { kind: 'command-finished'; exitCode: number | null }
-  | { kind: 'pr-link'; link: TerminalGitHubPRLink }
   | { kind: '2031-subscribe' }
   | { kind: '2031-unsubscribe' }
   /** The foreground process exited or a late lookup found an agent; older mains ignore unknown kinds. */

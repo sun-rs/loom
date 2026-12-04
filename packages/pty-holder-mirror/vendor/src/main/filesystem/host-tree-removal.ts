@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Lovecast Inc.
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/filesystem/host-tree-removal.ts
 
-// Host deletion needs bounded Windows lock retries and unpatched fs for Electron’s .asar handling.
+// Host deletion needs bounded Windows lock retries.
 
 import { win32 } from 'node:path'
-import { rm } from './asar-transparent-fs.ts'
+import { rm } from 'node:fs/promises'
 import { isWindowsAbsolutePathLike } from '../../shared/file-access/cross-platform-path.ts'
 import { isWslUncPath } from '../../shared/file-access/wsl-paths.ts'
 import { removeTree } from '../../shared/file-write/windows-transient-lock-removal.ts'

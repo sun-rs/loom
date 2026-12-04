@@ -32,7 +32,7 @@ export type StartupCommandStaging = {
   failure?: string
 }
 
-// Only these shells preserve Orca’s portable quoting directly. Other shells use /bin/sh for nonplain Orca-built lines;
+// Only these shells preserve portable quoting directly. Other shells use /bin/sh for nonplain portable lines;
 // user-authored commands retain their target shell’s syntax.
 const STAGING_SHELLS = new Set(['bash', 'zsh', 'sh', 'dash', 'fish', 'ksh', 'mksh'])
 
@@ -54,8 +54,8 @@ export function shouldStageStartupCommand(args: {
   command: string
   shellPath: string | undefined
   platform: NodeJS.Platform
-  /** An agent launch line Orca built with POSIX quoting, which sh can run in any shell. */
-  orcaBuiltLine?: boolean
+  /** An agent launch line built with POSIX quoting, which sh can run in any shell. */
+  portableShellLine?: boolean
 }): boolean {
   if (args.platform === 'win32') {
     return false
@@ -66,9 +66,9 @@ export function shouldStageStartupCommand(args: {
     hasControlByte(body) || encoder.encode(body).byteLength > TYPED_STARTUP_LINE_PROMPT_BUDGET_BYTES
   if (shellName === null) {
     // tcsh mutates backslashes/!! and nu rejects POSIX apostrophe escapes; type plain lines directly to retain foreground-job detection.
-    return args.orcaBuiltLine === true && (needsStaging || /[!\\"`$]/.test(body))
+    return args.portableShellLine === true && (needsStaging || /[!\\"`$]/.test(body))
   }
-  return needsStaging && (SOURCING_SHELLS.has(shellName) || args.orcaBuiltLine === true)
+  return needsStaging && (SOURCING_SHELLS.has(shellName) || args.portableShellLine === true)
 }
 
 function stagedScriptLine(shellName: string | null, quotedPath: string): string {
@@ -86,7 +86,7 @@ let staleSweepStarted = false
 export function stageStartupCommand(args: {
   command: string
   shellPath: string | undefined
-  orcaBuiltLine?: boolean
+  portableShellLine?: boolean
   platform?: NodeJS.Platform
   directory?: string
 }): StartupCommandStaging {
@@ -135,7 +135,7 @@ export function startupStagingFailureNotice(staging: StartupCommandStaging): str
   const reason = [...staging.failure]
     .map((char) => (char < ' ' || char === '\x7f' ? ' ' : char))
     .join('')
-  return `\r\n[orca] Could not stage the launch command (${reason}); typed it in full. If the shell shows quote> or waits for more input, press Ctrl-C and launch again.\r\n`
+  return `\r\n[pty] Could not stage the launch command (${reason}); typed it in full. If the shell shows quote> or waits for more input, press Ctrl-C and launch again.\r\n`
 }
 
 export function discardStagedStartupCommand(staging: StartupCommandStaging | undefined): void {

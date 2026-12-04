@@ -20,8 +20,6 @@ import {
   PYTHON_PROCESS_RE,
   tokenizeCommandLine
 } from './agent-command-line-entrypoint'
-import { isFreshOmpLaunchCommand } from '../../agent-launch/startup/omp-fresh-launch'
-import { unwrapCodexStartupImageCommand } from '../../agent-launch/startup/codex-startup-image-command'
 
 export type RecognizedAgentProcess = { agent: TerminalAgent; processName: string }
 
@@ -67,7 +65,6 @@ for (const [agent, config] of Object.entries(TUI_AGENT_CONFIG)) {
   ]) {
     const normalized = normalizeProcessName(candidate)
     if (normalized) {
-      // claude-agent-teams wraps real claude; wrapper config must not overwrite its canonical foreground ownership.
       if (!PROCESS_TO_AGENT.has(normalized)) {
         PROCESS_TO_AGENT.set(normalized, agent)
       }
@@ -203,15 +200,14 @@ export function isExpectedAgentProcess(
   )
 }
 
-/** Agents whose process names (orca, acli, cn, vibe) also belong to ordinary tools. */
+/** Agents whose process names (acli, cn, vibe) also belong to ordinary tools. */
 export const GENERIC_PROCESS_NAME_AGENTS: ReadonlySet<TerminalAgent> = new Set([
-  'claude-agent-teams',
   'rovo',
   'continue',
   'mistral-vibe'
 ])
 
-/** Before writing to `agent`: its expectedProcess, or a name it is recognized by (dsh-TUI 0.19 runs as `dsh-tui`, not `dsh`); generic names such as Agent Teams' `orca` launcher prove nothing. */
+/** Before writing to `agent`: its expectedProcess, or a name it is recognized by (dsh-TUI 0.19 runs as `dsh-tui`, not `dsh`); generic names alone prove nothing. */
 export function isAgentForegroundProcess(
   processName: string | null | undefined,
   agent: TuiAgent
@@ -237,20 +233,13 @@ export function recognizeAgentProcessFromCommandLine(
   if (!commandLine) {
     return null
   }
-  if (isFreshOmpLaunchCommand(commandLine)) {
-    return recognizedAgentForProcess('omp')
-  }
   const keep = options?.includeHeadlessOneShot === true
-  const tokens = tokenizeCommandLine(unwrapCodexStartupImageCommand(commandLine))
+  const tokens = tokenizeCommandLine(commandLine)
   const firstNormalized = normalizeProcessName(tokens[0])
-  let direct = recognizedAgentForProcess(firstNormalized)
+  const direct = recognizedAgentForProcess(firstNormalized)
   // Qoder's public dispatcher routes these commands to the IDE rather than the agent CLI.
   if (firstNormalized === 'qoder' && tokens[1] && !tokens[1].startsWith('-')) {
     return null
-  }
-  // Why: the generic Orca CLI is not an agent; only this subcommand launches its TUI mode.
-  if (direct?.agent === 'claude-agent-teams' && tokens[1]?.toLowerCase() !== 'claude-teams') {
-    direct = null
   }
   const directRecognition = keep ? direct : filterHeadlessOneShotAgentCommand(direct, tokens)
   if (directRecognition) {
@@ -269,12 +258,6 @@ export function recognizeAgentProcessFromCommandLine(
   const entrypointArg = tokens[tokens.indexOf(entrypoint, 1) + 1]
   // Node ZCode re-runs its entrypoint as `__zcode-plugin-host <server.js>` to serve plugin MCP; those children are not the TUI.
   if (viaEntrypoint?.agent === 'zcode' && entrypointArg === '__zcode-plugin-host') {
-    return null
-  }
-  if (
-    viaEntrypoint?.agent === 'claude-agent-teams' &&
-    entrypointArg?.toLowerCase() !== 'claude-teams'
-  ) {
     return null
   }
   return keep ? viaEntrypoint : filterHeadlessOneShotAgentCommand(viaEntrypoint, tokens)

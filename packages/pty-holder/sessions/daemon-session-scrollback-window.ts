@@ -3,7 +3,7 @@
 // Orca 833d887e90db420292bc6613006c615cd7e9e9a1: src/main/daemon/sessions/daemon-session-scrollback-window.ts
 
 import { DESKTOP_TERMINAL_SCROLLBACK_ROWS_DEFAULT as DAEMON_RESTORE_SCROLLBACK_ROWS } from '../upstream/src/shared/terminal/replay/terminal-scrollback-policy'
-const DAEMON_SESSION_SCROLLBACK_ENV_VAR = 'ORCA_DAEMON_SESSION_SCROLLBACK_ROWS'
+const DAEMON_SESSION_SCROLLBACK_ENV_VAR = 'CUBE_PTY_DAEMON_SESSION_SCROLLBACK_ROWS'
 
 // Bound live grid memory across many terminals; durable history supplies the deeper restore window.
 export const DAEMON_SESSION_SCROLLBACK_ROWS = 1000

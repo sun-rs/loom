@@ -9,7 +9,6 @@ import {
   createProcessTableSnapshotReader,
   readProcessSnapshot
 } from '../../shared/process-observation/tables/process-snapshot-cache'
-import { ORCAD_WINDOWS_PROCESS_TREE_FILENAME } from '../../shared/remote-runtime/orcad-distribution/orcad-artifacts'
 import { reportWindowsCommandLineRecoveryHealth } from './windows-command-line-recovery-health'
 import { readWindowsProcessRowsWithCim } from './windows-process-table-cim-scan'
 import { WindowsProcessTableTimeoutError } from './windows-process-table-timeout-error'
@@ -75,8 +74,8 @@ type WindowsProcessTreeAddon = {
 /** Raw addon flags; Memory stays off. CreationTime in this enum requests it but only supportedProcessDataFlags proves binary support. */
 const PROCESS_DATA_FLAG = { None: 0, Memory: 1, CommandLine: 2, CreationTime: 4 } as const
 
-/** Staged beside the orcad bundle by orcad-windows-process-tree.mjs. */
-const RELAY_ADDON_FILENAME = `./${ORCAD_WINDOWS_PROCESS_TREE_FILENAME}`
+/** Optional native addon staged beside the holder bundle. */
+const RELAY_ADDON_FILENAME = './windows-process-tree.node'
 
 /** The import whose absence tells the patched binary from the published prebuilt. */
 const FLAGGED_ADDON_IMPORT = 'ReadProcessMemory'

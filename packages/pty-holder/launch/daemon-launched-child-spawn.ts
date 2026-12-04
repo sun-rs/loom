@@ -48,6 +48,6 @@ export function spawnDaemonChildProcess(options: DaemonChildSpawnOptions): Child
     modulePath: options.entryPath,
     args: scriptArgs,
     execArgv: [...DAEMON_V8_FLAGS],
-    env: { ...process.env, ORCA_USER_DATA_PATH: options.userDataPath }
+    env: { ...process.env, CUBE_PTY_USER_DATA_PATH: options.userDataPath }
   })
 }
