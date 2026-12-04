@@ -24,11 +24,11 @@ export class Coordinator {
     }
   }
 
-  /** Run a scheduling pass after task, gate, or session evidence changes. */
-  async tick(runId: string): Promise<DagConvergence> {
+  /** Optionally limit new claims to the specified task's first attempt. */
+  async tick(runId: string, firstTaskId?: string): Promise<DagConvergence> {
     this.db.requireRun(runId)
     await this.reconcileExitedWorkers(runId)
-    await this.dispatchReadyTasks(runId)
+    await this.dispatchReadyTasks(runId, firstTaskId)
     return evaluateDagConvergence(this.db, runId, this.runtime.onLog ?? (() => {}))
   }
 
@@ -45,8 +45,8 @@ export class Coordinator {
     }
   }
 
-  private async dispatchReadyTasks(runId: string): Promise<void> {
-    const readyTasks = this.db.listTasks({ runId, ready: true })
+  private async dispatchReadyTasks(runId: string, firstTaskId?: string): Promise<void> {
+    const readyTasks = this.db.listTasks({ runId, ready: true }).filter(task => firstTaskId === undefined || task.id === firstTaskId)
     if (readyTasks.length === 0 || !this.hasSlot(runId)) {
       return
     }
@@ -59,6 +59,7 @@ export class Coordinator {
     for (const task of readyTasks) {
       const claimed = this.db.transaction(() => {
         if (!this.hasSlot(runId) || this.db.getTask(task.id)?.status !== 'ready') return
+        if (firstTaskId !== undefined && this.db.getDispatchContext(task.id)) return
         const deps: string[] = JSON.parse(task.deps)
         if (!deps.every((id) => {
           const dependency = this.db.getTask(id)

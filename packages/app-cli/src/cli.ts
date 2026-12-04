@@ -16,6 +16,10 @@ export type ReadPorts = {
   todoList(query: PageQuery & { all?: boolean; owner?: string; overdue?: boolean }): Awaitable<Page>;
   todoShow(query: Scope & { id: string }): Awaitable<Row | null>;
 };
+type CardPort = (verb: string, input: Scope & { id?: string }) => Awaitable<{
+  id: string; state: string; dispatchId?: string; dispatchStatus?: string; taskPath: string; checked: boolean; receipt?: string; handoff?: unknown;
+}>;
+type Ports = (ReadPorts & { card?: CardPort }) | { card: CardPort };
 type Terminal = { width?: number; columns?: number; isTTY?: boolean; env?: NodeJS.ProcessEnv };
 type Terminals = { stdout?: Terminal; stderr?: Terminal };
 type View = { role?: string; all?: boolean };
@@ -30,7 +34,7 @@ const list = (items: readonly Row[], title: string) => ({
   rows: items.map(({ id, text, state, owner }) => [id, owner, state, text]),
 });
 
-export async function runCli(argv: string[], ports?: ReadPorts, terminals: Terminals = {}, view: View = {}): Promise<Output> {
+export async function runCli(argv: string[], ports?: Ports, terminals: Terminals = {}, view: View = {}): Promise<Output> {
   const invocation = parseInvocation(loomManifest, argv, view);
   const emit = (human?: string | ReturnType<typeof list>, data?: unknown) => renderOutput(loomManifest, invocation,
     invocation.mode === 'json' ? { jsonDocument: jsonDocument(data) } : { human }, terminals);
@@ -56,9 +60,24 @@ export async function runCli(argv: string[], ports?: ReadPorts, terminals: Termi
     })) });
   }
   const { view: roster, section = roster, ...query } = values;
+  if (route.startsWith('card ')) {
+    if (!ports?.card) return fail('unavailable', '卡命令处理器未配置。', 1);
+    const verb = route.slice(5);
+    try {
+      const result = await ports.card(verb, { ...values, id: invocation.params.id });
+      const { id, state, taskPath, dispatchId, checked, handoff, receipt } = result;
+      if (verb === 'check' && !checked) return fail('needs-verification', '派发受理待核实。', 1);
+      const status = ({ 'needs-verification': '待核实', open: result.dispatchStatus === 'failed' ? '派发失败' : '待派发',
+        active: '在途', review: '待验收', closed: '已结案' } as Record<string, string>)[state] ?? state;
+      return emit([`任务卡 ${id} · ${status}`, `卡面 ${taskPath}`, dispatchId && `派发 ${dispatchId}`, checked && '首检已通过',
+        handoff && `交接 ${JSON.stringify(handoff)}`, receipt].filter(Boolean).join('\n'), result);
+    } catch (error) {
+      return fail('card-failed', error instanceof Error && error.name === 'CardCommandError' ? error.message : '卡命令执行失败，请查询当前卡和派发。', 1);
+    }
+  }
   if (route === 'status' && !section && (query.id || query.offset || query.limit))
     return fail('invalid-arguments', '分页和 ID 查询需要 --section 或 --view。', 2);
-  if (!ports) return fail('unavailable', '读取端口未配置。', 1);
+  if (!ports || !('status' in ports)) return fail('unavailable', '读取端口未配置。', 1);
   try {
     switch (route) {
       case 'status': {
@@ -86,7 +105,7 @@ export async function runCli(argv: string[], ports?: ReadPorts, terminals: Termi
   }
 }
 
-export async function writeCli(argv: string[], ports?: ReadPorts, io: { stdout: Stream; stderr: Stream } = process, view?: View) {
+export async function writeCli(argv: string[], ports?: Parameters<typeof runCli>[1], io: { stdout: Stream; stderr: Stream } = process, view?: View) {
   const terminal = (stream: Stream) => ({ isTTY: stream.isTTY, columns: stream.columns, width: stream.width, env: stream.env ?? process.env });
   const { stdout, stderr, exitCode } = await runCli(argv, ports, { stdout: terminal(io.stdout), stderr: terminal(io.stderr) }, view);
   if (stdout.length) io.stdout.write(stdout);

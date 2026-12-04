@@ -29,7 +29,7 @@ function group(path, summary, spec) {
 
 export const statusSections = Object.freeze(/** @type {const} */ (['deliveries', 'todos', 'roles', 'roster']));
 const page = [option('offset', 'Skip entries.', positive), option('limit', 'Limit entries.', positive)];
-group('', 'Inspect Loom projects.', { examples: [example('status')] });
+group('', 'Work with Loom projects.', { examples: [example('status')] });
 command('status', 'Summarize the current project or run, or show one section.', {
   json: true, human: 'status', topics: ['status'],
   options: [project, run, pick('section', 'Show one status section.', statusSections),
@@ -49,6 +49,21 @@ command('todo show', 'Show a to-do by ID.', {
   params: [{ name: 'id', summary: 'Identifier.', required: true, ...nonblank }], options: [project, run],
   json: true, topics: ['work'], examples: [example('example-todo')],
 });
+
+group('card', 'Dispatch, inspect and review task cards.');
+const cardId = { name: 'id', summary: 'Task ID.', required: true, ...nonblank };
+const required = name => option(name, name, { ...nonblank, required: true });
+const card = (verb, summary, options = [], params = [cardId]) => command(`card ${verb}`, summary, {
+  json: true, topics: ['work'], effect: verb === 'show' ? 'read' : 'write', options: [project, run, ...options], params,
+});
+card('start', 'File a task card and dispatch its first attempt.', [required('spec'), required('path'), required('cwd'), required('base'),
+  { ...required('write-path'), multiple: true }]);
+card('check', 'Verify the current dispatch and worktree before starting work.', [option('dispatch', 'Dispatch ID.', nonblank)], [{ ...cardId, required: false }]);
+card('show', 'Show the current card, dispatch and evidence.');
+card('handoff', 'Record work in progress, passed checks and pending acceptance.',
+  ['dispatch', 'wip', 'passed', 'pending', 'path'].map(required), [{ ...cardId, required: false }]);
+card('report', 'Submit the original three-line Worker receipt.', ['dispatch', 'receipt'].map(required));
+card('accept', 'Accept the current completed result.');
 
 command('skill', 'Browse the command index by role or topic.', {
   json: true, topics: ['work'], aliases: [{ path: ['--skill'], discoverability: 'advanced' }],

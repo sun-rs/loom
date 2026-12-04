@@ -10,20 +10,32 @@
 | `skill`、`--skill` | 保留。按 `--role`、`--topic` 浏览同一清单。支持 Markdown 和显式 JSON。 |
 | `status` | 改接。`--project`、`--run` 可指定查询范围。默认摘要显示分类计数。`--section deliveries/todos/roles/roster` 支持 `--id` 和 `--offset/--limit`，`--view roster` 是名册查询的同义拼写。 |
 | `todo`、`todo list`、`todo show <id>` | 改接。列表支持 `--owner`、`--overdue`、`--all` 和 `--offset/--limit`，可用 `--project`、`--run` 指定范围。 |
+| `card start/show/check/handoff/report/accept` | 接入 Task、Dispatch 和 OA 卡。受理不明显示待核实。 |
 
 | 后续命令或旧入口 | 处置 |
 | --- | --- |
-| `todo add/done`、`send/ask/reply`、`card start/show/check/handoff`、`role show/spawn/stop`、`mem show` | 由后续卡接入对应端口与授权。 |
+| `todo add/done`、`send/ask/reply`、`role show/spawn/stop`、`mem show` | 由后续卡接入对应端口与授权。 |
 | `gate show/pack/pass/reject/escalate/finding`、`rule list/show/status/scope/add`、`log/hist`、`mem search/proposals`、投递诊断 | 后续分批改接。 |
 | `status --live/--once/--cost/--all`、`--section accounts`、全局配额、`card resume/keep/release/reassign`、`worker resume`、`role resume/switch/rotate/mark`、`up/down`、`project …`、手工投递回执、旧恢复与换班入口 | 延后至相应能力和回执合同具备。 |
 | `grant host/tool`、`admin upgrade/daemon`、`internal daemon/upgrade/layout`、个人 launcher、`accounts` 和 `admin accounts` | 舍弃旧运行态实现。 |
 | `ls`、`notifications`、`memory search` 等旧兼容路由 | 舍弃旧输入和旧 JSON 分流。 |
 
-## 只读命令接线
+## 命令接线
 
 `@loom/app-cli/cli` 导出 `runCli(argv, ports?, terminals?, view?)` 和 `writeCli(argv, ports?, io?, view?)`。`runCli` 返回 `{ stdout, stderr, exitCode }`。`writeCli` 默认写入进程两条流，返回退出码。调用方注入 `ReadPorts` 并负责可信项目、Run 上下文和授权。帮助和技能索引可独立使用。列表端口接收原始十进制分页参数，省略 `offset` 表示从首项开始。
 
 `status` 默认人读摘要控制在 1024 UTF-8 字节内，包含结尾换行。默认 JSON 每个分类给出 `count` 和至多 20 个 `ids`，有剩余时给出 `omitted`。状态明细和待办列表输出 `{ items, nextOffset? }`，单项待办输出 `{ id, text, state?, owner? }`。`skill --json` 输出角色分节、主题和命令索引。显式 JSON 只写一份以换行结尾的文档，stderr 为空。参数错误退出 2，查询失败或待办不存在退出 1。
+
+卡命令端口由宿主传入 `{ card: app.cards(callerEvidence) }`，可和 `ReadPorts` 一同配置。`callerEvidence` 来自当前会话，`--project`、`--run` 只限定查询和操作范围。卡的 JSON 返回原卡路径、Task 和 Dispatch 状态、首检、交接和回执。`card check` 遇到待核实派发时退出 1。
+
+| 命令 | 参数与行为 |
+| --- | --- |
+| `card start TASK` | 协调 Leader 提供 `--spec`、`--path`、`--cwd`、`--base` 和一个或多个 `--write-path`。路径使用规范绝对路径，基线使用完整提交 SHA。以同一 ID 和相同卡面重试可查询首次派发。 |
+| `card show TASK` | 查看当前派发、首检、原卡和交接证据。 |
+| `card check [TASK]` | Worker 首检，默认使用当前活跃派发，支持 `--dispatch` 钉住尝试。 |
+| `card handoff [TASK]` | Worker 提供 `--dispatch`、`--wip`、`--passed`、`--pending` 及交接制品 `--path`。 |
+| `card report TASK` | Worker 提供 `--dispatch` 和一个 `--receipt` 参数，保留 `DONE\|BLOCKED\|FAILED TASK`、一句结论、`Leftovers & deviations: …` 三行。 |
+| `card accept TASK` | 原负责人验收已成功的当前结果。 |
 
 ## 清单格式
 

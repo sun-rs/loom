@@ -78,3 +78,7 @@ Orca 的业务事务同时写 outbox。OA 分页续读并在一次 OA SQLite 提
 同一入口的 `createLoomApp` 每个实例受一个项目配置约束。可信宿主用 `roles.start` 打开指定角色槽位，使用同一 Cube 注册表的会话事件确认本次 `openId`。Orch 等待核心提示获得受理，再启动该会话的邮件投递和 OA 监控。CLI 处理器应从可信宿主取得 `roles.start` 返回的会话凭据。`roles.show` 中的会话位置、代次和命令参数仅用于展示和定位。
 
 `roles.authorize` 分别校验 Super 裁决、Auditor 复核、Leader 派发和 Worker 汇报。Leader 与 Worker 绑定到 Run，Worker 回执同时校验当前 Task、Dispatch 和派发会话。`roles.dispatch` 和 `roles.report` 在调用 Orch 前检查这些权限。角色绑定只在当前宿主进程有效，重开时从同一库回放业务事件，重新取得身份。`app.close()` 关闭 Orch 和受管会话，Hist 由提供它的宿主关闭。
+
+启用 `oa.cards` 后，`app.cards(callerEvidence)` 为 CLI 提供受管卡命令。协调 Leader 的地址由宿主用 `coordinatorOrcaSessionId` 绑定到 Run。开卡在同一事务登记 Task 和 OA 卡，`coordinator.tick(runId, taskId)` 仅尝试该 Task 的首派。受理不明保留当前 Dispatch，并在查询和重试时显示待核实。
+
+Worker 首检使用宿主 `workerCheckout(binding)` 观测当前会话的 cwd 和实际写授权，再核对 Git 工作树根和提交 SHA。通过证据、交接和三行回执沿 Dispatch ID 记账。`BLOCKED` 保留在途，`DONE`、`FAILED` 由 Orch 结算，OA 卡由原负责人验收。CLI 接线见 [卡命令](packages/app-cli/README.md#命令接线)。

@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@botiverse/oar": "0.143.0",
+    "@loom/app-cli": "file:../app-cli",
     "@loom/cube-hist": "file:../cube-hist",
     "@types/node": "24.10.1",
     "typescript": "5.9.3"
@@ -22,7 +23,6 @@
   "dependencies": {
     "@loom/app-memory": "file:../app-memory",
     "@loom/cube": "file:../cube",
-    "@loom/orch": "file:../orch",
-    "@loom/orch-oa": "file:../orch-oa"
+    "@loom/orch": "file:../orch"
   }
 }

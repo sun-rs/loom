@@ -61,7 +61,8 @@ test('help, typo suggestions, and skill describe only the active manifest withou
   }
   const help = await runCli(['help', '--help-advanced']);
   assert.match(String(help.stdout), /status[\s\S]*todo[\s\S]*skill/);
-  assert.doesNotMatch(String(help.stdout), /daemon|accounts|card start|--live/);
+  assert.match(String((await runCli(['help', 'card'])).stdout), /start[\s\S]*check[\s\S]*handoff/);
+  assert.doesNotMatch(String(help.stdout), /daemon|accounts|--live/);
   assert.match((await runCli(['stauts'])).stderr, /Did you mean loom status/);
   assert.equal((await runCli(['todo', 'add', 'example'])).exitCode, 2);
   const argv = ['skill', '--role', 'worker', '--topic', 'status'];

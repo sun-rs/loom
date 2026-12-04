@@ -6,3 +6,5 @@
 - 上述 Loom 提交的仓库根和项目清单未声明项目级许可证。本包为私有工作区包。
 
 按追加 112，`src/orchestrator.ts` 从原 Orch 组合根迁入记忆接线，通过公开 Hist 和 Orch 事件读取回链，同时从 OA 迁入 Loom 事故升级链配置。`test/memory.test.ts` 与 `test/wave-three.test.ts` 从 `packages/orch/test/` 迁入，保留模拟运行时和持久化回归。由 `build-types.mjs` 为 App 组合入口及记忆适配器生成公开声明。
+
+APP-C 待批的技能引用包括 `references/card.md` 的 loomd 首检查账提示、`references/workers.md` 的 `--wave`、`--tier` 和换人阈值，以及 `references/role-quickref.md` 的交接参数和原卡回执入口。当前 App 命令与字段见 [CLI 接线](../app-cli/README.md#命令接线)。
