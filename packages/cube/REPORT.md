@@ -144,3 +144,19 @@ Claude runtime 119 项、agy runtime 118 项、cube 9 项测试通过。两套 r
 录制包含 PTY 写入账和折叠提示，假 TUI 补建启动重绘和光标行为。验证全程使用离线夹具。静默与清除规则的适配在 owner 内完成，跨层接线和入口改动共 29 行。 [claude4 录制报告](</Users/sun/Code/exp-relay/cube-live/REPORT-CLAUDE4.md>) · [提取数据](../pty-holder-write/fixtures/claude4-startup.json) · [Orca 规则来源](../pty-holder-write/PROVENANCE.md)
 
 `./scripts/upstream-follow.sh --test-only` 通过 1,056 项，零失败、跳过或取消。Cube 边界门禁 3 项通过。外置 Cube、Orch 调用方按包名用 TypeScript 5.9.3、NodeNext、`strict`、`allowJs=false`、`skipLibCheck=false` 编译，均无诊断。
+
+### CUBE-CLAUDE-FIX-4 离线回放
+
+`claude5/run-short` 在首次 idle 调用后 2,515.985 ms 开始粘贴，203 B 写满后约 185 ms 出现 11 B 和 7 B 两笔额外写入。约 2,007 ms 后预检失败，模型 Enter 为零。录制从预检失败到读取残留的 191 B 草稿之间没有清稿写入。录制记录了写入时间和字节数。夹具用产生同样长度回复的两种设备属性查询补建终端活动，并补建预检前的光标重绘。FIX-3 回放中，两笔自动回复撤销了票据，导致清稿分支在发键之前退出。 [录制报告](</Users/sun/Code/exp-relay/cube-live/REPORT-CLAUDE5.md>) · [时序夹具](../pty-holder-write/fixtures/claude5-short.json)
+
+完整的终端查询回复仍会撤销 Enter 准入。已完整粘贴的 Claude 草稿保留清稿权限，仍受原票据、画面和手动租约限制。清稿使用 Orca 的 Ctrl+U / Ctrl+K 连击，完整独立写入，等待 140 ms，在更新的画面上确认 composer 为空。只有得到零 Enter 回执与空 composer 证明后，holder 才用原文本和原 inputId 走一次完整的就绪、粘贴和提交检查。同一 actionId 对外返回最新一轮物理回执，两轮记录均持久化。首条输入沿用 2.5 秒静默窗，回放保留了粘贴后才到达的两笔终端回复。接线与入口改动共 29 行，按忽略缩进的新增行计数，清稿与准入逻辑位于 owner 内。 [Orca 清稿规则](</Users/sun/Code/exp-relay/orca-upstream/src/renderer/src/components/native-chat/session/terminal/send/native-chat-input-clear.ts>)
+
+| 离线场景 | 验证结果 |
+| --- | --- |
+| 清稿后重试成功 | 首次草稿 191 B，清稿回读为 0 B，第二次仍正好 191 B。只写一次 Enter，原生转录只有一条带原 inputId 的完整输入。 |
+| 清稿键被忽略 | 保留 191 B 草稿，返回 `submit_preflight_failed_draft_unconfirmed`，总粘贴一次，Enter 为零。 |
+| 第二次预检失败 | 再次清稿并返回 `submit_preflight_failed_draft_cleared`，总粘贴两次，Enter 为零。 |
+
+三种场景均检查了同进程重投和跨进程接回的回执与零额外写入。信任弹窗期间仍拒绝写入。
+
+`./scripts/upstream-follow.sh --test-only` 共通过 1,059 项，零失败、跳过或取消。Cube 边界门禁 3 项全部通过。仓外 Cube、Orch 调用方均按包名以 TypeScript 5.9.3、NodeNext、`strict`、`allowJs=false`、`skipLibCheck=false` 编译通过。holder 和写入层类型检查通过。

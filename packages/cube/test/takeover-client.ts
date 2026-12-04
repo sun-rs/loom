@@ -9,7 +9,7 @@ import { AppServerHost } from 'agent-codex-host';
 import { isTuiSession } from 'agent-tui-runtime';
 import { cubeRuntimes } from '../src/index.ts';
 
-const [cwd, agent, phase, inputId, resume, mode] = process.argv.slice(2);
+const [cwd, agent, phase, inputId, resume, mode, input] = process.argv.slice(2);
 assert.ok(agent === 'claude' || agent === 'agy');
 const fixture = fileURLToPath(new URL('./fake-tui.ts', import.meta.url));
 const codex = new AppServerHost({ scope: 'takeover', cwd, codexHome: join(cwd, 'codex'), stateDir: cwd });
@@ -69,6 +69,11 @@ try {
       }
     }
     console.log(JSON.stringify({ ...report, abortKind: result.kind, abortReason: result.kind === 'rejected' ? result.reason : undefined }));
+  } else if (phase === 'receipt-only') {
+    assert.ok(input);
+    const result = await session.promptVerified(input, { inputId });
+    const native = (result.response.body as { native?: { write?: unknown } }).native;
+    console.log(JSON.stringify({ ...report, outcome: result.kind, write: native?.write }));
   } else {
     const result = await session.prompt(text, { inputId });
     const native = result.response.body.kind === 'accepted'

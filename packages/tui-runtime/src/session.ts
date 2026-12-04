@@ -192,8 +192,8 @@ export function createTuiSession(
       const submit = write?.submit;
       const partial = write?.paste.outcome === 'partial' && submit?.outcome === 'zero' ? write.paste : undefined;
       attempt.refused = write?.paste.outcome === 'zero' && submit?.outcome === 'zero' ? write.paste.reason : undefined;
-      if (write?.paste.outcome === 'full' && submit?.outcome === 'zero' &&
-          submit.reason === 'submit_preflight_failed_draft_cleared') attempt.refused = submit.reason;
+      if (binding.profile === 'claude' && write?.paste.outcome === 'full' && submit?.outcome === 'zero' &&
+          submit.reason.startsWith('submit_preflight_failed')) attempt.refused = submit.reason;
       attempt.writePending = attempt.refused === undefined && !partial &&
         (write?.paste.outcome !== 'full' || (submit?.outcome !== 'zero' && submit?.outcome !== 'full'));
       attempt.enter = attempt.writePending ? 'unknown' : submit?.outcome === 'full' ? 'written' : 'not_sent';

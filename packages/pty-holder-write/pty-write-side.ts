@@ -62,7 +62,7 @@ export function createWritePort(owner: OwnerInput): WritePort {
   return {
     manualWrite: (data, admit) => owner.manualWrite(data, admit),
     resize: (cols, rows, admit) => owner.resize(cols, rows, admit),
-    automaticReply: (data) => owner.automaticReply(data),
+    automaticReply: (data, terminalQueryReply) => owner.automaticReply(data, terminalQueryReply),
     observeOutput: () => owner.observeOutput(),
     invalidate: () => owner.invalidate(),
     inspectDraft: (actionId, expect, pastedText, isCurrent) =>

@@ -4,6 +4,7 @@ import { execSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import startupRecordings from '../../pty-holder-write/fixtures/claude4-startup.json' with { type: 'json' }
+import shortRecording from '../../pty-holder-write/fixtures/claude5-short.json' with { type: 'json' }
 
 const profile = process.argv[2]
 const arg = (name: string) => process.argv[process.argv.indexOf(name) + 1]
@@ -19,8 +20,11 @@ const hooks = profile === 'agy' ? config.cube : config?.hooks
 let trustDialog = screenOnly && process.argv.includes('--fake-trust-dialog')
 const startupFlag = process.argv.find(arg => arg.startsWith('--recorded-startup='))
 const startup = startupRecordings[startupFlag?.split('=')[1] as keyof typeof startupRecordings]
+const preflightFlag = process.argv.find(arg => arg.startsWith('--recorded-preflight='))
+const recovery = preflightFlag?.split('=')[1]
 if (screenOnly) assert.deepEqual(process.argv.slice(3), [
-  ...(trustDialog ? ['--fake-trust-dialog'] : []), ...(startupFlag ? [startupFlag] : []), '--session-id', nativeId
+  ...(trustDialog ? ['--fake-trust-dialog'] : []), ...(startupFlag ? [startupFlag] : []),
+  ...(preflightFlag ? [preflightFlag] : []), '--session-id', nativeId
 ])
 let step = 0
 let rootId: string
@@ -84,6 +88,11 @@ const prompt = profile === 'agy' ? '> ' : '❯ '
 let pending = ''
 let draft = ''
 let enters = 0
+let pastes = 0
+
+function trace(kind: string, bytes: number) {
+  if (recovery) appendFileSync(join(cwd, 'recorded-input.log'), JSON.stringify({ kind, bytes }) + '\n')
+}
 
 function paint(): void {
   if (trustDialog) {
@@ -112,12 +121,29 @@ function paint(): void {
 
 function receive(data: string): void {
   if (!readerReady) return
+  let clearing = false
   pending += data
   while (pending) {
+    const reply = recovery && /^\x1b\[[?>][0-9;]*c/.exec(pending)
+    if (reply) {
+      trace('terminal-reply', reply[0].length)
+      pending = pending.slice(reply[0].length)
+      continue
+    }
     if (pending.startsWith(startPaste)) {
       const end = pending.indexOf(endPaste, startPaste.length)
       if (end === -1) return
       draft += pending.slice(startPaste.length, end)
+      trace('paste', Buffer.byteLength(draft))
+      if (recovery && (++pastes === 1 || recovery === 'second-preflight-fails')) {
+        // The capture contains the two write sizes, not the query payload or cursor frames.
+        draftUnreadable = true
+        setTimeout(() => {
+          draftUnreadable = false
+          process.stdout.write('\x1b[>c\x1b[c')
+          paint()
+        }, shortRecording.postPasteWrites[0].afterPasteMs)
+      }
       if (starting) draftUnreadable = true
       if (draft.endsWith('delayed draft')) {
         draftUnreadable = true
@@ -133,25 +159,34 @@ function receive(data: string): void {
     pending = pending.slice(1)
     if (key === '\r') {
       enters += 1
+      trace('enter', Buffer.byteLength(draft))
       const text = draft
       draft = ''
       submit(text)
     } else if (key === '\x1b') {
       if (working) finish(true)
     } else if (key === '\x15' || key === '\x0b') {
-      draft = ''
-      draftUnreadable = false
+      clearing = true
+      if (recovery !== 'clear-ignored') {
+        draft = ''
+        draftUnreadable = false
+      }
     } else {
       draft += key
     }
     paint()
   }
+  if (clearing) trace('clear', Buffer.byteLength(draft))
 }
 
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', receive)
 process.stdin.setRawMode(true)
 if (trustDialog) process.once('SIGUSR2', () => {
+  if (recovery) {
+    setTimeout(() => { trustDialog = false; paint() }, shortRecording.firstIdleMs)
+    return
+  }
   if (startup) {
     starting = true
     setTimeout(() => { trustDialog = false; paint() }, startup.firstIdleMs)

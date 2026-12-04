@@ -22,7 +22,7 @@ export type OwnerWriteSession = {
 export interface WritePort {
   manualWrite(data: string, admit?: () => boolean): Promise<number>
   resize(cols: number, rows: number, admit?: () => boolean): Promise<void>
-  automaticReply(data: string): Promise<number>
+  automaticReply(data: string, terminalQueryReply?: boolean): Promise<number>
   observeOutput(): void
   invalidate(): void
   inspectDraft(actionId: string, expect: PtySnapshot, pastedText?: string, isCurrent?: () => boolean): Promise<DraftState>

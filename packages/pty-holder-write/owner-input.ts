@@ -6,6 +6,7 @@ import {
 } from '@loom/pty-holder-protocol/pty-host-contract'
 import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import type { OwnerWriteSession } from '@loom/pty-holder-protocol/write-port'
+import { DRAFT_CLEARED } from '@loom/pty-holder-protocol/write-receipts'
 import {
   AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS,
   isCompleteAgentPromptDraft,
@@ -61,7 +62,7 @@ type Ticket = Pick<TerminalVisibleProjectionSnapshot, 'cols' | 'rows'> & {
   outputSequence: number
   generation: number
   alternateScreen: boolean
-  pasted?: { text: string; readyAt: number; exactOutputSequence?: number; clearing?: boolean }
+  pasted?: { text: string; readyAt: number; exactOutputSequence?: number; clearing?: boolean; queryInterleaved?: boolean }
 }
 
 type Admission = () => boolean | void
@@ -223,7 +224,7 @@ export class OwnerInput {
             view = isCurrent?.() !== false ? this.checkTicket(ticket, actionId, fence) : null
           },
           checkSubmitHoldNow: () => {
-            if (!view || performance.now() < pasted.readyAt ||
+            if (!view || pasted.queryInterleaved || performance.now() < pasted.readyAt ||
                 view.observedOutputSequence <= ticket.outputSequence ||
                 this.inspectContent(view, pasted.text) !== 'exact' || this.ticket !== ticket) {
               withheldFor = 'submit_composer_or_fence_changed'
@@ -292,10 +293,26 @@ export class OwnerInput {
     })
   }
 
-  automaticReply(data: string): Promise<number> {
+  automaticReply(data: string, terminalQueryReply = false): Promise<number> {
     return this.queue.run(() => {
-      this.invalidate()
-      return this.options.writeSync(Buffer.from(data, 'utf8'))
+      const ticket = this.ticket
+      const staged = ticket?.pasted
+      // A terminal response still revokes Enter. Keep custody solely to clear our own full Claude paste.
+      const canClear = terminalQueryReply && !/[\r\n]/.test(data) && ticket?.fence.binding.profile === 'claude'
+      if (!canClear || !staged || staged.readyAt === Infinity) {
+        this.invalidate()
+      } else {
+        staged.queryInterleaved = true
+      }
+      const bytes = Buffer.from(data, 'utf8')
+      try {
+        const written = this.options.writeSync(bytes)
+        if (written !== bytes.length) this.invalidate()
+        return written
+      } catch (error) {
+        this.invalidate()
+        throw error
+      }
     })
   }
 
@@ -323,7 +340,7 @@ export class OwnerInput {
     if (result === 'blocked' && ticket) this.invalidate()
     if (result === 'blocked') return result
     if (ticket && staged) {
-      if (result !== 'exact' || view.observedOutputSequence <= ticket.outputSequence) return 'unknown'
+      if (staged.queryInterleaved || result !== 'exact' || view.observedOutputSequence <= ticket.outputSequence) return 'unknown'
       staged.exactOutputSequence = view.observedOutputSequence
       return performance.now() >= staged.readyAt ? 'exact' : 'unknown'
     }
@@ -342,17 +359,18 @@ export class OwnerInput {
     const pasted = ticket?.pasted
     if (!isCurrent || !ticket || !pasted || pasted.readyAt === Infinity || ticket.fence.binding.profile !== 'claude') return reason
     pasted.clearing = true
+    let clearSequence = Infinity
     try {
       for (let attempt = 0; attempt <= 2; attempt++) {
         const view = isCurrent() && this.checkTicket(ticket, actionId, ticket.fence)
         if (!view || this.ticket !== ticket) break
         const draft = readScreenDraft('claude', view.screen, view.cursor, pasted.text)
         if (draft.kind === 'blocked' || (draft.kind === 'unknown' && !readTerminalComposerTypedText(view.cursor))) break
-        if (draft.kind === 'draft' && !draft.text && view.observedOutputSequence > ticket.outputSequence) {
-          return 'submit_preflight_failed_draft_cleared'
-        }
+        if (draft.kind === 'draft' && !draft.text && view.observedOutputSequence > clearSequence) return DRAFT_CLEARED
         if (attempt === 2) break
-        this.options.writeSync(Buffer.from(attempt === 0 ? buildAgentTuiClearInputForText(pasted.text) : AGENT_TUI_CLEAR_INPUT_MAX))
+        const keys = Buffer.from(attempt === 0 ? buildAgentTuiClearInputForText(pasted.text) : AGENT_TUI_CLEAR_INPUT_MAX)
+        if (this.options.writeSync(keys) !== keys.length) break
+        clearSequence = view.observedOutputSequence
         // Orca sends clear keys separately and confirms them after the composer has handled them.
         await waitForAgentPromptDelay(140)
       }

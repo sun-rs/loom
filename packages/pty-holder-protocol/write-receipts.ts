@@ -7,3 +7,8 @@ export type WriteReceipt =
   | { outcome: 'unknown'; requested: number | null; written: null; reason: string }
 
 export type ActionReceipts = Readonly<Record<WriteStage, WriteReceipt>>
+
+export const DRAFT_CLEARED = 'submit_preflight_failed_draft_cleared'
+
+/** RPC action IDs are at most 128 characters. Keep the second physical receipt private. */
+export const retryReceiptId = (actionId: string): string => ':'.repeat(128) + actionId
