@@ -11,10 +11,11 @@
 | `status` | 改接。`--project`、`--run` 可指定查询范围。默认摘要显示分类计数。`--section deliveries/todos/roles/roster` 支持 `--id` 和 `--offset/--limit`，`--view roster` 是名册查询的同义拼写。 |
 | `todo`、`todo list`、`todo show <id>` | 改接。列表支持 `--owner`、`--overdue`、`--all` 和 `--offset/--limit`，可用 `--project`、`--run` 指定范围。 |
 | `card start/show/check/handoff/report/accept` | 接入 Task、Dispatch 和 OA 卡。受理不明显示待核实。 |
+| `send`、`ask`、`reply` | 同 Run 邮箱和问答，使用消息 ID 重试并查询投递证据。 |
 
 | 后续命令或旧入口 | 处置 |
 | --- | --- |
-| `todo add/done`、`send/ask/reply`、`role show/spawn/stop`、`mem show` | 由后续卡接入对应端口与授权。 |
+| `todo add/done`、`role show/spawn/stop`、`mem show` | 由后续卡接入对应端口与授权。 |
 | `gate show/pack/pass/reject/escalate/finding`、`rule list/show/status/scope/add`、`log/hist`、`mem search/proposals`、投递诊断 | 后续分批改接。 |
 | `status --live/--once/--cost/--all`、`--section accounts`、全局配额、`card resume/keep/release/reassign`、`worker resume`、`role resume/switch/rotate/mark`、`up/down`、`project …`、手工投递回执、旧恢复与换班入口 | 延后至相应能力和回执合同具备。 |
 | `grant host/tool`、`admin upgrade/daemon`、`internal daemon/upgrade/layout`、个人 launcher、`accounts` 和 `admin accounts` | 舍弃旧运行态实现。 |
@@ -36,6 +37,16 @@
 | `card handoff [TASK]` | Worker 提供 `--dispatch`、`--wip`、`--passed`、`--pending` 及交接制品 `--path`。 |
 | `card report TASK` | Worker 提供 `--dispatch` 和一个 `--receipt` 参数，保留 `DONE\|BLOCKED\|FAILED TASK`、一句结论、`Leftovers & deviations: …` 三行。 |
 | `card accept TASK` | 原负责人验收已成功的当前结果。 |
+
+邮件端口由宿主传入 `{ mail: app.mail(callerEvidence) }`。目标可用同 Run 的角色槽位 ID、`run:RUN` 或 `dispatch:DISPATCH`。发送者须是当前协调 Leader 或当前派发的 Worker。Worker 只能向自己卡的协调者或可通过同 Run 邮箱联系的卡负责人发问。
+
+| 命令 | 参数与行为 |
+| --- | --- |
+| `send TARGET TEXT --id ID` | 登记普通消息。 |
+| `ask TARGET TEXT --id ID [--wait-ms MS]` | 登记问题。超时结束本次等待，迟到的答复仍可进入 Worker 邮箱。 |
+| `reply MESSAGE_ID TEXT --id ID` | 回复本人邮箱里的原消息。对问题提交正式答复，关联原消息的 `replyTo`。 |
+
+重试沿用原 ID、目标和正文。人读和 JSON 均报告持久证据可证明的最高级别 `queued`、`accepted`、`consumed` 或 `turn completed`。JSON 包含 `id`、`runId`、`to`、`status`，回复另含 `replyTo`。等待结果在 `wait` 中，超时以 `timedOut: true` 表示问答命令已登记且本次等待结束，退出 0。答复由自动通道或其他等待者取走时，`wait.deliveryStatus` 保留其交付状态。
 
 ## 清单格式
 

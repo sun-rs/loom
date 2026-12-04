@@ -1,12 +1,25 @@
 import type { CubeRegistry } from '@loom/cube';
 import type { HistWriter } from '@loom/cube-hist';
 import { createCubeState } from '@loom/cube-state';
-import { connectStructuredMail, Coordinator, dispatchSessionAddress, OrchestrationDb, type CoordinatorOptions, type CoordinatorRuntime } from '@loom/orch-core';
+import { connectStructuredMail, Coordinator, dispatchSessionAddress, OrchestrationDb, waitForQuestionAnswer, type CoordinatorOptions, type CoordinatorRuntime } from '@loom/orch-core';
 import { cubeMailTransport } from '@loom/orch-delivery';
 import { createSessionRoster, type SessionRoster } from '@loom/orch-session';
 import { createCubeReminders, type RemindersOptions } from '@loom/orch-oa';
 
-export { dispatchSessionAddress, sessionMailTaker, type DispatchContextRow, type OrchEvent } from '@loom/orch-core';
+export { dispatchSessionAddress, sessionMailTaker, OrchestrationError, type DispatchContextRow, type OrchEvent } from '@loom/orch-core';
+
+export function awaitQuestionAnswer(core: OrchestrationDb, questionId: string, timeoutMs: number, callerCurrent: () => boolean, signal: AbortSignal) {
+  return waitForQuestionAnswer({ questionId, timeoutMs, callerCurrent, signal, closedMessage: 'Question is closed.',
+    readQuestion: () => signal.aborted ? undefined : core.getQuestion(questionId),
+    runtime: { getOrchestrationDb: () => core, notifyMessageArrived() {},
+      waitForMessage: (_, { timeoutMs }) => new Promise<void>(resolve => {
+        const stop = core.events.subscribe(finish);
+        const timer = setTimeout(finish, timeoutMs);
+        signal.addEventListener('abort', finish, { once: true });
+        function finish() { stop(); clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); }
+      }) },
+  });
+}
 
 export type OrchestratorOptions = {
   cube: CubeRegistry;

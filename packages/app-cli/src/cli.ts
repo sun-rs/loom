@@ -19,7 +19,11 @@ export type ReadPorts = {
 type CardPort = (verb: string, input: Scope & { id?: string }) => Awaitable<{
   id: string; state: string; dispatchId?: string; dispatchStatus?: string; taskPath: string; checked: boolean; receipt?: string; handoff?: unknown;
 }>;
-type Ports = (ReadPorts & { card?: CardPort }) | { card: CardPort };
+type MailPort = (verb: 'send' | 'ask' | 'reply', input: Scope & { id: string; target: string; body: string; 'wait-ms'?: string }) => Awaitable<{
+  id: string; status: string; wait?: { answer: string | null; notice?: string; timedOut: boolean; cancelled: boolean; deliveryStatus?: string };
+}>;
+type WritePorts = { card?: CardPort; mail?: MailPort };
+type Ports = (ReadPorts & WritePorts) | (WritePorts & ({ card: CardPort } | { mail: MailPort }));
 type Terminal = { width?: number; columns?: number; isTTY?: boolean; env?: NodeJS.ProcessEnv };
 type Terminals = { stdout?: Terminal; stderr?: Terminal };
 type View = { role?: string; all?: boolean };
@@ -60,6 +64,18 @@ export async function runCli(argv: string[], ports?: Ports, terminals: Terminals
     })) });
   }
   const { view: roster, section = roster, ...query } = values;
+  if (route === 'send' || route === 'ask' || route === 'reply') {
+    if (!ports?.mail) return fail('unavailable', '邮件命令处理器未配置。', 1);
+    try {
+      const result = await ports.mail(route, { ...invocation.values, ...invocation.params });
+      const { id, status, wait } = result;
+      const detail = wait && (wait.answer ?? wait.notice ?? (wait.timedOut ? '等待答复超时。' : wait.cancelled ? '等待已结束。' : wait.deliveryStatus));
+      return emit([`邮件 ${id} · ${status}`, detail].filter(Boolean).join('\n'), result);
+    } catch (error) {
+      return error instanceof Error && error.name === 'OrchestrationError' && 'code' in error && typeof error.code === 'string'
+        ? fail(error.code, error.message, error.code === 'invalid-arguments' ? 2 : 1) : fail('mail-failed', '邮件命令执行失败。', 1);
+    }
+  }
   if (route.startsWith('card ')) {
     if (!ports?.card) return fail('unavailable', '卡命令处理器未配置。', 1);
     const verb = route.slice(5);

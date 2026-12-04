@@ -7,6 +7,7 @@ import { createCubeMemory, type CubeMemoryOptions } from '@loom/app-memory/cube'
 import { cubeRuntimes, type CubeRegistry } from '@loom/cube';
 import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
 import { roleCore } from '../lib/role-skill.mjs';
+import { mailCommands } from './mail.ts';
 
 export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from '@loom/app-memory/cube';
 
@@ -292,7 +293,9 @@ export function createLoomApp({ project, history, cube = cubeRuntimes({ history 
       taskStatus: core.getTask(id)?.status, dispatchStatus, closeReason: current.closeReason, checkout, checked, handoff: handoff && JSON.parse(handoff),
       receipt: core.getTask(id)?.result ?? blocked };
   };
-  return Object.assign(app, live, { roles, cards, close: () => closing ??= (async () => {
+  const mailLifetime = new AbortController();
+  return Object.assign(app, live, { roles, cards, mail: mailCommands(core, app.oa, roles, mailLifetime.signal), close: () => closing ??= (async () => {
+    mailLifetime.abort();
     await Promise.allSettled(changing.values());
     try { await transport.close(); }
     finally { const entries = [...active.values()]; active.clear(); await Promise.all(entries.map(({ session }) => session.dispose())); }

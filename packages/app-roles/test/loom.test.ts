@@ -247,3 +247,96 @@ test('runs the card CLI with a fake runtime and durable dispatches, checks, hand
   assert.equal((await cli(leader, 'show', 'CARD')).closeReason, 'accepted');
   assert.deepEqual(errors, []);
 });
+
+test('invariant [persistence|idempotency] same Run mail and one consumer per answer', { timeout: 8000 }, async t => {
+  const dir = mkdtempSync('/tmp/loom-app-d-');
+  const errors: unknown[] = [];
+  const boot = () => {
+    const history = openHist(join(dir, 'hist.sqlite'));
+    const { cube, open } = fakeCube(history);
+    const app = createLoomApp({ project, cube, history, delivery: { db: join(dir, 'orch.sqlite'), onError: error => errors.push(error) } });
+    return { ...app, open, async shutdown() { try { await app.close(); } finally { history.close(); } } };
+  };
+  let app = boot();
+  t.after(async () => { try { await app.shutdown(); assert.deepEqual(errors, []); } finally { rmSync(dir, { recursive: true, force: true }); } });
+  const run = app.core.createRun({ objective: 'Mail fixture', coordinatorOrcaSessionId: dispatchSessionAddress(address('lead')) });
+  const outside = app.core.createRun({ objective: 'Other Run' });
+  const start = (role: 'leader' | 'worker', id: string, agent: Agent) =>
+    app.roles.start({ id, role, runId: run.id }, () => app.open(agent));
+  const lead = scriptedSession('lead', { complete: true, durable: true });
+  const agent = scriptedSession('worker', { complete: true });
+  const leader = await start('leader', 'lead-slot', lead);
+  const worker = await start('worker', 'worker', agent);
+  const peer = await start('worker', 'peer', scriptedSession('peer', { complete: true }));
+  const task = app.core.createTask({ runId: run.id, spec: 'First card' });
+  app.core.createTask({ runId: run.id, spec: 'Other card' });
+  await app.roles.dispatch(leader, run.id);
+  assert.ok(app.core.getDispatchContext(task.id));
+  assert.ok(app.core.findActiveDispatchForAssignee(dispatchSessionAddress(address('peer'))));
+  const cli = async (actor: unknown, verb: string, target: string, id: string, body: string, ...options: string[]) => {
+    const output = await runCli([verb, target, body, '--id', id, ...options, '--json'], { mail: app.mail(actor) });
+    const data = JSON.parse(String(output.stdout));
+    assert.deepEqual(output, { stdout: JSON.stringify(data) + '\n', stderr: '', exitCode: data.error ? 1 : 0 });
+    return data;
+  };
+  const seen = (id: string, type: string) => new Promise<void>(resolve => {
+    const cleanup = app.core.events.subscribe(check);
+    function check() {
+      if (!app.core.events.read().some(event => event.objectId === id && event.type === type)) return;
+      cleanup(); t.signal.removeEventListener('abort', cleanup); resolve();
+    }
+    t.signal.addEventListener('abort', cleanup, { once: true });
+    check();
+  });
+  const send = (body = '原信') => cli(worker, 'send', 'lead-slot', 'sent', body);
+  lead.start('busy');
+  assert.equal((await send()).status, 'queued');
+  await seen('sent', 'mail.accepted');
+  assert.equal((await send()).status, 'accepted');
+  const sent = lead.writes.find(write => write.input.includes('"messageId":"sent"'))!;
+  lead.echo(sent.inputId, sent.input);
+  await seen('sent', 'mail.received');
+  assert.equal((await send()).status, 'consumed');
+  lead.finish(sent.inputId);
+  await seen('sent', 'turn.completed');
+  lead.finish('busy');
+  assert.equal((await send()).status, 'turn completed');
+  assert.equal(lead.writes.filter(write => write.input.includes('"messageId":"sent"')).length, 1);
+  assert.equal((await send('不同正文')).error.code, 'idempotency_conflict');
+  assert.equal((await cli(worker, 'send', `run:${outside.id}`, 'outside', '不可投递')).error.code, 'mail_scope');
+  app.core.insertMessage({ id: 'foreign', runId: outside.id, from: `run:${outside.id}`, to: `run:${outside.id}`, subject: '异 Run' });
+  assert.equal((await cli(leader, 'reply', 'foreign', 'outside', '不可回复')).error.code, 'mail_scope');
+  assert.equal((await cli(worker, 'ask', 'peer', 'other-card', '越权发问')).error.code, 'mail_scope');
+  assert.equal((await cli({ ...worker }, 'send', 'lead-slot', 'forged', '未认证')).error.code, 'mail_scope');
+
+  const ask = (...options: string[]) => cli(worker, 'ask', 'lead-slot', 'q', '请确认', ...options);
+  const reply = (body = '已确认') => cli(leader, 'reply', 'q', 'answer', body);
+  assert.equal((await ask('--wait-ms', '10')).wait.timedOut, true);
+  assert.equal((await cli(peer, 'reply', 'q', 'wrong-answer', '越权答复')).error.code, 'mail_scope');
+  const answered = await reply();
+  assert.equal(answered.replyTo, 'q', JSON.stringify(answered));
+  await seen('answer', 'turn.completed');
+  const human = await runCli(['reply', 'q', '已确认', '--id', 'answer'], { mail: app.mail(leader) });
+  assert.deepEqual(human, { stdout: '邮件 answer · turn completed\n', stderr: '', exitCode: 0 });
+  assert.equal((await ask('--wait-ms', '100')).wait.deliveryStatus, 'consumed');
+  assert.equal(agent.writes.filter(write => write.input.includes('"messageId":"answer"')).length, 1);
+  assert.equal((await reply('不同答复')).error.code, 'answer_conflict');
+  assert.equal((await cli(worker, 'ask', 'lead-slot', 'q', '不同问题')).error.code, 'idempotency_conflict');
+  agent.start('busy');
+  const waiting = cli(worker, 'ask', 'lead-slot', 'q2', '等待答复', '--wait-ms', '1000');
+  await seen('q2', 'question.opened');
+  assert.equal((await cli(leader, 'reply', 'q2', 'answer2', '等待者先取')).replyTo, 'q2');
+  assert.equal((await waiting).wait.answer, '等待者先取');
+  await seen('answer2', 'mail.consumed');
+  agent.finish('busy');
+  assert.equal((await cli(leader, 'reply', 'sent', 'ordinary', '普通回复')).replyTo, 'sent');
+  await seen('ordinary', 'turn.completed');
+  assert.equal(agent.writes.filter(write => write.input.includes('"messageId":"answer2"')).length, 0);
+  const events = app.core.events.read();
+  await app.shutdown();
+  app = boot();
+  assert.deepEqual(app.core.events.read(), events);
+  const reopened = await start('leader', 'lead-slot', scriptedSession('lead', { complete: true }));
+  assert.equal((await cli(reopened, 'reply', 'q', 'answer', '已确认')).status, 'turn completed');
+  assert.equal(app.core.getMessageById('answer')?.reply_to, 'q');
+});

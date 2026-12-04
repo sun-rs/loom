@@ -65,6 +65,14 @@ card('handoff', 'Record work in progress, passed checks and pending acceptance.'
 card('report', 'Submit the original three-line Worker receipt.', ['dispatch', 'receipt'].map(required));
 card('accept', 'Accept the current completed result.');
 
+const mail = (verb, summary, target, options = []) => command(verb, summary, {
+  json: true, topics: ['work'], effect: 'write', options: [project, run, required('id'), ...options],
+  params: [{ ...cardId, name: 'target', summary: target }, { ...cardId, name: 'body', summary: 'Message text.' }],
+});
+mail('send', 'Send a message within the current Run.', 'Role slot or mailbox.');
+mail('ask', 'Ask about the current Worker card.', 'Coordinator or card owner mailbox.', [option('wait-ms', 'Wait for an answer in milliseconds.', positive)]);
+mail('reply', 'Reply to a message in your mailbox.', 'Original message ID.');
+
 command('skill', 'Browse the command index by role or topic.', {
   json: true, topics: ['work'], aliases: [{ path: ['--skill'], discoverability: 'advanced' }],
   options: [pick('role', 'Select a role.', roles), option('topic', 'Select a topic.', nonblank), all],

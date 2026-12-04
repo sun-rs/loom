@@ -6,5 +6,7 @@ export function openApp(options: LoomAppOptions, slot: RoleSlot) {
   const admitted: boolean = app.roles.authorize(undefined, 'dispatch', { project: options.project, runId: slot.runId });
   const showCard = app.cards(undefined);
   const taskStatus = async (id: string) => (await showCard('show', { id, run: slot.runId })).taskStatus;
-  return { app, shown, admitted, taskStatus };
+  const send = async (id: string, target: string, body: string) =>
+    (await app.mail(undefined)('send', { id, target, body })).status;
+  return { app, shown, admitted, taskStatus, send };
 }
