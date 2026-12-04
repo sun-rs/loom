@@ -2,16 +2,19 @@
 
 在 macOS 上从仓库根目录执行。使用 Node.js 24 或更新版本，沿用本机已登录的运行时。cube-chat 场景还需要 Python 3 和 tmux。
 
+只在本工作树准备一次依赖和构建产物。之后场景只读复用该工作树及其 node_modules。
+
 ```sh
 for lock in packages/*/package-lock.json; do
   npm ci --prefix "$(dirname "$lock")" --no-audit --no-fund || exit
 done
 npm run build --prefix packages/pty-holder
 npm run build --prefix packages/orch-core
+find packages/pty-holder/node_modules/node-pty -name spawn-helper -type f -exec chmod u+x {} +
 node scripts/live-smoke/run.mjs
 ```
 
-默认跑 Codex hosted、orch 主链与故障、agy、OpenCode、Kimi、Pi、cube-chat。使用 `--with-claude` 加跑 Claude Haiku。用可重复的 `--scenario` 选择场景。用 `--out` 指定尚不存在的证据目录，默认在 `/tmp/cube-smoke-*` 下创建。
+默认跑 Codex hosted、orch 主链与故障、agy、OpenCode、Kimi、Pi、cube-chat。使用 `--with-claude` 加跑 Claude Haiku。用可重复的 `--scenario` 选择场景。用 `--out` 指定工作树之外尚不存在的证据目录，默认在 `/tmp/cube-smoke-*` 下创建。
 
 ```sh
 node scripts/live-smoke/run.mjs --with-claude
@@ -34,7 +37,9 @@ node scripts/live-smoke/run.mjs --help
 | `claude-followup` | 单独验证连续提交与跨进程 Esc，需要 `--with-claude`。 |
 | `claude` | 只经 `/Users/sun/.local/bin/claude`。私有 holder 探针在启动 Claude 时传 `--model haiku` 和 Cube 会话 ID。验证首条约 4 KB 粘贴、紧接的两次提交、另一进程 Esc 和原生正文逐字节对账。 |
 
-各探针核对 Hist 与 State。输出包括 `summary.json`、`summary.md` 和各场景的 `run.jsonl`、Hist SQLite 及细项证据。任何必需的通过证据缺失、断言失败或回合预算被拒绝，入口均返回非零。
+各场景顺序执行，分别在 /tmp 下创建自己的临时目录，容纳工作目录、Hist、SQLite、holder、socket 和 PTY trace。入口从临时数据核对 Hist 与 State 并提取原生回合数，场景退出后立即删除自己的临时目录。全套结束后将回合账本汇总到 JSON，再删除账本数据库。输出目录只保留场景日志 run.jsonl、机器摘要 summary.json 和人读摘要 summary.md。
+
+运行额外磁盘使用目标为 500 MB 以内。摘要记录每个场景清理前的磁盘采样，含临时目录、公共账本和累计日志。任何必需的通过证据缺失、断言失败或回合预算被拒绝，入口均返回非零。
 
 所有选择共用一个 SQLite 回合账本。Codex hosted 和 orch 共享 40 个占位，在私有 supervisor 转发模型输入 RPC 前计入，steer 也占一格。agy 上限 12，三种无头运行时各上限 8，Claude 上限 4。Kimi 和 cube-chat 共享额度。agy 和无头重投也预占额度，原生回合另查。Claude 另在 PTY 层拦截同输入的重复模型 Enter。自动后台续跑归入原用户输入。
 

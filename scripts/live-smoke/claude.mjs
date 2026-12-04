@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cubeRuntimes, openHist } from '../../packages/cube/src/index.ts';
 import { createCubeState } from '../../packages/cube-state/src/index.ts';
@@ -15,7 +15,7 @@ import xterm from '../../packages/pty-holder/node_modules/@xterm/headless/lib-he
 
 const [mode, directory, baseArg, resume, pidArg] = process.argv.slice(2);
 assert.ok(directory && ['run', 'followup', 'esc', 'holder', 'abort'].includes(mode));
-const base = baseArg ?? realpathSync(mkdtempSync('/tmp/cube-cl4-'));
+const base = baseArg ?? mkdtempSync(join(dirname(directory), 'cc-'));
 const cwd = join(base, 'cwd');
 const runtimeDir = join(base, 'h');
 const histPath = join(directory, 'hist.sqlite');

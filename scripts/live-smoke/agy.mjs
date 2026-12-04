@@ -20,7 +20,8 @@ import xterm from '../../packages/pty-holder/node_modules/@xterm/headless/lib-he
 const script = fileURLToPath(import.meta.url);
 const [mode, runArg, baseArg, resume, pidArg, addressArg, extra] = process.argv.slice(2);
 const run = runArg;
-const base = baseArg ?? realpathSync(mkdtempSync('/tmp/cube-agy3-'));
+const scratch = realpathSync(run);
+const base = baseArg ?? mkdtempSync(join(scratch, 'agy-'));
 const cwd = join(base, 'cwd');
 const runtimeDir = join(base, 'h');
 const isolatedHome = join(base, 'home');
@@ -329,7 +330,7 @@ async function runTurn(ctx, scenario, worker) {
         if (current.kind === 'permission' && !approved) {
           const choice = lines.map(line => /^(?:[>❯]\s+)?([1-9])\.\s+(?:(?:allow|run|yes)(?: this time| once| this command)|yes, run command)$/i.exec(line)).find(Boolean);
           if (choice && lines.includes(timerCommand) && lines.includes('Run this command?')) {
-            assert.ok(cwd === join(base, 'cwd') && base.startsWith('/private/tmp/cube-agy3-'));
+            assert.ok(cwd === join(base, 'cwd') && base.startsWith(join(scratch, 'agy-')));
             approved = true;
             await reader.request('write', { sessionId: address, data: choice[1] });
             log('background.allow-once', { cwd, command: timerCommand, option: choice[0], ms: ms() });

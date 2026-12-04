@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { budgetStatus, initializeBudget, limits } from './budget.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
-const repo = resolve(here, '../..');
+const repo = realpathSync(resolve(here, '../..'));
 const plans = {
   codex: ['codex.short.1', 'codex.remote-connect', 'codex.remote-visible', 'codex.steer', 'codex.interrupt',
     'codex.active-host-restart', 'codex.replay', 'codex.hist-replay'],
@@ -46,22 +47,39 @@ if (!selected.length || selected.some(name => !Object.hasOwn(plans, name)) ||
 }
 process.umask(0o077);
 const prerequisites = [];
-if (selected.some(name => name === 'codex' || name === 'codex-tui' || name === 'agy' || name.startsWith('claude'))) {
+const usesPty = selected.some(name =>
+  name === 'codex' || name === 'codex-tui' || name === 'agy' || name.startsWith('claude'));
+if (usesPty) {
   prerequisites.push('packages/pty-holder/dist/index.js');
 }
 if (selected.some(name => name.startsWith('orch-'))) prerequisites.push('packages/orch-core/dist/index.js');
 for (const file of prerequisites) {
   if (!existsSync(join(repo, file))) throw new Error('Missing ' + file + '. See scripts/live-smoke/README.md.');
 }
-const out = values.out ? resolve(values.out) : mkdtempSync('/tmp/cube-smoke-');
-if (values.out) mkdirSync(out, { mode: 0o700 });
-const budget = join(out, 'turns.sqlite');
-initializeBudget(budget);
+if (usesPty && process.platform === 'darwin') {
+  const pty = join(repo, 'packages/pty-holder/node_modules/node-pty');
+  const helper = ['build/Release', 'build/Debug', 'prebuilds/darwin-' + process.arch]
+    .map(path => join(pty, path, 'spawn-helper')).find(existsSync);
+  try {
+    if (!helper) throw new Error('Missing spawn-helper');
+    accessSync(helper, constants.X_OK);
+  } catch {
+    throw new Error('Prepare node-pty spawn-helper first. See scripts/live-smoke/README.md.');
+  }
+}
+const requestedOut = values.out && resolve(values.out);
+const out = requestedOut
+  ? join(realpathSync(dirname(requestedOut)), basename(requestedOut))
+  : mkdtempSync('/tmp/cube-smoke-');
+if (out === repo || out.startsWith(repo + sep)) throw new Error('Choose an output directory outside the worktree.');
+if (requestedOut) mkdirSync(out, { mode: 0o700 });
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
 const codexVersion = spawnSync('/opt/homebrew/bin/codex', ['--version'], { encoding: 'utf8', timeout: 5000 });
 const versions = { node: process.version, codex: codexVersion.status === 0 ? codexVersion.stdout.trim() : null };
 const started = new Date().toISOString();
 const { openHist } = await import('../../packages/cube-hist/src/index.ts');
+const ledgerDirectory = mkdtempSync('/tmp/cs-ledger-');
+const budget = join(ledgerDirectory, 'turns.sqlite');
 const groups = [];
 const active = new Set();
 let stopped = false;
@@ -78,7 +96,7 @@ function run(binary, args, group, directory, log, phase, timeoutMs = 360000) {
   let child;
   try {
     child = spawn(binary, args, {
-      cwd: repo,
+      cwd: directory,
       env: { ...process.env, LIVE_SMOKE_BUDGET: budget, LIVE_SMOKE_SCOPE: group,
         CUBE_HIST_PATH: join(directory, 'hist.sqlite') },
       stdio: ['ignore', fd, fd],
@@ -127,10 +145,23 @@ function countHist(path, codex) {
   return starts.size;
 }
 
+function allocatedKiB(path) {
+  const text = execFileSync('/usr/bin/du', ['-sk', path], { encoding: 'utf8' });
+  return Number(text.trim().split(/\s+/, 1)[0]);
+}
+
 async function collect(name) {
-  const directory = join(out, name);
-  const log = join(directory, 'run.jsonl');
-  mkdirSync(directory, { mode: 0o700 });
+  const directory = realpathSync(mkdtempSync('/tmp/cs-'));
+  try {
+    return await probe(name, directory);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function probe(name, directory) {
+  const log = join(out, name, 'run.jsonl');
+  mkdirSync(dirname(log), { mode: 0o700 });
   const launch = (file, args, phase, maxMs) =>
     run(process.execPath, [join(here, file), ...args], name, directory, log, phase, maxMs);
   const steps = [];
@@ -198,27 +229,41 @@ async function collect(name) {
     errors.push({ check: 'native-turn-count', reason: 'Expected ' + expectedTurns[name] + ', observed ' + observedNativeTurns });
   }
   const result = exitOK && !errors.length && subscenarios.every(row => row.result === 'PASS') ? 'PASS' : 'FAIL';
-  return { name, result, steps, subscenarios, errors, observedNativeTurns, log };
+  const allocated = {
+    scratchKiB: allocatedKiB(directory),
+    ledgerKiB: allocatedKiB(ledgerDirectory),
+    retainedKiB: allocatedKiB(out),
+  };
+  return { name, result, steps, subscenarios, errors, observedNativeTurns, log, allocated };
 }
 
-console.log('证据目录 ' + out);
-for (const name of selected) {
-  if (stopped) break;
-  console.log('运行 ' + name);
-  let group;
-  try { group = await collect(name); }
-  catch (error) {
-    group = { name, result: 'FAIL', errors: [{ check: 'runner', reason: error.code ?? error.name }],
-      subscenarios: plans[name].map(label => ({ name: label, result: 'FAIL', reason: '未取得通过证据' })),
-      observedNativeTurns: null, log: join(out, name, 'run.jsonl') };
+let accounting;
+try {
+  initializeBudget(budget);
+  console.log('证据目录 ' + out);
+  for (const name of selected) {
+    if (stopped) break;
+    console.log('运行 ' + name);
+    let group;
+    try { group = await collect(name); }
+    catch (error) {
+      group = { name, result: 'FAIL', errors: [{ check: 'runner', reason: error.code ?? error.name }],
+        subscenarios: plans[name].map(label => ({ name: label, result: 'FAIL', reason: '未取得通过证据' })),
+        observedNativeTurns: null, log: join(out, name, 'run.jsonl') };
+    }
+    groups.push(group);
+    console.log(group.result + ' ' + name);
   }
-  groups.push(group);
-  console.log(group.result + ' ' + name);
+  accounting = budgetStatus(budget);
+} finally {
+  rmSync(ledgerDirectory, { recursive: true, force: true });
 }
-const accounting = budgetStatus(budget);
 const result = !stopped && groups.length === selected.length &&
   groups.every(group => group.result === 'PASS') && !accounting.blocked.length ? 'PASS' : 'FAIL';
-const summary = { result, revision, versions, started, finished: new Date().toISOString(), selected, groups, accounting };
+const maxSampledKiB = Math.max(0, ...groups.filter(group => group.allocated).map(({ allocated }) =>
+  allocated.scratchKiB + allocated.ledgerKiB + allocated.retainedKiB));
+const disk = { maxSampledKiB, retainedKiBBeforeSummary: allocatedKiB(out) };
+const summary = { result, revision, versions, started, finished: new Date().toISOString(), selected, groups, accounting, disk };
 writeFileSync(join(out, 'summary.json'), JSON.stringify(summary, null, 2) + '\n');
 const groupTable = groups.map(group =>
   '| ' + [group.name, group.result, group.observedNativeTurns ?? '未核实', group.log].join(' | ') + ' |');
@@ -236,7 +281,7 @@ const summaryText = [
   '', '基线 `' + revision + '`，Codex CLI `' + (versions.codex ?? '未知') + '`。', '',
   '| 场景 | 结果 | 观测到的原生回合或 Enter | 日志 |', '| --- | --- | ---: | --- |', ...groupTable,
   '', '| 运行时 | 回合预算占位 | 上限 |', '| --- | ---: | ---: |', ...budgets,
-  '', ...failures, ...(failures.length ? [''] : []), 'JSON ' + join(out, 'summary.json'), '',
+  '', '场景结束前最大磁盘采样 ' + disk.maxSampledKiB + ' KiB。', '', ...failures, ...(failures.length ? [''] : []), 'JSON ' + join(out, 'summary.json'), '',
 ].join('\n');
 writeFileSync(join(out, 'summary.md'), summaryText);
 console.log(summaryText);

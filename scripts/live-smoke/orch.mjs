@@ -392,7 +392,7 @@ if (['phase1', 'phase2', 'phase3'].includes(mode)) {
       break;
     }
     const directory = mkdtempSync(join(baseArg, 'orch-' + round + '-'));
-    const base = mkdtempSync('/tmp/cl-or2-');
+    const base = mkdtempSync(join(baseArg, 'cx-'));
     const host = codexHost(base, 'orch');
     const outcome = await check('orch.round.' + round, async () => {
       try {

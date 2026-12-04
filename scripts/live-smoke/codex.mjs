@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, mkdtempSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pty from '../../packages/pty-holder/node_modules/node-pty/lib/index.js';
 import xterm from '../../packages/pty-holder/node_modules/@xterm/headless/lib-headless/xterm-headless.js';
@@ -14,7 +14,7 @@ const [mode, directoryArg, baseArg, id, inputId] = process.argv.slice(2);
 const directory = directoryArg;
 assert.ok(directory);
 mkdirSync(directory, { recursive: true, mode: 0o700 });
-const base = baseArg ?? mkdtempSync('/tmp/cl-cx-');
+const base = baseArg ?? mkdtempSync(join(directory, 'cx-'));
 const host = codexHost(base, 'cube');
 const historyPath = join(directory, 'hist.sqlite');
 let hist = openHist(historyPath);
@@ -71,15 +71,6 @@ async function childMessage(proc) {
 }
 
 async function startTui(threadId) {
-  // The npm node-pty prebuild may unpack without executable permission on macOS.
-  if (process.platform === 'darwin') {
-    const ptyRoot = new URL('../../packages/pty-holder/node_modules/node-pty/', import.meta.url);
-    for (const dir of ['build/Release', 'build/Debug', 'prebuilds/darwin-' + process.arch]) {
-      const helper = new URL(dir + '/spawn-helper', ptyRoot);
-      const entry = statSync(helper, { throwIfNoEntry: false });
-      if (entry?.isFile() && !(entry.mode & 0o100)) chmodSync(helper, (entry.mode & 0o777) | 0o100);
-    }
-  }
   const tuiHome = join(base, 'tui-home');
   const tuiLog = join(base, 'tui-trace');
   mkdirSync(tuiHome);

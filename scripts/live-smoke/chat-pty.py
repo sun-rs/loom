@@ -5,15 +5,13 @@ import shlex
 import subprocess
 import sys
 import time
-import tempfile
 
 root = Path(__file__).resolve().parent
 run = Path(sys.argv[1]).resolve()
 runtime = sys.argv[2]
 cwd = run / "cwd"
 cwd.mkdir(parents=True, exist_ok=True, mode=0o700)
-private = tempfile.TemporaryDirectory(prefix="cube-chat-", dir="/tmp")
-sock = Path(private.name) / "pty.sock"
+sock = run / "pty.sock"
 target = "trial:0.0"
 tmux = ["tmux", "-S", str(sock), "-f", "/dev/null"]
 turn1 = "Reply only CHATOK."
