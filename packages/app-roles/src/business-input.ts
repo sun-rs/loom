@@ -43,7 +43,7 @@ function modulesFor(role: string, event: DeliveryInput) {
 
 function cardActions(event: DeliveryInput | undefined) {
   if (event?.kind !== 'task' || !event.start.task.spec.startsWith('{"card":1,')) return;
-  return '首检用 `card check`，回执用 `card report`。任务与派发 ID 取消息头，三行正文交给 `--receipt`。';
+  return '首检用 `card check`，回执用 `card report`。任务与派发 ID 取消息头。`--receipt` 三行依次为 `DONE|BLOCKED|FAILED <卡号>`、一句结论、`Leftovers & deviations: none|<具体项>`。';
 }
 
 function refusedBeforeWrite(runtime: string, body: Extract<RawEvent, { kind: 'response' }>['body']) {
