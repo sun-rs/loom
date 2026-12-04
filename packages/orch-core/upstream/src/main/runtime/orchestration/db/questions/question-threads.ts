@@ -11,6 +11,7 @@ import { dropReaderlessRunQuestions } from './readerless-run-questions'
 export function createQuestion(
   this: OrchestrationDb,
   params: {
+    id?: string
     runId: string
     dispatchId: string
     askerHandle: string
@@ -48,7 +49,7 @@ export function createQuestion(
       })
     }
     // A question is its own thread.
-    const id = generateId('msg')
+    const id = params.id ?? generateId('msg')
     const message = this.insertMessage({
       id,
       threadId: id,
@@ -66,6 +67,8 @@ export function createQuestion(
       senderDispatchId: dispatch.id,
       runId: params.runId
     })
+    const existing = this.getQuestionRaw(id)
+    if (existing) return { question: exposeQuestionTimestamps(existing), message }
     this.db
       .prepare(
         `INSERT INTO question_threads (
@@ -94,6 +97,7 @@ export function getQuestionRaw(this: OrchestrationDb, messageId: string): Questi
 export function answerQuestion(
   this: OrchestrationDb,
   params: {
+    id?: string
     messageId: string
     runId: string
     body: string
@@ -136,7 +140,8 @@ export function answerQuestion(
       )
     }
     if (question.status === 'answered') {
-      if (question.answer_body !== params.body || !question.answer_message_id) {
+      if (question.answer_body !== params.body || !question.answer_message_id ||
+          (params.id !== undefined && params.id !== question.answer_message_id)) {
         throw new OrchestrationError(
           'answer_conflict',
           `Question ${params.messageId} already has a different answer.`
@@ -150,6 +155,7 @@ export function answerQuestion(
     }
 
     const message = this.insertMessage({
+      id: params.id,
       from: mailbox,
       senderDispatchId: byDispatch ?? undefined,
       to: `dispatch:${question.dispatch_id}`,

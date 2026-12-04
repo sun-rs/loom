@@ -1,12 +1,25 @@
 import type { CubeRegistry } from '@loom/cube';
 import type { HistWriter } from '@loom/cube-hist';
 import { createCubeState } from '@loom/cube-state';
-import { connectStructuredMail, Coordinator, dispatchSessionAddress, OrchestrationDb, type CoordinatorOptions, type CoordinatorRuntime } from '@loom/orch-core';
+import { connectStructuredMail, Coordinator, dispatchSessionAddress, OrchestrationDb, waitForQuestionAnswer, type CoordinatorOptions, type CoordinatorRuntime } from '@loom/orch-core';
 import { cubeMailTransport } from '@loom/orch-delivery';
 import { createSessionRoster, type SessionRoster } from '@loom/orch-session';
 import { createCubeReminders, type RemindersOptions } from '@loom/orch-oa';
 
-export { dispatchSessionAddress, sessionMailTaker, type DispatchContextRow, type OrchEvent } from '@loom/orch-core';
+export { dispatchSessionAddress, sessionMailTaker, OrchestrationError, type DispatchContextRow, type OrchEvent } from '@loom/orch-core';
+
+export function awaitQuestionAnswer(core: OrchestrationDb, questionId: string, timeoutMs: number, callerCurrent: () => boolean, signal: AbortSignal) {
+  return waitForQuestionAnswer({ questionId, timeoutMs, callerCurrent, signal, closedMessage: 'Question is closed.',
+    readQuestion: () => signal.aborted ? undefined : core.getQuestion(questionId),
+    runtime: { getOrchestrationDb: () => core, notifyMessageArrived() {},
+      waitForMessage: (_, { timeoutMs }) => new Promise<void>(resolve => {
+        const stop = core.events.subscribe(finish);
+        const timer = setTimeout(finish, timeoutMs);
+        signal.addEventListener('abort', finish, { once: true });
+        function finish() { stop(); clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); }
+      }) },
+  });
+}
 
 export type OrchestratorOptions = {
   cube: CubeRegistry;
@@ -18,6 +31,8 @@ export type OrchestratorOptions = {
     retryMs?: number;
     transportTimeoutMs?: number;
     onError?: (error: unknown) => void;
+    /** Optionally hold delivery until the host has finished initializing this exact open. */
+    readyForDelivery?: (key: Parameters<Parameters<CubeRegistry['onSession']>[1]>[0]) => Promise<boolean> | undefined;
   };
   oa?: RemindersOptions | false;
 };
@@ -70,15 +85,29 @@ export function createOrchestrator({ cube, history, delivery: options, oa: remin
     }, options.scheduling);
     if (reminders) oa = createCubeReminders({ ...reminders, state, history, core: db });
     const detach = cube.onSession(history, (key, session, cursor) => {
-      const stopMonitoring = oa?.bind(key, cursor);
-      const stopMail = connectStructuredMail(db, transport({ key, session }), options);
+      let stopMonitoring: (() => void) | undefined;
+      let stopMail: (() => Promise<unknown>) | undefined;
       const unbind = () => {
         if (!attached.delete(unbind)) return;
-        const done = stopMail().finally(() => closing.delete(done));
-        closing.add(done);
+        if (stopMail) {
+          const done = stopMail().finally(() => closing.delete(done));
+          closing.add(done);
+        }
         stopMonitoring?.();
       };
+      const bind = () => {
+        if (!attached.has(unbind)) return;
+        try {
+          stopMonitoring = oa?.bind(key, cursor);
+          const channel = transport({ key, session });
+          stopMail = connectStructuredMail(db, { ...channel, available: () =>
+            sessions.generation(key, key.openId) === 'current' && channel.available() }, options);
+        } catch (error) { unbind(); throw error; }
+      };
       attached.add(unbind);
+      const ready = options.readyForDelivery?.(key);
+      if (ready) void ready.then(accepted => { if (accepted) bind(); }).catch(options.onError ?? (error => process.emitWarning(String(error))));
+      else bind();
       return unbind;
     });
     let close: Promise<void> | undefined;

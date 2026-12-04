@@ -71,7 +71,7 @@ export async function waitForQuestionAnswer(args: {
   recordMutationReceipt?: (receipt: unknown) => void
   /** Re-proves a restart-recovered asker before each take; false leaves the answer for its worker. */
   callerCurrent?: () => boolean
-}): Promise<unknown> {
+}) {
   const { questionId, timeoutMs } = args
   const unanswered = { answer: null, messageId: questionId, threadId: questionId, timeoutMs }
   args.recordMutationReceipt?.({

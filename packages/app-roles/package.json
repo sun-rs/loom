@@ -11,18 +11,18 @@
   "scripts": {
     "build": "node build-types.mjs",
     "test": "npm run build && npm run check:consumer && node --test test/*.test.*",
-    "check:consumer": "tsc --noEmit --module NodeNext --moduleResolution NodeNext --strict --allowJs false --skipLibCheck false test/public-types.mts"
+    "check:consumer": "tsc --noEmit --module NodeNext --moduleResolution NodeNext --strict --allowJs false --skipLibCheck false test/public-types.mts test/public-app-types.mts"
   },
   "devDependencies": {
     "@botiverse/oar": "0.143.0",
-    "@loom/cube": "file:../cube",
+    "@loom/app-cli": "file:../app-cli",
     "@loom/cube-hist": "file:../cube-hist",
     "@types/node": "24.10.1",
     "typescript": "5.9.3"
   },
   "dependencies": {
     "@loom/app-memory": "file:../app-memory",
-    "@loom/orch": "file:../orch",
-    "@loom/orch-oa": "file:../orch-oa"
+    "@loom/cube": "file:../cube",
+    "@loom/orch": "file:../orch"
   }
 }

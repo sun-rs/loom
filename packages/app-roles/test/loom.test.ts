@@ -1,0 +1,425 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { cubeRuntimes, openHist, type CubeRegistry } from '@loom/cube';
+import { dispatchSessionAddress } from '@loom/orch';
+import { runCli } from '@loom/app-cli/cli';
+import { roleCore } from '@loom/app-roles';
+import { appP1Candidate, createLoomApp, type ProjectApproval, type Role, type RoleAction } from '@loom/app-roles/orchestrator';
+import { scriptedSession } from '../../orch-delivery/test/scripted.ts';
+
+const project = 'app-b';
+const charterSha256 = 'a'.repeat(64);
+const headless = { runtime: 'codex', mode: 'headless' } as const;
+const approval: ProjectApproval = { project, charterSha256, candidate: appP1Candidate, runtimes: { leader: headless, auditor: headless } };
+const currentCharterSha256 = () => charterSha256;
+const address = (nativeId: string) => ({ runtime: 'codex', nativeId });
+type Agent = ReturnType<typeof scriptedSession>;
+
+function fakeCube(history: ReturnType<typeof openHist>) {
+  const cube = cubeRuntimes({ history });
+  const listeners = new Set<Parameters<CubeRegistry['onSession']>[1]>();
+  cube.onSession = (_, listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+  return { cube, async open(agent: Agent) {
+    const key = { ...address(agent.session.id), openId: agent.openId };
+    const detach = await history.attach(agent.session, key);
+    const releases = [...listeners].map(listener => listener(key, agent.session, undefined));
+    return { ...agent.session, async dispose() {
+      releases.forEach(release => release());
+      detach();
+      await agent.session.dispose();
+    } };
+  } };
+}
+
+test('binds the single-project configuration before any role can open', async t => {
+  const history = openHist(':memory:');
+  const { cube, open } = fakeCube(history);
+  const options = { project, history, cube, approval: { ...approval, runtimes: undefined }, currentCharterSha256, delivery: { db: ':memory:' } };
+  assert.throws(() => createLoomApp({ ...options, project: 'another' }), /project approval/);
+  assert.throws(() => createLoomApp({ ...options, currentCharterSha256: () => undefined }), /stale/);
+  assert.throws(() => createLoomApp({ ...options, approval: { ...approval, charterSha256: 'b'.repeat(64) } }), /stale/);
+  assert.throws(() => createLoomApp({ ...options, approval: { ...approval, candidate: { ...appP1Candidate, app: 'old' } } }), /different candidate/);
+  for (const worker of [{ runtime: 'pi', mode: 'headless' }, { runtime: 'kimi', mode: 'unknown' }]) {
+    assert.throws(() => createLoomApp({ ...options, approval: { ...approval, runtimes: { worker } } as ProjectApproval }), /Unknown runtime capability/);
+  }
+  const app = createLoomApp(options);
+  t.after(async () => { try { await app.close(); } finally { history.close(); } });
+  assert.deepEqual(app.approved.roles, { leader: { runtime: 'claude', mode: 'tui' }, auditor: { runtime: 'claude', mode: 'tui' }, worker: headless });
+  assert.deepEqual(app.approved.wip, { normal: 3, max: 5 });
+  assert.equal(app.approved.authority, 'user');
+  assert.deepEqual(app.approved.candidate, appP1Candidate);
+  const agent = scriptedSession('wrong-runtime');
+  await assert.rejects(app.roles.start({ id: 'audit', role: 'auditor' }, selection => {
+    assert.deepEqual(selection, { runtime: 'claude', mode: 'tui' });
+    return open(agent);
+  }), /does not match project approval/);
+  assert.equal(agent.calls.length, 0);
+  assert.deepEqual(app.roles.show(), []);
+});
+
+test('authenticates the three approved roles, fences takeovers, and reopens the same Orch and Hist databases', { timeout: 8000 }, async t => {
+  const dir = realpathSync(mkdtempSync('/tmp/loom-app-b-'));
+  const due = Promise.withResolvers<string>();
+  const errors: unknown[] = [];
+  function boot() {
+    const history = openHist(join(dir, 'hist.sqlite'));
+    const { cube, open } = fakeCube(history);
+    const onError = (error: unknown) => { errors.push(error); };
+    const app = createLoomApp({ project, approval, currentCharterSha256, cube, history, delivery: { db: join(dir, 'orch.sqlite'), onError },
+      memory: { storageDir: dir }, oa: { directory: dir, sender: address('leader'), onError,
+        onEvent: event => { if (event.type === 'due') due.resolve(event.id); } } });
+    return { ...app, history, open, async shutdown() { try { await app.close(); } finally { history.close(); } } };
+  }
+  let app = boot();
+  t.after(async () => {
+    try { await app.shutdown(); assert.deepEqual(errors, []); }
+    finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  const run = app.core.createRun({ objective: 'Check role scope', coordinatorOrcaSessionId: dispatchSessionAddress(address('leader')) });
+  const otherRun = app.core.createRun({ objective: 'Separate scope' });
+  const task = app.core.createTask({ runId: run.id, spec: 'Verify a role input' });
+  const mail = app.core.insertMessage({ runId: run.id, from: dispatchSessionAddress(address('auditor')), to: `run:${run.id}`,
+    subject: 'Queued before launch', body: 'Follow the role startup' });
+
+  const roster = [['auditor', 'review'], ['leader', 'dispatch'], ['worker', 'report']] as const;
+  const agents = new Map<Role, Agent>();
+  const callers = new Map<Role, Awaited<ReturnType<typeof app.roles.start>>>();
+  for (const [role] of roster) {
+    const agent = scriptedSession(role, { complete: true });
+    agents.set(role, agent);
+    callers.set(role, await app.roles.start({ id: role, role, runId: run.id }, () => app.open(agent), `start ${role}`));
+    const binding = app.roles.who(callers.get(role));
+    assert.equal(binding?.role, role);
+    assert.equal(binding?.key.openId, agent.openId);
+    assert.equal(agent.writes[0]?.inputId, binding?.generation);
+    assert.equal(agent.writes[0]?.input, `${roleCore(role)}\n\nstart ${role}`);
+  }
+  assert.match(agents.get('leader')!.writes[1]?.input, /Queued before launch/);
+  assert.ok(app.memory && app.oa?.incidents);
+  assert.deepEqual(app.roles.escalationOf(address('leader')), [address('auditor')]);
+  assert.deepEqual(app.roles.escalationOf(address('auditor')), [address('leader')]);
+  const todo = app.oa.add({ owner: address('leader'), subject: 'Verify the incident route', delayMs: 0 });
+  assert.equal(await due.promise, todo.id);
+  assert.deepEqual(app.oa.incidents.list().find(incident => incident.subject === todo.id)?.route,
+    [address('leader'), address('auditor'), 'user']);
+  app.oa.done(todo.id, 'Verified');
+
+  const leader = callers.get('leader'), worker = callers.get('worker')!;
+  assert.throws(() => app.roles.dispatch(worker, run.id), /not authorized/);
+  assert.throws(() => app.roles.dispatch(leader, otherRun.id), /not authorized/);
+  await app.roles.dispatch(leader, run.id);
+  const dispatch = app.core.getDispatchContext(task.id)!;
+  assert.equal(dispatch.assignee_handle, dispatchSessionAddress(address('worker')));
+  const scope = { project, runId: run.id, taskId: task.id, dispatchId: dispatch.id };
+  for (const [role, allowed] of roster) {
+    for (const action of ['decision', 'review', 'dispatch', 'report'] as const)
+      assert.equal(app.roles.authorize(callers.get(role), action, scope), action === allowed);
+    assert.equal(app.roles.authorize(callers.get(role), allowed, { ...scope, project: 'outside' }), false);
+  }
+  const fake = { ...worker, argv: ['--from', 'super'], env: { LOOM_ROLE: 'super' }, generation: app.roles.who(worker)?.generation };
+  assert.equal(app.roles.who(fake), undefined);
+  assert.equal(app.roles.authorize(fake, 'decision', scope), false);
+  assert.equal(app.roles.authorize(worker, 'report', { ...scope, taskId: 'other' }), false);
+  await assert.rejects(app.roles.stop('worker'), /active dispatch/);
+  const report = { ...scope, outcome: 'succeeded' as const, result: 'verified', callerEvidence: worker };
+  assert.throws(() => app.roles.report({ ...report, callerEvidence: callers.get('auditor') }), /not authorized/);
+  assert.equal(app.roles.report(report).action, 'settled');
+
+  let incumbent = leader;
+  for (const hostFirst of [false, true]) {
+    const successor = scriptedSession(hostFirst ? 'leader-host-first' : 'leader-role-first', { complete: true });
+    const coordinatorOrcaSessionId = dispatchSessionAddress(address(successor.session.id));
+    const generation = app.core.getRun(run.id)!.consumer_generation + 1;
+    if (hostFirst) {
+      app.core.bindRun({ runId: run.id, coordinatorOrcaSessionId });
+      assert.equal(app.roles.who(incumbent), undefined);
+      assert.ok(!app.roles.show().some(({ role }) => role === 'leader'));
+      assert.throws(() => app.roles.dispatch(incumbent, run.id), /not authorized/);
+    }
+    const fresh = await app.roles.start({ id: 'leader', role: 'leader', runId: run.id }, () => app.open(successor));
+    const bound = app.core.getRun(run.id)!;
+    assert.equal(bound.coordinator_orca_session_id, coordinatorOrcaSessionId);
+    assert.equal(bound.consumer_generation, generation);
+    assert.throws(() => app.roles.dispatch(incumbent, run.id), /not authorized/);
+    assert.equal(app.roles.authorize(fresh, 'dispatch', scope), true);
+    incumbent = fresh;
+  }
+  const replaced = scriptedSession('worker-v2', { complete: true });
+  let disconnect!: () => Promise<void>;
+  const fresh = await app.roles.start({ id: 'worker', role: 'worker', runId: run.id }, async () => {
+    const session = await app.open(replaced);
+    disconnect = session.dispose;
+    return session;
+  });
+  assert.equal(app.roles.who(worker), undefined);
+  assert.equal(app.sessions.authenticateCaller(worker), undefined);
+  assert.equal(app.roles.authorize(fresh, 'report', scope), false);
+  await disconnect();
+  const sameAddress = scriptedSession('worker-v2', { complete: true });
+  const renewedInPlace = await app.roles.start({ id: 'worker', role: 'worker', runId: run.id }, () => app.open(sameAddress));
+  assert.notEqual(renewedInPlace.key.openId, fresh.key.openId);
+  assert.equal(app.roles.who(fresh), undefined);
+  assert.equal(app.roles.who(renewedInPlace)?.generation, sameAddress.writes[0].inputId);
+  await assert.rejects(app.roles.start({ id: 'fake', role: 'super' }, async () => assert.fail('unexpected open')), /not open/);
+  await assert.rejects(app.roles.start({ id: 'fake', role: 'auditor' }, async () => scriptedSession('unobserved').session), /observation/);
+  const refused = scriptedSession('refused', { before: () => ({ kind: 'rejected', code: 'busy', reason: 'fixture busy' }) });
+  await assert.rejects(app.roles.start({ id: 'refused', role: 'auditor' }, () => app.open(refused)), /not accepted/);
+  assert.equal(refused.calls.length, 1);
+  assert.equal(app.sessions.generation(address('refused'), refused.openId), 'needs-review');
+  assert.equal(app.roles.show().length, roster.length);
+
+  // Returning to the same address cannot reauthorize a caller from an earlier consumer generation.
+  app.core.bindRun({ runId: run.id });
+  app.core.bindRun({ runId: run.id, coordinatorOrcaSessionId: dispatchSessionAddress(incumbent!.key) });
+  assert.throws(() => app.roles.dispatch(incumbent, run.id), /not authorized/);
+  assert.equal(app.roles.who(incumbent), undefined);
+
+  const events = app.core.events.read();
+  assert.ok(events.some(event => event.objectId === mail.id && event.type === 'turn.completed'));
+  await app.shutdown();
+  app = boot();
+  assert.deepEqual(app.core.events.read(), events);
+  assert.equal(app.core.getDispatchContext(task.id)?.id, dispatch.id);
+  assert.equal(app.core.getTask(task.id)?.result, 'verified');
+  assert.equal(app.roles.show().length, 0);
+  const reopened = scriptedSession('worker-v2', { complete: true });
+  const renewed = await app.roles.start({ id: 'worker', role: 'worker', runId: run.id }, () => app.open(reopened));
+  assert.notEqual(renewed.key.openId, renewedInPlace.key.openId);
+  const forged: unknown = { key: renewedInPlace.key, generation: sameAddress.writes[0].inputId };
+  assert.equal(app.roles.who(renewedInPlace), undefined);
+  assert.equal(app.roles.who(forged), undefined);
+  const action: RoleAction = 'report';
+  assert.equal(app.roles.authorize(renewed, action, scope), false);
+  assert.equal(await app.roles.stop('worker'), true);
+  assert.equal(app.roles.who(renewed), undefined);
+});
+
+test('runs the card CLI with a fake runtime and durable dispatches, checks, handoffs and receipts', { timeout: 8000 }, async t => {
+  const dir = realpathSync(mkdtempSync('/tmp/loom-app-c-'));
+  const git = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '--initial-branch=fixture');
+  git('-c', 'user.name=Card fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'baseline', '--allow-empty');
+  const base = git('rev-parse', 'HEAD');
+  const errors: unknown[] = [];
+  let writePaths: string[] = [];
+  let effective = charterSha256;
+  function boot() {
+    const history = openHist(join(dir, 'hist.sqlite'));
+    const { cube, open } = fakeCube(history);
+    const onError = (error: unknown) => errors.push(error);
+    const app = createLoomApp({ project, approval, currentCharterSha256: () => effective, cube, history, workerCheckout: () => ({ cwd: dir, writePaths }),
+      delivery: { db: join(dir, 'orch.sqlite'), onError }, oa: { directory: dir, sender: address('lead'), cards: {}, onError } });
+    return { ...app, open, async shutdown() { try { await app.close(); } finally { history.close(); } } };
+  }
+  let app = boot();
+  t.after(async () => { try { await app.shutdown(); } finally { rmSync(dir, { recursive: true, force: true }); } });
+  const run = app.core.createRun({ objective: 'Card fixture', coordinatorOrcaSessionId: dispatchSessionAddress(address('lead')) });
+  const openLeader = () => app.roles.start({ id: 'lead', role: 'leader', runId: run.id },
+    () => app.open(scriptedSession('lead', { complete: true })));
+  let leader = await openLeader();
+  const cli = async (actor: unknown, ...args: string[]) => {
+    const output = await runCli(['card', ...args, '--json'], { card: app.cards(actor) });
+    assert.equal(output.stderr, '');
+    assert.ok(String(output.stdout).endsWith('\n'));
+    const data = JSON.parse(String(output.stdout));
+    assert.equal(output.exitCode, data.error ? 1 : 0, String(output.stdout));
+    return data;
+  };
+  const start = (id: string, spec = '验证证据') => ['start', id, '--spec', spec, '--path', join(dir, `${id}.md`),
+    '--cwd', dir, '--base', base, '--write-path', dir];
+  assert.equal((await cli(leader, ...start('CARD'))).state, 'open');
+  let refusal = true;
+  const agent = scriptedSession('builder', { complete: true, before: ({ input }) => {
+    if (input.includes('"taskId":"UNCERTAIN"')) return { kind: 'rejected', code: 'runtime_refused', reason: 'submit unproven' };
+    if (input.includes('"taskId":"LATE"') && refusal) {
+      refusal = false;
+      return { kind: 'rejected', code: 'busy', reason: 'zero write' };
+    }
+  } });
+  const openWorker = () => app.roles.start({ id: 'builder', role: 'worker', runId: run.id }, () => app.open(agent));
+  let worker = await openWorker();
+  const [first, replay] = await Promise.all([cli(leader, ...start('CARD')), cli(leader, ...start('CARD'))]);
+  const current = first.dispatchId ?? replay.dispatchId;
+  assert.ok(current);
+  assert.equal((await cli(leader, ...start('CARD'))).dispatchId, current);
+  assert.equal(agent.calls.filter(call => call.input.includes('[Orca task')).length, 1);
+  assert.match(agent.writes[1].input, /验证证据/);
+  assert.ok((await cli(leader, ...start('CARD', 'different'))).error);
+  assert.ok((await cli(leader, ...start('X'.repeat(100)))).error);
+  assert.equal(app.core.getTask('X'.repeat(100)), undefined);
+  assert.ok((await cli(leader, ...start('OTHER'), '--run', 'outside')).error);
+  assert.ok((await cli(leader, ...start('WRONG-PROJECT'), '--project', 'outside')).error);
+  assert.ok((await cli(worker, ...start('OTHER'))).error);
+  assert.ok((await cli({ ...worker }, 'check')).error);
+  assert.ok((await cli(leader, 'check', 'CARD')).error);
+
+  const receipt = 'DONE CARD\n验证通过\nLeftovers & deviations: none';
+  const report = (id: string, dispatch: string, body: string) => ['report', id, '--dispatch', dispatch, '--receipt', body];
+  const send = (id: string) => app.mail(worker)('send', { id, target: 'lead', body: '首检通过' });
+  await send(`${current}:card:check`);
+  const unchecked = await cli(leader, 'show', 'CARD');
+  assert.equal(unchecked.checked, false);
+  assert.match((await cli(worker, ...report('CARD', current, receipt))).error.message, /须通过首检/);
+  assert.deepEqual(await cli(leader, 'show', 'CARD'), unchecked);
+  await assert.rejects(send(`loom:card-check:${JSON.stringify([current, worker.key.openId])}`), { code: 'invalid-arguments' });
+  await app.shutdown();
+  app = boot();
+  leader = await openLeader();
+  worker = await openWorker();
+  assert.equal(app.core.getMessageById(`${current}:card:check`)?.type, 'status');
+  assert.match((await cli(worker, 'check')).error.message, /BLOCKED/);
+  assert.match((await cli(worker, ...report('CARD', current, receipt))).error.message, /须通过首检/);
+  assert.deepEqual(await cli(leader, 'show', 'CARD'), unchecked);
+  const blocked = 'BLOCKED CARD\n等待写入授权\nLeftovers & deviations: none';
+  assert.equal((await cli(worker, ...report('CARD', current, blocked))).receipt, blocked);
+  assert.equal(app.core.getTask('CARD')?.status, 'dispatched');
+  writePaths = [dir];
+  git('-c', 'user.name=Card fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'wrong baseline', '--allow-empty');
+  assert.match((await cli(worker, 'check')).error.message, /BLOCKED/);
+  git('checkout', '-q', '--detach', base);
+  assert.equal((await cli(worker, 'check')).checked, true);
+  assert.equal((await cli(worker, 'check', 'CARD')).checked, true);
+  const handoff = ['handoff', '--dispatch', current, '--wip', '完成主体', '--passed', 'RED', '--pending', 'GREEN', '--path', join(dir, 'wip.md')];
+  assert.deepEqual(await cli(worker, ...handoff), await cli(worker, ...handoff));
+  assert.equal((await cli(leader, 'show', 'CARD')).handoff.pending, 'GREEN');
+  assert.ok((await cli(worker, 'accept', 'CARD')).error);
+  assert.ok((await cli(leader, 'accept', 'CARD')).error);
+  assert.ok((await cli(worker, ...report('CARD', current, receipt + '\nextra'))).error);
+  const settled = await cli(worker, ...report('CARD', current, receipt));
+  assert.equal(settled.state, 'review');
+  assert.equal(settled.receipt, receipt);
+  assert.deepEqual(await cli(worker, ...report('CARD', current, receipt)), settled);
+  assert.equal((await cli(leader, 'accept', 'CARD')).closeReason, 'accepted');
+  assert.equal((await cli(leader, 'accept', 'CARD')).state, 'closed');
+  const human = await runCli(['card', 'show', 'CARD'], { card: app.cards(leader) });
+  assert.match(String(human.stdout), /验证通过\nLeftovers & deviations: none/);
+
+  const stale = await cli(leader, ...start('LATE'));
+  assert.equal(stale.dispatchStatus, 'failed');
+  assert.equal((await cli(leader, ...start('LATE'))).dispatchId, stale.dispatchId);
+  await app.roles.dispatch(leader, run.id);
+  const fresh = await cli(leader, 'show', 'LATE');
+  assert.notEqual(fresh.dispatchId, stale.dispatchId);
+  assert.equal(fresh.dispatchStatus, 'dispatched');
+  assert.ok((await cli(worker, 'check', 'LATE', '--dispatch', stale.dispatchId)).error);
+  assert.ok((await cli(worker, ...report('LATE', stale.dispatchId, receipt.replace('CARD', 'LATE')))).error);
+  assert.equal(app.core.getTask('LATE')?.status, 'dispatched');
+  assert.equal((await cli(worker, 'check')).checked, true);
+  assert.equal((await cli(worker, ...report('LATE', fresh.dispatchId, receipt.replace('DONE CARD', 'FAILED LATE')))).taskStatus, 'failed');
+
+  const unknown = await cli(leader, ...start('UNCERTAIN'));
+  assert.equal(unknown.state, 'needs-verification');
+  assert.deepEqual(await cli(leader, ...start('UNCERTAIN')), unknown);
+  assert.equal(agent.calls.filter(call => call.input.includes('"taskId":"UNCERTAIN"')).length, 1);
+  assert.equal((await cli(worker, 'check')).error.code, 'needs-verification');
+  await app.shutdown();
+  app = boot();
+  assert.ok((await cli(leader, 'show', 'CARD')).error);
+  leader = await openLeader();
+  assert.deepEqual(await cli(leader, ...start('UNCERTAIN')), unknown);
+  assert.equal((await cli(leader, 'show', 'CARD')).receipt, receipt);
+  assert.equal((await cli(leader, 'show', 'CARD')).checked, true);
+  assert.equal((await cli(leader, 'show', 'CARD')).closeReason, 'accepted');
+  effective = 'b'.repeat(64);
+  assert.match((await cli(leader, ...start('STALE'))).error.message, /当前角色会话/);
+  assert.equal(app.core.getTask('STALE'), undefined);
+  effective = charterSha256;
+  assert.ok((await cli(leader, ...start('STALE'))).error);
+  assert.deepEqual(errors, []);
+});
+
+test('invariant [persistence|idempotency] same Run mail and one consumer per answer', { timeout: 8000 }, async t => {
+  const dir = mkdtempSync('/tmp/loom-app-d-');
+  const errors: unknown[] = [];
+  const boot = () => {
+    const history = openHist(join(dir, 'hist.sqlite'));
+    const { cube, open } = fakeCube(history);
+    const app = createLoomApp({ project, approval, currentCharterSha256, cube, history, delivery: { db: join(dir, 'orch.sqlite'), onError: error => errors.push(error) } });
+    return { ...app, open, async shutdown() { try { await app.close(); } finally { history.close(); } } };
+  };
+  let app = boot();
+  t.after(async () => { try { await app.shutdown(); assert.deepEqual(errors, []); } finally { rmSync(dir, { recursive: true, force: true }); } });
+  const run = app.core.createRun({ objective: 'Mail fixture', coordinatorOrcaSessionId: dispatchSessionAddress(address('lead')) });
+  const outside = app.core.createRun({ objective: 'Other Run' });
+  const start = (role: 'leader' | 'worker', id: string, agent: Agent) =>
+    app.roles.start({ id, role, runId: run.id }, () => app.open(agent));
+  const lead = scriptedSession('lead', { complete: true, durable: true });
+  const agent = scriptedSession('worker', { complete: true });
+  const leader = await start('leader', 'lead-slot', lead);
+  const worker = await start('worker', 'worker', agent);
+  const peer = await start('worker', 'peer', scriptedSession('peer', { complete: true }));
+  const task = app.core.createTask({ runId: run.id, spec: 'First card' });
+  app.core.createTask({ runId: run.id, spec: 'Other card' });
+  await app.roles.dispatch(leader, run.id);
+  assert.ok(app.core.getDispatchContext(task.id));
+  assert.ok(app.core.findActiveDispatchForAssignee(dispatchSessionAddress(address('peer'))));
+  const cli = async (actor: unknown, verb: string, target: string, id: string, body: string, ...options: string[]) => {
+    const output = await runCli([verb, target, body, '--id', id, ...options, '--json'], { mail: app.mail(actor) });
+    const data = JSON.parse(String(output.stdout));
+    assert.deepEqual(output, { stdout: JSON.stringify(data) + '\n', stderr: '', exitCode: data.error ? 1 : 0 });
+    return data;
+  };
+  const seen = (id: string, type: string) => new Promise<void>(resolve => {
+    const cleanup = app.core.events.subscribe(check);
+    function check() {
+      if (!app.core.events.read().some(event => event.objectId === id && event.type === type)) return;
+      cleanup(); t.signal.removeEventListener('abort', cleanup); resolve();
+    }
+    t.signal.addEventListener('abort', cleanup, { once: true });
+    check();
+  });
+  const send = (body = '原信') => cli(worker, 'send', 'lead-slot', 'sent', body);
+  lead.start('busy');
+  assert.equal((await send()).status, 'queued');
+  await seen('sent', 'mail.accepted');
+  assert.equal((await send()).status, 'accepted');
+  const sent = lead.writes.find(write => write.input.includes('"messageId":"sent"'))!;
+  lead.echo(sent.inputId, sent.input);
+  await seen('sent', 'mail.received');
+  assert.equal((await send()).status, 'consumed');
+  lead.finish(sent.inputId);
+  await seen('sent', 'turn.completed');
+  lead.finish('busy');
+  assert.equal((await send()).status, 'turn completed');
+  assert.equal(lead.writes.filter(write => write.input.includes('"messageId":"sent"')).length, 1);
+  assert.equal((await send('不同正文')).error.code, 'idempotency_conflict');
+  assert.equal((await cli(worker, 'send', `run:${outside.id}`, 'outside', '不可投递')).error.code, 'mail_scope');
+  app.core.insertMessage({ id: 'foreign', runId: outside.id, from: `run:${outside.id}`, to: `run:${outside.id}`, subject: '异 Run' });
+  assert.equal((await cli(leader, 'reply', 'foreign', 'outside', '不可回复')).error.code, 'mail_scope');
+  assert.equal((await cli(worker, 'ask', 'peer', 'other-card', '越权发问')).error.code, 'mail_scope');
+  assert.equal((await cli({ ...worker }, 'send', 'lead-slot', 'forged', '未认证')).error.code, 'mail_scope');
+
+  const ask = (...options: string[]) => cli(worker, 'ask', 'lead-slot', 'q', '请确认', ...options);
+  const reply = (body = '已确认') => cli(leader, 'reply', 'q', 'answer', body);
+  assert.equal((await ask('--wait-ms', '10')).wait.timedOut, true);
+  assert.equal((await cli(peer, 'reply', 'q', 'wrong-answer', '越权答复')).error.code, 'mail_scope');
+  const answered = await reply();
+  assert.equal(answered.replyTo, 'q', JSON.stringify(answered));
+  await seen('answer', 'turn.completed');
+  const human = await runCli(['reply', 'q', '已确认', '--id', 'answer'], { mail: app.mail(leader) });
+  assert.deepEqual(human, { stdout: '邮件 answer · turn completed\n', stderr: '', exitCode: 0 });
+  assert.equal((await ask('--wait-ms', '100')).wait.deliveryStatus, 'consumed');
+  assert.equal(agent.writes.filter(write => write.input.includes('"messageId":"answer"')).length, 1);
+  assert.equal((await reply('不同答复')).error.code, 'answer_conflict');
+  assert.equal((await cli(worker, 'ask', 'lead-slot', 'q', '不同问题')).error.code, 'idempotency_conflict');
+  agent.start('busy');
+  const waiting = cli(worker, 'ask', 'lead-slot', 'q2', '等待答复', '--wait-ms', '1000');
+  await seen('q2', 'question.opened');
+  assert.equal((await cli(leader, 'reply', 'q2', 'answer2', '等待者先取')).replyTo, 'q2');
+  assert.equal((await waiting).wait.answer, '等待者先取');
+  await seen('answer2', 'mail.consumed');
+  agent.finish('busy');
+  assert.equal((await cli(leader, 'reply', 'sent', 'ordinary', '普通回复')).replyTo, 'sent');
+  await seen('ordinary', 'turn.completed');
+  assert.equal(agent.writes.filter(write => write.input.includes('"messageId":"answer2"')).length, 0);
+  const events = app.core.events.read();
+  await app.shutdown();
+  app = boot();
+  assert.deepEqual(app.core.events.read(), events);
+  const reopened = await start('leader', 'lead-slot', scriptedSession('lead', { complete: true }));
+  assert.equal((await cli(reopened, 'reply', 'q', 'answer', '已确认')).status, 'turn completed');
+  assert.equal(app.core.getMessageById('answer')?.reply_to, 'q');
+});

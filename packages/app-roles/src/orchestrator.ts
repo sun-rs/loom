@@ -1,6 +1,13 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createCubeMemory, type CubeMemoryOptions } from '@loom/app-memory/cube';
-import { createOrchestrator, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
-import type { IncidentOptions } from '@loom/orch-oa';
+import { cubeRuntimes, isTuiSession, type CubeRegistry } from '@loom/cube';
+import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
+import { roleCore } from '../lib/role-skill.mjs';
+import { cardCheckPrefix, mailCommands } from './mail.ts';
 
 export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from '@loom/app-memory/cube';
 
@@ -18,6 +25,8 @@ export function createAppOrchestrator({ memory, ...options }: AppOrchestratorOpt
   return { ...orch, memory: recall };
 }
 
+type OA = Exclude<AppOrchestratorOptions['oa'], false | undefined>;
+type IncidentOptions = Exclude<OA['incidents'], false | undefined>;
 type Address = Parameters<IncidentOptions['escalation']>[0];
 export type LoomIncidentOptions = Omit<IncidentOptions, 'escalation' | 'finalRecipient' | 'finalNotifier'> & {
   peer: Address | ((owner: Address) => Address);
@@ -28,4 +37,365 @@ export type LoomIncidentOptions = Omit<IncidentOptions, 'escalation' | 'finalRec
 export function loomIncidentOptions({ peer, super: supervisor, notifyUser, ...options }: LoomIncidentOptions): IncidentOptions {
   return { ...options, escalation: owner => [typeof peer === 'function' ? peer(owner) : peer, supervisor],
     finalRecipient: 'user', finalNotifier: notifyUser };
+}
+
+type Observe = Parameters<CubeRegistry['onSession']>[1];
+type Key = Readonly<Parameters<Observe>[0]>;
+type Session = Parameters<Observe>[1];
+type Sessions = NonNullable<Orchestrator['sessions']>;
+type Core = NonNullable<Orchestrator['core']>;
+type Caller = NonNullable<ReturnType<Sessions['bind']>>;
+type Report = Parameters<Core['settleWorkerReport']>[0];
+type LiveOrch = Required<Pick<Orchestrator, 'core' | 'sessions' | 'coordinator' | 'delivery'>>;
+const actions = { super: 'decision', auditor: 'review', leader: 'dispatch', worker: 'report' } as const;
+export type Role = keyof typeof actions;
+export type RoleAction = typeof actions[Role];
+type PilotRole = Exclude<Role, 'super'>;
+const runtimeIds = { codex: 'codex', agy: 'antigravity', claude: 'claude', opencode: 'opencode', kimi: 'kimi' } as const;
+type RoleRuntime = Readonly<{ runtime: keyof typeof runtimeIds; mode: 'headless' | 'tui' }>;
+export const appP1Candidate = Object.freeze({
+  integration: '627b3a7bc5dafa965b5a2523b51cbf02b19dfdb2',
+  app: '0ac9df7658fc3c4762723fe7b61bae4d5073f20b',
+});
+export type ProjectApproval = Readonly<{
+  project: string;
+  candidate: Readonly<Record<keyof typeof appP1Candidate, string>>;
+  charterSha256: string;
+  runtimes?: Readonly<Partial<Record<PilotRole, RoleRuntime>>>;
+}>;
+export type RoleSlot = { id: string } & ({ role: 'super' | 'auditor'; runId?: string } |
+  { role: 'leader' | 'worker'; runId: string });
+type Scope = { project: string; runId?: string; dispatchId?: string; taskId?: string };
+export type RoleBinding = Readonly<{ id: string; role: Role; project: string; runId?: string; key: Key; generation: string }>;
+type Active = { binding: RoleBinding; caller: Caller; session: Session; consumerGeneration?: number };
+type Pending = { keys: Key[]; ready: PromiseWithResolvers<boolean> };
+type Checkout = { cwd: string; writePaths: readonly string[] };
+type Checkpoint = Checkout & { base: string };
+type CardInput = { id?: string; project?: string; run?: string; dispatch?: string; path?: string; spec?: string;
+  cwd?: string; base?: string; 'write-path'?: string[]; wip?: string; passed?: string; pending?: string; receipt?: string };
+type CardView = { id: string; runId: string; dispatchId?: string; taskPath: string; state: string; checked: boolean;
+  taskStatus?: NonNullable<ReturnType<Core['getTask']>>['status']; dispatchStatus?: DispatchContextRow['status'];
+  closeReason: 'accepted' | 'dropped' | null; checkout?: Checkpoint; receipt?: string;
+  handoff?: Pick<CardInput, 'wip' | 'passed' | 'pending' | 'path'> };
+const cardSpec = '{"card":1,';
+const cardError = (message: string): never => { throw Object.assign(new Error(message), { name: 'CardCommandError' }); };
+const canonicalPaths = (paths: readonly string[]) => [...new Set(paths)].sort();
+
+function cardCheckMessage(dispatch: DispatchContextRow, checkout: Checkpoint) {
+  return { id: `${cardCheckPrefix}${JSON.stringify([dispatch.id, dispatch.process_incarnation])}`,
+    runId: dispatch.run_id, from: dispatch.assignee_handle, to: `run:${dispatch.run_id}`,
+    subject: `${dispatch.task_id} check`, body: JSON.stringify(checkout), senderDispatchId: dispatch.id, type: 'heartbeat' } as const;
+}
+
+export type LoomAppOptions = {
+  project: string;
+  approval: ProjectApproval;
+  currentCharterSha256: () => string | undefined;
+  cube?: CubeRegistry;
+  history: Exclude<AppOrchestratorOptions['history'], false>;
+  delivery: Omit<NonNullable<AppOrchestratorOptions['delivery']>, 'readyForDelivery'>;
+  memory?: Omit<CubeMemoryOptions, 'bindingFor' | 'project'> | false;
+  oa?: false | (Omit<OA, 'incidents'> & { incidents?: Omit<IncidentOptions, 'escalation' | 'finalRecipient'> | false });
+  workerCheckout?: (binding: RoleBinding) => Checkout | undefined;
+};
+
+async function awaitNativeIdle(session: Session) {
+  if (!isTuiSession(session) || session.nativeStatus().state === 'idle') return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const check = () => {
+    const state = session.nativeStatus().state;
+    if (state === 'idle' || state === 'closed' || 'released' in session.status().value) resolve();
+  };
+  const unsubscribe = session.rawEvents(check, session.cursor());
+  const timer = setTimeout(resolve, 10_000);
+  try { check(); await promise; } finally { clearTimeout(timer); unsubscribe(); }
+  if (session.nativeStatus().state !== 'idle') throw new Error('Role startup requires native idle');
+}
+
+export function createLoomApp({ project, approval, currentCharterSha256, history, cube = cubeRuntimes({ history }), delivery, oa, memory, workerCheckout }: LoomAppOptions) {
+  if (!project.trim() || approval?.project !== project || !/^[a-f0-9]{64}$/.test(approval.charterSha256))
+    throw new Error('Loom requires a project approval bound to a charter snapshot');
+  if (approval.candidate?.integration !== appP1Candidate.integration || approval.candidate.app !== appP1Candidate.app)
+    throw new Error('Project approval is for a different candidate');
+  const charterSha256 = approval.charterSha256;
+  const senior = { runtime: 'claude', mode: 'tui' } as const;
+  const configured: Record<PilotRole, RoleRuntime> = { leader: senior, auditor: senior, worker: { runtime: 'codex', mode: 'headless' } };
+  for (const [role, selection] of Object.entries(approval.runtimes ?? {})) {
+    if (!Object.hasOwn(configured, role)) throw new Error('Role is not open in this project');
+    if (!selection || !Object.hasOwn(runtimeIds, selection.runtime) ||
+        (selection.mode !== 'headless' && !(selection.mode === 'tui' && ['agy', 'claude'].includes(selection.runtime))))
+      throw new Error('Unknown runtime capability');
+    configured[role as PilotRole] = { runtime: selection.runtime, mode: selection.mode };
+  }
+  for (const selection of Object.values(configured)) {
+    const id = selection.mode === 'tui' ? 'tui' : runtimeIds[selection.runtime];
+    if (!cube.get(id) && !(id === 'codex' && cube.get('codex-hosted'))) throw new Error('Unknown runtime capability');
+    Object.freeze(selection);
+  }
+  const approved = Object.freeze({ project, charterSha256, candidate: appP1Candidate, authority: 'user' as const,
+    wip: Object.freeze({ normal: 3, max: 5 }), roles: Object.freeze(configured) });
+  let current = true;
+  const approvalCurrent = () => current && (current = currentCharterSha256() === charterSha256);
+  if (!approvalCurrent()) throw new Error('Project approval is stale');
+  const active = new Map<string, Active>();
+  const opening = new AsyncLocalStorage<Pending>();
+  const changing = new Map<string, Promise<unknown>>();
+  let closing: Promise<void> | undefined;
+  const scheduling = delivery.scheduling;
+  const app = createAppOrchestrator({ cube, history, delivery: { ...delivery, readyForDelivery(key) {
+    const pending = opening.getStore();
+    if (!pending) return Promise.resolve(false);
+    pending.keys.push(key);
+    return pending.ready.promise;
+  }, scheduling: { ...scheduling,
+    permitsWorker(runId, key) {
+      const actor = forKey(key);
+      return actor?.role === 'worker' && actor.runId === runId && (scheduling?.permitsWorker?.(runId, key) ?? true);
+    },
+  } }, oa: oa && { ...oa, incidents: oa.incidents === false ? false : {
+    ...oa.incidents, escalation: escalationOf, finalRecipient: 'user',
+  } }, memory: memory && { ...memory, project, bindingFor(key) {
+    const actor = forKey(key);
+    return actor && { sessionId: key.nativeId, principal: actor.id, role: actor.role, project };
+  } } });
+  const { core, sessions, coordinator, delivery: transport } = app;
+  if (!core || !sessions || !coordinator || !transport) throw new Error('Loom requires Orch delivery and history');
+  const live: LiveOrch = { core, sessions, coordinator, delivery: transport };
+
+  function coordinatedRun(runId: string, key: Key) {
+    return core!.getCoordinatedRun({ orcaSessionId: dispatchSessionAddress(key), paneKey: null, terminalHandle: null }, runId);
+  }
+  function who(evidence: unknown) {
+    if (closing || !approvalCurrent()) return;
+    const current = sessions!.authenticateCaller(evidence);
+    const entry = current && [...active.values()].find(({ caller }) => caller === current);
+    if (!entry || 'released' in entry.session.status().value) return;
+    const { binding, consumerGeneration } = entry;
+    if (binding.role === 'leader') {
+      const run = coordinatedRun(binding.runId!, binding.key);
+      if (!run || run.consumer_generation !== consumerGeneration) return;
+    }
+    return binding;
+  }
+  function forKey(key: Address & { openId?: string }) {
+    const match = [...active.values()].find(({ binding }) => binding.key.openId === key.openId &&
+      dispatchSessionAddress(binding.key) === dispatchSessionAddress(key));
+    return who(match?.caller);
+  }
+  function show(): RoleBinding[] {
+    return [...active.values()].flatMap(({ caller }) => who(caller) ?? []);
+  }
+  function authorize(evidence: unknown, action: RoleAction, scope: Scope): boolean {
+    const actor = who(evidence);
+    if (!actor || actions[actor.role] !== action || scope.project !== project ||
+        (actor.runId !== undefined && actor.runId !== scope.runId)) return false;
+    if (action !== 'report') return true;
+    const dispatch = scope.dispatchId && core!.getDispatchContextById(scope.dispatchId);
+    return Boolean(dispatch && dispatch.run_id === scope.runId && dispatch.task_id === scope.taskId &&
+      core!.getDispatchContext(dispatch.task_id)?.id === dispatch.id && dispatch.process_incarnation === actor.key.openId &&
+      dispatch.assignee_handle === dispatchSessionAddress(actor.key));
+  }
+  function escalationOf(owner: Address): Address[] {
+    const roster = show();
+    const origin = roster.find(({ key }) => dispatchSessionAddress(key) === dispatchSessionAddress(owner));
+    const candidates = roster.filter(actor => actor !== origin && (!origin?.runId || !actor.runId || actor.runId === origin.runId));
+    const peer = candidates.find(({ role }) => role === 'auditor') ?? candidates.find(({ role }) => role === 'leader');
+    return peer ? [{ runtime: peer.key.runtime, nativeId: peer.key.nativeId }] : [];
+  }
+  function assertReleasable(entry?: Active) {
+    if (entry && core!.findActiveDispatchForAssignee(dispatchSessionAddress(entry.binding.key))) {
+      throw new Error('Role has an active dispatch');
+    }
+  }
+  async function change<T>(id: string, action: () => Promise<T>) {
+    if (closing || changing.has(id)) throw new Error('Role slot is unavailable');
+    const work = Promise.resolve().then(() => {
+      if (closing) throw new Error('Loom app is closed');
+      return action();
+    });
+    changing.set(id, work);
+    try { return await work; } finally { changing.delete(id); }
+  }
+  async function release(entry: Active) {
+    assertReleasable(entry);
+    sessions!.unbind(entry.caller);
+    await entry.session.dispose();
+    active.delete(entry.binding.id);
+  }
+  function start({ id, role, runId }: RoleSlot, open: (selection: RoleRuntime) => Promise<Session>, input = ''): Promise<Caller> {
+    return change(id, async () => {
+      if (!approvalCurrent()) throw new Error('Project approval is stale');
+      if (!Object.hasOwn(approved.roles, role)) throw new Error('Role is not open in this project');
+      const selection = approved.roles[role as PilotRole];
+      const prior = active.get(id);
+      if (!id.trim() || ((role === 'leader' || role === 'worker') && !runId) || (runId !== undefined && !core!.getRun(runId))) {
+        throw new Error('Role slot is unavailable');
+      }
+      if (prior && (prior.binding.role !== role || prior.binding.runId !== runId)) throw new Error('Role slot scope changed');
+      assertReleasable(prior);
+      const generation = randomUUID(), prompt = [roleCore(role), input].filter(Boolean).join('\n\n');
+      const pending: Pending = { keys: [], ready: Promise.withResolvers<boolean>() };
+      let session: Session | undefined;
+      try {
+        session = await opening.run(pending, () => open(selection));
+        const [key] = pending.keys;
+        if (closing || pending.keys.length !== 1 || key.nativeId !== session.id) throw new Error('Missing current runtime observation');
+        await awaitNativeIdle(session);
+        if (!approvalCurrent()) throw new Error('Project approval is stale');
+        const matchesRuntime = selection.mode === 'tui'
+          ? key.runtime === 'tui' && isTuiSession(session) && session.nativeStatus().snapshot?.binding.profile === selection.runtime
+          : !isTuiSession(session) && (key.runtime === runtimeIds[selection.runtime] ||
+              (selection.runtime === 'codex' && key.runtime === 'codex-hosted'));
+        if (!matchesRuntime) throw new Error('Runtime observation does not match project approval');
+        const target = sessions!.resolveTarget(key, { openId: key.openId });
+        if (closing || target.kind !== 'live' || [...active.values()].some(entry => entry !== prior &&
+            dispatchSessionAddress(entry.binding.key) === dispatchSessionAddress(key))) throw new Error('Runtime observation is unavailable');
+        const sent = await session.prompt(prompt, { inputId: generation, origin: { kind: 'notification' } });
+        if (closing || sent.kind !== 'accepted') throw new Error('Role startup was not accepted');
+        if (!approvalCurrent()) throw new Error('Project approval is stale');
+        if (prior) await release(prior);
+        if (closing) throw new Error('App closed during role startup');
+        if (!approvalCurrent()) throw new Error('Project approval is stale');
+        const caller = sessions!.bind(target.target);
+        if (!caller) throw new Error('Runtime observation was replaced');
+        let consumerGeneration: number | undefined;
+        if (role === 'leader') {
+          const run = coordinatedRun(runId, caller.key) ??
+            core!.bindRun({ runId, coordinatorOrcaSessionId: dispatchSessionAddress(caller.key) });
+          if (!run) throw new Error('Run is unavailable');
+          consumerGeneration = run.consumer_generation;
+        }
+        active.set(id, { binding: Object.freeze({ id, role, runId, project, key: caller.key, generation }), caller, session, consumerGeneration });
+        pending.ready.resolve(true);
+        return caller;
+      } catch (error) { await session?.dispose(); throw error; }
+      finally { pending.ready.resolve(false); }
+    });
+  }
+  const roles = { start, show, who, authorize, escalationOf,
+    stop: (id: string) => change(id, async () => {
+      const entry = active.get(id);
+      if (entry) await release(entry);
+      return Boolean(entry);
+    }),
+    dispatch(evidence: unknown, runId: string): ReturnType<LiveOrch['coordinator']['tick']> {
+      if (!authorize(evidence, 'dispatch', { project, runId })) throw new Error('Role is not authorized to dispatch');
+      return coordinator.tick(runId);
+    },
+    report(params: Report): ReturnType<Core['settleWorkerReport']> {
+      const task = core.getTask(params.taskId);
+      if (!authorize(params.callerEvidence, 'report', { ...params, project, runId: task?.run_id })) throw new Error('Role is not authorized to report');
+      if (task?.spec.startsWith(cardSpec)) cardError('任务卡需要通过原卡提交三行回执。');
+      return core.settleWorkerReport(params);
+    },
+  };
+  const cards = (evidence: unknown) => async (verb: string, input: CardInput): Promise<CardView> => {
+    const store = app.oa?.cards ?? cardError('任务卡未启用。');
+    const actor = who(evidence) ?? cardError('需要当前角色会话。');
+    const runId = input.run ?? actor.runId ?? cardError('需要 Run ID。');
+    if ((actor.runId && actor.runId !== runId) || (input.project !== undefined && input.project !== project))
+      cardError('任务卡超出会话授权范围。');
+    const address = dispatchSessionAddress(actor.key);
+    const id = input.id ?? core.findActiveDispatchForAssignee(address)?.task_id ?? cardError('需要任务 ID。');
+    if (verb === 'start') {
+      const { cwd, base, path, spec, 'write-path': paths } = input;
+      if (!/^\S+$/.test(id) || !cwd || !base || !path || !spec?.trim() || !paths?.length || ![cwd, path, ...paths].every(p => p === resolve(p)) ||
+          !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw cardError('开卡需要绝对路径、固定基线、可写范围和任务正文。');
+      const taskSpec = `${JSON.stringify({ card: 1, cwd, base, writePaths: canonicalPaths(paths), taskPath: path })}\n${spec}`;
+      core.transaction(() => {
+        if (!authorize(evidence, 'dispatch', { project, runId }) || !core.getCoordinatedRun({ orcaSessionId: address, terminalHandle: null, paneKey: null }, runId))
+          cardError('只有当前 Run 的协调 Leader 可以开卡。');
+        const prior = core.getTask(id);
+        const card = store.show(id);
+        if (!prior && !card) {
+          core.createTask({ id, runId, taskTitle: id, spec: taskSpec });
+          store.add({ id, runId, title: id, taskPath: path, owner: actor.key });
+        } else if (!card || prior?.run_id !== runId || prior.spec !== taskSpec || dispatchSessionAddress(card.owner) !== address) {
+          cardError('卡 ID 已用于另一份任务或另一位负责人。');
+        }
+      });
+      if (!core.getDispatchContext(id) && store.show(id)?.state !== 'closed') await coordinator.tick(runId, id);
+      if (who(evidence) !== actor) cardError('发起会话已变更，请查询派发回执。');
+    }
+    const task = core.getTask(id);
+    const card = store.show(id);
+    if (!task || !card || task.run_id !== runId) throw cardError('当前 Run 中没有这张卡。');
+    const dispatch = core.getDispatchContext(id);
+    const dispatchId = dispatch?.id;
+    const work = { project, runId, taskId: id, dispatchId: input.dispatch ?? dispatchId };
+    const assigned = authorize(evidence, 'report', work);
+    if ((actor.role === 'worker' || verb === 'check') && !assigned) cardError('卡或派发不属于当前 Worker 会话。');
+    const checkout = task.spec.startsWith(cardSpec) ? JSON.parse(task.spec.split('\n', 1)[0]) as Checkpoint : undefined;
+    const hasCardCheck = () => {
+      const current = core.getDispatchContext(id);
+      if (!checkout || !current || current.id !== dispatchId || current.run_id !== runId) return false;
+      const expected = cardCheckMessage(current, checkout);
+      const message = core.getMessageById(expected.id);
+      return message?.type === expected.type && message.run_id === expected.runId && message.from_handle === expected.from &&
+        message.to_handle === expected.to && message.subject === expected.subject && message.body === expected.body &&
+        message.sender_dispatch_id === expected.senderDispatchId;
+    };
+    const record = (kind: string, body: string, type: 'handoff' | 'status') => core.transaction(() => {
+      if (!authorize(evidence, 'report', work)) cardError('卡或派发已变更。');
+      const messageId = `${dispatchId}:card:${kind}`;
+      if (!core.getMessageById(messageId) && !['pending', 'dispatched'].includes(core.getDispatchContext(id)?.status ?? '')) cardError('派发已结束。');
+      return core.insertMessage({ id: messageId, runId: task.run_id, from: address, to: `run:${runId}`,
+        subject: `${id} ${kind}`, body, senderDispatchId: dispatchId, type });
+    });
+    if (verb === 'check' && dispatch?.status !== 'pending') {
+      if (dispatch?.status !== 'dispatched' || !checkout) throw cardError('首检需要当前在途派发和固定卡面。');
+      try {
+        const actual = workerCheckout?.(actor);
+        if (!actual || realpathSync(actual.cwd) !== checkout.cwd ||
+            JSON.stringify(canonicalPaths(actual.writePaths)) !== JSON.stringify(checkout.writePaths) ||
+            execFileSync('/usr/bin/git', ['rev-parse', '--show-toplevel', 'HEAD'], { cwd: actual.cwd, encoding: 'utf8',
+              env: {}, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trimEnd() !== `${checkout.cwd}\n${checkout.base}`) throw new Error();
+      } catch { cardError('首检未通过，请停工并提交 BLOCKED。'); }
+      core.transaction(() => {
+        const current = core.getDispatchContext(id);
+        if (current?.status !== 'dispatched' || !authorize(evidence, 'report', work)) throw cardError('卡或派发已变更。');
+        core.insertMessage(cardCheckMessage(current, checkout));
+      });
+    } else if (verb === 'report' || verb === 'handoff') {
+      if (!assigned || !input.dispatch) cardError('需指定当前 Worker 的派发 ID。');
+      const { wip, passed, pending, receipt } = input;
+      if (verb === 'handoff') {
+        if (![wip, passed, pending, input.path].every(value => value?.trim() && Buffer.byteLength(value) <= 2048))
+          cardError('交接需要 WIP、已通过项、待验收项和制品路径。');
+        record('handoff', JSON.stringify({ wip, passed, pending, path: input.path }), 'handoff');
+      } else {
+        const [head, summary, leftovers, extra] = (receipt ?? '').replace(/\r?\n$/, '').split(/\r?\n/);
+        const [outcome, taskId] = head.split(' ');
+        if (taskId !== id || head !== `${outcome} ${id}` || !['DONE', 'FAILED', 'BLOCKED'].includes(outcome) ||
+            !summary?.trim() || !/^Leftovers & deviations: \S.*$/.test(leftovers ?? '') || extra !== undefined) cardError('回执必须使用原卡三行格式。');
+        core.transaction(() => {
+          if (outcome === 'BLOCKED') return record('blocked', receipt!, 'status');
+          if (!hasCardCheck()) cardError('提交结果前须通过首检。');
+          record('result', receipt!, 'status');
+          const result = core.settleWorkerReport({ taskId: id, dispatchId: input.dispatch!,
+            callerEvidence: evidence, outcome: outcome === 'DONE' ? 'succeeded' : 'failed', result: receipt! });
+          if (result.action === 'rejected') cardError(result.reason);
+        });
+      }
+    } else if (verb === 'accept') {
+      if (!authorize(evidence, 'dispatch', work) || dispatchSessionAddress(card.owner) !== address ||
+          !['review', 'closed'].includes(card.state) || card.closeReason === 'dropped') cardError('只有负责人可验收当前已完成的派发。');
+      store.close(id, 'accepted', actor.key);
+    }
+    const current = store.show(id)!;
+    const dispatchStatus = dispatchId ? core.getDispatchContextById(dispatchId)?.status : undefined;
+    const checked = hasCardCheck();
+    const handoff = dispatchId && core.getMessageById(`${dispatchId}:card:handoff`)?.body;
+    const blocked = dispatchId && core.getMessageById(`${dispatchId}:card:blocked`)?.body;
+    return { id, runId, dispatchId, taskPath: card.taskPath, state: dispatchStatus === 'pending' ? 'needs-verification' : current.state,
+      taskStatus: core.getTask(id)?.status, dispatchStatus, closeReason: current.closeReason, checkout, checked, handoff: handoff && JSON.parse(handoff),
+      receipt: core.getTask(id)?.result ?? blocked };
+  };
+  const mailLifetime = new AbortController();
+  return Object.assign(app, live, { approved, roles, cards, mail: mailCommands(core, app.oa, roles, mailLifetime.signal), close: () => closing ??= (async () => {
+    mailLifetime.abort();
+    await Promise.allSettled(changing.values());
+    try { await transport.close(); }
+    finally { const entries = [...active.values()]; active.clear(); await Promise.all(entries.map(({ session }) => session.dispose())); }
+  })() });
 }
