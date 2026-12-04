@@ -122,14 +122,14 @@ writeFileSync('UPSTREAM.json', JSON.stringify(upstream, null, 2) + '\n');
 JS
 fi
 
-# Build the holder bundles and Cube declarations before testing their consumers.
+# Build the holder bundles, Cube declarations, and orch-core before their consumers.
 ordered=()
-for name in pty-holder-protocol pty-holder pty-holder-write pty-holder-mirror cube orch; do
+for name in pty-holder-protocol pty-holder pty-holder-write pty-holder-mirror cube orch-core orch; do
   ordered+=("packages/$name/package.json")
 done
 for manifest in packages/*/package.json; do
   case "${manifest%/package.json}" in
-    packages/pty-holder-protocol|packages/pty-holder|packages/pty-holder-write|packages/pty-holder-mirror|packages/cube|packages/orch) continue ;;
+    packages/pty-holder-protocol|packages/pty-holder|packages/pty-holder-write|packages/pty-holder-mirror|packages/cube|packages/orch-core|packages/orch) continue ;;
   esac
   ordered+=("$manifest")
 done

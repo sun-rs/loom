@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict'
+import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import { OrchestrationDb, OrchestrationError } from '@loom/orch-core'
+
+function temporaryDatabasePath(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'loom-orch-core-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  return join(directory, 'orch.sqlite')
+}
+
+test('invariant [persistence] migrations install only the local v1 schema and reopen committed data', t => {
+  const path = temporaryDatabasePath(t)
+  const first = new OrchestrationDb(path)
+  let task
+  try {
+    const run = first.createRun({ objective: 'Reopen this Run' })
+    task = first.createTask({ runId: run.id, id: 'review', spec: 'Review results' })
+    first.updateTaskStatus(task.id, 'completed', 'Accepted')
+    assert.equal(first.db.pragma('journal_mode', { simple: true }), 'wal')
+    assert.equal(first.db.pragma('user_version', { simple: true }), 1)
+    assert.deepEqual(first.db.prepare(
+      "SELECT name FROM sqlite_schema WHERE type IN ('table', 'trigger') ORDER BY name"
+    ).all().map(row => row.name), ['runs', 'tasks'])
+  } finally {
+    first.close()
+  }
+
+  if (process.platform !== 'win32') chmodSync(path, 0o644)
+  const reopened = new OrchestrationDb(path)
+  try {
+    assert.equal(reopened.getRun(task.run_id).consumer_generation, 1)
+    assert.equal(reopened.getTask(task.id).result, 'Accepted')
+    assert.deepEqual(reopened.listTasks({ runId: task.run_id }).map(row => row.id), [task.id])
+    if (process.platform !== 'win32') {
+      for (const file of [path, `${path}-wal`, `${path}-shm`]) {
+        assert.equal(statSync(file).mode & 0o777, 0o600)
+      }
+    }
+  } finally {
+    reopened.close()
+  }
+})
+
+test('invariant [persistence] failed migration rolls back DDL and leaves the old version', t => {
+  const path = temporaryDatabasePath(t)
+  const fixture = new DatabaseSync(path)
+  fixture.exec("CREATE TABLE tasks(payload); INSERT INTO tasks VALUES ('original')")
+  fixture.close()
+
+  assert.throws(() => new OrchestrationDb(path), /table tasks already exists/)
+  const check = new DatabaseSync(path)
+  try {
+    assert.equal(check.prepare('PRAGMA user_version').get().user_version, 0)
+    assert.equal(check.prepare('SELECT payload FROM tasks').get().payload, 'original')
+    assert.equal(check.prepare("SELECT name FROM sqlite_schema WHERE name = 'runs'").get(), undefined)
+    check.exec('DROP TABLE tasks; PRAGMA user_version = 2')
+  } finally {
+    check.close()
+  }
+  assert.throws(() => new OrchestrationDb(path), /Unsupported orch-core schema version: 2/)
+})
+
+test('invariant [persistence] nested writes roll back to their savepoint and the outer write owns commit', () => {
+  const db = new OrchestrationDb(':memory:')
+  const other = new OrchestrationDb(':memory:')
+  try {
+    let savedRunId
+    db.transaction(() => {
+      const run = db.createRun({ objective: 'Outer batch' })
+      savedRunId = run.id
+      assert.throws(() => db.transaction(() => {
+        db.createTask({ runId: run.id, id: 'nested', spec: 'Rollback' })
+        throw new Error('abort nested')
+      }), /abort nested/)
+      assert.equal(db.getTask('nested'), undefined)
+      db.createTask({ runId: run.id, id: 'kept', spec: 'Commit' })
+    })
+    assert.equal(db.getTask('kept').run_id, savedRunId)
+    assert.equal(other.getRun(savedRunId), undefined)
+
+    assert.throws(() => db.transaction(() => {
+      db.updateTaskStatus('kept', 'completed')
+      db.createRun({ objective: 'Rollback both mutations' })
+      throw new Error('abort outer')
+    }), /abort outer/)
+    assert.equal(db.getTask('kept').status, 'ready')
+    assert.deepEqual(db.listRuns().runs.map(run => run.id), [savedRunId])
+
+    assert.throws(() => db.transaction(async () => {
+      assert.fail('async callback executed')
+    }), /must be synchronous/)
+    assert.equal(db.db.isTransaction, false)
+  } finally {
+    other.close()
+    db.close()
+  }
+})
+
+test('Run binding fences the previous generation across file connections', t => {
+  const path = temporaryDatabasePath(t)
+  const writer = new OrchestrationDb(path)
+  const reader = new OrchestrationDb(path)
+  try {
+    const pane = 'tab-old:cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    const binding = { coordinatorHandle: 'term-1', coordinatorPaneKey: pane }
+    const first = writer.createRun({ objective: 'First Run', ...binding })
+    const second = writer.createRun({ objective: 'Second Run' })
+    assert.equal(reader.getCurrentRunForPane(
+      'tab-new:cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    ).id, first.id)
+
+    const bound = writer.bindRun({ runId: second.id, ...binding })
+    assert.equal(bound.consumer_generation, second.consumer_generation + 1)
+    assert.equal(reader.getRun(first.id).coordinator_pane_key, null)
+    assert.throws(() => reader.requireCurrentConsumer(first.id, first.consumer_generation),
+      { name: 'OrchestrationError', code: 'consumer_fenced' })
+    assert.equal(reader.requireCurrentConsumer(second.id, bound.consumer_generation).id, second.id)
+    assert.equal(writer.bindRun({ runId: second.id, ...binding }).consumer_generation,
+      bound.consumer_generation)
+
+    const structured = writer.bindRun({ runId: second.id, coordinatorOrcaSessionId: 'session-1' })
+    assert.equal(structured.coordinator_orca_session_id_generation, structured.consumer_generation)
+    assert.equal(structured.consumer_generation, bound.consumer_generation + 1)
+    const released = writer.bindRun({ runId: second.id })
+    assert.equal(released.coordinator_orca_session_id, null)
+    assert.equal(released.consumer_generation, structured.consumer_generation + 1)
+  } finally {
+    reader.close()
+    writer.close()
+  }
+})
+
+test('Task creation and dependency promotion stay within their Run', () => {
+  const db = new OrchestrationDb(':memory:')
+  try {
+    const { id: runId } = db.createRun({ objective: 'Build' })
+    const { id: otherRunId } = db.createRun({ objective: 'Publish' })
+    const first = db.createTask({ runId, id: '', spec: 'Compile' })
+    const second = db.createTask({ runId, spec: 'Check' })
+    const joined = db.createTask({
+      runId, parentId: first.id, spec: 'Package', deps: [first.id, second.id]
+    })
+    const downstream = db.createTask({ runId, spec: 'Verify package', deps: [joined.id] })
+    const unrelated = db.createTask({ runId: otherRunId, spec: 'Publish' })
+
+    assert.throws(() => db.createTask({ runId: otherRunId, spec: 'Wrong parent', parentId: first.id }),
+      /Parent task .* must belong to run/)
+    assert.throws(() => db.createTask({ runId: otherRunId, spec: 'Wrong dependency', deps: [first.id] }),
+      /Dependency task .* must belong to run/)
+    assert.throws(() => db.createTask({ runId: 'unknown', spec: 'Wrong Run' }), /Run not found/)
+    assert.throws(() => db.updateTaskStatus(first.id, 'dispatched'),
+      error => error instanceof OrchestrationError && error.code === 'task_not_startable')
+
+    db.updateTaskStatus(first.id, 'completed')
+    db.updateTaskStatus(second.id, 'failed')
+    assert.deepEqual(db.listTasks({ runId, status: 'pending' }).map(task => task.id),
+      [joined.id, downstream.id])
+    db.updateTaskStatus(second.id, 'completed')
+    assert.deepEqual(db.listTasks({ runId, ready: true }).map(task => task.id), [joined.id])
+    db.updateTaskStatus(joined.id, 'completed')
+    assert.deepEqual(db.listTasks({ runId, ready: true }).map(task => task.id), [downstream.id])
+    assert.deepEqual(db.listTasks({ runId: otherRunId }).map(task => task.id), [unrelated.id])
+    assert.equal(db.createTask({ runId, spec: 'After completion', deps: [first.id] }).status, 'ready')
+  } finally {
+    db.close()
+  }
+})
+
+test('invariant [idempotency] a duplicate business ID cannot replace its row and updates keep its identity', () => {
+  const db = new OrchestrationDb(':memory:')
+  try {
+    const { id: runId } = db.createRun({ objective: 'Original' })
+    const { id: otherRunId } = db.createRun({ objective: 'Other' })
+    assert.throws(() => db.insertRunRow(runId, { objective: 'Overwrite' }), /UNIQUE constraint failed/)
+    assert.equal(db.getRun(runId).objective, 'Original')
+
+    const task = db.createTask({ id: 'card-01', runId, spec: 'Original work' })
+    db.updateTaskStatus(task.id, 'completed', 'first result')
+    for (const target of [runId, otherRunId]) {
+      assert.throws(() => db.createTask({ id: task.id, runId: target, spec: 'Overwrite' }),
+        /UNIQUE constraint failed/)
+    }
+    const rewritten = db.updateTaskStatus(task.id, 'completed', 'amended result')
+    assert.deepEqual(db.updateTaskStatus(task.id, 'completed'), rewritten)
+    assert.equal(rewritten.result, 'amended result')
+    assert.equal(rewritten.spec, task.spec)
+    assert.equal(rewritten.created_at, task.created_at)
+    assert.deepEqual(db.listTasks({ runId }), [rewritten])
+    assert.deepEqual(db.listTasks({ runId: otherRunId }), [])
+  } finally {
+    db.close()
+  }
+})
+
+test('invariant [retry] failure during promotion rolls back the completion and allows retry', () => {
+  const db = new OrchestrationDb(':memory:')
+  try {
+    const { id: runId } = db.createRun({ objective: 'Atomic promotion' })
+    const first = db.createTask({ runId, spec: 'Compile' })
+    const child = db.createTask({ runId, spec: 'Package', deps: [first.id] })
+    db.db.exec(`
+      CREATE TRIGGER reject_promotion BEFORE UPDATE OF status ON tasks
+      WHEN OLD.status = 'pending' AND NEW.status = 'ready'
+      BEGIN SELECT RAISE(ABORT, 'forced promotion failure'); END;
+    `)
+    assert.throws(() => db.updateTaskStatus(first.id, 'completed', 'Compiled'), /forced promotion failure/)
+    assert.deepEqual(db.getTask(first.id), first)
+    assert.deepEqual(db.getTask(child.id), child)
+
+    db.db.exec('DROP TRIGGER reject_promotion')
+    db.updateTaskStatus(first.id, 'completed', 'Compiled')
+    assert.equal(db.getTask(child.id).status, 'ready')
+  } finally {
+    db.close()
+  }
+})

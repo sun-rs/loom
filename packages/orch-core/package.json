@@ -1,0 +1,25 @@
+{
+  "name": "@loom/orch-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=24" },
+  "exports": {
+    ".": {
+      "types": "./dist/types/src/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "npm run build && npm run check:consumer && vitest run upstream && node --test test/*.test.mjs",
+    "check:consumer": "tsc --noEmit --module NodeNext --strict test/consumer.mts"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "esbuild": "0.27.3",
+    "typescript": "5.9.3",
+    "vitest": "5.1.0"
+  }
+}
