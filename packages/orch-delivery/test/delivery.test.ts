@@ -244,6 +244,79 @@ if (crashDir) {
     assert.equal(agent.writes.length, 1);
   });
 
+  test('failed draft recovery stalls the recipient until the held mail is reconciled', options, async t => {
+    const f = fixture(directoryFor(t));
+    t.after(f.close);
+    const agent = scriptedSession(key.nativeId, { before: () => agent.calls.length === 1 ? {
+      kind: 'rejected', code: 'runtime_refused', reason: 'submit_preflight_failed_draft_unconfirmed',
+      native: { write: { paste: { outcome: 'full' }, submit: { outcome: 'zero' } } },
+    } : undefined });
+    const errors: unknown[] = [];
+    f.db.db.exec(`CREATE TRIGGER reject_stall BEFORE INSERT ON orch_events
+      WHEN json_extract(NEW.value, '$.type') = 'mail.stalled'
+      BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END`);
+    const stopFirst = await f.attach(agent, key, 100, error => errors.push(error));
+    const first = insert(f.db);
+    await until(t, () => errors.length > 0);
+    await stopFirst();
+    assert.deepEqual(types(f.events()), []);
+    f.db.db.exec('DROP TRIGGER reject_stall');
+    const detach = await f.attach(agent);
+    const stalled = await until(t, () => f.events().find(e => e.type === 'mail.stalled'));
+    assert.equal(stalled.status, 'stalled');
+    assert.equal(stalled.reason, 'submit_preflight_failed_draft_unconfirmed');
+    await detach();
+    const other = { ...key, nativeId: 'other-recipient' };
+    const otherAgent = scriptedSession(other.nativeId);
+    const otherRun = f.db.createRun({ objective: 'other', coordinatorHandle: dispatchSessionAddress(other) });
+    for (const [id, runId, to] of [['next', first.run_id, first.to_handle], ['other', otherRun.id, `run:${otherRun.id}`]]) {
+      f.db.insertMessage({ id, runId, from: first.from_handle, to, subject: id });
+    }
+    await f.attach(agent);
+    await f.attach(otherAgent, other);
+    await until(t, () => otherAgent.writes[0]);
+    assert.equal(agent.calls.length, 1);
+    assert.equal(f.db.getMessageById('next')?.delivered_at, null);
+
+    agent.run(agent.calls[0].inputId, agent.calls[0].input);
+    await until(t, () => f.events('next').find(e => e.type === 'mail.accepted'));
+    assert.equal(f.events().filter(e => e.type === 'mail.stalled').length, 1);
+    assert.equal(f.db.getMessageById(first.id)?.read, 1);
+  });
+
+  test('approval admission refusal leaves mail unread and unaccepted', options, async t => {
+    const directory = directoryFor(t);
+    const f = fixture(directory);
+    const address = { ...key, runtime: 'tui' };
+    const path = join(directory, 'transcript.jsonl');
+    writeFileSync(path, '');
+    const host = new MockPtyHost({ coreId: 'mail', address: key.nativeId, createdMs: 1, pid: 1,
+      programEpoch: 'fixture', nativeId: key.nativeId, profile: 'agy', cwd: directory }, path);
+    const session = createTuiSession(host, { id: 'agy', decode: () => null });
+    const binding = { ...address, openId: session.openId };
+    const detach = await f.history.attach(session, binding);
+    const transport = cubeMailTransport(f.history, { key: binding, session });
+    let refused: string | undefined;
+    const stop = connectStructuredMail(f.db, { ...transport, send(attempt) {
+      if (!refused) host.advance('blocked', { approval: { summary: 'git status' } });
+      return transport.send(attempt);
+    } }, { retryMs: 20, onRefused: inputId => { refused = inputId; } });
+    t.after(async () => { detach(); await stop(); await session.dispose(); await f.close(); });
+    const message = insert(f.db, address);
+    const first = await until(t, () => refused);
+    assert.equal(transport.available(), false);
+    assert.equal(host.writes.length, 0);
+    assert.deepEqual(types(f.events()), []);
+    assert.equal(f.db.getMessageById(message.id)?.delivered_at, null);
+    assert.equal(f.db.getMessageById(message.id)?.read, 0);
+    assert.equal(f.db.getStructuredMailSend(message.to_handle, message.id), undefined);
+
+    host.advance('idle', { approval: undefined });
+    const accepted = await until(t, () => f.events().find(e => e.type === 'mail.accepted'));
+    assert.notEqual(accepted.attemptId, first);
+    assert.deepEqual(host.writes.map(write => write.kind), ['paste', 'submit']);
+  });
+
   test('rolls back mailbox acceptance if its outbox write fails', options, async t => {
     const f = fixture(directoryFor(t));
     t.after(f.close);

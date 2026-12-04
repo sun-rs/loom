@@ -19,3 +19,7 @@ Orca 固定提交 `665ee162a15a52f8238d81194b4689cdb9895ab6`。MIT 许可和版�
 ## PILOT-FIX-1 清稿回执胶水
 
 `channel.mjs` 将全写 paste、Enter 零写并已核验清稿的结果接到既有发送失败结算。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)
+
+## APP-P2-CUBE 队首停滞
+
+全写 paste、Enter 零写且清稿未确认时，通道从直接回执或 Hist 重放恢复停滞原因。orch-core 沿用冻结预约及事务 outbox，以收件地址和队首尝试发出 `mail.stalled`，由既有 OA 故障源升级。未对账的停滞预约阻止向该会话登记下一次投递。完成对账或处置预约后，队列可继续。审批准入拒绝走已证实零写的可重排路径。 [审批事实及胶水统计](../tui-runtime/PROVENANCE.md)

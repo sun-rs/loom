@@ -12,7 +12,7 @@ export { MockPtyHost } from './mock-pty-host.ts';
 export { createTuiSession } from './session.ts';
 export type * from './pty-host.ts';
 export type * from './profile.ts';
-export type { TuiSession, TuiControlOutcome, TuiCoverage, TuiCursor,
+export type { TuiSession, TuiControlOutcome, TuiCoverage, TuiCursor, TuiApprovalFact,
   TuiInputReceipt, TuiInputResolution, TuiInputStatus, TuiTurnResult } from './session.ts';
 export type { TranscriptWatermark } from './transcript.ts';
 
