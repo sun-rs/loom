@@ -36,7 +36,8 @@ function book() {
 const send = row => backend.stdin.write(JSON.stringify(row) + '\n');
 const emit = row => process.stdout.write(JSON.stringify(row) + '\n');
 const refusal = (id, message) => emit({ id, error: { code: -32602, message } });
-const allowed = new Set(['initialize', 'initialized', 'thread/start', 'thread/read', 'turn/start', 'turn/interrupt', 'thread/unsubscribe', 'account/rateLimits/read']);
+const allowed = new Set(['initialize', 'initialized', 'thread/start', 'thread/read', 'thread/queue/add',
+  'turn/start', 'turn/interrupt', 'thread/unsubscribe', 'account/rateLimits/read']);
 let verified = false, used = 0, openId, thread;
 const accountId = 'pilot-account-admission';
 const held = [];
@@ -54,7 +55,7 @@ function admit(row) {
     if (openId !== undefined || params.cwd !== cwd || params.model !== codexModel) return refusal(id, 'Pilot thread cwd or Sol model mismatch');
     openId = id;
   }
-  if (method === 'turn/start' && (params.threadId !== thread || !thread ||
+  if ((method === 'turn/start' || method === 'thread/queue/add') && (params.threadId !== thread || !thread ||
     params.model && params.model !== codexModel || params.effort && params.effort !== 'medium' || !book()))
     return refusal(id, 'Pilot thread, model, reasoning effort or budget mismatch');
   send(row);
