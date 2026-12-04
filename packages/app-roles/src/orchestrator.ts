@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, sep } from 'node:path';
 import { createCubeMemory, type CubeMemoryOptions } from '@loom/app-memory/cube';
 import { cubeRuntimes, isTuiSession, type CubeRegistry } from '@loom/cube';
 import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
@@ -75,11 +75,29 @@ type CardInput = { id?: string; project?: string; run?: string; dispatch?: strin
   cwd?: string; base?: string; 'write-path'?: string[]; wip?: string; passed?: string; pending?: string; receipt?: string };
 type CardView = { id: string; runId: string; dispatchId?: string; taskPath: string; state: string; checked: boolean;
   taskStatus?: NonNullable<ReturnType<Core['getTask']>>['status']; dispatchStatus?: DispatchContextRow['status'];
-  closeReason: 'accepted' | 'dropped' | null; checkout?: Checkpoint; receipt?: string;
+  closeReason: 'accepted' | 'dropped' | null; checkout?: Checkpoint; receipt?: string; warning?: string;
   handoff?: Pick<CardInput, 'wip' | 'passed' | 'pending' | 'path'> };
 const cardSpec = '{"card":1,';
 const cardError = (message: string): never => { throw Object.assign(new Error(message), { name: 'CardCommandError' }); };
 const canonicalPaths = (paths: readonly string[]) => [...new Set(paths)].sort();
+
+function validateCardTemplate(spec: string, paths: readonly string[]) {
+  let fields: Record<string, unknown>;
+  try { fields = JSON.parse(spec); }
+  catch { throw cardError('新卡 --spec 需要 JSON 卡面。'); }
+  const required = ['goal', 'permissions', 'commit', 'tests', 'red', 'green', 'acceptance', 'prerequisites'];
+  if (!fields || typeof fields !== 'object' || required.some(name => {
+    const value = fields[name];
+    return typeof value !== 'string' || !value.trim();
+  })) cardError(`卡面需要以下非空字段：${required.join('、')}。`);
+  const { lineBudget, artifacts } = fields;
+  if (typeof lineBudget !== 'number' || !Number.isSafeInteger(lineBudget) || lineBudget < 0)
+    cardError('卡面 lineBudget 需要非负整数。');
+  if (!Array.isArray(artifacts) || !artifacts.length || !artifacts.every(path =>
+    typeof path === 'string' && path === resolve(path) &&
+    paths.some(root => path === root || path.startsWith(root === sep ? root : root + sep))))
+    cardError('卡面 artifacts 需要可写范围内的绝对制品路径。');
+}
 
 function cardCheckMessage(dispatch: DispatchContextRow, checkout: Checkpoint) {
   return { id: `${cardCheckPrefix}${JSON.stringify([dispatch.id, dispatch.process_incarnation])}`,
@@ -297,23 +315,36 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       cardError('任务卡超出会话授权范围。');
     const address = dispatchSessionAddress(actor.key);
     const id = input.id ?? core.findActiveDispatchForAssignee(address)?.task_id ?? cardError('需要任务 ID。');
+    let warning: string | undefined;
     if (verb === 'start') {
       const { cwd, base, path, spec, 'write-path': paths } = input;
       if (!/^\S+$/.test(id) || !cwd || !base || !path || !spec?.trim() || !paths?.length || ![cwd, path, ...paths].every(p => p === resolve(p)) ||
           !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw cardError('开卡需要绝对路径、固定基线、可写范围和任务正文。');
-      const taskSpec = `${JSON.stringify({ card: 1, cwd, base, writePaths: canonicalPaths(paths), taskPath: path })}\n${spec}`;
-      core.transaction(() => {
+      const face = { card: 1, cwd, base, writePaths: canonicalPaths(paths), taskPath: path };
+      const taskSpec = `${JSON.stringify({ ...face, template: 1, project, runId, owner: address })}\n${spec}`;
+      const { normal, max } = approved.wip;
+      const occupied = core.transaction(() => {
         if (!authorize(evidence, 'dispatch', { project, runId }) || !core.getCoordinatedRun({ orcaSessionId: address, terminalHandle: null, paneKey: null }, runId))
           cardError('只有当前 Run 的协调 Leader 可以开卡。');
         const prior = core.getTask(id);
         const card = store.show(id);
+        // The approved App uses one project's Orch database across all its Runs.
+        const occupied = store.list({ json: true }).count;
         if (!prior && !card) {
+          validateCardTemplate(spec, face.writePaths);
+          if (occupied >= max) cardError(`项目在途卡已达硬上限 ${max}，请先结案。`);
           core.createTask({ id, runId, taskTitle: id, spec: taskSpec });
           store.add({ id, runId, title: id, taskPath: path, owner: actor.key });
-        } else if (!card || prior?.run_id !== runId || prior.spec !== taskSpec || dispatchSessionAddress(card.owner) !== address) {
-          cardError('卡 ID 已用于另一份任务或另一位负责人。');
+          return occupied + 1;
         }
+        const legacySpec = `${JSON.stringify(face)}\n${spec}`;
+        if (!card || prior?.run_id !== runId || (prior.spec !== taskSpec && prior.spec !== legacySpec) ||
+            dispatchSessionAddress(card.owner) !== address) {
+          throw cardError('卡 ID 已用于另一份任务或另一位负责人。');
+        }
+        return card.closeReason ? 0 : occupied;
       });
+      if (occupied >= normal) warning = `项目在途卡已达 ${occupied}/${max}（常态 ${normal}），请优先收口。`;
       if (!core.getDispatchContext(id) && store.show(id)?.state !== 'closed') await coordinator.tick(runId, id);
       if (who(evidence) !== actor) cardError('发起会话已变更，请查询派发回执。');
     }
@@ -329,6 +360,9 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     const hasCardCheck = () => {
       const current = core.getDispatchContext(id);
       if (!checkout || !current || current.id !== dispatchId || current.run_id !== runId) return false;
+      if (current.status === 'pending' || (current.status === 'dispatched' && !show().some(binding =>
+        binding.role === 'worker' && binding.runId === runId && binding.key.openId === current.process_incarnation &&
+        dispatchSessionAddress(binding.key) === current.assignee_handle))) return false;
       const expected = cardCheckMessage(current, checkout);
       const message = core.getMessageById(expected.id);
       return message?.type === expected.type && message.run_id === expected.runId && message.from_handle === expected.from &&
@@ -389,7 +423,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     const blocked = dispatchId && core.getMessageById(`${dispatchId}:card:blocked`)?.body;
     return { id, runId, dispatchId, taskPath: card.taskPath, state: dispatchStatus === 'pending' ? 'needs-verification' : current.state,
       taskStatus: core.getTask(id)?.status, dispatchStatus, closeReason: current.closeReason, checkout, checked, handoff: handoff && JSON.parse(handoff),
-      receipt: core.getTask(id)?.result ?? blocked };
+      receipt: core.getTask(id)?.result ?? blocked, ...(warning && { warning }) };
   };
   const mailLifetime = new AbortController();
   return Object.assign(app, live, { approved, roles, cards, mail: mailCommands(core, app.oa, roles, mailLifetime.signal), close: () => closing ??= (async () => {
