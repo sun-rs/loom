@@ -8,6 +8,7 @@ export type OwnerWriteSession = {
   readonly pid: number
   readonly incarnationId: string
   readonly isTerminating: boolean
+  readonly rawInputReady?: () => Promise<boolean>
   getMasterFd(): number | null
   readOwnerWriteScreen(): {
     screen: TerminalVisibleProjectionSnapshot | null
@@ -21,14 +22,14 @@ export type OwnerWriteSession = {
 export interface WritePort {
   manualWrite(data: string, admit?: () => boolean): Promise<number>
   resize(cols: number, rows: number, admit?: () => boolean): Promise<void>
-  automaticReply(data: string): Promise<number>
+  automaticReply(data: string, terminalQueryReply?: boolean): Promise<number>
   observeOutput(): void
   invalidate(): void
   inspectDraft(actionId: string, expect: PtySnapshot, pastedText?: string, isCurrent?: () => boolean): Promise<DraftState>
-  paste(actionId: string, expect: PtySnapshot, text: string): Promise<PtyEffect>
-  submit(actionId: string, expect: PtySnapshot): Promise<PtyEffect>
+  paste(actionId: string, expect: PtySnapshot, text: string, isCurrent?: () => boolean): Promise<PtyEffect>
+  submit(actionId: string, expect: PtySnapshot, isCurrent?: () => boolean): Promise<PtyEffect>
   releaseWrite(actionId: string): Promise<void>
-  skipWrite(actionId: string, stage: WriteStage, reason: string): Promise<WriteReceipt>
+  skipWrite(actionId: string, stage: WriteStage, reason: string, isCurrent?: () => boolean): Promise<WriteReceipt>
   lookupReceipt(actionId: string): ActionReceipts
 }
 

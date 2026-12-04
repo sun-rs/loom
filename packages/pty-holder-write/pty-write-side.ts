@@ -18,41 +18,39 @@ function toEffect(receipt: WriteReceipt): PtyEffect {
   }
 }
 
+const alwaysCurrent = () => true
+
 export async function inspectDraft(
   owner: OwnerInput,
   actionId: string,
   expected: PtySnapshot,
   pastedText?: string,
-  isCurrent: () => boolean = () => true
+  isCurrent: () => boolean = alwaysCurrent
 ): Promise<DraftState> {
-  if (!isCurrent()) return 'unknown'
-  if (pastedText === undefined) {
-    const draft = await owner.inspectDraft(actionId, expected)
-    return isCurrent() ? draft : 'unknown'
-  }
-  const paste = preparePaste(pastedText)
-  if (!paste) return 'unknown'
-  const deadline = performance.now() + 2_000 + getTerminalPasteIngestMs(process.platform, paste.bytes.length)
+  const paste = pastedText === undefined ? null : preparePaste(pastedText)
+  if (pastedText !== undefined && !paste) return 'unknown'
+  const startup = pastedText === undefined && isCurrent !== alwaysCurrent && expected.binding.profile === 'claude'
+  const deadline = performance.now() + (startup ? 5_000 : 2_000 + getTerminalPasteIngestMs(process.platform, paste?.bytes.length ?? 0))
   // Presentation can lag the write. Wait outside the input queue so human input and resize still run.
   while (isCurrent()) {
-    const draft = await owner.inspectDraft(actionId, expected, pastedText)
+    const draft = await owner.inspectDraft(actionId, expected, pastedText, startup)
     if (!isCurrent()) return 'unknown'
-    if (draft !== 'unknown' || performance.now() >= deadline) return draft
+    if (draft !== 'unknown' || performance.now() >= deadline || (pastedText === undefined && !startup)) return draft
     await waitForAgentPromptDelay(25)
   }
   return 'unknown'
 }
 
 export async function paste(
-  owner: OwnerInput, actionId: string, expected: PtySnapshot, text: string
+  owner: OwnerInput, actionId: string, expected: PtySnapshot, text: string, isCurrent?: () => boolean
 ): Promise<PtyEffect> {
-  return toEffect(await owner.paste(actionId, expected, text))
+  return toEffect(await owner.paste(actionId, expected, text, isCurrent))
 }
 
 export async function submit(
-  owner: OwnerInput, actionId: string, expected: PtySnapshot
+  owner: OwnerInput, actionId: string, expected: PtySnapshot, isCurrent?: () => boolean
 ): Promise<PtyEffect> {
-  return toEffect(await owner.submit(actionId, expected))
+  return toEffect(await owner.submit(actionId, expected, isCurrent))
 }
 
 export function releaseWrite(owner: OwnerInput, actionId: string): Promise<void> {
@@ -64,15 +62,15 @@ export function createWritePort(owner: OwnerInput): WritePort {
   return {
     manualWrite: (data, admit) => owner.manualWrite(data, admit),
     resize: (cols, rows, admit) => owner.resize(cols, rows, admit),
-    automaticReply: (data) => owner.automaticReply(data),
+    automaticReply: (data, terminalQueryReply) => owner.automaticReply(data, terminalQueryReply),
     observeOutput: () => owner.observeOutput(),
     invalidate: () => owner.invalidate(),
     inspectDraft: (actionId, expect, pastedText, isCurrent) =>
       inspectDraft(owner, actionId, expect, pastedText, isCurrent),
-    paste: (actionId, expect, text) => paste(owner, actionId, expect, text),
-    submit: (actionId, expect) => submit(owner, actionId, expect),
+    paste: (actionId, expect, text, isCurrent) => paste(owner, actionId, expect, text, isCurrent),
+    submit: (actionId, expect, isCurrent) => submit(owner, actionId, expect, isCurrent),
     releaseWrite: (actionId) => releaseWrite(owner, actionId),
-    skipWrite: (actionId, stage, reason) => owner.skipWrite(actionId, stage, reason),
+    skipWrite: (actionId, stage, reason, isCurrent) => owner.skipWrite(actionId, stage, reason, isCurrent),
     lookupReceipt: (actionId) => owner.lookupReceipt(actionId)
   }
 }

@@ -2,7 +2,7 @@ import { closeSync, openSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 
-import type { ActionReceipts, WriteReceipt, WriteStage } from '@loom/pty-holder-protocol/write-receipts'
+import { DRAFT_CLEARED, retryReceiptId, type ActionReceipts, type WriteReceipt, type WriteStage } from '@loom/pty-holder-protocol/write-receipts'
 
 export type { ActionReceipts, WriteReceipt, WriteStage } from '@loom/pty-holder-protocol/write-receipts'
 
@@ -132,7 +132,11 @@ export class ReceiptLedger {
   }
 
   lookup(sessionId: string, actionId: string): ActionReceipts {
-    const rows = this.readAction.all(sessionId, actionId) as StagedRow[]
+    let rows = this.readAction.all(sessionId, actionId) as StagedRow[]
+    if (rows.some((row) => row.stage === 'submit' && row.outcome === 'zero' && row.reason === DRAFT_CLEARED)) {
+      const retry = this.readAction.all(sessionId, retryReceiptId(actionId)) as StagedRow[]
+      if (retry.length) rows = retry
+    }
     return {
       paste: readReceipt(rows.find((row) => row.stage === 'paste')),
       submit: readReceipt(rows.find((row) => row.stage === 'submit'))

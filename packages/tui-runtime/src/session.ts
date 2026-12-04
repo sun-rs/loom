@@ -190,15 +190,18 @@ export function createTuiSession(
       const attempt: Partial<Attempt> = tracked ?? {};
       const write = received?.actionId === actionId ? received : undefined;
       const submit = write?.submit;
+      const partial = write?.paste.outcome === 'partial' && submit?.outcome === 'zero' ? write.paste : undefined;
       attempt.refused = write?.paste.outcome === 'zero' && submit?.outcome === 'zero' ? write.paste.reason : undefined;
-      attempt.writePending = attempt.refused === undefined &&
+      if (binding.profile === 'claude' && write?.paste.outcome === 'full' && submit?.outcome === 'zero' &&
+          submit.reason.startsWith('submit_preflight_failed')) attempt.refused = submit.reason;
+      attempt.writePending = attempt.refused === undefined && !partial &&
         (write?.paste.outcome !== 'full' || (submit?.outcome !== 'zero' && submit?.outcome !== 'full'));
       attempt.enter = attempt.writePending ? 'unknown' : submit?.outcome === 'full' ? 'written' : 'not_sent';
       attempt.submitInvoked = attempt.enter !== 'not_sent';
       if (write?.paste.outcome === 'full') attempt.phases = ['input_accepted'];
-      const reason = attempt.refused ?? (submit && 'reason' in submit ? submit.reason : 'holder_write_effect_unknown');
+      const reason = attempt.refused ?? partial?.reason ?? (submit && 'reason' in submit ? submit.reason : 'holder_write_effect_unknown');
       attempt.issue = attempt.enter === 'written' ? 'native_receipt_pending' : reason;
-      if (attempt.refused !== undefined && evidence.active === attempt) evidence.active = undefined;
+      if ((attempt.refused !== undefined || partial) && evidence.active === attempt) evidence.active = undefined;
       const native = { ...(tracked ? inputState(tracked) : { enter: attempt.enter }), write };
       if (tracked) frame('input', native, [], undefined, request.id);
       void refresh();

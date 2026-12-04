@@ -16,6 +16,7 @@ import { readHeadlessTerminalRows } from '../upstream/src/main/daemon/emulation/
 import { readTerminalCursorLineContext } from '../upstream/src/shared/terminal/input/terminal-cursor-line-context.ts'
 import { readScreenDraft } from '../screen-draft.ts'
 import claudeComposer from '../fixtures/claude-2.1.331-composer.json' with { type: 'json' }
+import startupRecordings from '../fixtures/claude4-startup.json' with { type: 'json' }
 import type { TerminalCursorContext } from '@loom/pty-holder-protocol/terminal-cursor-context'
 import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 
@@ -38,7 +39,7 @@ function tempDirectory(t: TestContext): string {
   return directory
 }
 
-async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude') {
+async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude', replay?: typeof startupRecordings['run-1']) {
   const directory = tempDirectory(t)
   const path = join(directory, 'receipts.sqlite')
   const receipts = new ReceiptLedger(path)
@@ -66,6 +67,7 @@ async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude'
   const writes: Buffer[] = []
   const submitted: string[] = []
   const trace: string[] = []
+  const eagain = replay?.eagainBeforeWrite.slice()
   const controls = {
     readFault: false,
     focused: true,
@@ -73,6 +75,7 @@ async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude'
     outputUnapplied: false,
     maxWrite: Infinity,
     remainingWrite: Infinity,
+    pausedAfterShortWrite: false,
     backpressureAt: 0,
     zeroSystemWrite: false,
     writeFault: false,
@@ -106,6 +109,10 @@ async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude'
     receipts, sessionId: 'S', readView: view,
     writeSync(bytes) {
       trace.push(bytes.toString())
+      if (eagain && eagain[writes.length] > 0) {
+        eagain[writes.length]--
+        throw Object.assign(new Error('recorded PTY backpressure'), { code: 'EAGAIN' })
+      }
       if (controls.writeFault || controls.zeroSystemWrite) {
         writes.push(Buffer.from(bytes))
         if (controls.writeFault) throw new Error('injected system write fault')
@@ -115,7 +122,10 @@ async function fakeOwner(t: TestContext, scenario = 'normal', profile = 'claude'
         controls.backpressureAt = 0
         throw Object.assign(new Error('injected PTY backpressure'), { code: 'EAGAIN' })
       }
-      const length = Math.min(bytes.length, controls.maxWrite, controls.remainingWrite)
+      if (controls.pausedAfterShortWrite && writes.length) {
+        throw Object.assign(new Error('injected PTY backpressure'), { code: 'EAGAIN' })
+      }
+      const length = Math.min(bytes.length, replay?.pasteWrites[writes.length] ?? Infinity, controls.maxWrite, controls.remainingWrite)
       if (!length) return 0
       const written = writeSync(fd, bytes, 0, length)
       controls.remainingWrite -= written
@@ -391,6 +401,74 @@ test('a short system write is recorded by byte count and does not authorize subm
   assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, 'refused')
   assert.equal(f.writes.length, 1)
   assert.deepEqual(f.submitted, [])
+})
+
+test('Claude post-trust replay waits for caught-up screen before admitting a paste', async (t) => {
+  const f = await fakeOwner(t)
+  const port = createWritePort(f.owner)
+  f.controls.outputUnapplied = true
+  const ready = port.inspectDraft(fixtureAction, f.status, undefined, () => true)
+  await delay(10)
+  assert.equal(f.writes.length, 0)
+  f.controls.outputUnapplied = false
+  assert.equal(await ready, 'empty')
+})
+
+test('Claude 994/4282-byte replay yields to PTY progress and resumes at the unwritten byte', async (t) => {
+  for (const revoked of [false, true]) await t.test(revoked ? 'admission revoked' : 'still admitted', async (t) => {
+    const f = await fakeOwner(t, 'folded')
+    assert.equal(await f.owner.inspectDraft(fixtureAction, f.status), 'empty')
+    f.controls.maxWrite = 994
+    f.controls.pausedAfterShortWrite = true
+    const payload = Array.from({ length: 20 }, () => 'x'.repeat(200)).join('\n').padEnd(4270, 'x')
+    let current = true
+    const write = f.owner.paste(fixtureAction, f.status, payload, () => current)
+    await waitFor(() => f.writes.length > 0, 'first partial PTY write')
+    f.controls.outputUnapplied = true
+    // claude3/run-1 recorded 508 ms of EAGAIN after the initial 994 bytes.
+    await delay(revoked ? 15 : 550)
+    current = !revoked
+    f.controls.outputUnapplied = false
+    f.controls.pausedAfterShortWrite = false
+    assert.deepEqual(await write, revoked
+      ? { outcome: 'partial', requested: 4282, written: 994, reason: 'partial_write' }
+      : { outcome: 'full', requested: 4282, written: 4282 })
+    const frame = `\x1b[200~${payload}\x1b[201~`
+    assert.equal(Buffer.concat(f.writes).toString(), revoked ? frame.slice(0, 994) : frame)
+    if (!revoked) assert.equal(await inspectDraft(f.owner, fixtureAction, f.status, payload), 'exact')
+    assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, revoked ? 'refused' : 'accepted')
+    assert.deepEqual(f.submitted, revoked ? [] : [fixtureAction])
+  })
+})
+
+test('Claude claude4/run-1 replays all five short writes and 149 backpressure retries before one Enter', async (t) => {
+  const recording = startupRecordings['run-1']
+  const f = await fakeOwner(t, 'folded', 'claude', recording)
+  const payload = Array.from({ length: recording.foldedLines }, () => 'x'.repeat(200)).join('\n') + '\n'
+  const text = payload.padEnd(4270, 'x')
+  await stage(f, text)
+  assert.deepEqual(f.writes.map(bytes => bytes.length), recording.pasteWrites)
+  assert.equal(Buffer.concat(f.writes).toString(), `\x1b[200~${text}\x1b[201~`)
+  assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, 'accepted')
+  assert.deepEqual(f.writes.slice(-1).map(String), ['\r'])
+  assert.deepEqual(f.submitted, [fixtureAction])
+  await f.waitForPaint('Enter count 1')
+  assert.equal(await f.owner.inspectDraft('next-action', f.status, undefined, true), 'empty')
+})
+
+test('Claude PTY stall deadline retains the partial receipt and withholds Enter', async (t) => {
+  const f = await fakeOwner(t)
+  assert.equal(await f.owner.inspectDraft(fixtureAction, f.status), 'empty')
+  let now = performance.now()
+  t.mock.method(performance, 'now', () => now)
+  f.controls.maxWrite = 994
+  f.controls.pausedAfterShortWrite = true
+  const write = f.owner.paste(fixtureAction, f.status, 'x'.repeat(4270))
+  await waitFor(() => f.writes.length === 1, 'first partial PTY write')
+  now += 25_001
+  assert.deepEqual(await write, { outcome: 'partial', requested: 4282, written: 994, reason: 'partial_write' })
+  assert.equal((await submit(f.owner, fixtureAction, f.status)).kind, 'refused')
+  assert.equal(f.writes.length, 1)
 })
 
 test('a zero return and a thrown syscall settle differently', async (t) => {

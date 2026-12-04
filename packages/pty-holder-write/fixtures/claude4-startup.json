@@ -1,0 +1,17 @@
+{
+  "run-1": {
+    "firstIdleMs": 146,
+    "pasteStartMs": 158,
+    "terminalActivityMs": [2086],
+    "pasteWrites": [994, 1022, 1022, 1022, 222],
+    "eagainBeforeWrite": [0, 130, 17, 1, 1],
+    "foldedAtMs": 2091,
+    "foldedLines": 19
+  },
+  "run-short": {
+    "firstIdleMs": 141,
+    "pasteStartMs": 152,
+    "terminalActivityMs": [614],
+    "pasteWrites": [203]
+  }
+}

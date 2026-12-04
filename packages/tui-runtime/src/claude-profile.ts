@@ -30,6 +30,10 @@ function claudeFailure(row: Readonly<Record<string, unknown>>): TurnOutcome {
 
 export const claudeProfile: TuiProfile = {
   id: 'claude',
+  resolveEnd: ({ entries, boundary }) => boundary.reason === 'claude_escape_idle' ? {
+    kind: 'end', id: `pty-escape:${boundary.seq}`, anchor: entries.at(-1)!,
+    observedAt: boundary.observedAt, outcome: { kind: 'aborted' },
+  } : null,
   decode(row, position, binding) {
     const bookkeeping = typeof row.type === 'string' && metadata.has(row.type) && row.uuid === undefined && row.parentUuid === undefined;
     if ((row.sessionId !== binding.nativeId && !(bookkeeping && row.type === 'file-history-snapshot' && row.sessionId === undefined)) ||

@@ -9,7 +9,7 @@ import { AppServerHost } from 'agent-codex-host';
 import { isTuiSession } from 'agent-tui-runtime';
 import { cubeRuntimes } from '../src/index.ts';
 
-const [cwd, agent, phase, inputId, resume, mode] = process.argv.slice(2);
+const [cwd, agent, phase, inputId, resume, mode, input] = process.argv.slice(2);
 assert.ok(agent === 'claude' || agent === 'agy');
 const fixture = fileURLToPath(new URL('./fake-tui.ts', import.meta.url));
 const codex = new AppServerHost({ scope: 'takeover', cwd, codexHome: join(cwd, 'codex'), stateDir: cwd });
@@ -17,7 +17,7 @@ const hist = mode === 'screen-history' ? openHist(join(cwd, 'history.sqlite')) :
 const state = hist && phase === 'abort' ? createCubeState(hist) : undefined;
 const runtime = cubeRuntimes({ codex, history: hist, tui: () => ({
   runtimeDir: join(cwd, 'h'), agent, executable: [process.execPath, fixture, agent],
-  hooks: mode !== 'screen' && !hist, claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
+  hooks: !mode.startsWith('screen'), claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
 }) }).require('tui');
 const installation = await runtime.installation?.();
 assert.ok(installation?.kind === 'available');
@@ -57,8 +57,11 @@ try {
         const history = await session.history();
         assert.ok('entries' in history && history.complete);
         const end = history.entries.at(-1);
-        assert.ok(end?.kind === 'end' && end.parentId === history.entries.findLast(entry => entry.kind === 'input')?.id);
-        assert.equal(end.outcome.kind, 'aborted');
+        if (mode === 'screen-early') assert.equal(end?.kind, 'input');
+        else {
+          assert.ok(end?.kind === 'end' && end.parentId === history.entries.findLast(entry => entry.kind === 'input')?.id);
+          assert.equal(end.outcome.kind, 'aborted');
+        }
       }
       if (state && hist) {
         const key = { runtime: runtime.id, nativeId: session.id };
@@ -71,6 +74,11 @@ try {
       }
     }
     console.log(JSON.stringify({ ...report, abortKind: result.kind, abortReason: result.kind === 'rejected' ? result.reason : undefined }));
+  } else if (phase === 'receipt-only') {
+    assert.ok(input);
+    const result = await session.promptVerified(input, { inputId });
+    const native = (result.response.body as { native?: { write?: unknown } }).native;
+    console.log(JSON.stringify({ ...report, outcome: result.kind, write: native?.write }));
   } else {
     const result = await session.prompt(text, { inputId });
     const native = result.response.body.kind === 'accepted'

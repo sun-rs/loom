@@ -10,6 +10,7 @@ import type { TerminalSendParameters } from './upstream/src/main/runtime/rpc/met
 import { OrcaPtyHost } from './orca-pty-host'
 import { holderSendResult, isMissingWriteReceipt, type HolderSendResult } from './holder-send-result'
 import { AgentPromptSubmissionQueue } from './upstream/src/main/runtime/terminal/input/terminal-agent-status-and-submission'
+import { isTerminalQueryReply } from './upstream/src/shared/terminal/protocol/queries/terminal-query-reply'
 
 /** Authenticated v68 requests use the attachment's incarnation, including after queueing. */
 export class OwnerSessionInput {
@@ -206,7 +207,7 @@ export class OwnerSessionInput {
       this.ports.set(session, port)
       const input = port
       session.onParsedOutput(() => input.observeOutput())
-      session.setAutomaticReply((data) => { void input.automaticReply(data).catch(() => {}) })
+      session.setAutomaticReply((data) => { void input.automaticReply(data, isTerminalQueryReply(data)).catch(() => {}) })
     }
     return port
   }

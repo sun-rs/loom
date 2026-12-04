@@ -1,0 +1,36 @@
+[
+  {
+    "recording": "claude3/run-short-stable",
+    "enter": 1796380195390,
+    "working": 1796380195431,
+    "escape": 1796380196147,
+    "idle": 1796380196239,
+    "rows": [
+      {"type": "user", "uuid": "row-0", "parentUuid": "previous-end", "timestamp": "2026-12-04T10:29:55.393Z", "message": {"role": "user", "content": "<request>"}}
+    ]
+  },
+  {
+    "recording": "claude2/run-3",
+    "enter": 1796379043385,
+    "working": 1796379043471,
+    "escape": 1796379048546,
+    "idle": 1796379048706,
+    "rows": [
+      {"type": "user", "uuid": "row-0", "parentUuid": null, "timestamp": "2026-12-04T10:10:43.396Z", "message": {"role": "user", "content": "<request>"}},
+      {"type": "attachment", "uuid": "row-1", "parentUuid": "row-0", "timestamp": "2026-12-04T10:10:43.395Z", "attachment": {"type": "environment"}},
+      {"type": "attachment", "uuid": "row-2", "parentUuid": "row-1", "timestamp": "2026-12-04T10:10:43.395Z", "attachment": {"type": "model"}},
+      {"type": "attachment", "uuid": "row-3", "parentUuid": "row-2", "timestamp": "2026-12-04T10:10:43.395Z", "attachment": {"type": "deferred_tools_delta"}},
+      {"type": "attachment", "uuid": "row-4", "parentUuid": "row-3", "timestamp": "2026-12-04T10:10:43.395Z", "attachment": {"type": "agent_listing_delta"}},
+      {"type": "attachment", "uuid": "row-5", "parentUuid": "row-4", "timestamp": "2026-12-04T10:10:43.395Z", "attachment": {"type": "skill_listing"}},
+      {"type": "attachment", "uuid": "row-6", "parentUuid": "row-5", "timestamp": "2026-12-04T10:10:43.395Z", "attachment": {"type": "auto_mode"}},
+      {"type": "attachment", "uuid": "row-7", "parentUuid": "row-6", "timestamp": "2026-12-04T10:10:43.409Z", "attachment": {"type": "session_context"}},
+      {"type": "attachment", "uuid": "row-8", "parentUuid": "row-7", "timestamp": "2026-12-04T10:10:43.409Z", "attachment": {"type": "date"}},
+      {"type": "attachment", "uuid": "row-9", "parentUuid": "row-8", "timestamp": "2026-12-04T10:10:43.410Z", "attachment": {"type": "credential_org"}},
+      {"type": "attachment", "uuid": "row-10", "parentUuid": "row-9", "timestamp": "2026-12-04T10:10:43.410Z", "attachment": {"type": "remote_session_change"}},
+      {"type": "attachment", "uuid": "row-11", "parentUuid": "row-10", "timestamp": "2026-12-04T10:10:43.411Z", "attachment": {"type": "prompt_snapshot"}},
+      {"type": "assistant", "uuid": "row-12", "parentUuid": "row-11", "timestamp": "2026-12-04T10:10:47.831Z", "message": {"role": "assistant", "id": "stream", "stop_reason": null, "content": [{"type": "thinking", "thinking": ""}]}},
+      {"type": "assistant", "uuid": "row-13", "parentUuid": "row-12", "timestamp": "2026-12-04T10:10:48.599Z", "message": {"role": "assistant", "id": "stream", "stop_reason": null, "content": [{"type": "text", "text": "1"}]}},
+      {"type": "user", "uuid": "row-14", "parentUuid": "row-13", "timestamp": "2026-12-04T10:10:48.601Z", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}, "interruptedMessageId": "stream"}
+    ]
+  }
+]

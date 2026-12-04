@@ -85,7 +85,8 @@ export function matchesInput(text: string, attempt: Attempt): boolean {
     sha256(text.slice(breakAt + 1)) === attempt.digest;
 }
 
-function proveChain(entries: readonly NativeEntry[], root: NativeInput, time: number, done: number): NativeEntry[] | null {
+function proveChain(entries: readonly NativeEntry[], root: NativeInput, time: number, done: number,
+  startsAfterEnd: (entry: NativeEntry, parent: NativeEntry) => boolean): NativeEntry[] | null {
   const ids = new Set(entries.map((entry) => entry.id));
   const neutral = new Map(entries.filter((entry) => entry.kind === 'neutral').map((entry) => [entry.id, entry.parentId]));
   const chainRecords = entries.filter((entry) => entry.kind !== 'neutral');
@@ -105,7 +106,7 @@ function proveChain(entries: readonly NativeEntry[], root: NativeInput, time: nu
     time = Math.max(time, entry.observedAt ?? Infinity);
     if (visited.has(entry.id) || time > Math.min(done, latestNativeTime(entry) ?? -Infinity)) return null;
     visited.add(entry.id);
-    const [next, fork] = children.get(entry.id) ?? [];
+    const [next, fork] = children.get(entry.id)?.filter((child) => !startsAfterEnd(child, entry)) ?? [];
     if (!next) continue;
     if (fork || entry.kind === 'end' || (next.kind !== 'link' && next.kind !== 'end') ||
         (entry.sequence !== undefined && next.sequence !== entry.sequence + 1)) return null;
@@ -143,8 +144,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
   }
 
   function hasUnresolved(except?: Attempt): boolean {
-    for (const attempt of attempts.values()) if (attempt !== except && unresolved(attempt)) return true;
-    return false;
+    return attempts.values().some(a => a !== except && unresolved(a) && !(a.enter === 'not_sent' && a.issue === 'partial_write'));
   }
 
   function markConflict(attempt: Attempt | undefined, reason: string, position?: NativePosition): void {
@@ -316,15 +316,17 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!batch || batch.trailing) return;
     const boundaryTime = r.boundary?.observedAt ?? Infinity;
     // A new owned submit can share an agy timestamp bucket with the preceding Stop.
-    const following = a.result && batch.entries.find(entry => entry.kind === 'input' && [...attempts.values()].some(next =>
+    const following = profile.id === 'agy' && a.result && batch.entries.find(entry => entry.kind === 'input' && [...attempts.values()].some(next =>
       next !== a && next.sentAfter >= boundaryTime && next.submitInvoked && next.from.end === entry.position.start &&
       next.from.generation === entry.position.generation && matchesInput(entry.text, next) &&
       batch.watermarkAt(entry.position.start).digest === next.from.digest));
-    const backgroundEnded = a.result && r.boundary?.reason === '本轮已结束·等待后台';
+    const backgroundEnded = profile.id === 'agy' && a.result && r.boundary?.reason === '本轮已结束·等待后台';
     const window = batch.entries.filter(entry => (!following || entry.position.start < following.position.start) &&
       (!backgroundEnded || isRoot(entry) || (entry.observedAt ?? -Infinity) <= boundaryTime));
     const roots = window.filter(isRoot);
     const independent = batch.entries.filter(entry => isRoot(entry) && isIndependentRoot(entry, r));
+    const startsAfterEnd = (entry: NativeEntry, parent: NativeEntry) =>
+      profile.id === 'claude' && parent.kind === 'end' && entry.position.start >= parent.position.end && independent.includes(entry);
     const candidates = roots.filter((entry) => !isIndependentRoot(entry, r) &&
       ((entry.observedAt ?? -Infinity) <= boundaryTime || (entry.kind === 'input' && matchesInput(entry.text, a))));
     const reportReuse = () => {
@@ -351,7 +353,8 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       return;
     }
     const linkedRoot = roots.find((entry) => entry !== root && window.some((parent) =>
-      parent.kind !== 'neutral' && parent.id === entry.parentId && (parent.observedAt ?? -Infinity) <= boundaryTime));
+      parent.kind !== 'neutral' && parent.id === entry.parentId && (parent.observedAt ?? -Infinity) <= boundaryTime &&
+      !startsAfterEnd(entry, parent)));
     if (linkedRoot) return markConflict(a, 'multiple_native_root_candidates', linkedRoot.position);
     const rootWatermark = batch.watermarkAt(root.position.end);
     if (a.receipt && (!samePosition(root.position, a.receipt.nativePosition) ||
@@ -375,11 +378,13 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (!a.receipt) publishReceipt(a, r, root, root.observedAt, rootWatermark);
     if (stopped || readRevision !== revision || a.conflict || a.resolution || !r.boundary) return;
 
-    const entries = !batch.unexplained && Number.isFinite(boundaryTime) && proveChain(window, root, a.sentAfter, boundaryTime);
+    const entries = !batch.unexplained && Number.isFinite(boundaryTime) &&
+      proveChain(window, root, a.sentAfter, boundaryTime, startsAfterEnd);
     if (!entries) return setEndIssue('conflicting_native_turn_end');
     const anchor = entries[entries.length - 1];
     const end = anchor.kind === 'end' ? anchor : profile.resolveEnd?.({ input: root, entries, started: r.started, boundary: r.boundary });
     if (!end || (end.outcome.kind === 'completed' && anchor === root) || !isCompatible(end, r.boundary) ||
+        (a.result && end.outcome.kind !== a.result.outcome.kind) ||
         (latestNativeTime(end) ?? -Infinity) < a.sentAfter || (end.observedAt ?? Infinity) > boundaryTime ||
         ('anchor' in end && (end.anchor.id !== anchor.id || !samePosition(end.anchor.position, anchor.position)))) {
       if (a.result) setEndIssue('conflicting_native_turn_end');

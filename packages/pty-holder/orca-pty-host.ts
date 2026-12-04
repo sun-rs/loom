@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { WritePort } from '@loom/pty-holder-protocol/write-port'
+import { DRAFT_CLEARED, retryReceiptId } from '@loom/pty-holder-protocol/write-receipts'
 import { sameBinding, sameFence, type DraftState, type PtyBinding, type PtyEffect, type PtyHost, type PtyObservation, type PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
 import type { DaemonCreateOrAttachResult } from '@loom/pty-holder-protocol/protocol/daemon-create-or-attach-result'
 import type { ListSessionsResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
@@ -154,14 +155,15 @@ export class OrcaPtyHost implements PtyHost {
     if (this.writeScope !== scope || !this.writeFenceIsCurrent(expected)) {
       return { kind: 'refused', reason: 'PTY write scope expired' }
     }
-    return this.owner.paste(scope.actionId, expected, text)
+    return this.owner.paste(scope.actionId, expected, text, () => this.writeScope === scope && this.writeFenceIsCurrent(expected))
   }
 
   async submit(expected: PtySnapshot): Promise<PtyEffect> {
-    if (!this.owner || !this.writeScope || !this.writeFenceIsCurrent(expected)) {
+    const scope = this.writeScope
+    if (!this.owner || !scope || !this.writeFenceIsCurrent(expected)) {
       return { kind: 'refused', reason: 'PTY write authority is unavailable' }
     }
-    return this.owner.submit(this.writeScope.actionId, expected)
+    return this.owner.submit(scope.actionId, expected, () => this.writeScope === scope && this.writeFenceIsCurrent(expected))
   }
 
   async releaseWrite(): Promise<void> {
@@ -188,20 +190,28 @@ export class OrcaPtyHost implements PtyHost {
     if (!isMissingWriteReceipt(prior.paste) || !isMissingWriteReceipt(prior.submit)) {
       return holderSendResult(actionId, prior)
     }
-    this.beginWrite(actionId)
-    try {
-      await writeTerminalAgentPrompt(text, createHolderAgentPromptPort(
-        (pastedText) => this.inspectDraft(expect, pastedText),
-        (prompt) => this.paste(expect, prompt),
-        () => this.submit(expect),
-        (stage, reason) => owner.skipWrite(actionId, stage, reason),
-        () => this.writeFenceIsCurrent(expect) ? null : 'submit_preflight_failed',
-        text
-      ))
-      return holderSendResult(actionId, owner.lookupReceipt(actionId))
-    } finally {
-      await this.releaseWrite()
+    const run = async (writeId: string) => {
+      this.beginWrite(writeId)
+      try {
+        await writeTerminalAgentPrompt(text, createHolderAgentPromptPort(
+          (pastedText) => this.inspectDraft(expect, pastedText),
+          (prompt) => this.paste(expect, prompt),
+          () => this.submit(expect),
+          (stage, reason) => owner.skipWrite(writeId, stage, reason, () => this.writeFenceIsCurrent(expect)),
+          () => this.writeFenceIsCurrent(expect) ? null : 'submit_preflight_failed',
+          text
+        ))
+      } finally {
+        await this.releaseWrite()
+      }
     }
+    await run(actionId)
+    let receipts = owner.lookupReceipt(actionId)
+    if (receipts.paste.outcome === 'full' && receipts.submit.outcome === 'zero' && receipts.submit.reason === DRAFT_CLEARED) {
+      await run(retryReceiptId(actionId))
+      receipts = owner.lookupReceipt(actionId)
+    }
+    return holderSendResult(actionId, receipts)
   }
 
   async getSendReceipt(sessionId: string, actionId: string, signal?: AbortSignal): Promise<HolderSendResult> {

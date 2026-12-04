@@ -15,7 +15,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | 文件 | 标记 | 来源与用途 |
 | --- | --- | --- |
 | `service.ts` | 胶水 | 按 Orca 启动 argv、ready IPC、PID 辅助和 DaemonServer 组装 Unix holder，接 HOST-2 工厂与角色 token；沿用 Orca `src/main/daemon/daemon-entry.ts` 在资源关闭后退出的信号处理与空闲回调。 |
-| `orca-pty-host.ts` | 获批自写 | PtyHost 与授权绑定生命周期胶水。复用 Orca DaemonClient 的 disconnect/hello/连接，复用 adapter 的序列抽取与 listener registry。订阅复用上述读取路径。追加 63 的发送复用该适配和 Orca 提示词阶段编排，按 actionId 委托 WritePort。 |
+| `orca-pty-host.ts` | 获批自写 | PtyHost 与授权绑定生命周期胶水。复用 Orca DaemonClient 的 disconnect/hello/连接，复用 adapter 的序列抽取与 listener registry。订阅复用上述读取路径。追加 63 的发送复用该适配和 Orca 提示词阶段编排，按 actionId 委托 WritePort。CUBE-CLAUDE-FIX-1 将现有作用域和写入围栏传给 WritePort，供背压续写前重验。 |
 | `owner-session-input.ts` | 获批自写 | 在复制的 session-input-path 与请求路由上接多镜像角色、会话代、租约与 HOST-2 队列二次入场核验。 |
 | `owner-mirror-leases.ts` | 获批自写（转入原样） | 原为同批 HOST-3 的 owner 镜像租约草稿。按 Super 批准整文件移入 HOLDER，由 owner-session-input 持有唯一实例。HOST-3 删除其源文件。 |
 | `owner-input-port.ts` | 胶水 | holder 的端点身份和回执读取注入配置，写端口在共享契约包。 |
@@ -949,7 +949,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/terminal/pty/lifecycle/terminal-process-inspection.ts` | 原样 | `src/shared/terminal/pty/lifecycle/terminal-process-inspection.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/native-process/posix-controlling-terminal.ts` | 原样 | `src/shared/terminal/pty/native-process/posix-controlling-terminal.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/pty/native-process/pty-process-ceiling-state.ts` | 原样 | `src/shared/terminal/pty/native-process/pty-process-ceiling-state.ts` | 仅来源头／目录导入。 |
-| `upstream/src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo.ts` | 原样 | `src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo.ts` | 仅来源头／目录导入。 |
+| `upstream/src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo.ts` | 裁剪及适配 | `src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo.ts` | CUBE-CLAUDE-FIX-2 复用 `stty` 探针，提供 Claude 粘贴前的 `-icanon -echo` 读证。 |
 | `upstream/src/shared/terminal/quick-commands/terminal-quick-command-types.ts` | 原样 | `src/shared/terminal/quick-commands/terminal-quick-command-types.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/replay/terminal-scrollback-policy.ts` | 原样 | `src/shared/terminal/replay/terminal-scrollback-policy.ts` | 仅来源头／目录导入。 |
 | `upstream/src/shared/terminal/replay/terminal-serialize-absolute-cursor.ts` | 原样 | `src/shared/terminal/replay/terminal-serialize-absolute-cursor.ts` | 仅来源头／目录导入。 |

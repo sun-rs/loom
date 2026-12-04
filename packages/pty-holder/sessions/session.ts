@@ -18,6 +18,7 @@ import type { SessionOptions } from './session-options'
 import type { TuiAgent } from '@loom/pty-holder-protocol/upstream/src/shared/agent-launch/catalog/tui-agent'
 import { randomUUID } from 'node:crypto'
 import type { PtyStartupIngress } from '../upstream/src/shared/terminal/pty/ingress/pty-startup-ingress'
+import { createPtySlaveRawInputProbe } from '../upstream/src/shared/terminal/pty/native-process/pty-slave-line-discipline-echo'
 
 import type {
   SessionState,
@@ -47,6 +48,8 @@ export class Session extends SessionProcessInspection {
   readonly startupIngress: PtyStartupIngress
   protected readonly recoveryBarrier: TerminalShellRecoveryBarrier
   private readonly focusReport = new SessionFocusReport()
+  readonly rawInputReady = createPtySlaveRawInputProbe(this.subprocess.slavePath)
+  lastEscapeWrite?: { at: number; outputSequence: number }
 
   constructor(opts: SessionOptions) {
     super(opts.subprocess)
@@ -146,7 +149,10 @@ export class Session extends SessionProcessInspection {
     this.producerPause.noteInput(data)
     if (sink) {
       this.noteInputWritten()
-      return sink(data)
+      const written = sink(data)
+      this.lastEscapeWrite = data === '\x1b' && written === 1
+        ? { at: Date.now(), outputSequence: this.startupIngress.acceptedRawSequence } : undefined
+      return written
     }
     this.writeInput(data)
   }

@@ -17,6 +17,8 @@ import { openChatSwitch } from '@loom/cube-switch';
 import { AppServerHost } from 'agent-codex-host';
 import { isTuiSession } from 'agent-tui-runtime';
 import { cubeRuntimes, upstreamVersions } from '../src/index.ts';
+import startupRecordings from '../../pty-holder-write/fixtures/claude4-startup.json' with { type: 'json' };
+import shortRecording from '../../pty-holder-write/fixtures/claude5-short.json' with { type: 'json' };
 
 const exec = promisify(execFile);
 const takeoverClient = fileURLToPath(new URL('./takeover-client.ts', import.meta.url));
@@ -149,14 +151,16 @@ type ClientReport = {
   path: string;
   outcome?: string;
   actionId?: string;
+  write?: unknown;
   abortKind?: string;
   abortReason?: string;
   nextOutcome?: string;
 };
 
-async function takeover(cwd: string, agent: string, phase: string, resume?: string, mode = 'hooks', inputId = handoffInputId): Promise<ClientReport> {
+async function takeover(cwd: string, agent: string, phase: string, resume?: string, mode = 'hooks', inputId = handoffInputId, input?: string): Promise<ClientReport> {
   const env = { ...process.env, CUBE_HIST_PATH: join(cwd, 'takeover.sqlite') };
-  const { stdout } = await exec(process.execPath, [takeoverClient, cwd, agent, phase, inputId, resume ?? '', mode], { timeout: 15000, env });
+  const { stdout } = await exec(process.execPath, [takeoverClient, cwd, agent, phase, inputId, resume ?? '', mode,
+    ...(input === undefined ? [] : [input])], { timeout: 15000, env });
   return JSON.parse(stdout);
 }
 
@@ -199,6 +203,153 @@ test('cross-process Claude takeover interrupts an already working native round',
   assert.equal(rows[1]?.interruptedMessageId, rows[0].uuid);
   assert.equal(rows[1]?.message.content, '[Request interrupted by user]');
 });
+
+for (const scenario of ['first short input', 'early cross-process Esc']) test(`Claude PTY replay settles ${scenario}`, { timeout: 25000 }, async t => {
+  const { cwd, codex } = await setup(t);
+  const runtimeDir = await startHolder(t, cwd);
+  const history = openHist(join(cwd, 'history.sqlite'));
+  const state = createCubeState(history);
+  t.after(async () => { await state.close(); history.close(); });
+  const runtime = cubeRuntimes({ codex, history, tui: () => ({
+    runtimeDir, agent: 'claude', executable: [process.execPath, fixture, 'claude',
+      ...(scenario === 'first short input' ? ['--fake-trust-dialog'] : [])],
+    claudeHome: join(cwd, 'claude'), hooks: false,
+  }) }).require('tui');
+  const session = await runtime.session(await available(runtime), { cwd });
+  assert.ok(isTuiSession(session));
+  t.after(() => session.dispose());
+  if (scenario === 'first short input') {
+    await until(() => session.nativeStatus().state === 'blocked', 'trust dialog');
+    process.kill(session.nativeStatus().snapshot!.binding.pid, 'SIGUSR2');
+  }
+  await until(() => session.nativeStatus().state === 'idle', 'first painted idle');
+  // claude3/run-short: 206-byte paste at the first idle had no readable draft or Enter.
+  const first = await session.prompt('answer normally once.');
+  assert.equal(first.kind, 'accepted', JSON.stringify(first.response.body));
+  assert.equal((await session.awaitTurnEnd(first.seq, promptInputId(first.request.body), 5000)).kind, 'ended');
+  if (scenario === 'first short input') return;
+  const active = await session.prompt('early wait for escape');
+  assert.equal(active.kind, 'accepted', JSON.stringify(active.response.body));
+  await until(() => session.nativeStatus().state === 'working', 'attributed working round');
+  const stopped = await takeover(cwd, 'claude', 'abort', session.id, 'screen-early', promptInputId(active.request.body));
+  assert.equal(stopped.abortKind, 'accepted', stopped.abortReason);
+  assert.deepEqual(stopped.binding, session.nativeStatus().snapshot?.binding);
+  const end = await session.awaitTurnEnd(active.seq, promptInputId(active.request.body), 2500);
+  assert.ok(end.kind === 'ended', JSON.stringify(end));
+  assert.equal(end.outcome.kind, 'aborted');
+  const key = { runtime: runtime.id, nativeId: session.id };
+  await until(() => state.get(key)?.lastTurnOutcome?.kind === 'aborted' && state.get(key)?.status === 'idle', 'Hist converges after Esc');
+});
+
+for (const run of ['run-1', 'run-short'] as const) test(`Claude claude4/${run} startup and staged draft recovery`, { timeout: 25000 }, async t => {
+  const { cwd, codex } = await setup(t);
+  const runtimeDir = await startHolder(t, cwd);
+  const runtime = cubeRuntimes({ codex, tui: () => ({
+    runtimeDir, agent: 'claude', executable: [process.execPath, fixture, 'claude', '--fake-trust-dialog', `--recorded-startup=${run}`],
+    claudeHome: join(cwd, 'claude'), hooks: false,
+  }) }).require('tui');
+  const session = await runtime.session(await available(runtime), { cwd });
+  assert.ok(isTuiSession(session));
+  t.after(() => session.dispose());
+  await until(() => session.nativeStatus().state === 'blocked', 'recorded trust prompt');
+  process.kill(session.nativeStatus().snapshot!.binding.pid, 'SIGUSR2');
+  await until(() => session.nativeStatus().state === 'idle', 'recorded first idle');
+
+  const recording = startupRecordings[run];
+  const bytes = recording.pasteWrites.reduce((sum, written) => sum + written);
+  const bodyBytes = bytes - 185;
+  const prefix = run === 'run-1' ? 'recorded line\n'.repeat(18) : '';
+  const firstText = prefix.padEnd(bodyBytes, 'x');
+  const first = await session.prompt(firstText);
+  assert.equal(first.kind, 'accepted', JSON.stringify(first.response.body));
+  assert.equal((await session.awaitTurnEnd(first.seq, promptInputId(first.request.body), 5000)).kind, 'ended');
+  if (run === 'run-1') return;
+
+  const delayed = await session.prompt('delayed draft');
+  assert.equal(delayed.kind, 'accepted', JSON.stringify(delayed.response.body));
+  assert.equal((await session.awaitTurnEnd(delayed.seq, promptInputId(delayed.request.body), 5000)).kind, 'ended');
+  const inputId = randomUUID();
+  const refused = await session.promptVerified('altered draft', { inputId });
+  assert.equal(refused.kind, 'rejected', JSON.stringify(refused));
+  assert.equal(refused.reason, 'submit_preflight_failed_draft_cleared');
+  const db = new DatabaseSync(join(runtimeDir, 'write-receipts.sqlite'), { readOnly: true });
+  t.after(() => db.close());
+  const writes = db.prepare('SELECT action_id, stage, outcome, written FROM write_receipt ORDER BY rowid');
+  const beforeRetry = writes.all();
+  assert.equal(beforeRetry.length, 8);
+  assert.equal(beforeRetry[0].written, bytes);
+  assert.deepEqual(beforeRetry.slice(-4).map(({ stage, outcome, written }) => [stage, outcome, written]),
+    [['paste', 'full', 198], ['submit', 'zero', 0], ['paste', 'full', 198], ['submit', 'zero', 0]]);
+  const repeated = await session.promptVerified('altered draft', { inputId });
+  assert.equal(repeated.kind, 'rejected');
+  assert.deepEqual(writes.all(), beforeRetry);
+  const next = await session.prompt('clean draft');
+  assert.equal(next.kind, 'accepted', JSON.stringify(next.response.body));
+  assert.equal((await session.awaitTurnEnd(next.seq, promptInputId(next.request.body), 5000)).kind, 'ended');
+  const transcript = await readFile((await session.nativeSessionFile?.())!, 'utf8');
+  const inputs = transcript.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.type === 'user');
+  assert.deepEqual(inputs.map(row => row.message.content.replace(/^\[tui-oar:[^\n]+\]\n/, '')),
+    [firstText, 'delayed draft', 'clean draft']);
+});
+
+for (const scenario of ['retry-succeeds', 'clear-ignored', 'second-preflight-fails']) {
+  test(`Claude claude5/run-short recovery: ${scenario}`, { timeout: 25000 }, async t => {
+    const { cwd, codex } = await setup(t);
+    const runtimeDir = await startHolder(t, cwd);
+    const runtime = cubeRuntimes({ codex, tui: () => ({
+      runtimeDir, agent: 'claude', executable: [process.execPath, fixture, 'claude',
+        '--fake-trust-dialog', `--recorded-preflight=${scenario}`],
+      claudeHome: join(cwd, 'claude'), hooks: false,
+    }) }).require('tui');
+    const installation = await available(runtime);
+    const session = await runtime.session(installation, { cwd });
+    assert.ok(isTuiSession(session));
+    t.after(() => session.dispose());
+    await until(() => session.nativeStatus().state === 'blocked', 'recorded trust prompt');
+    const input = 'x'.repeat(shortRecording.pasteBytes - 185);
+    const inputId = randomUUID();
+    const blocked = await session.promptVerified(input, { inputId: randomUUID() });
+    assert.equal(blocked.kind, 'rejected');
+    assert.match(JSON.stringify(blocked.response.body), /trustworthy native idle required/);
+    process.kill(session.nativeStatus().snapshot!.binding.pid, 'SIGUSR2');
+    await until(() => session.nativeStatus().state === 'idle', 'recorded first idle');
+
+    const result = await session.promptVerified(input, { inputId });
+    const path = join(cwd, 'recorded-input.log');
+    const recorded = await readFile(path, 'utf8');
+    const writes: { kind: string; bytes: number }[] = recorded.trim().split('\n').map(line => JSON.parse(line));
+    const byKind = (kind: string) => writes.filter(write => write.kind === kind).map(write => write.bytes);
+    const bytes = shortRecording.residualDraftBytes;
+    assert.deepEqual(writes.slice(0, 3), [{ kind: 'paste', bytes },
+      ...shortRecording.postPasteWrites.map(({ bytes }) => ({ kind: 'terminal-reply', bytes }))]);
+    assert.equal(byKind('clear').at(-1), scenario === 'clear-ignored' ? bytes : 0, recorded);
+    assert.deepEqual(byKind('paste'), scenario === 'clear-ignored' ? [bytes] : [bytes, bytes]);
+    if (scenario === 'retry-succeeds') {
+      assert.equal(result.kind, 'accepted', JSON.stringify(result.response.body));
+      assert.equal((await session.awaitTurnEnd(result.seq, inputId, 5000)).kind, 'ended');
+      assert.deepEqual(byKind('enter'), [bytes]);
+      const native = await readFile((await session.nativeSessionFile?.())!, 'utf8');
+      const inputs = native.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.type === 'user');
+      assert.equal(inputs.length, 1);
+      assert.match(inputs[0].message.content, new RegExp(` input=${inputId} `));
+      assert.equal(inputs[0].message.content.split('\n').at(-1), input);
+    } else {
+      assert.equal(result.kind, 'rejected', JSON.stringify(result));
+      assert.deepEqual(byKind('enter'), []);
+      assert.equal(byKind('enter').length, shortRecording.modelEnterWrites);
+      assert.match(JSON.stringify(result.response.body), scenario === 'clear-ignored'
+        ? /submit_preflight_failed_draft_unconfirmed/ : /submit_preflight_failed_draft_cleared/);
+    }
+    assert.deepEqual((await session.promptVerified(input, { inputId })).response.body, result.response.body);
+    await session.dispose();
+    const replay = await takeover(cwd, 'claude', 'receipt-only', session.id, 'screen', inputId, input);
+    assert.equal(replay.outcome, result.kind);
+    const native = (result.response.body as { native?: { write?: unknown } }).native;
+    assert.ok(native?.write);
+    assert.deepEqual(replay.write, native.write);
+    assert.equal(await readFile(path, 'utf8'), recorded);
+  });
+}
 
 test('Claude without hooks completes, retries and interrupts across clients', { timeout: 25000 }, async t => {
   const { cwd, codex } = await setup(t);

@@ -31,6 +31,7 @@ export function createOwnerInputFactory(options: OwnerInputFactoryOptions): Fact
     const input = new OwnerInput({
       receipts: options.receipts,
       sessionId: session.sessionId,
+      rawInputReady: session.rawInputReady,
       readView() {
         const authority = options.readAuthority?.(session)
         if (manualInputHeld() || !authority || authority.status.binding.pid !== session.pid ||

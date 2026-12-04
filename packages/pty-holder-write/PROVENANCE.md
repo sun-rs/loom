@@ -10,6 +10,12 @@ Orca 基线为 `60f0d45851bd1ec1c630dc151082478f205988b6`。先从该提交整�
 
 Super 批准的基线为 owner-input 五块共 321 行及写侧委托 59 行。按同批要求将水位块从 116 行减为 80 行，合并后 owner-input 五块共 284 行。 [裁决账本追加 62](/Users/sun/Code/loom-pilot2/.project/notes/super-decision-2026-11-30-state-from-hc.md:347)
 
+CUBE-CLAUDE-FIX-1 复用 `agent-prompt-injection.ts` 的 Orca 分块和时间预算，以及 `agent-prompt-signals.ts` 的等待。背压等待让出事件循环后重验票据、准入和画面水位，只续写剩余字节。Claude 粘贴前复用写侧已有的有界画面轮询，等待可信空草稿。写侧与上游裁剪件改写 25 行。 [运行时来源](../tui-runtime/PROVENANCE.md)
+
+CUBE-CLAUDE-FIX-2 沿用 Orca 的 UTF-8 分块，并移植 `native/orca-terminal-host/src/session.rs` 的逐次实写续期规则。Node 写端用异步重试等待可写，25 秒无进展即按实写字节结算。owner 队列沿用 Orca `terminal-agent-status-and-submission.ts` 的 Promise 尾部串行方式，保护整个括号粘贴帧。Claude 空草稿准入加验 PTY 原始输入模式。 [验收与录制来源](../cube/REPORT.md)
+
+CUBE-CLAUDE-FIX-3 采用 Orca `833d887e` 的 `runtime-worktree-startup-readiness.ts` 括号粘贴与输出静默规则。首条 Claude 输入同时要求 owner 的空 composer 与追平水位，静默窗口按 `claude4` 录制延至 2.5 秒。失败清稿使用已收录的 `agent-tui-input-clear.ts`，沿用 Orca `native-chat-input-clear.ts` 的清除、等待 140 毫秒、回读和扩大清除规则。清除键在 owner 现有写队列内校验票据与准入。 [录制与验证](../cube/REPORT.md)
+
 | Orca 源路径 | 分类 | 对比及裁剪依据 |
 | --- | --- | --- |
 | `LICENSE` | 原样 | 内容与上游相同。 |

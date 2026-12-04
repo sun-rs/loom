@@ -1,0 +1,18 @@
+{
+  "firstIdleMs": 144.406,
+  "callToFirstPasteMs": 2515.985,
+  "pasteBytes": 203,
+  "postPasteWrites": [
+    {
+      "afterPasteMs": 185.099,
+      "bytes": 11
+    },
+    {
+      "afterPasteMs": 185.128,
+      "bytes": 7
+    }
+  ],
+  "preflightFailureAfterPasteMs": 2007.472,
+  "modelEnterWrites": 0,
+  "residualDraftBytes": 191
+}
