@@ -54,3 +54,7 @@ export {
 } from '../upstream/src/main/runtime/orchestration/mailbox/questions/question-answer-delivery'
 export { RestoredMailRedrive } from '../upstream/src/main/runtime/orchestration/mailbox/notifications/restored-mail-redrive'
 export type { StructuredMailTransport } from '../upstream/src/main/runtime/orchestration/mailbox/notifications/structured-mail-transport'
+
+export { Coordinator, type CoordinatorOptions } from '../upstream/src/main/runtime/orchestration/coordinator/coordinator'
+export type { DagConvergence } from '../upstream/src/main/runtime/orchestration/coordinator/coordinator-dag-convergence'
+export type { CoordinatorRuntime, WorkerStart } from '../upstream/src/main/runtime/orchestration/coordinator/coordinator-runtime-contract'

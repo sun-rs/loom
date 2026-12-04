@@ -13,7 +13,7 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `upstream/src/main/runtime/orchestration/db/attach-orchestration-db-methods.ts` | 裁剪 | `src/main/runtime/orchestration/db/attach-orchestration-db-methods.ts` | 装配本地 Run、Task、派发、worker、mutation receipts、邮箱、问答和决策门 |
 | `upstream/src/main/runtime/orchestration/db/database-file-permissions.ts` | 原样 | `src/main/runtime/orchestration/db/database-file-permissions.ts` | — |
 | `upstream/src/main/runtime/orchestration/db/generated-id.ts` | 原样 | `src/main/runtime/orchestration/db/generated-id.ts` | — |
-| `upstream/src/main/runtime/orchestration/db/lifecycle-transition.ts` | 裁剪 | `src/main/runtime/orchestration/db/lifecycle-transition.ts` | 删除 Crew、Dock、联邦邮件和通知副作用，保留 SQL 生命周期与事务原语 |
+| `upstream/src/main/runtime/orchestration/db/lifecycle-transition.ts` | 裁剪 | `src/main/runtime/orchestration/db/lifecycle-transition.ts` | 删除 Crew、Dock、联邦邮件和通知副作用，保留 SQL 生命周期与事务原语，给公开调用加写事务并锁定 completed 状态 |
 | `upstream/src/main/runtime/orchestration/db/lifecycle-write-transaction-runner.ts` | 裁剪 | `src/main/runtime/orchestration/db/lifecycle-write-transaction-runner.ts` | 在提交前拒绝异步结果 |
 | `upstream/src/main/runtime/orchestration/db/orchestration-db-methods.ts` | 裁剪 | `src/main/runtime/orchestration/db/orchestration-db-methods.ts` | 声明本地 Run、Task、派发、worker、mutation receipts、邮箱、问答和决策门方法 |
 | `upstream/src/main/runtime/orchestration/db/orchestration-db-permissions.test.ts` | 裁剪 | `src/main/runtime/orchestration/db/orchestration-db-permissions.test.ts` | 去掉四个无关的副作用导入，保留原用例和断言 |
@@ -31,7 +31,7 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `upstream/src/main/runtime/orchestration/db/schema/create-core-tables-sql.ts` | 裁剪 | `src/main/runtime/orchestration/db/schema/create-core-tables-sql.ts` | 保留本地 Run 表和对应索引 |
 | `upstream/src/main/runtime/orchestration/db/schema/create-graph-tables-sql.ts` | 裁剪 | `src/main/runtime/orchestration/db/schema/create-graph-tables-sql.ts` | 保留 Task 表，增加显式 Run 外键和按 Run 查询的索引 |
 | `upstream/src/main/runtime/orchestration/db/schema/migrate.ts` | 裁剪 | `src/main/runtime/orchestration/db/schema/migrate.ts` | 本地 v1 初始化，v2 原子提交派发、邮箱、问答和决策门 DDL，再使新版本生效 |
-| `upstream/src/main/runtime/orchestration/db/tasks/task-status-transition.ts` | 裁剪 | `src/main/runtime/orchestration/db/tasks/task-status-transition.ts` | 保留状态、结果和依赖推进事务，按本地 Dispatch 状态约束任务更新 |
+| `upstream/src/main/runtime/orchestration/db/tasks/task-status-transition.ts` | 裁剪 | `src/main/runtime/orchestration/db/tasks/task-status-transition.ts` | 保留状态、结果和依赖推进事务，按本地 Dispatch 状态约束任务更新，拒绝撤销 completed |
 | `upstream/src/main/runtime/orchestration/db/tasks/task-store.ts` | 裁剪 | `src/main/runtime/orchestration/db/tasks/task-store.ts` | 保留本地创建、查询和依赖推进，删除派发投影，将校验和创建包进事务 |
 | `upstream/src/main/runtime/orchestration/db/utc-timestamp.ts` | 裁剪 | `src/main/runtime/orchestration/db/utc-timestamp.ts` | 保留 Run、消息、问答和批次的 UTC 时间戳格式 |
 | `upstream/src/main/runtime/orchestration/orchestration-error.ts` | 原样 | `src/main/runtime/orchestration/orchestration-error.ts` | — |
@@ -118,11 +118,24 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `package-lock.json` | 胶水 | — | 构建与测试依赖锁定 |
 | `src/index.ts` | 胶水 | — | 包根导出 |
 | `test/mailbox.test.mjs` | 胶水 | — | 包根验收，覆盖换手、重放、预约、超时与门禁恢复 |
-| `test/consumer.mts` | 胶水 | — | 验证包根 TypeScript 类型入口 |
+| `test/consumer.mts` | 胶水 | — | 验证包根 TypeScript 类型入口和 Coordinator 端口 |
 | `test/orca-original/src/main/runtime/orchestration/db/messages/message-batch-atomicity.test.ts` | 原样 | `src/main/runtime/orchestration/db/messages/message-batch-atomicity.test.ts` | 固定提交基线用例，由实验隔离运行器复验 |
 | `test/orca-original/src/main/runtime/orchestration/db/decision-gates/decision-gate-resolution.test.ts` | 原样 | `src/main/runtime/orchestration/db/decision-gates/decision-gate-resolution.test.ts` | 固定提交基线用例，由实验隔离运行器复验 |
 | `test/orca-original/src/main/runtime/orchestration/mailbox/questions/question-reconcile.invariant.test.ts` | 原样 | `src/main/runtime/orchestration/mailbox/questions/question-reconcile.invariant.test.ts` | 固定提交基线用例，由实验隔离运行器复验 |
 | `test/orca-original/src/main/runtime/orchestration/mailbox/terminal-pointer/orchestration-mailbox-crash-recovery.test.ts` | 原样 | `src/main/runtime/orchestration/mailbox/terminal-pointer/orchestration-mailbox-crash-recovery.test.ts` | 固定提交基线用例，由实验隔离运行器复验 |
 | `test/orca-original/run-mail.sh` | 胶水 | — | 比对原件后运行实验目录中的上游邮箱用例 |
-| `test/orchestration-db.test.mjs` | 胶水 | — | 本地迁移、持久化、代次、事务与 Task 验收 |
+| `test/orchestration-db.test.mjs` | 胶水 | — | 本地迁移、持久化、代次、事务、Task 与终态守卫验收 |
 | `tsconfig.json` | 胶水 | — | 编译设置 |
+
+## 本地 DAG 调度
+
+| 本地文件 | 分类 | Orca 路径 | 说明 |
+| --- | --- | --- | --- |
+| `upstream/src/main/runtime/orchestration/coordinator/coordinator.ts` | 裁剪 | `src/main/runtime/orchestration/coordinator/coordinator.ts` | 保留显式任务调度、并发上限、单次创建和收敛，按 Run 认领并接宿主事件及退出回收端口 |
+| `upstream/src/main/runtime/orchestration/coordinator/coordinator-runtime-contract.ts` | 裁剪 | `src/main/runtime/orchestration/coordinator/coordinator-runtime-contract.ts` | 将终端宿主契约换为 Cube 会话候选、创建、输入受理、退出证据和回收端口 |
+| `upstream/src/main/runtime/orchestration/coordinator/coordinator-dag-convergence.ts` | 裁剪 | `src/main/runtime/orchestration/coordinator/coordinator-dag-convergence.ts` | 保留收敛判断，以 Run 范围读取状态计数 |
+| `upstream/src/main/runtime/orchestration/coordinator/dispatch/coordinator-task-dispatch.ts` | 裁剪 | `src/main/runtime/orchestration/coordinator/dispatch/coordinator-task-dispatch.ts` | 接真实会话实例和三态受理端口，保留决策结果上下文、认领和失败事实 |
+| `upstream/src/main/runtime/orchestration/db/tasks/task-status-queries.ts` | 裁剪 | `src/main/runtime/orchestration/db/tasks/task-status-queries.ts` | 保留聚合状态计数，按 Run 过滤 |
+| `test/coordinator.test.mjs` | 胶水 | — | 用 orch-session 名册及 SQLite 覆盖依赖、门禁、在途限制、退出回收和熔断 |
+| `test/orca-original/src/main/runtime/orchestration/db/orchestration-db-perf-contracts.performance.test.ts` | 原样 | `src/main/runtime/orchestration/db/orchestration-db-perf-contracts.performance.test.ts` | 保留含 DAG 收敛用例的完整上游套件 |
+| `test/orca-original/run-dag.sh` | 胶水 | — | 校验基线并在本卡隔离目录复验完整原测 |

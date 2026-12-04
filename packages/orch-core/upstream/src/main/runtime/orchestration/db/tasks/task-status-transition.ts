@@ -27,6 +27,13 @@ export function updateTaskStatus(
       commitLifecycleWriteTransaction(this.db, transaction)
       return undefined
     }
+    if (task.status === 'completed' && status !== 'completed') {
+      throw new OrchestrationError(
+        'task_not_startable',
+        `Completed Task ${id} cannot move to ${status}.`,
+        { taskId: id }
+      )
+    }
     const active = getActiveDispatchForTask(this, id)
     if (status === 'dispatched' && !active) {
       throw new OrchestrationError(

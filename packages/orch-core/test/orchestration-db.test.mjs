@@ -224,3 +224,20 @@ test('invariant [retry] failure during promotion rolls back the completion and a
     db.close()
   }
 })
+test('completed prerequisites stay completed through the public task and lifecycle APIs', () => {
+  const db = new OrchestrationDb(':memory:')
+  try {
+    const run = db.createRun({ objective: 'Keep dependencies satisfied' })
+    const first = db.createTask({ runId: run.id, spec: 'First' })
+    const next = db.createTask({ runId: run.id, spec: 'Next', deps: [first.id] })
+    db.updateTaskStatus(first.id, 'completed', 'done')
+    assert.throws(() => db.updateTaskStatus(first.id, 'failed'), { code: 'task_not_startable' })
+    assert.throws(() => db.transitionLifecycle({
+      entity: 'task', id: first.id, from: ['completed', 'failed'], to: 'ready'
+    }), { code: 'lifecycle_conflict' })
+    assert.equal(db.getTask(first.id).status, 'completed')
+    assert.equal(db.listTasks({ runId: run.id, ready: true })[0].id, next.id)
+  } finally {
+    db.close()
+  }
+})
