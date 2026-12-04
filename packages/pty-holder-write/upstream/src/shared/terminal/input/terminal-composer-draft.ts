@@ -313,7 +313,17 @@ export function readCompleteClaudeComposerText(context: TerminalCursorContext): 
   if (!COMPOSER_FRAME_LINE.test(context.rowsBelow[frameIndex] ?? '')) {
     return null
   }
+  return readComposerThroughCursor(context, match)
+}
 
+export function readCompleteCodexComposerText(context: TerminalCursorContext): string | null {
+  const match = detectTerminalComposer(context, true)
+  if (!match || (match.promptGlyph !== '›' && match.promptGlyph !== '»') ||
+    match.endRow !== match.cursorRow || (context.afterCursor && !isCaretOverDimSuggestion(context))) return null
+  return readComposerThroughCursor(context, match)
+}
+
+function readComposerThroughCursor(context: TerminalCursorContext, match: TerminalComposerMatch): string | null {
   const cursorIndex = context.rows.length - 1
   const firstIndex = cursorIndex - (match.cursorRow - match.promptRow)
   const first = firstIndex === cursorIndex ? context.beforeCursor : context.rows[firstIndex]

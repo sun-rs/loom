@@ -304,6 +304,16 @@ test('Enter stays withheld when the composer adds a trailing space to the staged
   assert.equal(f.writes.length, 1)
 })
 
+test('Codex preserves written draft evidence when final submit preflight fails', async (t) => {
+  const f = await fakeOwner(t, 'normal', 'codex')
+  await stage(f)
+  f.controls.readFault = true
+  assert.deepEqual(await submit(f.owner, fixtureAction, f.status), { kind: 'refused', reason: 'submit_preflight_failed' })
+  assert.equal(f.owner.lookupReceipt(fixtureAction).paste.outcome, 'full')
+  assert.equal(f.owner.lookupReceipt(fixtureAction).submit.written, 0)
+  assert.deepEqual(f.submitted, [])
+})
+
 test('the final synchronous screen exception is durably zero Enter', async (t) => {
   const f = await fakeOwner(t)
   await stage(f)

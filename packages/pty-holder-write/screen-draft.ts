@@ -3,6 +3,7 @@ import { compileTextTest } from './upstream/src/main/runtime/agent-state-rules/a
 import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import {
   readCompleteClaudeComposerText,
+  readCompleteCodexComposerText,
   type TerminalCursorContext
 } from './upstream/src/shared/terminal/input/terminal-composer-draft.ts'
 import { restoreProjectedComposerDraft } from './upstream/src/main/daemon/emulation/terminal-screen-projection.ts'
@@ -90,6 +91,10 @@ export function readScreenDraft(
     : restoreProjectedComposerDraft(projection.lines, projection.draft)
 
   switch (profile) {
+    case 'codex': {
+      const text = cursor && readCompleteCodexComposerText(cursor)
+      return text === null ? { kind: 'unknown' } : { kind: 'draft', text }
+    }
     case 'claude':
       if (showsClaudeDialog(lines)) return { kind: 'blocked' }
       if (TUI_AGENT_CONFIG.claude.draftPasteReadySignal !== 'claude-composer-prompt' || !cursor) {

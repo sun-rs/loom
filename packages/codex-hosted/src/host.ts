@@ -15,6 +15,7 @@ import { isRerouted, rerouteLatch } from './rpc-policy.ts';
 import { REROUTE_MESSAGE } from './rpc-policy-data.ts';
 import { processInstance } from './process-registration.ts';
 import { AppServerClient } from './app-server-client.ts';
+import { admitsNoMcp } from './mcp-admission.ts';
 import { CODEX_MODEL, RpcError, object, type HostHealth } from './protocol.ts';
 import { codexSharedServerKey } from './orca/codex-shared-server-key.ts';
 
@@ -154,8 +155,8 @@ export class AppServerHost {
       if (typeof threadId !== 'string') throw new Error('Codex thread/start did not return a thread ID');
       validateThreadId(threadId);
       if (this.config.permissionProfile) {
-        const { data, nextCursor } = await client.request('mcpServerStatus/list', { threadId, limit: 1, detail: 'toolsAndAuthOnly' });
-        if (!Array.isArray(data) || data.length || nextCursor) throw new Error('Hosted Codex has external MCP servers');
+        const status = await client.request('mcpServerStatus/list', { threadId, limit: 100, detail: 'toolsAndAuthOnly' });
+        if (!admitsNoMcp(status, this.config.permissionProfile.args)) throw new Error('Hosted Codex has external MCP servers');
       }
       await client.request('thread/name/set', { threadId, name });
 

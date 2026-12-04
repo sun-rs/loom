@@ -18,6 +18,7 @@ type TuiLaunch = Omit<ManagedTuiOptions, 'cwd' | 'resume'> & { beforeObserve?: (
 
 export type CubeOptions = {
   codex?: AppServerHost;
+  codexEphemeral?: boolean;
   tui?: (session: Parameters<TuiResolver>[0]) => TuiLaunch;
   history?: HistWriter | false;
 };
@@ -52,13 +53,15 @@ function priorDelivery(history: HistWriter, key: SessionKey, inputId: string): D
   return previous;
 }
 
-const recordRuntime = (runtime: Runtime, configuredHistory: HistWriter | undefined, listeners: Set<SessionListener>): Runtime => ({
+const recordRuntime = (runtime: Runtime, configuredHistory: CubeOptions['history'], listeners: Set<SessionListener>, ephemeral = false): Runtime => ({
   ...runtime,
-  withPlacement: placement => recordRuntime(runtime.withPlacement(placement), configuredHistory, listeners),
+  withPlacement: placement => recordRuntime(runtime.withPlacement(placement), configuredHistory, listeners, ephemeral),
   async session(...args) {
-    const history = configuredHistory ?? defaultHistory();
-    const session = await runtime.session(...args);
+    const opened = await runtime.session(...args);
+    const session = ephemeral ? { ...opened, capabilities: { ...opened.capabilities, queue: { durable: false } as const } } : opened;
+    if (configuredHistory === false) return session;
     try {
+      const history = configuredHistory ?? defaultHistory();
       const key = { runtime: runtime.id, nativeId: session.id };
       const observers = [...listeners];
       const binding = observers.length ? { ...key, openId: isTuiSession(session) ? session.openId : randomUUID() } : undefined;
@@ -97,9 +100,10 @@ const recordRuntime = (runtime: Runtime, configuredHistory: HistWriter | undefin
 
 export type CubeRegistry = ReturnType<typeof createRuntimeRegistry> & {
   onSession(history: HistWriter, listener: SessionListener): () => void;
+  openHosted?(host: AppServerHost, threadId: string): Promise<Session>;
 };
 
-export function cubeRuntimes({ codex, tui, history }: CubeOptions = {}): CubeRegistry {
+export function cubeRuntimes({ codex, codexEphemeral, tui, history }: CubeOptions = {}): CubeRegistry {
   const runtimes = [
     ...defaultRuntimes.list(),
     createCodexHostedRuntime(codex),
@@ -112,8 +116,15 @@ export function cubeRuntimes({ codex, tui, history }: CubeOptions = {}): CubeReg
     })),
   ];
   const listeners = new Set<SessionListener>();
-  const registry = createRuntimeRegistry(history === false ? runtimes : runtimes.map(runtime => recordRuntime(runtime, history, listeners)));
-  return Object.assign(registry, { onSession(writer: HistWriter, listener: SessionListener) {
+  const registry = createRuntimeRegistry(runtimes.map(runtime => {
+    const ephemeral = codexEphemeral && runtime.id === 'codex';
+    return history === false && !ephemeral ? runtime : recordRuntime(runtime, history, listeners, ephemeral);
+  }));
+  return Object.assign(registry, { async openHosted(host: AppServerHost, threadId: string) {
+    const runtime = createCodexHostedRuntime(host);
+    const recorded = history === false ? runtime : recordRuntime(runtime, history, listeners);
+    return recorded.session(await runtime.installation(), { cwd: host.cwd, resume: threadId });
+  }, onSession(writer: HistWriter, listener: SessionListener) {
     if (writer !== (history ?? defaultHistory())) throw new Error("Session observers require the registry's history writer");
     listeners.add(listener);
     return () => { listeners.delete(listener); };
