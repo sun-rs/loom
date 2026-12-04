@@ -22,7 +22,7 @@ try {
 }
 ```
 
-- 构造参数可用 `:memory:` 或父目录已存在的文件路径。文件库使用 WAL。本地 schema v2 将 Dispatch 表和 `PRAGMA user_version` 一起提交。v1 的本地 Run 和 Task 可原地打开。现有文件按版本重开，超出支持范围的版本会报错。POSIX 上数据库和活跃的 WAL、SHM 文件使用 `0600`。
+- 构造参数可用 `:memory:` 或父目录已存在的文件路径。文件库使用 WAL。本地 schema v2 将 派发、邮箱、问答及决策门的 DDL 和 `PRAGMA user_version` 一起提交。v1 的本地 Run 和 Task 可原地打开。现有文件按版本重开，超出支持范围的版本会报错。POSIX 上数据库和活跃的 WAL、SHM 文件使用 `0600`。
 - `db.transaction(fn)` 接受同步回调，返回回调结果。最外层用 `BEGIN IMMEDIATE`，嵌套写入用 savepoint。抛错回滚当前层，外层决定是否提交整个批次。后续存储模块可在回调里通过 `db.db.prepare(sql)` 及 `db.db.exec(sql)` 使用同一连接。迁移按本地 schema 版本递增。
 - `createRun` 创建代次为 1 的 Run。`bindRun` 更换或解除绑定时推进代次，重复绑定同一消费者保持当前代次。显式绑定将同一协调者此前占用的其他 Run 解绑。`requireCurrentConsumer(runId, generation)` 用于在同一事务内校验代次，过时代次返回 `consumer_fenced`。调用方负责验证协调者身份。
 - `createTask` 要求已有 Run，父 Task 和所有依赖必须属于该 Run。依赖已有且全部完成时，新 Task 为 `ready`。完成 Task 时，同一事务将依赖已满足的待办推进到 `ready`。`listTasks({ runId, status })` 和 `listTasks({ runId, ready: true })` 按 Run 查询。
@@ -35,6 +35,16 @@ try {
 - `settleWorkerReport({ taskId, dispatchId, outcome, result, callerEvidence })` 使用名册认证的会话和认领时的 `openId` 检查归属。同一尝试首次有效结果结算 Task 和 worker，并在成功时推进依赖。原样重报幂等，异载荷或异结论返回冲突。已被替换的尝试返回 `stale_dispatch`。
 - `listDispatchFailureFacts(after, limit)` 按递增序号读出已提交的 `dispatch.failed` 和 `circuit_broken` 事实。明确启动失败和已证实的运行失败累计至三次时熔断。开轮不明由同一 Dispatch 等待证据。
 
+## 邮箱、问答与决策门
+
+- `insertMessage` 将消息写入指定 Run，按 `sequence` 排序。`id` 可由调用方稳定提供。同 ID 和同载荷返回原消息，异载荷返回 `idempotency_conflict`。`replyTo` 必须指向同一 Run 的消息。
+- `getOrCreateMailboxDelivery` 预留有序批次。`acknowledgeMailboxDelivery` 按批次 ID 确认，重复确认返回原结果和 `duplicate: true`。`takeMailboxDelivery` 在一个事务内选批、记录首位问答接收者并确认。提供 `operationId` 后，包括空批在内的结果均可按原 ID 重放。Run 和 Dispatch 邮箱在写事务内校验各自的消费者代次。
+- `reserveStructuredMailSend` 在调用传输前保存消息、会话和操作 ID。后续按原预约释放或结算。替换后，旧尝试的迟到结算不会修改新预约。`StructuredMailTransport` 的 `accepted` 表示传输入队受理，读确认由独立的消费操作记账。
+- `createQuestion` 校验发问者绑定和 Dispatch 代次。`answerQuestion` 允许当前收件方提交答复。相同答案重放同一回复，异答返回 `answer_conflict`。`QuestionReconciler` 可根据会话事实补写未答通知，并在启动时重查持久化的待对账记录。`waitForQuestionAnswer` 的超时结束这次等待，问题可继续接受迟到的有效答复。
+- `createGate` 将 Task 置为 `blocked`。`resolveGate` 接受首个答案，并在门禁全部解决后按依赖状态推进至 `pending` 或 `ready`。`timeoutGate` 记录超时并保持阻塞。活动派发结束后可以建立门禁。传入 `consumer` 时，创建和解门均校验 Run 归属及代次。
+
+包根的数据库写入方法供可信的 orch 层使用。调用方先从会话授权层取得身份、代次和地址，再调用邮箱方法。派发事实由派发卡的存储提供。运行时在派发状态或会话事实变化时通知 `QuestionReconciler`，并可通过 `RestoredMailRedrive` 调用恢复传输的端口。
+
 ## 验证
 
 ```sh
@@ -43,10 +53,12 @@ npm test --prefix packages/orch-core
 ./scripts/upstream-follow.sh --test-only
 ```
 
-包测试构建 Node 入口与声明，运行本地移植用例，并通过包根入口和 orch-session 名册验证 Dispatch。三套逐字节保留的原测使用报告卡的固定 Orca 实验夹具，其中 turn-stop 套件会访问上游邮箱实现。
+包测试构建 Node 入口与声明，编译 TypeScript 消费者，运行本地移植用例，并验证包根入口和 orch-session 名册。以下两个脚本比对固定提交的原测文件，并在 Orca 实验目录的隔离运行器中复验。
 
 ```sh
-packages/orch-core/test/orca-original/run.sh /Users/sun/Code/exp-relay/orca-orch-spike/experiment
+experiment=/Users/sun/Code/exp-relay/orca-orch-spike/experiment
+packages/orch-core/test/orca-original/run.sh "$experiment"
+packages/orch-core/test/orca-original/run-mail.sh "$experiment"
 ```
 
 [逐文件来源](PROVENANCE.md)

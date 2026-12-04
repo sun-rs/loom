@@ -1,6 +1,7 @@
 import type Database from '../../../../sqlite/sync-database'
 import { createDispatchTables } from '../dispatch-context/dispatch-schema'
 import { runLifecycleWriteTransaction } from '../lifecycle-write-transaction-runner'
+import { MAILBOX_TABLES_SQL } from '../messages/create-mailbox-tables-sql'
 import { createCoreTablesSql } from './create-core-tables-sql'
 import { createGraphTablesSql } from './create-graph-tables-sql'
 
@@ -21,6 +22,7 @@ export function migrate(db: Database.Database): void {
       db.exec(createGraphTablesSql())
     }
     createDispatchTables(db)
+    db.exec(MAILBOX_TABLES_SQL)
     db.pragma(`user_version = ${SCHEMA_VERSION}`)
   })
 }

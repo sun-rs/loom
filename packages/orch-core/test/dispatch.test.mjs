@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { dispatchSessionAddress, OrchestrationDb } from '@loom/orch-core'
+import { dispatchSessionAddress, OrchestrationDb, sessionMailTaker } from '@loom/orch-core'
 import { createSessionRoster } from '../../orch-session/src/index.ts'
 
 function setup(t, path = ':memory:') {
@@ -34,6 +34,28 @@ function setup(t, path = ':memory:') {
   const claim = target => ({ creator, target, maxDepth: 2 })
   return { db, run, roster, task, claim, attach, creator }
 }
+
+test('claims a task, exchanges mailbox messages and settles in the same database', t => {
+  const { db, run, task, attach, claim } = setup(t)
+  const worker = attach('worker')
+  const callerEvidence = worker.bind()
+  const { id: taskId } = task('Review results')
+  const dispatch = db.createDispatchContext({ ...claim(worker.key), taskId })
+  const runId = run.id
+  const mailboxHandle = `run:${runId}`
+  const consumerGeneration = run.consumer_generation
+  const sent = db.insertMessage({ runId, from: `dispatch:${dispatch.id}`, to: mailboxHandle, subject: 'Review started' })
+  const { message } = db.createQuestion({ runId, dispatchId: dispatch.id, askerHandle: dispatch.assignee_handle,
+    consumerGeneration: dispatch.consumer_generation, question: 'Proceed?' })
+  const received = db.takeMailboxDelivery({ runId, mailboxHandle, consumerGeneration, taker: sessionMailTaker('coordinator') })
+  assert.deepEqual(received.messages.map(row => row.id), [sent.id, message.id])
+  const reply = db.answerQuestion({ runId, consumerGeneration, messageId: message.id, body: 'Proceed' })
+  assert.equal(reply.message.reply_to, message.id)
+  assert.equal(reply.message.to_handle, `dispatch:${dispatch.id}`)
+  const report = { taskId, dispatchId: dispatch.id, outcome: 'succeeded', result: reply.message.body, callerEvidence }
+  assert.equal(db.settleWorkerReport(report).action, 'settled')
+  assert.equal(db.getTask(taskId).result, 'Proceed')
+})
 
 test('claims only an admitted current session and fences the Run creator', t => {
   const { db, run, task, attach, claim, creator } = setup(t)
@@ -252,7 +274,7 @@ test('keeps a committed first result and its failure fact across database reopen
   }
 })
 
-test('opens an existing v1 database and installs Dispatch tables atomically', t => {
+test('opens an existing v1 database and installs both v2 table sets atomically', t => {
   const directory = mkdtempSync(join(tmpdir(), 'orch-schema-'))
   const path = join(directory, 'orch.db')
   t.after(() => rmSync(directory, { force: true, recursive: true }))
@@ -262,6 +284,14 @@ test('opens an existing v1 database and installs Dispatch tables atomically', t 
   const task = original.createTask({ runId: run.id, spec: 'existing task' })
   try {
     original.db.exec(`
+      DROP TRIGGER trg_tasks_pending_gate;
+      DROP VIEW outstanding_deliveries;
+      DROP TABLE question_dispatch_links;
+      DROP TABLE question_threads;
+      DROP TABLE decision_gates;
+      DROP TABLE structured_mail_sends;
+      DROP TABLE deliveries;
+      DROP TABLE messages;
       DROP TABLE dispatch_failure_facts;
       DROP TABLE worker_dispatches;
       DROP TABLE dispatch_contexts;
@@ -281,6 +311,7 @@ test('opens an existing v1 database and installs Dispatch tables atomically', t 
     assert.deepEqual(reopened.getTask(task.id), task)
     assert.equal(reopened.getDispatchContext(task.id), undefined)
     assert.deepEqual(reopened.listDispatchFailureFacts(), [])
+    assert.equal(reopened.insertMessage({ runId: run.id, from: 'worker', to: `run:${run.id}`, subject: 'v2' }).sequence, 1)
   } finally {
     reopened.close()
   }

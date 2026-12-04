@@ -75,3 +75,9 @@ export const WORKER_DISPATCH_COLUMNS = [
   'updated_at'
 ] as const satisfies readonly (keyof WorkerDispatchRow)[]
 export const WORKER_DISPATCH_COLUMN_LIST = selectColumns(WORKER_DISPATCH_COLUMNS)
+
+export const MESSAGE_COLUMN_LIST = `id, run_id, delivery_contract, from_handle, to_handle,
+  subject, body, type, priority, thread_id, payload, read, sequence, created_at, delivered_at,
+  sender_pane_key, answer_sender_snapshot, reply_to, sender_dispatch_id`
+export const DELIVERY_COLUMN_LIST = `id, run_id, mailbox_handle, consumer_generation,
+  operation_id, operation_payload, message_ids, status, created_at, acknowledged_at`

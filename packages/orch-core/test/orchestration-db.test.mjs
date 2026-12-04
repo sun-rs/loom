@@ -25,9 +25,11 @@ test('invariant [persistence] migrations install only the local v2 schema and re
     assert.deepEqual(first.db.prepare(
       "SELECT name FROM sqlite_schema WHERE type IN ('table', 'trigger') ORDER BY name"
     ).all().map(row => row.name), [
-      'dispatch_contexts', 'dispatch_failure_facts', 'mutation_caller_identities',
-      'mutation_receipt_ledger', 'mutation_receipts', 'mutation_receipts_count_delete',
-      'mutation_receipts_count_insert', 'runs', 'tasks', 'worker_dispatches'
+      'decision_gates', 'deliveries', 'dispatch_contexts', 'dispatch_failure_facts', 'messages',
+      'mutation_caller_identities', 'mutation_receipt_ledger', 'mutation_receipts',
+      'mutation_receipts_count_delete', 'mutation_receipts_count_insert', 'question_dispatch_links',
+      'question_threads', 'runs', 'sqlite_sequence', 'structured_mail_sends', 'tasks',
+      'trg_deliveries_one_outstanding', 'trg_tasks_pending_gate', 'worker_dispatches'
     ])
   } finally {
     first.close()

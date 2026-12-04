@@ -1,0 +1,41 @@
+// The writes an agent question's notice decision depends on, told after the write that made them
+// commits (node:sqlite is synchronous, so a microtask runs after it, or after its rollback).
+
+import type { OrchestrationDb } from '../orchestration-db'
+
+export type QuestionEdge =
+  /** A question was taken by this taker key. */
+  | { kind: 'take'; taker: string }
+  /** These messages were read, delivered, or ended a handover. */
+  | { kind: 'mail'; ids: readonly string[] }
+  /** A delivery pass for this mailbox ended. */
+  | { kind: 'mailbox'; mailbox: string }
+  /** A pointer typed into this terminal settled. */
+  | { kind: 'pane'; ptyId: string }
+  /** A Dispatch or its worker's start changed state. */
+  | { kind: 'dispatch'; id: string }
+
+const listenersByDb = new WeakMap<OrchestrationDb, Set<(edge: QuestionEdge) => void>>()
+
+export function listenForQuestionEdges(db: OrchestrationDb, listener: (edge: QuestionEdge) => void): () => void {
+  const listeners = listenersByDb.get(db) ?? new Set()
+  listenersByDb.set(db, listeners)
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+export function noteQuestionEdge(db: OrchestrationDb, edge: QuestionEdge): void {
+  const listeners = listenersByDb.get(db)
+  if (!listeners?.size) {
+    return
+  }
+  queueMicrotask(() => {
+    for (const listener of listeners) {
+      try {
+        listener(edge)
+      } catch (error) {
+        console.warn('[agent-questions] a question edge listener failed', error)
+      }
+    }
+  })
+}
