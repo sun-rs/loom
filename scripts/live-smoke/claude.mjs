@@ -14,7 +14,7 @@ import { log as verdict, replayState } from './common.mjs';
 import xterm from '../../packages/pty-holder/node_modules/@xterm/headless/lib-headless/xterm-headless.js';
 
 const [mode, directory, baseArg, resume, pidArg] = process.argv.slice(2);
-assert.ok(directory && ['run', 'followup', 'esc', 'holder', 'abort'].includes(mode));
+assert.ok(directory && ['run', 'followup', 'long', 'esc', 'holder', 'abort'].includes(mode));
 const base = baseArg ?? mkdtempSync(join(dirname(directory), 'cc-'));
 const cwd = join(base, 'cwd');
 const runtimeDir = join(base, 'h');
@@ -31,6 +31,7 @@ const fullSequence = [
   { name: 'cross-process-esc', text: '从 1 逐行数到 5000，每行只写一个数字。直接开始，不要使用工具。', outcome: 'aborted' },
 ];
 const cases = mode === 'followup' ? fullSequence.slice(1)
+  : mode === 'long' ? fullSequence.slice(0, 1)
   : mode === 'esc' ? fullSequence.slice(-1) : fullSequence;
 const maxTurns = limits.claude;
 const client = () => new DaemonClient({ socketPath: getDaemonSocketPath(runtimeDir), tokenPath: getDaemonTokenPath(runtimeDir) });

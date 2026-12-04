@@ -162,6 +162,11 @@ server.on('upgrade', (req, socket, head) => {
       }] });
       return;
     }
+    if (method === 'modelProvider/list') {
+      reply({ defaultProviderId: 'openai', canChangeDefault: true,
+        data: [{ id: 'openai', name: 'OpenAI', baseUrl: null, canEdit: false, settings: { type: 'openai' } }] });
+      return;
+    }
     if (['hooks/list', 'skills/list', 'mcpServerStatus/list', 'experimentalFeature/list', 'collaborationMode/list'].includes(method)) {
       reply({ data: [], nextCursor: null });
       return;

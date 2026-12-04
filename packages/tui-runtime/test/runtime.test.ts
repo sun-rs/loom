@@ -275,6 +275,36 @@ test('recorded Claude Stop and late transcript tail permit consecutive prompts',
   assert.equal(s.host.writes.filter(write => write.kind === 'submit').length, 3);
 });
 
+test('recorded Haiku tool metadata preserves the native end and permits the next prompt', async (t) => {
+  const s = await setup(t);
+  const data = await readFile(new URL('../fixtures/claude-2.1.331-haiku-followup.jsonl', import.meta.url), 'utf8');
+  const rows = data.trimEnd().split('\n').map(line => JSON.parse(line));
+  const enter = 1796391122213;
+  for (const row of rows) if (row.timestamp) {
+    row.timestamp = new Date(startAt + Date.parse(row.timestamp) - enter).toISOString();
+  }
+  const root = rows.find(row => row.message?.content === '<request>');
+  const rootIndex = rows.indexOf(root);
+  await s.write(rows.slice(0, rootIndex));
+  const inputId = randomUUID();
+  const sent = await s.session.prompt(body, { inputId });
+  root.message.content = s.wire();
+  s.advance('working', 1796391122298 - enter);
+  await s.write(rows.slice(rootIndex));
+  s.advance('idle', 1796391130799 - enter, 1);
+  await s.session.refresh();
+
+  assert.equal(s.session.inputStatus(inputId)?.receipt?.nativeMessageId, root.uuid);
+  const end = s.session.turnEndAfter(sent.seq, inputId);
+  assert.equal(end.kind, 'ended', end.kind === 'verifying' ? end.reason : undefined);
+  assert.equal(end.outcome.kind, 'completed');
+  assert.equal(end.text, '47');
+  const next = await s.session.prompt('next prompt', { inputId: randomUUID() });
+  assert.equal(next.kind, 'accepted');
+  assert.deepEqual(s.events().filter(e => e.kind === 'turn_ended').map(e => e.inputId), [inputId]);
+  assert.equal(s.host.writes.filter(write => write.kind === 'submit').length, 2);
+});
+
 for (const recording of crossProcessEsc) test(`recorded ${recording.recording} Esc settles its attributed root`, async (t) => {
   const s = await setup(t);
   const id = randomUUID();

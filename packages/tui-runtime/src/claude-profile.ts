@@ -10,7 +10,7 @@ import { isClaudeConversationEntry } from './vendor/claude/claude-conversation-f
 import { STOPPED_MESSAGE_INTERRUPTED_MARKER } from './vendor/claude/agent-session-stopped-history.ts';
 import orcaMetadata from './vendor/claude/claude-rewind-hook-metadata.json' with { type: 'json' };
 
-const metadata = new Set([...orcaMetadata, 'session-owner']);
+const metadata = new Set([...orcaMetadata, 'session-owner', 'tools-used']);
 
 function claudeFailure(row: Readonly<Record<string, unknown>>): TurnOutcome {
   const error = claudeRecord(row.error) ?? claudeRecord(row.api_error);

@@ -13,6 +13,7 @@ export const fields = new Map<string, readonly string[]>(Object.entries({
   'account/bedrock/checkGovCloudRequirements': [],
   'account/rateLimits/read': [],
   'model/list': ['cursor', 'limit', 'includeHidden', 'modelProvider'],
+  'modelProvider/list': [], // 0.174.0 TUI reads effective provider summaries with {}.
   'config/read': ['cwd', 'includeLayers'],
   'config/requirements/read': [],
   'configRequirements/read': [],

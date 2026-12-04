@@ -21,6 +21,7 @@ const plans = {
   pi: ['qa1', 'abort', 'offline', 'duplicate-result', 'resume_context'],
   chat: ['chat.two-turns'],
   'claude-esc': ['claude.cross-process-esc', 'claude.native-proof', 'claude.hist-state'],
+  'claude-long': ['claude.long-paste', 'claude.native-proof', 'claude.hist-state'],
   'claude-followup': ['claude.consecutive-1', 'claude.consecutive-2', 'claude.cross-process-esc',
     'claude.native-proof', 'claude.hist-state'],
   claude: ['claude.long-paste', 'claude.consecutive-1', 'claude.consecutive-2', 'claude.cross-process-esc',
@@ -36,11 +37,12 @@ const { values } = parseArgs({ options: {
 if (values.help) {
   console.log('node scripts/live-smoke/run.mjs [--scenario NAME ...] [--with-claude] [--out NEW_DIRECTORY]\n' +
     'Scenarios: ' + Object.keys(plans).join(', ') + '\n' +
-    'Default: all primary scenarios except claude. codex-tui, claude-followup, and claude-esc are focused selectors. Claude selections require --with-claude.');
+    'Default: all primary scenarios except claude. codex-tui, claude-followup, claude-long, and claude-esc are focused selectors. Claude selections require --with-claude.');
   process.exit(0);
 }
 const selected = [...new Set(values.scenario ?? Object.keys(plans).filter(
-  name => name !== 'codex-tui' && name !== 'claude-followup' && name !== 'claude-esc' && (name !== 'claude' || values['with-claude'])))];
+  name => !['codex-tui', 'claude-followup', 'claude-long', 'claude-esc'].includes(name) &&
+    (name !== 'claude' || values['with-claude'])))];
 if (!selected.length || selected.some(name => !Object.hasOwn(plans, name)) ||
     (selected.some(name => name.startsWith('claude')) && !values['with-claude'])) {
   throw new Error('Invalid scenario selection. See --help; claude requires --with-claude.');
@@ -224,7 +226,7 @@ async function probe(name, directory) {
 
   const exitOK = steps.every(step => step.code === (step.phase === 'first' ? 37 : 0));
   const expectedTurns = { codex: 4, 'codex-tui': 1, 'orch-main': 8, 'orch-fault': 7,
-    agy: 6, kimi: 4, opencode: 4, pi: 4, chat: 2, claude: 4, 'claude-followup': 3, 'claude-esc': 1 };
+    agy: 6, kimi: 4, opencode: 4, pi: 4, chat: 2, claude: 4, 'claude-followup': 3, 'claude-long': 1, 'claude-esc': 1 };
   if (observedNativeTurns !== expectedTurns[name]) {
     errors.push({ check: 'native-turn-count', reason: 'Expected ' + expectedTurns[name] + ', observed ' + observedNativeTurns });
   }

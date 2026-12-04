@@ -212,6 +212,20 @@ test('guard rejects Luna or model overrides before forwarding and the runtime re
   await assert.rejects(runtime.session(installation, { ...options, resume: undefined }), error => error instanceof UnsupportedOptionError && error.option === 'resume');
 });
 
+test('Codex 0.174.0 TUI can list providers with empty params while provider writes stay blocked', async t => {
+  const { host } = await setup(t);
+  const endpoint = await host.ensure();
+  const { threadId } = await host.createThread({ name: 'Provider list' });
+  const { client } = await tui(t, endpoint.socket, threadId);
+  assert.equal((await client.request('modelProvider/list', {})).defaultProviderId, 'openai');
+  const blocked = (error: unknown) => error instanceof RpcError && error.code === -32602;
+  await assert.rejects(client.request('modelProvider/list', { modelProvider: 'openai' }), blocked);
+  await assert.rejects(client.request('modelProvider/default/set', { providerId: 'other' }), blocked);
+  await assert.rejects(client.request('modelProvider/config/write', {}), blocked);
+  assert.deepEqual((await wireLog(client)).filter(({ method }) => method.startsWith('modelProvider/')),
+    [{ method: 'modelProvider/list', params: {} }]);
+});
+
 test('a supervisor never controls or removes another listener at its old socket', async t => {
   const { host } = await setup(t);
   const { socket } = await host.ensure();

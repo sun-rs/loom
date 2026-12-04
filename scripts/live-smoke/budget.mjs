@@ -31,12 +31,15 @@ export function reserve(runtime, method) {
   assert.ok(Object.hasOwn(limits, runtime), 'Unknown budget runtime');
   const db = writer();
   try {
-    const args = [runtime, process.env.LIVE_SMOKE_SCOPE, method, process.pid, Date.now()];
+    const scope = process.env.LIVE_SMOKE_SCOPE;
+    const scopeLimit = runtime === 'codex' && scope === 'codex-tui' ? 5 : limits[runtime];
+    const args = [runtime, scope, method, process.pid, Date.now()];
     const reservation = db.prepare(`
       INSERT INTO reservations (runtime, scope, method, pid, at)
       SELECT ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM reservations WHERE runtime = ?) < ?
+      AND (SELECT count(*) FROM reservations WHERE runtime = ? AND scope = ?) < ?
       RETURNING id
-    `).get(...args, runtime, limits[runtime]);
+    `).get(...args, runtime, limits[runtime], runtime, scope, scopeLimit);
     if (!reservation) db.prepare('INSERT INTO blocked VALUES (?, ?, ?, ?, ?)').run(...args);
     return Boolean(reservation);
   } finally { db.close(); }
