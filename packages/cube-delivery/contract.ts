@@ -16,7 +16,10 @@ export type RuntimeTerminalPromptStage = 'input_accepted' | 'turn_started'
 type Envelope = Reply & { id?: string; from: Address; to: Address; expectsReply?: boolean };
 export type DeliveryMessage = Envelope & ({ text: string; source?: never } | { text?: never; source: Source });
 export type Stage = RuntimeTerminalPromptStage | 'completed';
-export type Status = Stage | 'queued' | 'pending' | 'verifying' | 'failed';
+export type ManualStatus = 'cancelled' | 'closed';
+export type Status = Stage | 'queued' | 'pending' | 'verifying' | 'stalled' | 'failed' | ManualStatus;
+export type Disposition = { action: 'cancel' | 'close'; inputId: string; reason: string };
+export type Query = { id?: string; to?: Address; status?: Status; replyTo?: string };
 export type Receipt = { inputId: string; openId: string; cursor?: number; seq?: number; at: number };
 export type Completion = Receipt & { cursor: number; seq: number; outcome: TurnOutcome | { kind: 'handled' } };
 export type Transport = { kind: 'accepted' | 'unknown'; reason?: string } |
@@ -30,11 +33,11 @@ export type DeliveryRecord = Envelope & {
   id: string; text: string; source?: Source; expectsReply: boolean;
   target: string; order: number; queuedAt: number; status: Status;
   attempts: Attempt[]; retryAt?: number; longQueueReported?: boolean;
-  reason?: string;
+  reason?: string; stalledAt?: number; blockedBy?: string; disposition?: Disposition & { at: number };
   accepted?: Receipt; observed?: Receipt; started?: Receipt; completion?: Completion;
 };
 export type DeliveryEvent = {
-  eventId: number; type: Stage | 'queued' | 'verifying' | 'rejected' | 'failed' | 'long-queue';
+  eventId: number; type: Stage | 'queued' | 'verifying' | 'stalled' | 'rejected' | 'failed' | 'long-queue' | ManualStatus;
   at: number; id: string; target: string; record: DeliveryRecord;
 };
 export type Options = {

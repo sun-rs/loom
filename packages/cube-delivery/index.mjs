@@ -9,12 +9,14 @@ import { openJournal } from './journal.mjs';
 /** @typedef {import('./contract.ts').Options} DeliveryOptions */
 /** @typedef {import('./contract.ts').DeliveryMessage} DeliveryMessage */
 /** @typedef {import('./contract.ts').LiveSession} LiveSession */
-/** @typedef {import('./contract.ts').Status} Status */
+/** @typedef {import('./contract.ts').Disposition} Disposition */
 /** @typedef {Omit<DeliveryEvent, 'eventId'>} Event */
 /** @typedef {Parameters<ReturnType<typeof openJournal>['saveBatch']>[0]} Entries */
 
 /** @param {DeliveryRecord} record */
 const lastAttempt = record => record.attempts.at(-1);
+/** @param {DeliveryRecord} record */
+const terminal = record => ['completed', 'failed', 'cancelled', 'closed'].includes(record.status);
 
 /** One controller owns each journal. Register only sessions already attached to the same Hist.
  * @param {DeliveryOptions} options
@@ -130,9 +132,13 @@ export function createCubeDelivery({
     }
     if (gap || replaced || (record.status !== 'queued' && now >= last.deadline)) {
       const reason = replaced ? 'incarnation_replaced' : gap ? 'history_gap' : last.transport?.reason ?? 'confirmation_pending';
-      if (record.status !== 'verifying' || record.reason !== reason) {
-        const next = /** @type {DeliveryRecord} */ ({ ...record, status: 'verifying', reason });
-        save(next, 'verifying');
+      const status = !record.started && (record.stalledAt !== undefined || now >= last.deadline) ? 'stalled' : 'verifying';
+      if (record.status !== status || record.reason !== reason) {
+        const stalledAt = status === 'stalled' ? record.stalledAt ?? now : record.stalledAt;
+        /** @type {DeliveryRecord} */
+        const next = { ...record, status, reason, stalledAt };
+        if (status === 'stalled' && record.stalledAt !== undefined) save(next);
+        else save(next, status);
         return next;
       }
     }
@@ -148,7 +154,8 @@ export function createCubeDelivery({
       baseline: { openId: binding.key.openId, cursor: channels.cursor(binding.key), durable: binding.session.capabilities.queue.durable },
     };
     // Freeze the attempt before any call into the runtime.
-    save({ ...record, attempts: [...record.attempts, attempt], status: 'pending', retryAt: undefined, reason: undefined });
+    save({ ...record, attempts: [...record.attempts, attempt], status: 'pending', retryAt: undefined,
+      reason: undefined, stalledAt: undefined });
     const operation = channels.transmit(binding, attempt, transportTimeoutMs)
       .catch((/** @type {unknown} */ error) => ({ kind: /** @type {const} */ ('unknown'), reason: String(error) }))
       .then(transport => {
@@ -183,25 +190,29 @@ export function createCubeDelivery({
     clearTimeout(timer);
     let next = Infinity;
     const now = Date.now();
-    const heads = new Set();
+    /** @type {Map<string, string>} */
+    const heads = new Map();
     for (const original of records.values()) {
       const { target } = original;
-      if (['completed', 'failed'].includes(original.status)) continue;
-      if (transmitting.has(target)) continue;
+      if (terminal(original)) continue;
+      const inFlight = transmitting.has(target);
       const binding = sessions.get(target);
-      const record = check(original, binding, now);
-      if (record.started || ['completed', 'failed'].includes(record.status)) continue;
-      if (heads.has(target)) continue;
-      heads.add(target);
+      const record = inFlight ? original : check(original, binding, now);
+      if (record.started || terminal(record)) continue;
+      const blockedBy = heads.get(target);
+      if (!blockedBy) heads.set(target, record.id);
+      if (record.status === 'queued') {
+        const due = record.queuedAt + longQueueMs;
+        const report = !record.longQueueReported && now >= due;
+        if (!record.longQueueReported && !report) next = Math.min(next, due);
+        if (report) save({ ...record, blockedBy, longQueueReported: true }, 'long-queue');
+        else if (record.blockedBy !== blockedBy) save({ ...record, blockedBy });
+      }
+      if (blockedBy || inFlight) continue;
       if (record.status !== 'queued') {
         const deadline = lastAttempt(record)?.deadline ?? 0;
         if (deadline > now) next = Math.min(next, deadline);
         continue;
-      }
-      const due = record.queuedAt + longQueueMs;
-      if (!record.longQueueReported) {
-        if (now >= due) save({ ...record, longQueueReported: true }, 'long-queue');
-        else next = Math.min(next, due);
       }
       if (!binding) continue;
       if (!channels.available(binding)) {
@@ -245,7 +256,30 @@ export function createCubeDelivery({
     return () => { if (sessions.get(target) === binding) { sessions.delete(target); schedule(); } };
   }
 
-  /** @param {{id?: string; to?: import('./contract.ts').Address; status?: Status; replyTo?: string}} [filter] */
+  /** @param {DeliveryRecord} previous @param {Disposition & {at: number}} disposition @returns {DeliveryRecord} */
+  function dispositionRecord(previous, disposition) {
+    return { ...previous, disposition, status: disposition.action === 'cancel' ? 'cancelled' : 'closed' };
+  }
+
+  /** @param {string} id @param {Disposition} disposition */
+  function applyDisposition(id, { action, inputId, reason }) {
+    if (closed) throw new Error('投递实例已关闭');
+    if ((action !== 'cancel' && action !== 'close') || typeof reason !== 'string' || !reason.trim()) {
+      throw new TypeError('Invalid delivery disposition');
+    }
+    const previous = records.get(id);
+    if (!previous || (previous.status !== 'verifying' && previous.status !== 'stalled') ||
+        lastAttempt(previous)?.inputId !== inputId) return false;
+    const at = Date.now();
+    const checked = check(previous, sessions.get(previous.target), at);
+    schedule();
+    if (checked.started || (checked.status !== 'verifying' && checked.status !== 'stalled')) return false;
+    const updated = dispositionRecord(checked, { action, inputId, reason, at });
+    save(updated, action === 'cancel' ? 'cancelled' : 'closed');
+    return true;
+  }
+
+  /** @param {import('./contract.ts').Query} [filter] */
   function query({ id, to, status, replyTo } = {}) {
     return [...records.values()].filter(record => (id == null || record.id === id) &&
       (to == null || record.target === addressOf(to)) && (status == null || record.status === status) &&
@@ -264,5 +298,5 @@ export function createCubeDelivery({
   }
 
   schedule();
-  return { send, query, bind, close, wake: schedule };
+  return { send, query, bind, applyDisposition, close, wake: schedule };
 }

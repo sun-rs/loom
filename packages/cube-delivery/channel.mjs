@@ -15,7 +15,6 @@ import { addressOf } from './contract.ts';
 /** @typedef {Extract<Transport, {kind: 'absent'}>} Absent */
 
 const unknown = /** @type {const} */ ({ kind: 'unknown' });
-const TUI_PASTE_TEXT_BYTES = 800;
 
 /** @param {string} runtime @param {Refusal} refusal @returns {Transport} */
 function rejected(runtime, { code, reason, native }) {
@@ -57,9 +56,6 @@ export function createChannels(history) {
       const { inputId, prompt } = attempt;
       const options = { inputId, origin: { kind: /** @type {const} */ ('notification') } };
       const tui = isTuiSession(session);
-      if (tui && Buffer.byteLength(prompt) > TUI_PASTE_TEXT_BYTES) {
-        return { kind: 'absent', reason: 'tui_paste_budget_exceeded', retryable: false };
-      }
       const control = tui ? session.promptVerified(prompt, options) : attempt.baseline.durable ?
         session.deliver(prompt, { ...options, when: 'after_turn' }) : session.prompt(prompt, options);
       /** @type {NodeJS.Timeout | undefined} */

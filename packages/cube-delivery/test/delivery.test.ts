@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { Session } from '@botiverse/oar';
 import { openHist } from '@loom/cube-hist';
-import type { TuiSession } from 'agent-tui-runtime';
+import { claudeProfile, createTuiSession, MockPtyHost, type TuiSession } from 'agent-tui-runtime';
 import { createCubeDelivery, type DeliveryEvent, type DeliveryOptions } from '../index.mjs';
 import { scriptedSession } from './scripted.ts';
 
@@ -40,7 +42,7 @@ function fixture(t: TestContext, options: Partial<DeliveryOptions> = {}) {
     return delivery;
   } };
 }
-async function attach(f: ReturnType<typeof fixture>, target: typeof b, agent: ReturnType<typeof scriptedSession>) {
+async function attach(f: ReturnType<typeof fixture>, target: typeof b, agent: { session: Session; openId: string }) {
   const key = { ...target, openId: agent.openId };
   const detach = await f.history.attach(agent.session, key);
   const unbind = f.delivery.bind(key, agent.session);
@@ -109,11 +111,11 @@ if (crashDirectory) {
       await until(t, () => f.delivery.query({ status: 'input_accepted' })[0]);
       assert.deepEqual(agent.writes.map(write => write.kind), ['queue']);
     } else {
-      await until(t, () => f.events.some(event => event.type === 'long-queue'));
+      await until(t, () => f.events.filter(event => event.type === 'long-queue').length === 2);
       await f.reopen();
       f.delivery.bind({ ...b, openId: agent.openId }, agent.session);
       assert.equal(agent.writes.length, 0);
-      assert.equal(f.events.filter(event => event.type === 'long-queue').length, 1);
+      assert.deepEqual(f.events.filter(event => event.type === 'long-queue').map(event => event.id), [message.id, 'fifo']);
     }
     agent.finish(undefined, 'foreign');
     await until(t, () => agent.writes[0]);
@@ -127,23 +129,68 @@ if (crashDirectory) {
     ]);
   });
 
-  test('TUI dispatch uses promptVerified and keeps the oversized message visible with zero writes', testOptions, async t => {
+  test('TUI delivery and reverse reply each submit one exact multiline prompt and expose runtime rejection', testOptions, async t => {
     const f = fixture(t);
-    const target = { ...b, runtime: 'tui' };
-    const agent = scriptedSession(b.nativeId, { complete: true });
-    const session = { ...agent.session, openId: agent.openId,
-      nativeStatus: () => ({ state: 'idle', historicalGap: false, closed: false }),
-      resolveInput: () => { throw new Error('unexpected manual resolution'); },
-      inputStatus: () => undefined,
-      promptVerified: agent.promptVerified,
-    } satisfies Pick<TuiSession, 'openId' | 'nativeStatus' | 'resolveInput' | 'promptVerified' | 'inputStatus'>;
-    await attach(f, target, { ...agent, session });
-    f.delivery.send({ ...message, to: target, text: '大'.repeat(300) });
-    f.delivery.send({ ...message, id: 'small', to: target, text: '短' });
-    await until(t, () => f.delivery.query({ id: 'small', status: 'completed' })[0]);
-    assert.equal(f.delivery.query({ status: 'failed' })[0].reason, 'tui_paste_budget_exceeded');
-    assert.deepEqual(agent.writes.map(write => [write.kind, write.input]), [['tui', '短']]);
-    assert.equal(agent.calls.length, 1);
+    const now = Date.now();
+    async function tui(nativeId: string) {
+      const key = { runtime: 'tui', nativeId };
+      const path = join(f.directory, `${nativeId}.jsonl`);
+      writeFileSync(path, '');
+      const host = new MockPtyHost({ coreId: 'delivery-test', address: nativeId, createdMs: now, pid: 1,
+        programEpoch: 'fixture', nativeId, profile: 'claude', cwd: f.directory }, path, { observedAt: now });
+      const session = createTuiSession(host, claudeProfile, { now: () => now, pollMs: 60_000 });
+      t.after(() => session.dispose());
+      await attach(f, key, { session, openId: session.openId });
+      function assertSubmit(id: string, text: string) {
+        const record = f.delivery.query({ id })[0];
+        assert.equal(record.text, text);
+        assert.equal(record.attempts.length, 1);
+        const [attempt] = record.attempts;
+        const requests = session.records().filter(row => row.kind === 'request' && row.body.kind === 'prompt');
+        assert.deepEqual(requests.map(row => 'inputId' in row.body && row.body.inputId), [attempt.inputId]);
+        assert.deepEqual(host.writes.map(write => write.kind), ['paste', 'submit']);
+        const wire = host.writes[1].text!;
+        assert.equal(wire, host.writes[0].text);
+        assert.ok(wire.split('\n')[0].includes(`input=${attempt.inputId} `));
+        assert.equal(wire.slice(wire.indexOf('\n') + 1), text);
+        return wire;
+      }
+      async function finish(wire: string, answer: string) {
+        const root = randomUUID();
+        const row = (type: string, uuid: string, parentUuid: string | null, offset: number, message: unknown) => ({
+          type, uuid, parentUuid, message, sessionId: nativeId, cwd: f.directory, isSidechain: false,
+          timestamp: new Date(now + offset).toISOString(),
+        });
+        host.advance('working', { observedAt: now + 200 });
+        const rows = [row('user', root, null, 100, { role: 'user', content: wire }),
+          row('assistant', randomUUID(), root, 300, { id: randomUUID(), role: 'assistant', stop_reason: 'end_turn',
+            content: [{ type: 'text', text: answer }] })];
+        appendFileSync(path, rows.map(line => JSON.stringify(line)).join('\n') + '\n');
+        host.advance('done', { observedAt: now + 500, turn: 1 });
+        await session.refresh();
+      }
+      return { key, host, assertSubmit, finish };
+    }
+    const sender = await tui(a.nativeId);
+    const target = await tui(b.nativeId);
+    const body = ('中'.repeat(21) + '\n').repeat(127) + '\n' + '尾'.repeat(21);
+    const answer = body.replaceAll('中', '答');
+    assert.equal(Buffer.byteLength(body), 8192);
+    f.delivery.send({ ...message, from: sender.key, to: target.key, text: body, expectsReply: true });
+    await until(t, () => f.delivery.query({ id: message.id })[0].accepted);
+    await target.finish(target.assertSubmit(message.id, body), answer);
+    const { completion } = await until(t, () => f.delivery.query({ id: message.id, status: 'completed' })[0]);
+    f.delivery.send({ id: 'reply', from: target.key, to: sender.key, replyTo: message.id,
+      source: { openId: completion!.openId, cursor: completion!.cursor } });
+    await until(t, () => f.delivery.query({ id: 'reply' })[0].accepted);
+    await sender.finish(sender.assertSubmit('reply', answer), '收到');
+    await until(t, () => f.delivery.query({ id: 'reply', status: 'completed' })[0]);
+    sender.host.advance('idle', { observedAt: now + 600 });
+    f.delivery.send({ id: 'oversized', from: target.key, to: sender.key, text: '中'.repeat(21_846) });
+    const failed = await until(t, () => f.delivery.query({ id: 'oversized', status: 'failed' })[0]);
+    assert.equal(failed.reason, 'unsupported prompt text');
+    assert.equal(failed.attempts.length, 1);
+    assert.equal(sender.host.writes.length, 2);
   });
 
   test('invariant [persistence] delayed holder acceptance is distinct from a TUI turn start', testOptions, async t => {
@@ -160,7 +207,7 @@ if (crashDirectory) {
     } satisfies Pick<TuiSession, 'openId' | 'nativeStatus' | 'resolveInput' | 'promptVerified' | 'inputStatus'>;
     await attach(f, target, { ...agent, session });
     f.delivery.send({ ...message, to: target });
-    const unresolved = await until(t, () => f.delivery.query({ status: 'verifying' })[0]);
+    const unresolved = await until(t, () => f.delivery.query({ status: 'stalled' })[0]);
     const [attempt] = unresolved.attempts;
     agent.kernel.frame({ type: 'tui/input', events: [], native: { evidence: {
       inputId: attempt.inputId, requestOpenId: agent.openId, stages: ['input_accepted'], enter: 'unknown',
@@ -171,9 +218,70 @@ if (crashDirectory) {
     agent.run(attempt.inputId, message.text);
     await until(t, () => f.delivery.query({ status: 'completed' })[0]);
     await until(t, () => f.events.some(event => event.type === 'completed'));
-    assert.deepEqual(f.events.filter(event => event.type !== 'verifying').map(event => event.type),
-      ['queued', 'input_accepted', 'turn_started', 'completed']);
+    assert.deepEqual(f.events.map(event => event.type), ['queued', 'stalled', 'input_accepted', 'turn_started', 'completed']);
     assert.equal(agent.writes.length, 1);
+  });
+
+  for (const action of ['cancel', 'close'] as const) test(`stalled FIFO survives restart and manual ${action} releases the tail`, testOptions, async t => {
+    const events: DeliveryEvent[] = [];
+    let reopened = false;
+    const f = fixture(t, { confirmMs: 20, longQueueMs: 60, onEvent: event => {
+      events.push(event);
+      if (event.type === 'stalled' && !reopened) throw new Error('notification endpoint unavailable');
+    } });
+    const agent = scriptedSession(b.nativeId);
+    await attach(f, b, agent);
+    f.delivery.send(message);
+    f.delivery.send({ ...message, id: 'tail', text: '次封' });
+    const queued = await until(t, () => {
+      const [record] = f.delivery.query({ id: 'tail' });
+      return record.blockedBy === message.id && record;
+    });
+    assert.equal(queued.blockedBy, message.id);
+    assert.equal(queued.attempts.length, 0);
+    const escalation = await until(t, () => events.find(event => event.type === 'stalled'));
+    assert.equal(escalation.record.reason, 'confirmation_pending');
+    assert.equal(escalation.record.status, 'stalled');
+    assert.ok(escalation.record.stalledAt);
+    const [attempt] = escalation.record.attempts;
+    assert.equal(agent.writes.length, 1);
+
+    const replayFrom = events.length;
+    await f.reopen();
+    reopened = true;
+    f.delivery.bind({ ...b, openId: agent.openId }, agent.session);
+    assert.deepEqual(f.delivery.query({ id: message.id })[0], escalation.record);
+    assert.equal(f.delivery.query({ id: 'tail' })[0].blockedBy, message.id);
+    const replay = await until(t, () => events.slice(replayFrom).find(event => event.type === 'stalled'));
+    assert.deepEqual(replay, escalation);
+    const aged = await until(t, () => events.find(event => event.id === 'tail' && event.type === 'long-queue'));
+    assert.equal(aged.record.blockedBy, message.id);
+    assert.ok(aged.at >= queued.queuedAt + 60);
+    assert.equal(agent.writes.length, 1);
+
+    const disposition = { action, inputId: attempt.inputId, reason: '工单已由值班员核对' };
+    assert.equal(f.delivery.applyDisposition(message.id, { ...disposition, inputId: 'stale-attempt' }), false);
+    assert.throws(() => f.delivery.applyDisposition(message.id, { ...disposition, reason: ' ' }), TypeError);
+    assert.equal(f.delivery.applyDisposition(message.id, disposition), true);
+    assert.equal(f.delivery.applyDisposition(message.id, disposition), false);
+    agent.run(attempt.inputId, attempt.prompt);
+    const tail = await until(t, () => agent.writes[1]);
+    agent.run(tail.inputId, tail.input);
+    await until(t, () => f.delivery.query({ id: 'tail', status: 'completed' })[0]);
+    const status = action === 'cancel' ? 'cancelled' : 'closed';
+    const handled = await until(t, () => events.find(event => event.type === status));
+    await f.reopen();
+    const [original] = f.delivery.query({ id: message.id });
+    assert.equal(original.status, status);
+    assert.deepEqual(original.disposition, { ...disposition, at: handled.record.disposition!.at });
+    assert.ok(original.disposition!.at >= escalation.at);
+    assert.equal(original.completion, undefined);
+    assert.equal(original.started, undefined);
+    assert.equal(original.attempts.length, 1);
+    assert.equal(f.delivery.query({ id: 'tail' })[0].blockedBy, undefined);
+    assert.deepEqual(agent.writes.map(write => write.input), [message.text, '次封']);
+    assert.ok(events.filter(event => event.type === 'stalled').every(event => event.eventId === escalation.eventId));
+    assert.ok(events.every(event => event.id !== message.id || !['turn_started', 'completed'].includes(event.type)));
   });
 
   test('invariant [persistence] SIGKILL after native write preserves the frozen attempt and recovers a late receipt', testOptions, async t => {
