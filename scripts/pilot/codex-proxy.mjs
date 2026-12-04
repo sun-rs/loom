@@ -10,13 +10,14 @@ const state = JSON.parse(readFileSync(join(cwd, '.pilot-worker.json'), 'utf8'));
 const env = { ...process.env, CODEX_HOME: cwd, CODEX_SQLITE_HOME: cwd, RUST_LOG: 'off' };
 for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY', 'CODEX_ACCOUNT', 'NODE_OPTIONS']) delete env[key];
 
+// The managed research launcher already confines this process and its tools
+// to card artifacts. macOS rejects a second Seatbelt sandbox for tool startup.
 const backend = spawn(codex, [
   ...process.argv.slice(2), '-c', 'model=' + JSON.stringify(codexModel), '-c', 'model_provider="openai"',
   '-c', 'cli_auth_credentials_store="file"', '-c', 'web_search="disabled"',
-  '-c', 'model_reasoning_effort="medium"', '-c', 'sandbox_mode="workspace-write"',
+  '-c', 'model_reasoning_effort="medium"',
   '-c', 'otel.exporter="none"',
-  '-c', 'otel.log_user_prompt=false', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
-  '-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.network_access=false',
+  '-c', 'otel.log_user_prompt=false',
   '--disable', 'hooks', '--disable', 'plugins',
 ], { env, stdio: ['pipe', 'pipe', 'ignore'] });
 
