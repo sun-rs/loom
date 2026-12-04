@@ -36,13 +36,14 @@ function fakeCube(history: ReturnType<typeof openHist>) {
 
 test('binds the single-project configuration before any role can open', async t => {
   const history = openHist(':memory:');
-  const { cube, open } = fakeCube(history);
+  const { cube } = fakeCube(history);
   const options = { project, history, cube, approval: { ...approval, runtimes: undefined }, currentCharterSha256, delivery: { db: ':memory:' } };
   assert.throws(() => createLoomApp({ ...options, project: 'another' }), /project approval/);
   assert.throws(() => createLoomApp({ ...options, currentCharterSha256: () => undefined }), /stale/);
   assert.throws(() => createLoomApp({ ...options, approval: { ...approval, charterSha256: 'b'.repeat(64) } }), /stale/);
   assert.throws(() => createLoomApp({ ...options, approval: { ...approval, candidate: { ...appP1Candidate, app: 'old' } } }), /different candidate/);
-  for (const worker of [{ runtime: 'pi', mode: 'headless' }, { runtime: 'kimi', mode: 'unknown' }]) {
+  for (const worker of [{ runtime: 'pi', mode: 'headless' }, { runtime: 'kimi', mode: 'unknown' },
+    { runtime: 'claude', mode: 'headless' }, { runtime: 'agy', mode: 'headless' }]) {
     assert.throws(() => createLoomApp({ ...options, approval: { ...approval, runtimes: { worker } } as ProjectApproval }), /Unknown runtime capability/);
   }
   const app = createLoomApp(options);
@@ -51,13 +52,45 @@ test('binds the single-project configuration before any role can open', async t 
   assert.deepEqual(app.approved.wip, { normal: 3, max: 5 });
   assert.equal(app.approved.authority, 'user');
   assert.deepEqual(app.approved.candidate, appP1Candidate);
-  const agent = scriptedSession('wrong-runtime');
-  await assert.rejects(app.roles.start({ id: 'audit', role: 'auditor' }, selection => {
-    assert.deepEqual(selection, { runtime: 'claude', mode: 'tui' });
-    return open(agent);
-  }), /does not match project approval/);
-  assert.equal(agent.calls.length, 0);
+  await assert.rejects(app.roles.start({ id: 'audit', role: 'auditor' }, async () => {
+    assert.fail('Claude must not call a supplied opener');
+  }), /approved startup path/);
   assert.deepEqual(app.roles.show(), []);
+});
+
+test('only the current Worker cold-start readiness triggers the first dispatch', { timeout: 4000 }, async t => {
+  const history = openHist(':memory:');
+  const { cube, open } = fakeCube(history);
+  const app = createLoomApp({ project, approval, currentCharterSha256, cube, history, delivery: { db: ':memory:' } });
+  t.after(async () => { await app.close(); history.close(); });
+  const tick = t.mock.method(app.coordinator, 'tick');
+  const run = app.core.createRun({ objective: 'Cold startup' });
+  const leader = scriptedSession('lead', { complete: true });
+  await app.roles.start({ id: 'lead', role: 'leader', runId: run.id }, () => open(leader));
+  const task = app.core.createTask({ runId: run.id, spec: 'Dispatch on readiness' });
+  const start = (agent: Agent) => app.roles.start({ id: 'worker', role: 'worker', runId: run.id }, () => open(agent));
+  const old = scriptedSession('old-worker');
+  await start(old);
+  old.start(old.writes[0].inputId);
+  const first = Promise.withResolvers<void>();
+  const worker = scriptedSession('cold-worker', { write: ({ input }) => { if (input.startsWith('[Orca task ')) first.resolve(); } });
+  const current = await start(worker);
+  const startup = worker.writes[0].inputId;
+  worker.start(startup);
+  old.finish(old.writes[0].inputId);
+  worker.echo(startup, 'Ready: dispatch now');
+  worker.frame([{ kind: 'text_delta', text: 'Ready: dispatch now' }]);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(tick.mock.callCount(), 0);
+  assert.equal(app.core.getDispatchContext(task.id), undefined);
+
+  worker.finish(startup);
+  worker.finish(startup);
+  await first.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(tick.mock.callCount(), 1);
+  assert.equal(app.core.getDispatchContext(task.id)?.process_incarnation, current.key.openId);
+  assert.equal(worker.writes.filter(({ input }) => input.startsWith('[Orca task ')).length, 1);
 });
 
 test('authenticates the three approved roles, fences takeovers, and reopens the same Orch and Hist databases', { timeout: 8000 }, async t => {
