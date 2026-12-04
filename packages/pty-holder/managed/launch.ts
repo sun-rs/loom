@@ -7,7 +7,9 @@ import { DaemonClient } from '@loom/pty-holder-protocol/transport/client/daemon-
 import { getDaemonSocketPath, getDaemonTokenPath } from '@loom/pty-holder-protocol/endpoint/daemon-endpoint-paths'
 import { PROTOCOL_VERSION } from '@loom/pty-holder-protocol/protocol/daemon-protocol-version'
 import type { ListSessionsResult } from '@loom/pty-holder-protocol/protocol/daemon-rpc-contract'
+import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import { OrcaPtyHost } from '../orca-pty-host'
+import { agyComposerReady } from './agy-state'
 import { installHooks } from './hooks'
 import { resolveAntigravityBrainDir } from './orca/antigravity-brain-paths'
 import { applyScrubSafeAgentEnvAliases } from '../upstream/src/shared/agent-hook-listener/transport/agent-hook-scrub-safe-env'
@@ -22,6 +24,8 @@ export type ManagedTuiOptions = {
   claudeHome?: string
   hooks?: boolean
   agyDataDir?: string
+  /** Called once on the quiet agy composer so the caller can submit the first native input. */
+  onAgyReady?: (address: string) => void
 }
 
 export async function openManagedTui(options: ManagedTuiOptions): Promise<OrcaPtyHost> {
@@ -29,8 +33,9 @@ export async function openManagedTui(options: ManagedTuiOptions): Promise<OrcaPt
   const cwd = realpathSync(options.cwd)
   const tokenPath = getDaemonTokenPath(runtimeDir)
   const client = new DaemonClient({ socketPath: getDaemonSocketPath(runtimeDir), tokenPath })
-  const read = async (sessionId: string) => (await client.request<{ agent?: AgentHistory }>(
-    'getSnapshot', { sessionId, scrollbackRows: 0 })).agent
+  const read = (sessionId: string, visibleProjection?: true) => client.request<{
+    agent?: AgentHistory; snapshot?: Partial<TerminalVisibleProjectionSnapshot>
+  }>('getSnapshot', { sessionId, scrollbackRows: 0, visibleProjection })
   try {
     await client.ensureConnected()
     let bound: AgentHistory | undefined
@@ -38,7 +43,7 @@ export async function openManagedTui(options: ManagedTuiOptions): Promise<OrcaPt
       const { sessions } = await client.request<ListSessionsResult>('listSessions', undefined)
       for (const session of sessions) {
         if (!session.isAlive || session.cwd !== cwd) continue
-        const candidate = await read(session.sessionId)
+        const { agent: candidate } = await read(session.sessionId)
         if (candidate?.binding.nativeId === resume && candidate.binding.profile === agent) { bound = candidate; break }
       }
       if (!bound) throw new Error('The holder has no matching authorized live TUI session')
@@ -65,11 +70,20 @@ export async function openManagedTui(options: ManagedTuiOptions): Promise<OrcaPt
       applyScrubSafeAgentEnvAliases(env)
       await client.request('createOrAttach', { sessionId, cwd, cols: 240, rows: 30, shellOverride,
         terminalShellArgs: [...args, ...agentArgs], env: launchToken ? env : undefined })
-      for (let check = 0; !bound && check < 100; check++) {
-        bound = await read(sessionId)
+      let onReady = agent === 'agy' ? options.onAgyReady : undefined
+      let previousOutput = -1
+      for (let check = 0; !bound && check < (agent === 'agy' ? 600 : 100); check++) {
+        const { agent: history, snapshot } = await read(sessionId, onReady ? true : undefined)
+        bound = history
+        if (!bound && onReady && snapshot?.visibleProjection && snapshot.outputSequence === previousOutput &&
+            agyComposerReady(snapshot.visibleProjection.lines)) {
+          onReady(sessionId)
+          onReady = undefined
+        }
+        previousOutput = snapshot?.outputSequence ?? -1
         if (!bound) await delay(50)
       }
-      if (!bound) throw new Error('The TUI did not supply authorized session startup evidence')
+      if (!bound) throw new Error(`The TUI did not supply authorized ${agent === 'agy' ? 'SessionStart (requires native input on agy 1.5.24)' : 'session startup evidence'}`)
     }
     const { binding, path } = bound
     return new OrcaPtyHost({ runtimeDir, protocolVersion: PROTOCOL_VERSION, launchNonce: binding.coreId,

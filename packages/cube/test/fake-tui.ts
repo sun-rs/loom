@@ -5,12 +5,13 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const profile = process.argv[2]
+const modernAgy = profile === 'agy' && process.argv.includes('--fake-agy-1.5.24')
 const arg = (name: string) => process.argv[process.argv.indexOf(name) + 1]
 const cwd = process.cwd()
 const screenOnly = profile === 'claude' && !process.argv.includes('--settings')
 const nativeId = profile === 'agy' ? randomUUID() : arg('--session-id')
 const transcript = profile === 'agy'
-  ? join(arg('--app-data-dir'), 'brain', nativeId, '.system_generated', 'logs', 'transcript.jsonl')
+  ? join(arg('--app-data-dir'), 'brain', nativeId, '.system_generated', 'logs', modernAgy ? 'transcript_full.jsonl' : 'transcript.jsonl')
   : join(screenOnly ? join(cwd, 'claude') : process.env.CLAUDE_CONFIG_DIR!, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), nativeId + '.jsonl')
 const config = screenOnly ? null : JSON.parse(readFileSync(profile === 'agy'
   ? join(arg('--gemini-dir'), 'config', 'hooks.json') : arg('--settings'), 'utf8'))
@@ -42,6 +43,10 @@ function writeRow(row: Record<string, unknown>) {
 function finish(aborted: boolean) {
   working = false
   if (profile === 'agy') {
+    if (modernAgy && aborted) {
+      writeRow({ type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'ERROR', error: 'context canceled by user' })
+      return
+    }
     writeRow(aborted ? { type: 'SYSTEM_MESSAGE', source: 'SYSTEM', status: 'DONE' }
       : { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content: 'native response' })
     hook('Stop', { fullyIdle: !waitingBackend, terminationReason: aborted ? 'USER_CANCELED' : 'NO_TOOL_CALL' })
@@ -57,11 +62,18 @@ function submit(text: string) {
   rootId = writeRow(profile === 'agy' ? { type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
     content: '<USER_REQUEST>\n' + text + '\n</USER_REQUEST>' } : { type: 'user', parentUuid: null, message: { role: 'user', content: text } })
   working = true
-  hook(profile === 'agy' ? 'PreInvocation' : 'UserPromptSubmit')
+  hook(profile === 'agy' ? 'PreInvocation' : 'UserPromptSubmit', { initialNumSteps: step })
   if (text.endsWith('wait for escape')) return
   if (profile === 'agy' && text.endsWith('background timer')) {
     waitingBackend = true
     paint()
+    if (modernAgy) setTimeout(() => {
+      waitingBackend = false
+      writeRow({ type: 'SYSTEM_MESSAGE', source: 'SYSTEM', status: 'DONE', content: 'Background command finished' })
+      hook('PreInvocation', { initialNumSteps: step })
+      finish(false)
+      paint()
+    }, 4500)
   }
   if (screenOnly) {
     setTimeout(() => { if (working) finish(false); paint() }, 200)

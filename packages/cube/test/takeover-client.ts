@@ -50,11 +50,16 @@ try {
     const result = await session.abort();
     if (result.kind === 'accepted') {
       await until(() => session.nativeStatus().state === 'idle', 'native Stop after Esc');
-      const history = await session.history();
-      assert.ok('entries' in history && history.complete);
-      const end = history.entries.at(-1);
-      assert.ok(end?.kind === 'end' && end.parentId === history.entries.findLast(entry => entry.kind === 'input')?.id);
-      assert.equal(end.outcome.kind, 'aborted');
+      if (agent === 'agy') {
+        const snapshot = session.nativeStatus().snapshot as import('agent-tui-runtime-agy').AgySnapshot;
+        assert.equal(snapshot.agy?.terminal?.kind, 'aborted');
+      } else {
+        const history = await session.history();
+        assert.ok('entries' in history && history.complete);
+        const end = history.entries.at(-1);
+        assert.ok(end?.kind === 'end' && end.parentId === history.entries.findLast(entry => entry.kind === 'input')?.id);
+        assert.equal(end.outcome.kind, 'aborted');
+      }
       if (state && hist) {
         const key = { runtime: runtime.id, nativeId: session.id };
         await until(() => hist.sessions().some(head => head.segments === 2 && state.get(key)?.cursor === head.lastCursor), 'second segment caught up');

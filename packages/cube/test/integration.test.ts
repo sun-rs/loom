@@ -75,7 +75,7 @@ for (const agent of ['claude', 'agy'] as const) test(`registry ${agent} through 
   const history = openHist(join(cwd, 'history.sqlite'));
   t.after(() => history.close());
   const make = () => cubeRuntimes({ codex, history, tui: () => ({
-    runtimeDir, agent, executable: [process.execPath, fixture, agent],
+    runtimeDir, agent, executable: [process.execPath, fixture, agent, ...(agent === 'agy' ? ['--fake-agy-1.5.24'] : [])],
     claudeHome: join(cwd, 'claude'), agyDataDir: join(cwd, 'agy'),
   }) }).require('tui').withPlacement('auto');
   const runtime = make();
@@ -109,16 +109,35 @@ for (const agent of ['claude', 'agy'] as const) test(`registry ${agent} through 
   const active = await session.prompt('wait for escape');
   assert.equal(active.kind, 'accepted', JSON.stringify(active.response.body));
   await until(() => isTuiSession(session) && session.nativeStatus().state === 'working', 'hook reports working');
-  assert.equal((await session.abort()).kind, 'accepted');
+  if (agent === 'agy') {
+    const interrupted = await takeover(cwd, agent, 'abort', nativeId);
+    assert.equal(interrupted.binding.pid, pid);
+    assert.equal(interrupted.abortKind, 'accepted', interrupted.abortReason);
+  } else assert.equal((await session.abort()).kind, 'accepted');
   const end = await session.awaitTurnEnd(active.seq, promptInputId(active.request.body), 5000);
   assert.ok(end.kind === 'ended');
   assert.equal(end.outcome.kind, 'aborted');
   if (agent === 'agy') {
+    const state = createCubeState(history);
+    t.after(() => state.close());
+    await state.ready;
     await until(() => isTuiSession(session) && session.nativeStatus().state === 'idle', 'canceled agent returns idle');
     const background = await session.prompt('background timer');
     assert.equal(background.kind, 'accepted', JSON.stringify(background.response.body));
     assert.equal((await session.awaitTurnEnd(background.seq, promptInputId(background.request.body), 7000)).kind, 'ended');
     assert.equal(session.nativeStatus().snapshot?.reason, '本轮已结束·等待后台');
+    await until(() => state.get(historyKey)?.status === 'waiting-background', 'foreground ended with background work');
+    await until(() => state.get(historyKey)?.status === 'idle', 'background continuation converges to idle');
+    await session.refresh();
+    const confirmed = session.turnEndAfter(background.seq, promptInputId(background.request.body));
+    assert.equal(confirmed.kind, 'ended', JSON.stringify(confirmed));
+    await session.dispose();
+    const replay = createCubeState(history);
+    await replay.ready;
+    await until(() => state.get(historyKey)?.cursor === replay.get(historyKey)?.cursor, 'state reached the final history cursor');
+    assert.deepEqual(replay.get(historyKey), state.get(historyKey));
+    assert.equal(replay.get(historyKey)?.lastTurnOutcome?.kind, 'completed');
+    await replay.close();
   }
 });
 

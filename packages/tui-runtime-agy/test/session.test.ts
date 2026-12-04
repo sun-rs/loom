@@ -518,6 +518,32 @@ test('matching native input and Stop cannot close an attempt with an unknown Ent
   assert.equal(f.host.writes.length, 2);
 });
 
+test('adjacent owned submits can share a native second without reopening the previous turn', async (t) => {
+  const f = await setup(t);
+  const coarse = { created_at: new Date(initialTime).toISOString().replace('.000Z', 'Z') };
+  const first = await f.prompt();
+  f.advance('working', 0);
+  await f.root(0, f.matched(), coarse);
+  await f.answer(1, 'first', coarse);
+  f.settleRound(terminal());
+  f.advance('idle', 1);
+  await f.session.refresh();
+  assert.equal(f.outcome(first.seq).kind, 'ended');
+
+  const secondId = randomUUID();
+  const second = await f.session.promptVerified(plain, { inputId: secondId });
+  assert.equal(second.kind, 'accepted');
+  f.advance('working', 1);
+  const paste = f.host.writes.findLast(write => write.kind === 'paste')?.text;
+  assert.ok(paste);
+  await f.root(2, paste, coarse);
+  await f.answer(3, 'second', coarse);
+  f.settleRound(terminal(2, 3), fullyIdle, 2);
+  await f.session.refresh();
+  assert.equal(f.outcome(first.seq).kind, 'ended');
+  assert.equal(f.session.turnEndAfter(second.seq, secondId).kind, 'ended');
+});
+
 test('mixed-precision agy rounds stay conservative when the old close is uncertain', async (t) => {
   for (const mode of ['three-precise', 'three-coarse', 'three-precise-control', 'three-coarse-control',
     'unproven', 'proven', 'unproven-tool-first', 'proven-tool-first'] as const) {
@@ -605,6 +631,10 @@ test('wrong conversation, tool text and invalid rows cannot become root receipts
   const sample = { type: 'REQUEST', source: 'USER', step_index: '01', content: '<USER_REQUEST>\nbody  \n</USER_REQUEST>' };
   const root = decodeAgyEntry(sample, position, binding);
   assert.ok(root?.kind === 'input' && root.text === 'body  ' && root.id === 'step:1');
+  const quoted = '  sample </USER_REQUEST> tag\n';
+  const withMetadata = decodeAgyEntry({ ...sample, content: `<USER_REQUEST>\n${quoted}\n</USER_REQUEST>\n` +
+    '<ADDITIONAL_METADATA>\nTime\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nModel\n</USER_SETTINGS_CHANGE>' }, position, binding);
+  assert.equal(withMetadata?.kind === 'input' && withMetadata.text, quoted);
   assert.equal(decodeAgyEntry({ ...sample, conversation_id: 'wrong' }, position, binding), null);
   assert.equal(decodeAgyEntry({ ...sample, step_index: '9007199254740993' }, position, binding), null);
   assert.equal(decodeAgyEntry({ ...sample, source: 'MODEL' }, position, binding)?.kind, 'link');
