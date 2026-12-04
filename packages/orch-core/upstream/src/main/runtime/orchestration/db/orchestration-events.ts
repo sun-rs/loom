@@ -8,7 +8,7 @@ export type OrchEventInput = {
   type: 'dispatch.claimed' | 'dispatch.started' | 'dispatch.progress' | 'dispatch.settled' | 'dispatch.failed' |
     'dispatch.circuit_broken' | 'question.opened' | 'question.answered' | 'question.closed' |
     'gate.opened' | 'gate.resolved' |
-    'mail.queued' | 'mail.accepted' | 'mail.received' | 'turn.started' | 'turn.completed' | 'mail.stalled'
+    'mail.queued' | 'mail.accepted' | 'mail.received' | 'mail.consumed' | 'turn.started' | 'turn.completed' | 'mail.stalled'
   objectId: string
   at: number
   runId?: string

@@ -424,6 +424,40 @@ test('Orca 投递阶段分别计时，旧尝试终态只结旧单', async t => {
   assert.deepEqual(f.errors, []);
 });
 
+test('重开后结案已手工消费的旧版及新版邮件，只继续提醒未读邮件', async t => {
+  const f = fixture(t, { queueMs: 10, repeatMs: [5] });
+  let reminders = f.open();
+  f.row('idle');
+  reminders.bind(key);
+  const mailboxHandle = `run:${f.run.id}`;
+  for (const id of ['legacy', 'taken', 'unread']) {
+    f.core.insertMessage({ id, from: dispatchSessionAddress(from), to: mailboxHandle, subject: id, runId: f.run.id });
+    f.emit('mail.queued', id, { runId: f.run.id, attemptId: undefined });
+  }
+  await flush();
+  await f.advance(10);
+  const todos = new Map(reminders.list().items.map(({ id }) => [reminders.show(id).deliveryId, id]));
+  assert.equal(todos.size, 3);
+  const noticesBeforeClose = f.sent.length;
+  reminders.close();
+
+  const taker = { kind: 'orca' };
+  f.core.markAsRead(['legacy'], taker);
+  const take = f.core.takeMailboxDelivery({ runId: f.run.id, mailboxHandle, consumerGeneration: f.run.consumer_generation, limit: 1, taker });
+  assert.deepEqual(take.messages.map(({ id }) => id), ['taken']);
+  reminders = f.open();
+  reminders.bind(key);
+  await flush();
+  assert.equal(reminders.show(todos.get('legacy')).status, 'done');
+  assert.equal(reminders.show(todos.get('taken')).status, 'done');
+  assert.equal(reminders.show(todos.get('unread')).status, 'open');
+  await f.advance(5);
+  const notices = f.sent.slice(noticesBeforeClose);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].text, /unread/);
+  assert.doesNotMatch(notices[0].text, /legacy|taken/);
+});
+
 test('五分钟后分别提醒审批和提问，断线与缺口保留待办，恢复后按请求结案', async t => {
   const handler = address('handler');
   const f = fixture(t, { ownerFor: ({ type }) => type === 'blocked' ? handler : undefined });

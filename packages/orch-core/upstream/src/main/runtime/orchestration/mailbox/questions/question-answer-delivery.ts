@@ -153,6 +153,8 @@ function takeQuestionMail(db: OrchestrationDb, question: QuestionState, id: stri
     if (message.read) return { deliveryStatus: 'consumed' }
     if (db.getStructuredMailSend(mailbox, message.id)) return { deliveryStatus: 'reserved' }
     db.markAsReadAndDelivered([message.id], { kind: 'orca' })
+    db.events.append({ eventId: `mail.consumed:${message.id}`, type: 'mail.consumed',
+      objectId: message.id, at: Date.now(), runId: message.run_id })
     return { body: message.body }
   })
 }

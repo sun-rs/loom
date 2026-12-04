@@ -78,6 +78,9 @@ export function markDeliveryAcknowledged(
     .map(({ id }) => id)
   if (messageIds.length > 0) {
     db.markAsRead(messageIds, taker)
+    for (const id of messageIds) {
+      db.events.append({ eventId: `mail.consumed:${id}`, type: 'mail.consumed', objectId: id, at: Date.now(), runId: delivery.run_id })
+    }
   }
   db.db
     .prepare(

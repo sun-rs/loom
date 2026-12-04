@@ -85,7 +85,7 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `upstream/src/main/runtime/orchestration/db/messages/create-mailbox-tables-sql.ts` | 裁剪 | `src/main/runtime/orchestration/db/schema/create-core-tables-sql.ts` | 抽取本地 DDL。另取 db/schema/create-graph-tables-sql.ts、migrate-v2-v12.ts、migrate-v41.ts、migrate-v50.ts 的门禁、问答及批次定义 |
 | `upstream/src/main/runtime/orchestration/db/messages/mail-taker.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/mail-taker.ts` | 保留首位接收者戳记，使用调用方提供的本地会话身份 |
 | `upstream/src/main/runtime/orchestration/db/messages/mailbox-consumer.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/mailbox-consumer.ts` | 保留本地 Run 和 Dispatch 消费者检查，移除远端附件 |
-| `upstream/src/main/runtime/orchestration/db/messages/mailbox-delivery-finalization.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/mailbox-delivery-finalization.ts` | 保留原批子集校验，最终冻结及显式确认在原写锁内复查结构化发送预约 |
+| `upstream/src/main/runtime/orchestration/db/messages/mailbox-delivery-finalization.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/mailbox-delivery-finalization.ts` | 保留原批子集校验，最终冻结及显式确认在原写锁内复查结构化发送预约，同事务记录手工取件的消费事件 |
 | `upstream/src/main/runtime/orchestration/db/messages/mailbox-routing-page.ts` | 原样 | `src/main/runtime/orchestration/db/messages/mailbox-routing-page.ts` | 邮箱路由类型和消费批上限 |
 | `upstream/src/main/runtime/orchestration/db/messages/message-batch-atomicity.test.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/message-batch-atomicity.test.ts` | 真实 SQLite 用例与断言，改用显式本地 Run |
 | `upstream/src/main/runtime/orchestration/db/messages/message-inbox.ts` | 裁剪 | `src/main/runtime/orchestration/db/messages/message-inbox.ts` | 保留查询和成批读写，移除 PTY、远端及桌面副作用 |
@@ -103,7 +103,7 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 | `upstream/src/main/runtime/orchestration/mailbox/notifications/restored-mail-redrive.ts` | 裁剪 | `src/main/runtime/orchestration/mailbox/notifications/restored-mail-redrive.ts` | 保留本地限流和恢复调度，移除桌面宿主适配 |
 | `upstream/src/main/runtime/orchestration/mailbox/notifications/structured-mail-transport.ts` | 胶水 | — | Orca 邮箱选取、发送预约和 Cube 证据回写，保留尚未读的已投递预约，证实零写时按 Orca custody 规则释放 |
 | `upstream/src/main/runtime/orchestration/mailbox/questions/local-dispatch.test-fixture.ts` | 胶水 | — | 按并行派发卡的 schema 组织测试事实 |
-| `upstream/src/main/runtime/orchestration/mailbox/questions/question-answer-delivery.ts` | 裁剪 | `src/main/runtime/orchestration/mailbox/questions/question-answer-delivery.ts` | 保留答复等待、超时和过代保护，接本地等待通知端口 |
+| `upstream/src/main/runtime/orchestration/mailbox/questions/question-answer-delivery.ts` | 裁剪 | `src/main/runtime/orchestration/mailbox/questions/question-answer-delivery.ts` | 保留答复等待、超时和过代保护，接本地等待通知端口，在取到答复的写事务内记录消费事件 |
 | `upstream/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts` | 裁剪 | `src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts` | 保留会话事实读取，接本地会话和派发记录 |
 | `upstream/src/main/runtime/orchestration/mailbox/questions/question-reconcile-invariant.test-fixture.ts` | 原样 | `src/main/runtime/orchestration/mailbox/questions/question-reconcile-invariant.test-fixture.ts` | 保留事件生成器和缩减器 |
 | `upstream/src/main/runtime/orchestration/mailbox/questions/question-reconcile.invariant.test.ts` | 裁剪 | `src/main/runtime/orchestration/mailbox/questions/question-reconcile.invariant.test.ts` | 保留随机调度、模型断言和重开，使用本地 Dispatch 事实及点对点问答替代 Bot RPC |

@@ -36,7 +36,7 @@ export function createSources({ store, core, sender, cards, coverage, ...timings
   function ingest(event) {
     let { type, objectId, taskId, dispatchId, attemptId, generation, openId, at, from, to, reason, cursor } = event;
     if (objectId.startsWith(reminderPrefix)) {
-      if (type.startsWith('mail.') || receiptTypes.has(type)) {
+      if (type !== 'mail.consumed' && (type.startsWith('mail.') || receiptTypes.has(type))) {
         const old = watches.get(objectId);
         const incidentId = objectId.split(':')[2];
         const notice = incidentId && store.incidents.get(incidentId)?.notices.find(notice => notice.id === objectId);
@@ -50,7 +50,7 @@ export function createSources({ store, core, sender, cards, coverage, ...timings
     const family = type.split('.')[0];
     const domain = family === 'turn' ? 'mail' : family;
     const id = JSON.stringify([domain, domain === 'dispatch' ? taskId : objectId]);
-    if (['question.answered', 'question.closed', 'gate.resolved'].includes(type)) {
+    if (['question.answered', 'question.closed', 'gate.resolved', 'mail.consumed'].includes(type)) {
       watches.remove(id);
       return;
     }
@@ -98,6 +98,11 @@ export function createSources({ store, core, sender, cards, coverage, ...timings
       }
       const { id, type, attempt, address, owner, objectId, at, stage, dueAt, openId, inputId, reason, cursor } = watch;
       if (!type) continue;
+      // Older ledgers can contain a read message with only its enqueue event.
+      if (type === 'mail-queue' && !watch.attemptId && core.getMessageById(objectId)?.read) {
+        watches.remove(id);
+        continue;
+      }
       const object = [id, attempt, ...(type === 'mail-queue' ? [stage] : [])];
       const binding = address && coverage(address);
       const sessionStage = type.startsWith('mail-') || type.startsWith('dispatch-');

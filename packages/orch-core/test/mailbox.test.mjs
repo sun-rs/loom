@@ -64,6 +64,7 @@ test('consuming takes persist their operation id and membership atomically, incl
     ...take, recordTaken() { throw new Error('receipt write failed') }
   }), /receipt write failed/)
   assert.equal(before.getMessageById('m1').read, 0)
+  assert.equal(before.events.read().some(event => event.type === 'mail.consumed'), false)
   const taken = before.takeMailboxDelivery(take)
   assert.equal(taken.delivery.operation_id, 'take-1')
   assert.equal(taken.messages[0].read, 1)
@@ -76,6 +77,8 @@ test('consuming takes persist their operation id and membership atomically, incl
   db.insertMessage({ ...message, id: 'm2' })
   assert.deepEqual(db.takeMailboxDelivery(take), { ...taken, replayed: true })
   assert.deepEqual(db.takeMailboxDelivery(empty).messages, [])
+  assert.deepEqual(db.events.read().filter(event => event.type === 'mail.consumed')
+    .map(event => [event.eventId, event.objectId]), [['mail.consumed:m1', 'm1']])
   assert.throws(() => db.takeMailboxDelivery({ ...take, limit: 2 }), { code: 'idempotency_conflict' })
   assert.equal(db.takeMailboxDelivery({ ...take, operationId: 'take-2' }).messages[0].id, 'm2')
 })
@@ -106,6 +109,7 @@ test('structured send retirement affects only the current reservation', t => {
   assert.equal(db.retireStructuredMailSend(next, ending), true)
   assert.equal(db.getMessageById(stored.id).read, 1)
   assert.equal(db.getStructuredMailSend(params.mailboxHandle, stored.id), undefined)
+  assert.equal(db.events.read().some(event => event.type === 'mail.consumed'), false)
 })
 
 test('invariant [persistence] a send reserved after manual selection keeps custody through ack', t => {

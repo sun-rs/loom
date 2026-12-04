@@ -57,9 +57,11 @@ test('claims a task, exchanges mailbox messages and settles in the same database
   assert.equal(db.getTask(taskId).result, 'Proceed')
   const events = db.events.read().filter(event => event.type !== 'mail.queued')
   assert.deepEqual(events.map(event => event.type), [
-    'dispatch.claimed', 'question.opened', 'question.answered', 'dispatch.settled'
+    'dispatch.claimed', 'question.opened', 'mail.consumed', 'mail.consumed', 'question.answered', 'dispatch.settled'
   ])
-  assert(events.every(event => event.taskId === taskId && event.dispatchId === dispatch.id))
+  assert.deepEqual(events.filter(event => event.type === 'mail.consumed').map(event => event.objectId), [sent.id, message.id])
+  assert(events.filter(event => event.type !== 'mail.consumed')
+    .every(event => event.taskId === taskId && event.dispatchId === dispatch.id))
 })
 
 for (const pendingMail of [[], ['next', 'last']]) {
