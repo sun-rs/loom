@@ -1,5 +1,42 @@
 # Cube OA 文件来源
 
+## ORCH-V2 终审修复
+
+`sources.mjs` 以 `mail.consumed` 结案对应邮件的投递待办。重开旧账本时，用消息已读状态收起仅有入队事件的遗留监控。
+
+## ORCH-BOUNDARY-1
+
+按追加 112，`index.mjs`、`incidents.mjs` 和公开声明接收通用升级路由和末级通知器。规则和来源投影以字符串识别外部收件人，以会话地址匹配邮件回执。原事故路由及通知 ID 继续从既有账本读取，Loom 的末级标识由 App 配置。
+
+## ORCH-FIX-B
+
+基线 `b24868b1`，沿用 Orca 的 Dispatch 启动预约、Run 邮箱和结构化发送预约。
+
+| 本地文件 | 变更 |
+| --- | --- |
+| `sources.mjs`、`monitor.mjs`、`index.d.mts` | 用已持久化的启动 inputId、会话地址和当前 openId 归并派发与原生工作监视，沿用换开段前的待办，原生人工回合仍单独计时 |
+| `index.mjs` | 无现有路由时按 OA 收件地址建立持久的 Orca Run 邮箱，复用已有通知 ID、重启对账、发送预约和收件凭据 |
+| `cards.mjs` | 在同一写事务内撤销未派发 Task 的调度资格并结案，拒绝关闭仍有活动派发的卡；旧放弃记录在启动时按同一约束补齐 |
+| `test/reminders.test.mjs`、`test/recovery.test.mjs` | 核对原生回合归并、无预建邮箱的升级和对账、派发与放弃互斥及依赖状态 |
+
+## ORCH-OA-REWIRE-1
+
+基线 `e4027690`。以下为 Cube 本地接线与测试，沿用下文的 Loom 和 Orca 原件追溯。
+
+| 本地文件 | 变更 |
+| --- | --- |
+| `index.mjs` | 在 OA 事务中处理 Orca 事件和水位，通知以原有稳定意图 ID 入 Orca 邮箱 |
+| `index.d.mts` | 声明 core、人工验收和精确事故确认入口 |
+| `store.mjs` | 持久化阶段监视和消费水位 |
+| `sources.mjs` | 以事件对象和尝试标识投影 SLA、故障和收件 |
+| `monitor.mjs` | 保留原生 State／Hist 的请求取证与暂停，使用 Orca 事件关联当前回合 |
+| `incidents.mjs` | 以 Orca 入队／收件驱动原事故通知和出站重试 |
+| `incident-rules.mjs` | 串接派发和滞留事实，确认绑定事故、档位、通知和收件人 |
+| `cards.mjs` | 以 Task 和当前 Dispatch 为底稿，将人工字段存到 OA 的 Task 附属表 |
+| `package.json`、`package-lock.json` | OA 本地依赖改接 orch-core |
+| `test/reminders.test.mjs` | 使用真实 Orca SQLite 和合成传输 outbox 事件验收新入口 |
+| `test/recovery.test.mjs` | Orca 入队提交后 SIGKILL，重启对账验证只入队一次 |
+
 ## CUBE-CARDS-1
 
 选 Orca MIT 的任务列表投影和终端字符转义。原件短小，可直接去掉运行域、任务正文和派发详情。以本地 `stablyai/orca@833d887e90db420292bc6613006c615cd7e9e9a1` 为准，整文件复制比对后再裁剪。两份成品保留版权行，完整许可已逐字节核对。 [ORCA-LICENSE](./ORCA-LICENSE)

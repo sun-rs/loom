@@ -1,0 +1,1 @@
+export const MESSAGE_ID_UPDATE_BATCH_SIZE = 500

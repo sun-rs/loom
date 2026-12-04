@@ -3,6 +3,7 @@
   "orca": "60f0d45851bd1ec1c630dc151082478f205988b6",
   "syncedAt": "2026-12-03T17:23:26.586Z",
   "packages": {
+    "app-memory": "packages/app-memory/PROVENANCE.md",
     "codex-hosted": "packages/codex-hosted/PROVENANCE.md",
     "cube": "packages/cube/PROVENANCE.md",
     "cube-chat": "packages/cube-chat/PROVENANCE.md",
@@ -10,7 +11,6 @@
     "cube-switch": "packages/cube-switch/PROVENANCE.md",
     "orch": "packages/orch/PROVENANCE.md",
     "orch-delivery": "packages/orch-delivery/PROVENANCE.md",
-    "orch-memory": "packages/orch-memory/PROVENANCE.md",
     "orch-oa": "packages/orch-oa/PROVENANCE.md",
     "pty-holder-mirror": "packages/pty-holder-mirror/PROVENANCE.md",
     "pty-holder-protocol": "packages/pty-holder-protocol/PROVENANCE.md",

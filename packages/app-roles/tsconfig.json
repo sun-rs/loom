@@ -1,0 +1,4 @@
+{
+  "extends": "../cube/tsconfig.json",
+  "include": ["src/orchestrator.ts"]
+}

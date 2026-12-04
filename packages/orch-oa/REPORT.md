@@ -1,3 +1,26 @@
+## ORCH-W3-MERGE
+
+组合根与传输共用 Orca outbox。普通提醒没有事故 ID，收件跟踪直接略过事故查账。第一笔预约若在通道受理之前进入 `mail.stalled`，OA 把排队阶段接到该尝试并按故障开单，重放仍沿用同一通知 ID。
+
+## ORCH-OA-REWIRE-1
+
+`createCubeReminders({ core, state, history, directory, sender, ...options })` 启动后按 OA SQLite 水位补读 Orca outbox。阶段投影、事件去重和水位同事务提交。实时唤醒覆盖进程内连接，重启时直接补读已提交事件。工作和投递待办在会话代次缺证时暂停，同代证据恢复后沿用原期限。
+
+通知以 OA 稳定 ID 写入当前 Dispatch 或协调者 Run 的 Orca 邮箱。事故收到对应地址的收件、开轮或完成凭据后启动确认时钟。确认用 `ack(incidentId, by, { tier, noticeId })`，超时只升一次档。
+
+`cards.add({ id, title, taskPath, owner, runId })` 在 Run 下创建 Task。传入 `taskId` 可关联已有 Task。任务卡以当前派发和 Orca 已结算结果推导状态。`cards.close(id, 'accepted' | 'dropped', owner)` 需要负责人地址，`accepted` 要求当前处于验收。文本和 JSON 开放卡列表每页至多 1 KiB。
+
+| 验证 | 结果 |
+| --- | --- |
+| `npm test --prefix packages/orch-core` | 12 个上游套件 47 项通过，本地 23 项通过 |
+| `npm test --prefix packages/orch-oa` | 22 项通过，邮件阶段通过合成 outbox 事件验证 |
+| `node --test scripts/cube-dependencies.test.mjs` | 2 项通过 |
+| `./scripts/upstream-follow.sh --test-only` | 其余包通过。旧组合根仍引用已删除的 `onDeliveryEvent` 和 `delivery` OA 参数，待与并行传输卡的组合根合流后复验 |
+
+历史卡片和投递账本按任务卡裁决留档。组合根接线和实传输联测由并行传输卡与合流阶段负责。
+
+---
+
 CUBE-CARDS-1 将任务卡接入同一份 OA 账本，由投递回执推进状态，并复用 OA 督办验收与遗忘。
 
 ## CUBE-CARDS-1
@@ -27,7 +50,7 @@ CUBE-CARDS-1 将任务卡接入同一份 OA 账本，由投递回执推进状态
 
 CUBE-INCIDENT-1 已实现默认关闭的 OA 事故确认、固定升级链和持久去重。
 
-配置 `createOrchestrator({ cube, history, delivery, oa: { ...options, incidents: { peer, super: supervisor } } })` 启用。默认链依次为负责人、同项目另一高级、Super、用户。用 `route(owner)` 可指定负责人之后的各档。通过 `orch.oa.incidents.list()` 读取事故、通知 ID 和时限，当前办理人调用 `ack(id, by)` 停止升级，也可调用 `resolve(id, reason)` 人工结案。
+配置 `createOrchestrator({ cube, history, delivery, oa: { ...options, incidents: { escalation, finalNotifier } } })` 启用。`escalation(owner)` 返回负责人之后的会话地址，`finalNotifier` 接收末级通知意图。Loom 的升级链由 App 生成。通过 `orch.oa.incidents.list()` 读取事故、通知 ID 和时限，当前办理人调用 `ack(id, by, { tier, noticeId })` 停止升级，也可调用 `resolve(id, reason)` 人工结案。
 
 - 进程退出即时触发。原生 `error` 或 `blocked` 持续 5 分钟时触发，可用 `healthAfter` 修改门槛，用 `ownerFor` 指定健康事故负责人。投递 `stalled/failed` 和到期未处理的 OA 待办同样触发。
 - 每档默认给 1 分钟送达窗口。取得原生观察或回合回执后，按回执时间起算 5 分钟确认窗口。超时推进一档。同一原生故障周期的重复信号合并，明确恢复后的复发和独立进程的退出使用新 ID。
@@ -37,7 +60,7 @@ CUBE-INCIDENT-1 已实现默认关闭的 OA 事故确认、固定升级链和持
 
 ### 已知缺口
 
-- 用户档为同步 `notifyUser(intent)` 接口，本卡以 mock 验收。真实适配器需按 `intent.id` 去重，以覆盖外部发送成功与 SQLite 回执提交之间的进程中断。
+- 末级为同步 `finalNotifier(intent)` 接口，本卡以 mock 验收。真实适配器需按 `intent.id` 去重，以覆盖外部发送成功与 SQLite 回执提交之间的进程中断。
 - 显式确认停止后续升级。Delivery 已持久入队的通知继续由 Delivery 处理。
 - State 重启后按最新快照续接。停机期间发生并已恢复的短暂状态保留在 Hist，事故链按当前有证据的状态处理。会话缺证时保留既有事故。
 - 原生 `error/blocked` 取自 State 当前识别的 TUI 状态记录。其他运行时的 OAR 进程退出、投递和待办事实同样进入事故链。

@@ -1,71 +1,101 @@
 import type { CubeRegistry } from '@loom/cube';
 import type { HistWriter } from '@loom/cube-hist';
 import { createCubeState } from '@loom/cube-state';
-import { createCubeDelivery, type DeliveryOptions } from '@loom/orch-delivery';
-import { createCubeMemory, type CubeMemoryOptions } from '@loom/orch-memory/cube';
+import { connectStructuredMail, Coordinator, dispatchSessionAddress, OrchestrationDb, type CoordinatorOptions, type CoordinatorRuntime } from '@loom/orch-core';
+import { cubeMailTransport } from '@loom/orch-delivery';
+import { createSessionRoster, type SessionRoster } from '@loom/orch-session';
 import { createCubeReminders, type RemindersOptions } from '@loom/orch-oa';
 
-export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from '@loom/orch-memory/cube';
+export { dispatchSessionAddress, sessionMailTaker, type DispatchContextRow, type OrchEvent } from '@loom/orch-core';
 
 export type OrchestratorOptions = {
   cube: CubeRegistry;
   history: HistWriter | false;
-  delivery?: Omit<DeliveryOptions, 'history'>;
+  delivery?: {
+    db: string;
+    scheduling?: CoordinatorOptions & Partial<Pick<CoordinatorRuntime, 'permitsWorker' | 'createWorker' | 'releaseWorker'>>;
+    confirmMs?: number;
+    retryMs?: number;
+    transportTimeoutMs?: number;
+    onError?: (error: unknown) => void;
+  };
   oa?: RemindersOptions | false;
-  memory?: CubeMemoryOptions | false;
 };
 
-type Delivery = ReturnType<typeof createCubeDelivery>;
 type OA = ReturnType<typeof createCubeReminders>;
-
 export type Orchestrator = {
   cube: CubeRegistry;
-  delivery?: Delivery;
-  oa?: Omit<OA, 'bind' | 'close' | 'onDeliveryEvent'>;
-  memory?: ReturnType<typeof createCubeMemory>;
+  core?: OrchestrationDb;
+  sessions?: SessionRoster;
+  coordinator?: Pick<Coordinator, 'tick'>;
+  delivery?: { close(): Promise<void> };
+  oa?: Omit<OA, 'bind' | 'close'>;
 };
 
-export function createOrchestrator({ cube, history, delivery: deliveryOptions, oa: oaOptions, memory }: OrchestratorOptions): Orchestrator {
-  if (deliveryOptions && history === false) throw new Error('Delivery requires history');
-  if (oaOptions && !deliveryOptions) throw new Error('OA requires delivery');
+export function createOrchestrator({ cube, history, delivery: options, oa: reminders }: OrchestratorOptions): Orchestrator {
+  if (options && history === false) throw new Error('Delivery requires history');
+  if (reminders && !options) throw new Error('OA requires delivery');
+  if (!options || !history) return { cube };
 
+  const transport = (binding: Parameters<typeof cubeMailTransport>[1]) =>
+    cubeMailTransport(history, binding, options.transportTimeoutMs);
+  const sessions = createSessionRoster(cube, history, target => transport(target).available());
+  let core: OrchestrationDb | undefined;
+  const state = createCubeState(history);
+  const attached = new Set<() => void>();
+  const closing = new Set<Promise<unknown>>();
   let oa: OA | undefined;
-  const delivery = deliveryOptions && history ? createCubeDelivery({ ...deliveryOptions, history,
-    onEvent: oaOptions ? event => {
-      oa?.onDeliveryEvent(event);
-      return deliveryOptions.onEvent?.(event);
-    } : deliveryOptions.onEvent }) : undefined;
-  let unsubscribe: (() => void) | undefined;
-  if (delivery) {
-    const closeDelivery = delivery.close;
-    if (oaOptions && history) {
-      const state = createCubeState(history);
-      try { oa = createCubeReminders({ ...oaOptions, state, history, delivery }); }
-      catch (error) { void Promise.allSettled([closeDelivery(), state.close()]); throw error; }
-      const closeOA = oa.close;
-      let closing: Promise<void> | undefined;
-      delivery.close = () => closing ??= (async () => {
-        unsubscribe?.();
-        try { closeOA(); } finally { await Promise.all([closeDelivery(), state.close()]); }
-      })();
-    } else {
-      delivery.close = () => { unsubscribe?.(); return closeDelivery(); };
-    }
-  }
-
   try {
-    if (delivery && history) {
-      unsubscribe = cube.onSession(history, (key, session, cursor) => {
-        const unbind = delivery.bind(key, session);
-        try {
-          const stopMonitoring = oa?.bind(key, cursor);
-          return () => { try { stopMonitoring?.(); } finally { unbind(); } };
-        } catch (error) { unbind(); throw error; }
-      });
-    }
-    return { cube, delivery, oa, memory: memory ? createCubeMemory(memory, () => history || undefined) : undefined };
+    const db = core = new OrchestrationDb(options.db, sessions);
+    const coordinator = new Coordinator(db, {
+      candidates: sessions.candidates,
+      permitsWorker: options.scheduling?.permitsWorker ?? (() => true),
+      createWorker: options.scheduling?.createWorker,
+      releaseWorker: options.scheduling?.releaseWorker ?? (async () => {}),
+      async workerExitReason(dispatch) {
+        await state.ready;
+        const current = state.snapshot().find(row => row.openId === dispatch.process_incarnation &&
+          dispatchSessionAddress(row) === dispatch.assignee_handle);
+        if (current?.status === 'exited') return current.lastError?.reason ?? 'Worker process exited';
+      },
+      async startWorker({ dispatch, task, target, gate, inputId }) {
+        const resolved = sessions.resolveTarget(target, { openId: target.openId });
+        if (resolved.kind !== 'live') return 'refused';
+        const channel = transport(resolved.target);
+        if (!channel.available()) return 'refused';
+        const context = JSON.stringify({ runId: dispatch.run_id, taskId: task.id, dispatchId: dispatch.id, decision: gate?.resolution });
+        const write = await channel.send({ inputId, baseline: channel.baseline(), prompt: `[Orca task ${context}]\n${task.spec}` });
+        return write.kind === 'absent' ? 'refused' : write.kind;
+      },
+    }, options.scheduling);
+    if (reminders) oa = createCubeReminders({ ...reminders, state, history, core: db });
+    const detach = cube.onSession(history, (key, session, cursor) => {
+      const stopMonitoring = oa?.bind(key, cursor);
+      const stopMail = connectStructuredMail(db, transport({ key, session }), options);
+      const unbind = () => {
+        if (!attached.delete(unbind)) return;
+        const done = stopMail().finally(() => closing.delete(done));
+        closing.add(done);
+        stopMonitoring?.();
+      };
+      attached.add(unbind);
+      return unbind;
+    });
+    let close: Promise<void> | undefined;
+    const delivery = { close: () => close ??= (async () => {
+      detach();
+      sessions.close();
+      try { for (const unbind of attached) unbind(); }
+      finally {
+        try { oa?.close(); }
+        finally {
+          try { await Promise.all([...closing, state.close()]); } finally { db.close(); }
+        }
+      }
+    })() };
+    return { cube, core: db, sessions, coordinator, delivery, oa };
   } catch (error) {
-    void delivery?.close().catch(() => {});
+    try { oa?.close(); } finally { sessions.close(); core?.close(); void state.close(); }
     throw error;
   }
 }

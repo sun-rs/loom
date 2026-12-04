@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { addressOf, reminderPrefix } from './sources.mjs';
 
-const identity = recipient => recipient === 'user' ? recipient : addressOf(recipient);
+const identity = recipient => typeof recipient === 'string' ? recipient : addressOf(recipient);
 const inactive = row => ['unknown', 'disconnected', 'unavailable'].includes(row.status);
 export const incidentPrefix = `${reminderPrefix}incident:`;
 
 export function incidentRules(config) {
-  function proposals({ status, records, todos, incidents, receipt, recoveredBetween }, now) {
+  function proposals({ status, faults, todos, incidents, receipt, recoveredBetween }, now) {
     const desired = [];
     const put = (kind, subject, owner, since, episode, evidence) => desired.push({
       key: JSON.stringify([kind, subject]), kind, subject, owner, since, episode, evidence,
@@ -23,14 +23,12 @@ export function incidentRules(config) {
           JSON.stringify([row.openId, cursor]), { openId: row.openId, cursor });
       }
     }
-    for (const record of records.values()) {
-      if (record.id.startsWith(reminderPrefix) || !['stalled', 'failed'].includes(record.status)) continue;
-      const attempt = record.attempts.at(-1);
-      put('delivery-failed', record.id, record.from, record.stalledAt ?? attempt?.returnedAt ?? record.queuedAt,
-        attempt?.inputId ?? record.id, { reason: record.reason });
+    for (const fact of faults) {
+      put(fact.fault, fact.objectId, fact.owner, fact.at, fact.episode,
+        { reason: fact.reason, cursor: fact.cursor, openId: fact.openId });
     }
     for (const todo of todos.values()) {
-      if (todo.type === 'delivery-failed' || todo.pausedReason) continue;
+      if (todo.pausedReason || ['delivery-failed', 'dispatch-failed'].includes(todo.type)) continue;
       if (todo.dueAt > now) next = Math.min(next, todo.dueAt);
       else put('todo-overdue', todo.id, todo.owner, todo.dueAt, todo.id, { subject: todo.subject });
     }
@@ -54,9 +52,10 @@ export function incidentRules(config) {
     }
     const triggers = new Map(desired.map(trigger => [trigger.key, trigger]));
     for (const trigger of triggers.values()) {
-      const active = open.find(item => item.key === trigger.key);
+      const active = open.find(item => item.key === trigger.key &&
+        (status.has(trigger.subject) || item.episode === trigger.episode));
       if (active) {
-        if (active.evidence.cursor != null) continue;
+        if (status.has(trigger.subject)) continue;
         if (active.episode !== trigger.episode || JSON.stringify(active.evidence) !== JSON.stringify(trigger.evidence)) {
           changes.push([active.id, { episode: trigger.episode, evidence: trigger.evidence }]);
         }
@@ -73,9 +72,11 @@ export function incidentRules(config) {
     for (const incident of open) {
       const { kind, subject } = incident;
       const row = status.get(subject);
-      const uncertain = kind === 'todo-overdue' ? todos.get(subject)?.pausedReason : kind === 'delivery-failed' ?
-        ['pending', 'verifying'].includes(records.get(subject)?.status) : !row || inactive(row) || row.nativeFault?.kind === kind;
-      if (!triggers.has(incident.key) && !uncertain) {
+      const fault = ['delivery-failed', 'dispatch-failed'].includes(kind);
+      const trigger = triggers.get(incident.key);
+      const uncertain = kind === 'todo-overdue' ? todos.get(subject)?.pausedReason :
+        !fault && (!row || inactive(row) || row.nativeFault?.kind === kind);
+      if ((!trigger && !uncertain) || fault && trigger?.episode !== incident.episode) {
         changes.push([incident.id, { state: 'resolved', resolvedAt: now }]);
         continue;
       }
@@ -106,8 +107,11 @@ export function incidentRules(config) {
     }
     return { changes, notifications, next };
   }
-  function confirm(incident, actor, now) {
-    if (incident.state !== 'open' || identity(incident.route[incident.tier]) !== identity(actor)) return;
+  function confirm(incident, actor, { tier, noticeId }, now) {
+    const notice = incident.notices[incident.tier];
+    if (incident.state !== 'open' || tier !== incident.tier || noticeId !== notice.id ||
+        notice.receivedAt == null || now >= notice.confirmBy || typeof notice.recipient !== typeof actor ||
+        identity(notice.recipient) !== identity(actor)) return;
     return { state: 'confirmed', confirmedAt: now, confirmedBy: actor };
   }
   return { proposals, confirm };

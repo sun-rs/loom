@@ -1,22 +1,21 @@
 import { incidentRules } from './incident-rules.mjs';
 import { addressOf } from './sources.mjs';
 
-export function createIncidents({ store, history, delivery, sender, options, validAddress, report, schedule, sendRetryMs }) {
-  const { peer, super: supervisor, route, notifyUser, healthAfter = 300_000,
+export function createIncidents({ store, sources, history, sendNotice, sender, options, validAddress, report, schedule, sendRetryMs }) {
+  const { escalation, finalNotifier, finalRecipient = finalNotifier && 'final', healthAfter = 300_000,
     notifyDeliveryAfter = 60_000, confirmAfter = 300_000, ownerFor } = options;
   const rules = incidentRules({ healthAfter, notifyDeliveryAfter, confirmAfter, ownerFor, routes(owner) {
-    const escalation = route ? route(owner) : [typeof peer === 'function' ? peer(owner) : peer, supervisor, 'user'];
-    if (!validAddress(owner) || !Array.isArray(escalation) || escalation.some(to => to !== 'user' && !validAddress(to))) {
+    const addresses = escalation(owner);
+    if (!validAddress(owner) || !Array.isArray(addresses) || addresses.some(to => !validAddress(to))) {
       throw new TypeError('无效的事故升级链');
     }
-    return [...new Map([owner, ...escalation].map(to => [to === 'user' ? to : addressOf(to), to])).values()];
+    const route = [...new Map([owner, ...addresses].map(to => [addressOf(to), to])).values()];
+    return finalRecipient ? [...route, finalRecipient] : route;
   } });
   const rows = store.incidents;
 
   function reconcile(now, snapshot) {
-    let receiptPoll = Infinity;
-    const records = new Map(delivery.query().map(record => [record.id, record]));
-    const { changes, notifications, next } = rules.proposals({ records, incidents: rows.all(),
+    const { changes, notifications, next } = rules.proposals({ faults: sources.faults(), incidents: rows.all(),
       status: new Map(snapshot.map(row => [addressOf(row), row])),
       todos: new Map(store.todos('open').map(todo => [todo.id, todo])),
       recoveredBetween(row, cursor) {
@@ -31,17 +30,11 @@ export function createIncidents({ store, history, delivery, sender, options, val
         }
         return false;
       },
-      receipt({ id, state }) {
-        const record = records.get(id);
-        if (state === 'awaiting-delivery' && record?.status === 'input_accepted' && !record.observed) {
-          receiptPoll = now + Math.min(1_000, confirmAfter);
-        }
-        return record?.observed?.at ?? record?.started?.at ?? record?.completion?.at;
-      },
+      receipt: sources.receipt,
     }, now);
     for (const [id, patch] of changes) rows.save({ ...rows.get(id), ...patch });
     for (const notice of notifications) store.outbox.save({ ...notice, retryAt: now });
-    return Math.min(next, receiptPoll);
+    return next;
   }
 
   function submit(batch, now) {
@@ -53,14 +46,14 @@ export function createIncidents({ store, history, delivery, sender, options, val
     }
     let receivedAt;
     try {
-      if (recipient === 'user') {
-        receivedAt = notifyUser?.({ ...incident.notices[tier], kind: incident.kind, subject: incident.subject });
+      if (typeof recipient === 'string') {
+        receivedAt = finalNotifier?.({ ...incident.notices[tier], kind: incident.kind, subject: incident.subject });
         if (receivedAt !== undefined && (!Number.isSafeInteger(receivedAt) || receivedAt < 0)) {
-          throw new TypeError('用户通知送达时间须为毫秒时间戳');
+          throw new TypeError('末级通知送达时间须为毫秒时间戳');
         }
-      } else if (!delivery.query({ id }).length) {
+      } else {
         const subject = incident.evidence.subject ?? incident.subject;
-        delivery.send({ id, from: sender, to: recipient, text: `OA 事故 ${incidentId} · ${incident.kind} · ${subject}\n请显式确认。` });
+        sendNotice({ id, from: sender, to: recipient, text: `OA 事故 ${incidentId} · ${incident.kind} · ${subject}\n请显式确认。` });
       }
     } catch (error) {
       store.outbox.save({ ...batch, retryAt: now + sendRetryMs });
@@ -91,7 +84,8 @@ export function createIncidents({ store, history, delivery, sender, options, val
 
   return { reconcile, submit, api: {
     list: rows.all,
-    ack: (id, by) => (by === 'user' || Boolean(validAddress(by))) && change(id, (incident, now) => rules.confirm(incident, by, now)),
+    ack: (id, by, notice = {}) => (typeof by === 'string' || Boolean(validAddress(by))) &&
+      change(id, (incident, now) => rules.confirm(incident, by, notice ?? {}, now)),
     resolve: (id, reason) => typeof reason === 'string' && Boolean(reason.trim()) &&
       change(id, (incident, now) => incident.state !== 'resolved' && { state: 'resolved', resolvedAt: now, resolution: reason.trim() }),
   } };

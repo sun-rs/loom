@@ -106,8 +106,9 @@ function complete(thread: Thread, status: string): void {
   if (status === 'completed') {
     const input = object((turn.items.at(-1)?.content as JsonObject[] | undefined)?.[0]).text;
     const simple = typeof input === 'string' ? /^(?:reply only |Reply with only the number )(\d+)\.?$/.exec(input) : null;
-    const text = simple?.[1] ?? (input === 'What is 12 times 8? Reply with only the number.' ? '96' : '42');
-    const item = { type: 'agentMessage', id: randomUUID(), text, phase: null, memoryCitation: null };
+    const finalAnswer = process.env.MOCK_FINAL_ANSWER;
+    const text = finalAnswer ?? simple?.[1] ?? (input === 'What is 12 times 8? Reply with only the number.' ? '96' : '42');
+    const item = { type: 'agentMessage', id: randomUUID(), text, phase: finalAnswer === undefined ? null : 'final_answer', memoryCitation: null };
     turn.items.push(item);
     broadcast('item/started', thread.id, { turnId: turn.id, item: { ...item, text: '' } });
     broadcast('item/agentMessage/delta', thread.id, { turnId: turn.id, itemId: item.id, delta: item.text });

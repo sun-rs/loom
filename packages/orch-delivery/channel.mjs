@@ -21,8 +21,9 @@ function rejected(runtime, { code, reason, native }) {
   const proof = /** @type {{code?: unknown; write?: {paste?: {outcome?: string}; submit?: {outcome?: string}}}} */ (native);
   const codex = runtime === 'codex' || runtime === 'codex-hosted';
   const zero = proof?.write?.paste?.outcome === 'zero' && proof?.write?.submit?.outcome === 'zero';
-  if (code === 'busy' || code === 'unsupported' || zero ||
-      (code === 'runtime_refused' && codex && typeof proof?.code === 'number')) {
+  if (zero) return { kind: 'absent', reason, retryable: true };
+  if (!proof?.write && (code === 'busy' || code === 'unsupported' ||
+      (code === 'runtime_refused' && codex && typeof proof?.code === 'number'))) {
     return { kind: 'absent', reason, retryable: code === 'busy' };
   }
   return { kind: 'unknown', reason };
@@ -87,9 +88,7 @@ export function createChannels(history) {
       if (end.body.type === 'tui/turn-ended') {
         return end.body.events.filter(part => part.kind === 'text_delta').map(part => part.text).join('');
       }
-      let text = '';
       let expected = end.spanId ? 1 : cursor;
-      let phased = false;
       /** @type {Map<string, string>} */
       const messages = new Map();
       /** @type {Map<string, string>} */
@@ -101,21 +100,16 @@ export function createChannels(history) {
         if (row.source !== 'oar-record' || !root(event, key) || event.kind !== 'frame' || event.spanId !== end.spanId) continue;
         for (const part of event.body.events) {
           if (part.kind === 'text_delta') {
-            text += part.text;
-            phased ||= Boolean(part.phase);
             if (part.messageId) messages.set(part.messageId, (messages.get(part.messageId) ?? '') + part.text);
             if (part.messageId && part.phase) phases.set(part.messageId, part.phase);
           }
           if (part.kind === 'turn_ended' && row.cursor !== cursor) {
-            text = '';
-            phased = false;
             messages.clear();
             phases.clear();
           }
         }
       }
       if (expected !== cursor + 1) return;
-      if (!phased) return text;
       const final = [...messages.keys()].findLast(messageId => phases.get(messageId) === 'final_answer');
       return final === undefined ? undefined : messages.get(final);
     },
@@ -136,7 +130,9 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
   /** @type {Completion | undefined} */
   let completion;
   /** @type {Absent | undefined} */
-  let refusal, drop;
+  let refusal;
+  /** @type {import('@loom/orch-core').MailEvidence['refusal']} */
+  let drop;
   /** @type {Map<string, 'prompt' | 'queue'>} */
   const requests = new Map();
   const spans = new Set(), active = new Set(), turnIds = new Set();
@@ -149,6 +145,12 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
     expected = entry.cursor + 1;
     const row = /** @type {RawEvent} */ (entry.body);
     if (entry.source !== 'oar-record' || !root(row, key)) continue;
+    const native = row.kind === 'frame' && row.body.type.startsWith('tui/')
+      ? /** @type {{evidence?: Partial<import('agent-tui-runtime').TuiInputStatus>}} */ (row.body.native)?.evidence
+      : undefined;
+    const original = openId === attempt.baseline.openId;
+    const attested = native?.requestOpenId === attempt.baseline.openId;
+    if (!original && !attested) continue;
     const proof = { at: row.receivedAt, inputId: attempt.inputId, seq: row.seq, cursor: entry.cursor, openId };
     if (row.kind === 'request' && openId === attempt.baseline.openId && row.direction === 'toRuntime' &&
       (row.body.kind === 'prompt' || row.body.kind === 'queue') &&
@@ -166,12 +168,11 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
     }
     if (row.kind !== 'frame') continue;
     if (row.body.type === 'tui/input' || row.body.type === 'tui/input-attributed') {
-      const { evidence } = /** @type {{evidence?: import('agent-tui-runtime').TuiInputStatus}} */ (row.body.native ?? {});
-      if (evidence?.inputId === attempt.inputId && evidence.requestOpenId === attempt.baseline.openId) {
-        if (evidence.stages.includes('input_accepted')) accepted ??= proof;
-        if (evidence.receipt && evidence.stages.includes('turn_started')) started ??= proof;
-        if (evidence.state === 'refused') refusal = { kind: 'absent', reason: evidence.reason ?? 'holder_refused', retryable: false };
-      }
+      const settled = inputEvidence(native, attempt, proof);
+      accepted ??= settled?.accepted;
+      started ??= settled?.started;
+      observed ??= settled?.observed;
+      refusal ??= settled?.refusal;
     }
     for (const event of eventsOf(row)) {
       const sameInput = 'inputId' in event && event.inputId === attempt.inputId;
@@ -190,10 +191,13 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
         started ??= proof;
       }
       const exactRequest = 'requestId' in event && event.requestId && requests.has(event.requestId);
-      if (event.kind === 'input_dropped' && (sameInput || exactRequest)) {
-        drop = { kind: 'absent', reason: event.reason, retryable: event.reason === 'turn_interrupted' };
+      if (event.kind === 'input_dropped' && (event.inputId ? sameInput : exactRequest)) {
+        drop ??= { kind: 'absent', reason: event.reason, retryable: false, drop: proof };
       }
-      if (event.kind === 'input_handled' && (sameInput || exactRequest)) completion ??= { ...proof, outcome: { kind: 'handled' } };
+      if (event.kind === 'input_handled' && (sameInput || exactRequest)) {
+        observed ??= proof;
+        completion ??= { ...proof, outcome: { kind: 'handled' } };
+      }
       if (event.kind === 'turn_ended') {
         if (sameInput || event.inputIds?.includes(attempt.inputId) ||
             (!event.inputId && !event.inputIds?.length && (span && spans.has(span) || event.forkAnchor && turnIds.has(event.forkAnchor)))) {
@@ -206,5 +210,18 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
   }
   gap ||= expected <= head || head < attempt.baseline.cursor;
   const replaced = (liveOpenId ?? openId) !== attempt.baseline.openId;
-  return { accepted: accepted ?? observed ?? started ?? completion, observed, started, completion, gap, replaced, refusal, drop };
+  return { accepted: accepted ?? observed ?? started ?? completion, observed, started, completion, gap, replaced, refusal: drop ?? refusal };
+}
+
+/** @param {Partial<import('agent-tui-runtime').TuiInputStatus> | undefined} evidence
+ * @param {Attempt} attempt @param {Receipt} proof */
+export function inputEvidence(evidence, attempt, proof) {
+  if (evidence?.inputId !== attempt.inputId || evidence.requestOpenId !== attempt.baseline.openId) return;
+  const started = evidence.receipt && evidence.stages?.includes('turn_started') ? proof : undefined;
+  return {
+    accepted: evidence.stages?.includes('input_accepted') ? proof : undefined,
+    observed: started, started,
+    refusal: evidence.state === 'refused' && evidence.enter === 'not_sent' && !evidence.written
+      ? /** @type {const} */ ({ kind: 'absent', reason: evidence.reason ?? 'holder_refused', retryable: true }) : undefined,
+  };
 }

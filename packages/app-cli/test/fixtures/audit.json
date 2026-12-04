@@ -1,0 +1,148 @@
+{
+  "tty-40-root": {
+    "source": "raw/tty-40-root.txt",
+    "sha256": "4856750ad9758fab9d7e26a0bf3a936699d9a339e62d1ab7bf2f0f5975a6c45c",
+    "normalized": false,
+    "exitCode": 0,
+    "stdout": "loom up\nloom down\nloom status [--json] [--all] [--section deliveries|todos|roles|accounts] | --live | --cost\nloom status --live [--project DIR | --all] [--once]\nloom send <TARGET> TEXT\nloom todo [--owner ROLE] [--overdue]\nloom todo show <ID>\nloom todo add <TEXT> --owner ROLE --due 2h [--kind KIND]\nloom todo done <ID> --reason TEXT\nloom card check\nloom card handoff --wip TEXT --passed TEXT --pending TEXT\nloom card start <TASK> --wave W [--tier sandbox|integration|host]\nloom card show <TASK> [--evidence | --log | --diff]\nloom card resume <TASK> | ADDR --tier host\nloom card keep <TASK>\nloom card release <TASK>\nloom card reassign <TASK> --reason REASON [--evidence FILE[:LINE]]\nloom gate show <ID>\nloom gate pack <ID>\nloom gate escalate <ID> --reason TEXT --evidence FILE[:LINE]\nloom gate pass <ID> [--candidate SHA]\nloom gate reject <ID> --reason TEXT\nloom gate finding <PHASE>\nloom role show <ROLE>\nloom role spawn <ROLE>\nloom role stop <ROLE>\nloom role resume <ROLE>\nloom role switch <ROLE> --to PROFILE\nloom role rotate <self|ROLE> [--prepare]\nloom role mark <ROLE> --kind KIND --evidence FILE[:LINE]\nloom rule\nloom rule show <NUMBER>\nloom rule status [--role ROLE]\nloom rule scope --phase PHASE | --goal GOAL\nloom rule add --kind KIND\nloom grant host <TASK> --reason TEXT [--write PATH]...\nloom grant tool --file FILE --lines START-END\nloom log [TARGET] [--wave W] [--grep WORD] [--since TIME]\nloom mem search <QUERY>\nloom mem show <ID>\nloom mem proposals <list|approve|reject>\nloom project up [DIR]\nloom project recover\nloom project pause --reason TEXT\nloom project unpause\nloom admin accounts [--json]\nloom admin accounts add codex --from-home DIR [--alias NAME] [--codex-home DIR] [--json]\nloom admin accounts remove codex <account> [--json]\nloom admin accounts switch agy <accountRef> [--json]\nloom admin accounts switch codex <account> [--codex-home DIR] [--json]\nloom admin accounts codex reset-card consume [account] [--card ID] [--confirm] [--codex-home DIR] [--json]\nloom admin accounts codex magpie import <magpie-id> --from-logins FILE --operation-id UUID --confirm-source-paused [--json]\nloom admin accounts codex magpie reconcile [--json]\nloom admin accounts codex magpie export <account-ref> --output FILE --operation-id UUID [--json]\nloom admin accounts codex magpie ack --operation-id UUID --confirm-received [--json]\nloom admin accounts codex reset-card history [--json]\nloom admin daemon <start|stop|restart|status>\nloom admin delivery <mark-delivered|cancel> ID --reason TEXT | release ID [--reason TEXT] | check [--json]\nloom admin doctor\nloom admin lint\nloom admin upgrade --release DIR [--check] | --status | --post-check\nCompatible spellings:\nloom notifications\nloom tui\nloom ls\nloom cost\nloom accounts\nloom spawn\nloom assign\nloom keep\nloom release\nloom worker-check\nloom worker-handoff\nloom state\nloom escalate\nloom audit-findings\nloom stop\nloom resume\nloom switch\nloom rotate\nloom rotation-policy\nloom senior-tool\nloom hist\nloom memory\nloom recover\nloom pause\nloom super\nloom daemon\nloom upgrade\nloom doctor\nloom lint\nUse --project DIR to select an absolute project path.\nRead output supports --json and --all.\n",
+    "stderr": "",
+    "baselineWidth": {
+      "columns": 40,
+      "max": 123,
+      "over": 28
+    }
+  },
+  "variant-send-advanced": {
+    "source": "raw/variant-send-advanced.txt",
+    "sha256": "23bb66601bd9fb47e4f67b08fa007c8f55085d8faf1d3894ccb9b60422d79197",
+    "normalized": false,
+    "exitCode": 0,
+    "stdout": "loom send <target> [--mode queue|interrupt] [--from ADDR] [--project DIR] [--expect-reply|--wait] \"<message>\"\nManaged sends use the authenticated session as sender. External Super sets LOOM_EXTERNAL_SUPER=1 and may use --from super for project notification receipts. --wait is for callers outside managed sessions.\nAdvanced options: --next-card (Leader reuses the same Worker’s worktree for an adjacent small card), --reason TEXT (worker dispatch), --mode steer --urgent (Super 或用户), --id UUID (idempotent request), --batch UUID --batch-size N (explicit Leader-to-worker continuation group).\n--project DIR selects the absolute project root directory.\n",
+    "stderr": ""
+  },
+  "role-worker-all": {
+    "source": "raw/role-worker-all.txt",
+    "sha256": "d12ec50aa6d182b28c44940c3574e5a2d2e926636d29149c67b9e324b14e2626",
+    "normalized": false,
+    "exitCode": 0,
+    "stdout": "loom status [--json] [--all] [--section deliveries|todos|roles|accounts] | --live | --cost\nloom status --live [--project DIR | --all] [--once]\nloom send <TARGET> TEXT\nloom todo [--owner ROLE] [--overdue]\nloom todo show <ID>\nloom card check\nloom card handoff --wip TEXT --passed TEXT --pending TEXT\nloom card show <TASK> [--evidence | --log | --diff]\nloom gate show <ID>\nloom role show <ROLE>\nloom rule\nloom rule show <NUMBER>\nloom rule status [--role ROLE]\nloom log [TARGET] [--wave W] [--grep WORD] [--since TIME]\nloom mem show <ID>\nloom admin accounts [--json]\nUse --project DIR to select an absolute project path.\nRead output supports --json and --all.\n",
+    "stderr": ""
+  },
+  "variant-help-verb-nonexistent": {
+    "source": "raw/variant-help-verb-nonexistent.txt",
+    "sha256": "c35b432613b9a33f6f081e80b9a1e27788c0e1e5706f4aa14606d41b846cad9f",
+    "normalized": false,
+    "exitCode": 0,
+    "stdout": "\n",
+    "stderr": ""
+  },
+  "tty-40-todos": {
+    "source": "raw/tty-40-todos.txt",
+    "sha256": "75e4f80a5ba624f00b779bea5fa27df71bff6a544fcd2415f49022a3aefa518d",
+    "normalized": false,
+    "exitCode": 0,
+    "stdout": "Todos · 1\n  example-todo · super · overdue · 示例待办 · Please verify terminal wrapping for long delivery subjects and account status in the CLI output\n",
+    "stderr": "",
+    "baselineWidth": {
+      "columns": 40,
+      "max": 141,
+      "over": 1
+    }
+  },
+  "error-root-xxx": {
+    "source": "raw/error-root-xxx.txt",
+    "sha256": "be0eb8c0bb0ac5c7e854bb94377e02beca6a2833382418849de0c138fe255cbd",
+    "normalized": false,
+    "exitCode": 2,
+    "stdout": "{\"ok\":false,\"error\":{\"code\":\"invalid-arguments\",\"message\":\"Unknown command: xxx\\nDid you mean up?\\nExample: loom up --help\"}}\n",
+    "stderr": ""
+  },
+  "error-root-xxx-json": {
+    "source": "raw/error-root-xxx-json.txt",
+    "sha256": "e48b63ebb0a56fbb22d03b53504a92910c15ff36f61a9e7501ea0de42097b1c5",
+    "normalized": false,
+    "exitCode": 2,
+    "stdout": "{\"ok\":false,\"error\":{\"code\":\"invalid-arguments\",\"message\":\"Unknown command: xxx\\nDid you mean up?\\nExample: loom up --help\"}}\n",
+    "stderr": ""
+  },
+  "error-root-typo": {
+    "source": "raw/error-root-typo.txt",
+    "sha256": "67299eacd71984781ef5b2a62a1983df3ecdd618faf23382e5179a7173dcbd5b",
+    "normalized": false,
+    "exitCode": 2,
+    "stdout": "{\"ok\":false,\"error\":{\"code\":\"invalid-arguments\",\"message\":\"Unknown command: stauts\\nDid you mean status?\\nExample: loom status --help\"}}\n",
+    "stderr": ""
+  },
+  "error-root-subcommand": {
+    "source": "raw/error-root-subcommand.txt",
+    "sha256": "94f7188d79d1fc149b9abb68307a5719edfbbcf17990f69f9238123f8bac9b81",
+    "normalized": false,
+    "exitCode": 2,
+    "stdout": "{\"ok\":false,\"error\":{\"code\":\"invalid-arguments\",\"message\":\"Unknown verb: card chek\\nDid you mean card check?\\nExample: loom card check --help\"}}\n",
+    "stderr": ""
+  },
+  "error-status-json-option": {
+    "source": "raw/error-status-json-option.txt",
+    "sha256": "59adf7be8280a049cf901d12880bcd4a08f5e4729f9278c0cc835aa3b92fc83d",
+    "normalized": false,
+    "exitCode": 2,
+    "stdout": "{\"ok\":false,\"error\":{\"code\":\"invalid-arguments\",\"message\":\"Unknown option '--jsno'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \\\"--jsno\\\"\\nDid you mean --json?\\nExample: loom status --json\"}}\n",
+    "stderr": ""
+  },
+  "error-card-show-missing": {
+    "source": "raw/error-card-show-missing.txt",
+    "sha256": "cf380078e3adcb1408cd578001245aa0aab11265fb3421005975fde956d1cafb",
+    "normalized": false,
+    "exitCode": 2,
+    "stdout": "{\"ok\":false,\"error\":{\"code\":\"invalid-arguments\",\"message\":\"Expected one state target\\nDid you mean card show?\\nExample: loom card show --help\"}}\n",
+    "stderr": ""
+  },
+  "error-status-view-section": {
+    "source": "raw/error-status-view-section.txt",
+    "sha256": "2bac5beea963f4b00863981e8e890852f0bc3db92e43df828c1f906b1ef8d7c2",
+    "normalized": false,
+    "exitCode": 2,
+    "stdout": "{\"ok\":false,\"error\":{\"code\":\"invalid-arguments\",\"message\":\"--section requires snapshot status\\nDid you mean status?\\nExample: loom status --help\"}}\n",
+    "stderr": ""
+  },
+  "error-gate-pack-round": {
+    "source": "raw/error-gate-pack-round.txt",
+    "sha256": "fd9ebb245c49932f583c3db1ced5732546c3050e4c24c6e257b5ed51e938f58a",
+    "normalized": false,
+    "exitCode": 2,
+    "stdout": "{\"ok\":false,\"error\":{\"code\":\"invalid-arguments\",\"message\":\"loom gate pack <gate-id> [--round N] [--reuse] [--project DIR] [--base REF] [--candidate REF] [--question TEXT]\\nDid you mean gate pack?\\nExample: loom gate pack --help\"}}\n",
+    "stderr": ""
+  },
+  "skill-topic-card": {
+    "source": "raw/skill-topic-card.txt",
+    "sha256": "112a4be4b5067ebf66e72bc245fb3348889c27d059dbaf5ab5bf95395dc5252c",
+    "normalized": false,
+    "exitCode": 2,
+    "stdout": "{\"ok\":false,\"error\":{\"code\":\"invalid-arguments\",\"message\":\"Unknown command: --skill\\nDid you mean send?\\nExample: loom send --help\"}}\n",
+    "stderr": ""
+  },
+  "json-todo": {
+    "source": "raw/json-todo.txt",
+    "sha256": "866f153c03f8e1e8d6cef9fab81a9721f2e561b8baafc3da92d166ab2d4f3c13",
+    "normalized": true,
+    "exitCode": 0,
+    "stdout": "{\"ok\":true,\"project\":\"/example/project\",\"projectId\":\"example-project\",\"todos\":[{\"id\":\"example-todo\",\"kind\":\"decision\",\"owner\":\"super\",\"project\":\"/example/project\",\"stage\":\"open\",\"createdAt\":1796114081862,\"dueAt\":1796114141862,\"waitingMs\":120000,\"overdue\":true,\"pausedFor\":[],\"escalations\":[],\"text\":\"示例待办 · Please verify terminal wrapping for long delivery subjects and account status in the CLI output\"}]}\n",
+    "stderr": ""
+  },
+  "json-tty-legacy-ls": {
+    "source": "raw/json-tty-legacy-ls.txt",
+    "sha256": "3bd853ec29f8e38f8c214b69a6e95c9f81e33e4417c1fabbe90507e156180ede",
+    "normalized": true,
+    "exitCode": 0,
+    "stdout": "{\"ok\":true,\"pendingDeliveries\":[],\"pendingContinuations\":[],\"sessions\":[{\"role\":\"auditor\",\"project\":\"/example/project\",\"task\":null,\"wave\":\"example-wave\",\"addr\":\"fixture-auditor\",\"backend\":\"headless\",\"runtimeId\":null,\"cli\":\"codex\",\"model\":\"example-model\",\"sessionId\":null,\"transcriptPath\":null,\"cwd\":\"/example/project\",\"account\":null,\"baseCommit\":null,\"startedAt\":1796113172111,\"endedAt\":null,\"parent\":null,\"effort\":null,\"pane\":null},{\"role\":\"leader\",\"project\":\"/example/project\",\"task\":null,\"wave\":\"example-wave\",\"addr\":\"fixture-leader\",\"backend\":\"headless\",\"runtimeId\":null,\"cli\":\"codex\",\"model\":\"example-model\",\"sessionId\":null,\"transcriptPath\":null,\"cwd\":\"/example/project\",\"account\":null,\"baseCommit\":null,\"startedAt\":1796113172111,\"endedAt\":null,\"parent\":null,\"effort\":null,\"pane\":null},{\"role\":\"super\",\"project\":\"/example/project\",\"task\":null,\"wave\":\"example-wave\",\"addr\":\"fixture-super\",\"backend\":\"headless\",\"runtimeId\":null,\"cli\":\"codex\",\"model\":\"example-model\",\"sessionId\":null,\"transcriptPath\":null,\"cwd\":\"/example/project\",\"account\":null,\"baseCommit\":null,\"startedAt\":1796113172111,\"endedAt\":null,\"parent\":null,\"effort\":null,\"pane\":null},{\"role\":\"worker\",\"project\":\"/example/project\",\"task\":\"example-card\",\"wave\":\"example-wave\",\"addr\":\"fixture-worker\",\"backend\":\"headless\",\"runtimeId\":null,\"cli\":\"codex\",\"model\":\"example-model\",\"sessionId\":null,\"transcriptPath\":\"/example/project/example.jsonl\",\"cwd\":\"/example/project\",\"account\":null,\"baseCommit\":null,\"startedAt\":1796113172111,\"endedAt\":null,\"parent\":null,\"effort\":null,\"pane\":null}],\"project\":\"/example/project\",\"projectId\":\"example-project\"}\n",
+    "stderr": "→ 新写法：loom status\n"
+  },
+  "human-state": {
+    "source": "raw/human-state.txt",
+    "sha256": "b5356ca36a0a49f4bdb63cdc96a9817883c8a1e5fa4f5e9d9aa2fe1c3ef0e6fc",
+    "normalized": true,
+    "exitCode": 0,
+    "stdout": "{\"ok\":true,\"addr\":\"fixture-worker\",\"state\":\"working\",\"deliveries\":[],\"rotations\":[],\"signals\":{\"context\":{\"tokens\":null,\"contextWindow\":null,\"percent\":null},\"compactions\":0,\"turns\":1,\"usage\":{\"calls\":0,\"inputTokens\":0,\"cachedInputTokens\":0,\"cacheWriteInputTokens\":0,\"outputTokens\":0,\"reasoningOutputTokens\":0}},\"project\":\"/example/project\",\"projectId\":\"example-project\"}\n",
+    "stderr": ""
+  }
+}

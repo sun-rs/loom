@@ -1,13 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { addressOf, createSources, reminderPrefix } from './sources.mjs';
+import { addressOf, createSources, reminderPrefix, sessionAddress, sourceTypes } from './sources.mjs';
 import { openStore, readTodos } from './store.mjs';
 import { createDeliveryMonitor, monitorTypes } from './monitor.mjs';
-import { incidentPrefix } from './incident-rules.mjs';
 import { createIncidents } from './incidents.mjs';
 import { createCards, reconcileCardSla } from './cards.mjs';
 
 const minute = 60_000;
-const automaticTypes = new Set(['delivery-failed', 'long-queue', 'blocked', 'reply-waiting', ...monitorTypes]);
+const automaticTypes = new Set(['blocked', 'card-review', 'card-forgotten', ...sourceTypes, ...monitorTypes]);
 const validText = value => typeof value === 'string' && value.trim() && !value.includes('\0');
 const validAddress = value => validText(value?.runtime) && validText(value?.nativeId);
 const validTime = value => Number.isSafeInteger(value) && value >= 0;
@@ -34,8 +33,7 @@ function detail(todo) {
   return fields;
 }
 
-const asTodo = row => row?.status === 'card' ? null : row;
-export const readCubeReminders = directory => readTodos(directory)?.filter(asTodo).map(detail);
+export const readCubeReminders = directory => readTodos(directory)?.map(detail);
 
 function pagination({ limit = 8, offset = 0 } = {}) {
   if (!validTime(limit) || limit > 100 || !validTime(offset)) throw new TypeError('无效的分页参数');
@@ -43,7 +41,7 @@ function pagination({ limit = 8, offset = 0 } = {}) {
 }
 
 export function createCubeReminders({
-  directory, state, history: hist, delivery, sender, onEvent, onError = defaultError,
+  directory, state, history: hist, core, sender, onEvent, onError = defaultError,
   blockedMs = {}, resultMs = 15 * minute, queueMs = 10 * minute, sendRetryMs = 1_000,
   repeatMs = [10 * minute, 30 * minute, 90 * minute], maxReminders,
   ownerFor, workingMs = 20 * minute, escalateMs = 10 * minute, escalateTo, incidents: incidentOptions, cards: cardOptions,
@@ -53,7 +51,7 @@ export function createCubeReminders({
   const limits = typeof maxReminders === 'number' ? { default: maxReminders } : maxReminders ?? {};
   if (!validText(directory) || typeof state?.subscribe !== 'function' || typeof state?.snapshot !== 'function' ||
     typeof state?.get !== 'function' || typeof state?.ready?.then !== 'function' ||
-    typeof hist?.read !== 'function' || typeof delivery?.send !== 'function' || typeof delivery?.query !== 'function' ||
+    typeof core?.events?.subscribe !== 'function' || typeof hist?.read !== 'function' ||
     !validAddress(sender) || !Array.isArray(repeatMs) ||
     ![...Object.values(blockTimes), resultMs, queueMs, workingMs, escalateMs, sendRetryMs, reviewMs, forgottenMs, ...repeatMs].every(positiveTime) ||
     typeof limits !== 'object' || Array.isArray(limits) || !Object.values(limits).every(positiveTime) ||
@@ -64,26 +62,55 @@ export function createCubeReminders({
   sender = structuredClone(sender);
   escalateTo = structuredClone(escalateTo);
   if (incidentOptions) {
-    const { peer, super: supervisor, route, notifyUser, ownerFor, healthAfter, notifyDeliveryAfter, confirmAfter } = incidentOptions;
-    if (!(typeof route === 'function' || route == null && (validAddress(peer) || typeof peer === 'function') && validAddress(supervisor)) ||
-        [notifyUser, ownerFor].some(value => value != null && typeof value !== 'function') ||
+    const { escalation, finalNotifier, finalRecipient, ownerFor, healthAfter, notifyDeliveryAfter, confirmAfter } = incidentOptions;
+    if (typeof escalation !== 'function' || (finalRecipient !== undefined && !validText(finalRecipient)) ||
+        [finalNotifier, ownerFor].some(value => value != null && typeof value !== 'function') ||
         [healthAfter, notifyDeliveryAfter, confirmAfter].some(value => value !== undefined && !positiveTime(value))) {
       throw new TypeError('无效的事故配置');
     }
   }
   const delays = [...repeatMs];
   const typeLimits = new Map(Object.entries(limits));
+  const cards = cardOptions ? createCards({ core, reviewMs, forgottenMs, assertOpen, schedule, validText, validAddress }) : undefined;
   const store = openStore(directory);
-  const sources = createSources({ store, delivery, resultMs, queueMs });
-  const workMonitor = createDeliveryMonitor(store, delivery, { history: hist, blockTimes, workingMs, escalateTo, escalateMs });
-  const cards = cardOptions ? createCards({ store, delivery, reviewMs, forgottenMs, assertOpen, schedule, validText, validAddress }) : undefined;
-  const incidents = incidentOptions && createIncidents({ store, history: hist, delivery, sender, options: incidentOptions,
-    validAddress, report, schedule, sendRetryMs });
-  let unsubscribe;
+  const sources = createSources({ store, core, sender, cards, coverage: address => workMonitor.coverage(address),
+    resultMs, queueMs, workingMs, escalateMs, escalateTo });
+  const workMonitor = createDeliveryMonitor(store, sources.managesTurn, { history: hist, blockTimes, workingMs, escalateTo, escalateMs });
+  const incidents = incidentOptions && createIncidents({ store, sources, history: hist, sendNotice, sender,
+    options: incidentOptions, validAddress, report, schedule, sendRetryMs });
+  let unsubscribe, unsubscribeEvents;
   let closed = false;
   let scheduled = false;
   let stateReady = false;
   let timer;
+
+  function personalRun(handle) {
+    const runId = `oa:${handle}`;
+    if (!core.getRun(runId)) core.insertRunRow(runId, { objective: 'OA 通知', coordinatorHandle: handle });
+    return runId;
+  }
+
+  function sendNotice({ id, from, to, text }) {
+    if (core.getMessageById(id)) return;
+    const runId = core.transaction(() => personalRun(addressOf(to)));
+    core.insertMessage({ id, runId, from: addressOf(from), to: `run:${runId}`, subject: 'OA', body: text });
+  }
+
+  function recoverDispatchNotices() {
+    core.transaction(() => {
+      for (const mailbox of core.getUndeliveredUnreadMailboxHandles()) {
+        if (!mailbox.startsWith('dispatch:')) continue;
+        const dispatch = core.getDispatchContextById(mailbox.slice(9));
+        if (!validAddress(sessionAddress(dispatch?.assignee_handle))) continue;
+        const excludeIds = core.getOutstandingMailboxDelivery(dispatch.run_id, mailbox)?.messageIds;
+        for (const mail of core.getUndeliveredUnreadMessages(mailbox, ['status'], { excludeIds })) {
+          if (mail.subject !== 'OA' || !mail.id.startsWith(reminderPrefix)) continue;
+          const runId = personalRun(dispatch.assignee_handle);
+          core.db.prepare('UPDATE messages SET run_id = ?, to_handle = ? WHERE id = ?').run(runId, `run:${runId}`, mail.id);
+        }
+      }
+    });
+  }
 
   function assertOpen() {
     if (closed) throw new Error('提醒实例已关闭');
@@ -125,7 +152,7 @@ export function createCubeReminders({
   }
 
   function openAutomatic({ defaultOwner, ...fields }) {
-    const owner = fields.type === 'blocked' || monitorTypes.includes(fields.type) ?
+    const owner = fields.type === 'blocked' || fields.type.endsWith('-working') ?
       ownerFor?.({ ...fields, defaultOwner }) ?? defaultOwner : defaultOwner;
     if (!validAddress(owner)) throw new TypeError('自动待办负责人须为 Cube 会话地址');
     return open({ ...fields, owner, key: JSON.stringify([fields.type, fields.object]) });
@@ -166,25 +193,21 @@ export function createCubeReminders({
   function reconcile(events) {
     const finishTodo = (todo, reason) => finish(todo, reason, events);
     const now = Date.now();
-    return Math.min(sources.reconcile(now, openAutomatic, finishTodo, workMonitor.coverage),
+    return Math.min(sources.reconcile(now, openAutomatic, finishTodo),
       reconcileCardSla(store, cards, now, openAutomatic, finishTodo),
       workMonitor.reconcile(now, openAutomatic, finishTodo));
   }
 
-  function onDeliveryEvent(event) {
-    assertOpen();
-    if (event.id.startsWith(reminderPrefix)) {
-      if (incidents && event.id.startsWith(incidentPrefix)) schedule();
-      return;
+  function consume() {
+    const watermark = store.watermark();
+    let sequence = watermark;
+    for (let page; (page = core.events.read(sequence)).length; ) {
+      for (const event of page) {
+        if (store.mark(JSON.stringify(['orch-event', event.eventId]))) sources.ingest(event);
+        sequence = event.sequence;
+      }
     }
-    mutate(events => {
-      if (!store.mark(JSON.stringify(['delivery', event.eventId]))) return;
-      cards?.ingest(event);
-      sources.ingest(event, openAutomatic);
-      if (event.type === 'turn_started') workMonitor.deliveryStarted(event.record.to);
-      reconcile(events);
-    });
-    schedule();
+    if (sequence !== watermark) store.advance(sequence);
   }
 
   function add({ owner, subject, type = 'scheduled', stage = '等待期限',
@@ -208,7 +231,7 @@ export function createCubeReminders({
   function done(id, reason) {
     assertOpen();
     if (!validText(id) || !validText(reason)) throw new TypeError('结案需提供 ID 和理由');
-    const todo = mutate(events => finish(asTodo(store.get(id)), reason.trim(), events));
+    const todo = mutate(events => finish(store.get(id), reason.trim(), events));
     schedule();
     return todo;
   }
@@ -233,7 +256,7 @@ export function createCubeReminders({
   function show(id) {
     assertOpen();
     if (!validText(id)) throw new TypeError('查询需提供待办 ID');
-    return detail(asTodo(store.get(id)));
+    return detail(store.get(id));
   }
 
   function history(options) {
@@ -254,7 +277,7 @@ export function createCubeReminders({
     let items = [];
     try {
       // 先对账，覆盖入队成功、提醒数据库尚未提交时的重启。
-      if (delivery.query({ id: batch.id }).length) items = knownItems;
+      if (core.getMessageById(batch.id)) items = knownItems;
       else if (!incidents) {
         items = openItems.filter(({ todo, escalate }) => todo.nextReminderAt != null &&
           todo.nextReminderAt <= now && !todo.pausedReason &&
@@ -264,7 +287,7 @@ export function createCubeReminders({
             batch.items = items.map(({ id, escalate }) => ({ id, escalate }));
             store.outbox.save(batch);
           }
-          delivery.send({ id: batch.id, from: batch.sender, to: batch.target, text: reminderText(items) });
+          sendNotice({ id: batch.id, from: batch.sender, to: batch.target, text: reminderText(items) });
         }
       }
     } catch (error) {
@@ -348,8 +371,10 @@ export function createCubeReminders({
     clearTimeout(timer);
     let next;
     try {
-      next = Math.min(mutate(events => Math.min(reconcile(events),
-        incidents ? incidents.reconcile(Date.now(), stateReady ? state.snapshot() : []) : Infinity)), dispatch(Date.now()));
+      next = Math.min(mutate(events => {
+        consume();
+        return Math.min(reconcile(events), incidents ? incidents.reconcile(Date.now(), stateReady ? state.snapshot() : []) : Infinity);
+      }), dispatch(Date.now()));
     } catch (error) {
       report(error);
       next = Date.now() + sendRetryMs;
@@ -367,10 +392,14 @@ export function createCubeReminders({
   }
 
   try {
+    recoverDispatchNotices();
+    unsubscribeEvents = core.events.subscribe(schedule);
     unsubscribe = state.subscribe(({ current }) => observe(current));
     const ready = state.ready.then(() => { stateReady = true; for (const current of state.snapshot()) observe(current); });
     void ready.catch(report);
   } catch (error) {
+    unsubscribeEvents?.();
+    unsubscribe?.();
     store.close();
     throw error;
   }
@@ -393,10 +422,11 @@ export function createCubeReminders({
     if (closed) return;
     closed = true;
     clearTimeout(timer);
+    unsubscribeEvents();
     try { unsubscribe(); } finally { store.close(); }
   }
 
   schedule();
-  return { add, done, list, show, history, onDeliveryEvent, bind, close,
+  return { add, done, list, show, history, bind, close,
     ...(incidents && { incidents: incidents.api }), ...(cards && { cards: cards.api }) };
 }

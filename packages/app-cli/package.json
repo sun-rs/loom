@@ -1,0 +1,12 @@
+{
+  "name": "@loom/app-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./loom-manifest": "./src/loom-manifest.mjs"
+  },
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test" }
+}
