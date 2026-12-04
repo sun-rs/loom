@@ -1,0 +1,5 @@
+{
+  "leader": { "runtime": "codex-hosted", "model": "gpt-6.2-sol", "effort": "high" },
+  "auditor": { "permissionMode": "dangerously-skip-permissions" },
+  "decisions": { "autoResolveDefaults": true }
+}

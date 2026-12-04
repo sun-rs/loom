@@ -3,6 +3,7 @@ import { compileTextTest } from './upstream/src/main/runtime/agent-state-rules/a
 import type { TerminalVisibleProjectionSnapshot } from '@loom/pty-holder-protocol/protocol/terminal-snapshot'
 import {
   readCompleteClaudeComposerText,
+  readCompleteCodexComposerText,
   type TerminalCursorContext
 } from './upstream/src/shared/terminal/input/terminal-composer-draft.ts'
 import { restoreProjectedComposerDraft } from './upstream/src/main/daemon/emulation/terminal-screen-projection.ts'
@@ -26,6 +27,13 @@ const claudeIdle = claudeRules.anchors.flatMap(({ when }) => when.match ? [compi
 export function readClaudeScreenState({ lastTitle = '', visibleProjection: { lines } }: TerminalVisibleProjectionSnapshot) {
   if (readSubmitHoldOnScreen({ lines }, []) || showsClaudeDialog(lines)) return 'blocked'
   if (claudeIdle.some(matches => matches(lastTitle))) return 'idle'
+}
+
+export function readAgyApproval({ visibleProjection }: TerminalVisibleProjectionSnapshot): string | undefined {
+  const lines = restoreProjectedComposerDraft(visibleProjection.lines, visibleProjection.draft)
+  if (!showsAntigravityPermissionPrompt(lines)) return
+  const heading = lines.findLastIndex(line => line.trim() === 'Requesting permission for:')
+  return (heading < 0 ? undefined : lines[heading + 1]?.trim()) || 'agy 工具权限请求'
 }
 
 export type ScreenDraft =
@@ -83,6 +91,10 @@ export function readScreenDraft(
     : restoreProjectedComposerDraft(projection.lines, projection.draft)
 
   switch (profile) {
+    case 'codex': {
+      const text = cursor && readCompleteCodexComposerText(cursor)
+      return text === null ? { kind: 'unknown' } : { kind: 'draft', text }
+    }
     case 'claude':
       if (showsClaudeDialog(lines)) return { kind: 'blocked' }
       if (TUI_AGENT_CONFIG.claude.draftPasteReadySignal !== 'claude-composer-prompt' || !cursor) {

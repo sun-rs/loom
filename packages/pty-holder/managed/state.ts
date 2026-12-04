@@ -12,13 +12,14 @@ import { readFirstString } from './orca/interactive-tool'
 import { trackAntigravityBackgroundCommand } from './orca/antigravity-events'
 import { agyComposerReady, agyStop } from './agy-state'
 
-export type AgentManifest = { cwd: string; agent: 'claude' | 'agy'; launchToken: string; claudeHome: string; brainDir: string }
+export type AgentManifest = { cwd: string; agent: 'claude' | 'agy'; launchToken: string; claudeHome: string; brainDir: string; hookDirectory?: string }
 export type AgentHistory = { binding: PtyBinding; path: string; snapshots: PtySnapshot[] }
 const UUID = /^[a-f0-9-]{36}$/i
 
 export function createManagedState(runtimeDir: string, coreId: string,
-  readClaudeScreen: (screen: TerminalVisibleProjectionSnapshot) => 'idle' | 'blocked' | undefined) {
-  const states = new WeakMap<Session, { rows: number; history?: AgentHistory; agyStart?: number; screen?: { seq: number; since: number } }>()
+  readClaudeScreen: (screen: TerminalVisibleProjectionSnapshot) => 'idle' | 'blocked' | undefined,
+  readAgyApproval: (screen: TerminalVisibleProjectionSnapshot) => string | undefined) {
+  const states = new WeakMap<Session, { rows: number; history?: AgentHistory; agyStart?: number; approval?: PtySnapshot['approval']; screen?: { seq: number; since: number } }>()
   const agyWork = { antigravityChildWorkByPaneKey: new Map<string, { commands?: Set<string> }>() }
   return (session: Session): AgentHistory | undefined => {
     const address = session.sessionId
@@ -32,7 +33,7 @@ export function createManagedState(runtimeDir: string, coreId: string,
     const screen = config.launchToken ? null : session.readOwnerWriteScreen().screen
     const title = screen?.lastTitle ?? ''
     const status = screen && (readClaudeScreen(screen) ?? (containsAgentSpinnerGlyph(title) || title.startsWith('. ') ? 'working' : undefined))
-    const records = config.launchToken ? readSpoolFile(join(directory, 'spool', 'pane-' + address + '.jsonl')).records : []
+    const records = config.launchToken ? readSpoolFile(join(config.hookDirectory ?? directory, 'spool', 'pane-' + address + '.jsonl')).records : []
     for (; status || state.rows < records.length; state.rows++) {
       const record = status ? {
         paneKey: address, launchToken: config.launchToken, source: config.agent, hookEventName: undefined, receivedAt: Date.now(),
@@ -66,6 +67,12 @@ export function createManagedState(runtimeDir: string, coreId: string,
           ...(detail ? { agy: detail } : {}), ...(reason || detail?.foregroundDone ? { reason: reason ?? '本轮已结束·等待后台' } : {}) })
       }
       if (config.agent === 'agy') trackAntigravityBackgroundCommand(agyWork, address, event, nativeId, payload)
+      if (event === 'PermissionRequest' && config.agent === 'claude') {
+        const input = payload.tool_input as Record<string, unknown> | undefined
+        const summary = readFirstString(input ?? {}, ['command']) ?? readFirstString(payload, ['tool_name'])
+        state.approval = summary ? { summary, requestId: readFirstString(payload, ['tool_use_id', 'toolUseId']) } : undefined
+      }
+      if (event === 'PostToolUse' || event === 'PostToolUseFailure' || event === 'UserPromptSubmit') state.approval = undefined
       if (event === 'PreInvocation') state.agyStart = Number.isSafeInteger(payload.initialNumSteps) ? Number(payload.initialNumSteps) : undefined
       if ((event === 'SessionStart' && !prior) || (status === 'idle' && prior?.state !== 'idle')) {
         try {
@@ -82,7 +89,7 @@ export function createManagedState(runtimeDir: string, coreId: string,
       } else if (status && status !== prior?.state) {
         emit(status, status === 'working' && prior?.state === 'blocked' ? prior.turn + 1 : undefined)
       } else if ((event === 'UserPromptSubmit' || event === 'PreInvocation') && prior?.state !== 'working') emit('working')
-      else if ((event === 'Stop' || event === 'StopFailure') && prior?.state === 'working') {
+      else if ((event === 'Stop' || event === 'StopFailure') && (prior?.state === 'working' || prior?.state === 'blocked')) {
         const screen = config.agent === 'agy' ? session.readOwnerWriteScreen() : undefined
         const now = Date.now()
         const seq = screen?.observedOutputSequence
@@ -93,6 +100,7 @@ export function createManagedState(runtimeDir: string, coreId: string,
           latest && now - (state.screen?.since ?? now) >= 3000) : undefined
         if (config.agent === 'agy' && !detail && latest) break
         if (detail || config.agent === 'claude') {
+          state.approval = undefined
           emit(event === 'StopFailure' ? 'error' : 'done', prior.turn + 1, detail)
           if (!detail?.backgroundBusy) emit('idle', prior.turn + 1)
         }
@@ -101,6 +109,20 @@ export function createManagedState(runtimeDir: string, coreId: string,
     }
     const history = state.history
     const prior = history?.snapshots.at(-1)
+    if (history && (prior?.state === 'working' || (prior?.state === 'blocked' && prior.approval))) {
+      const view = session.readOwnerWriteScreen()
+      const screen = view.screen?.outputSequence === view.observedOutputSequence ? view.screen : undefined
+      const summary = screen && (config.agent === 'agy' ? readAgyApproval(screen) :
+        readClaudeScreen(screen) === 'blocked' ? state.approval?.summary : undefined)
+      const requestId = summary ? state.approval?.requestId : undefined
+      if (screen && (summary?.slice(0, 240) !== prior.approval?.summary || requestId !== prior.approval?.requestId)) {
+        history.snapshots.push({ ...prior, seq: prior.seq + 1, observedAt: Date.now(),
+          turn: prior.turn + Number(!summary), state: summary ? 'blocked' : 'working',
+          approval: summary ? { requestId, summary: summary.slice(0, 240) } : undefined })
+        if (summary) return history
+        if (!summary) state.approval = undefined
+      }
+    }
     if (config.agent === 'agy' && history && prior?.state === 'working' && state.rows === records.length && state.agyStart !== undefined) {
       const lines = session.readOwnerWriteScreen().screen?.visibleProjection.lines
       const detail = lines && agyComposerReady(lines) && agyStop({}, history.path, history.binding.nativeId, lines, false, false, state.agyStart)

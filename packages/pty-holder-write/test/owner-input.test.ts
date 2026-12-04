@@ -304,6 +304,24 @@ test('Enter stays withheld when the composer adds a trailing space to the staged
   assert.equal(f.writes.length, 1)
 })
 
+test('Codex replays the framed composer and separate shortcut footer with one Enter', async (t) => {
+  const f = await fakeOwner(t, 'normal', 'codex')
+  await stage(f)
+  assert.deepEqual(await submit(f.owner, fixtureAction, f.status), { kind: 'accepted' })
+  await f.waitForPaint('Enter count 1')
+  assert.deepEqual(f.writes.map(String), ['\x1b[200~' + fixtureText + '\x1b[201~', '\r'])
+})
+
+test('Codex preserves written draft evidence when final submit preflight fails', async (t) => {
+  const f = await fakeOwner(t, 'normal', 'codex')
+  await stage(f)
+  f.controls.readFault = true
+  assert.deepEqual(await submit(f.owner, fixtureAction, f.status), { kind: 'refused', reason: 'submit_preflight_failed' })
+  assert.equal(f.owner.lookupReceipt(fixtureAction).paste.outcome, 'full')
+  assert.equal(f.owner.lookupReceipt(fixtureAction).submit.written, 0)
+  assert.deepEqual(f.submitted, [])
+})
+
 test('the final synchronous screen exception is durably zero Enter', async (t) => {
   const f = await fakeOwner(t)
   await stage(f)
@@ -574,6 +592,16 @@ test('an agy permission frame revokes a ticket even after the frame is dismissed
   assert.equal(f.writes.length, 1)
 })
 
+test('screen=permission refuses a delivery before writing any PTY bytes', async t => {
+  const f = await fakeOwner(t, 'permission', 'agy')
+  await f.waitForPaint('Run this command?')
+  assert.equal(await inspectDraft(f.owner, fixtureAction, f.status), 'blocked')
+  assert.equal((await f.owner.paste(fixtureAction, f.status, fixtureText)).written, 0)
+  assert.equal((await f.owner.submit(fixtureAction, f.status)).written, 0)
+  assert.equal(f.writes.length, 0)
+  assert.equal(f.screenContains('Enter count 0'), true)
+})
+
 test('the factory passes authorized keys and resize to the same owner', async (t) => {
   const f = await fakeOwner(t)
   const ledger = new ReceiptLedger(f.path)
@@ -607,4 +635,16 @@ test('the factory passes authorized keys and resize to the same owner', async (t
   assert.equal(port.lookupReceipt(fixtureAction).paste.outcome, 'zero')
   await f.waitForPaint('❯ m')
   assert.deepEqual(events, ['authorized', 'manual:m', 'resize:90x30'])
+})
+
+test('agy replay: full paste with failed submit preflight clears and verifies zero Enter', async t => {
+  const f = await fakeOwner(t, 'agy-preflight-replay', 'agy')
+  const prompt = ('x'.repeat(55) + '\n').repeat(14) + 'x'.repeat(34)
+  await paste(f, prompt)
+  await f.waitForPaint('Paste bytes 818')
+  const receipt = await f.owner.skipWrite(fixtureAction, 'submit', 'submit_preflight_failed', () => true)
+  assert.deepEqual(receipt, { outcome: 'zero', requested: 1, written: 0, reason: 'submit_preflight_failed_draft_cleared' })
+  assert.deepEqual(f.submitted, [])
+  await f.owner.releaseWrite(fixtureAction)
+  assert.equal(await f.owner.inspectDraft('next-action', f.status), 'empty')
 })

@@ -1,16 +1,19 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { createCubeMemory, type CubeMemoryOptions } from '@loom/app-memory/cube';
 import { cubeRuntimes, isTuiSession, type CubeOptions, type CubeRegistry } from '@loom/cube';
 import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
+import { decisionPolicy, type DecisionPolicy } from './decisions.ts';
+import { routeIncidentNotices, type ExternalIncident } from './incident-policy.ts';
 import { businessInput, cardError, parseCardTemplate } from './business-input.ts';
 import { cardCheckPrefix, mailCommands } from './mail.ts';
 import { projectStatus } from './status.ts';
-import { createUsageMeter } from './usage.ts';
-import { researchSandbox, sandboxExecutable } from './worker-sandbox.ts';
+import { createUsageMeter, type UsageProvider } from './usage.ts';
+import { codexRoleConfig, researchSandbox, roleSandbox, sandboxExecutable } from './worker-sandbox.ts';
 
 export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from '@loom/app-memory/cube';
 
@@ -55,7 +58,13 @@ export type Role = keyof typeof actions;
 export type RoleAction = typeof actions[Role];
 type PilotRole = Exclude<Role, 'super'>;
 const runtimeIds = { codex: 'codex', agy: 'antigravity', claude: 'claude', opencode: 'opencode', kimi: 'kimi' } as const;
-type RoleRuntime = Readonly<{ runtime: keyof typeof runtimeIds; mode: 'headless' | 'tui' }>;
+type PermissionMode = 'native' | 'auto' | 'dangerously-skip-permissions';
+type RoleRuntime = Readonly<{ runtime: keyof typeof runtimeIds; mode: 'headless' | 'tui'; permissionMode?: PermissionMode }>;
+const agyPermissions = {
+  native: [],
+  auto: ['--mode', 'auto'],
+  'dangerously-skip-permissions': ['--dangerously-skip-permissions'],
+} as const;
 export const appP1Candidate = Object.freeze({
   integration: '627b3a7bc5dafa965b5a2523b51cbf02b19dfdb2',
   app: '0ac9df7658fc3c4762723fe7b61bae4d5073f20b',
@@ -65,15 +74,19 @@ export type ProjectApproval = Readonly<{
   candidate: Readonly<Record<keyof typeof appP1Candidate, string>>;
   charterSha256: string;
   runtimes?: Readonly<Partial<Record<PilotRole, RoleRuntime>>>;
-  readOnlyResearch?: Readonly<{ executable?: Readonly<{ command: string; version: string }> }>;
+  readOnlyResearch?: Readonly<{
+    runtimeDir?: string;
+    executable?: Readonly<{ command: string; version: string }>;
+    codex?: Readonly<{ model: string; effort: 'medium'; artifactCwd?: boolean; backend?: string; disabledMcpServers?: readonly string[] }>;
+  }>;
 }>;
 export type RoleSlot = { id: string } & ({ role: 'super' | 'auditor'; runId?: string } |
   { role: 'leader' | 'worker'; runId: string });
 type Scope = { project: string; runId?: string; dispatchId?: string; taskId?: string };
 export type RoleBinding = Readonly<{ id: string; role: Role; project: string; runId?: string; key: Key; generation: string }>;
-type Research = ReturnType<typeof researchSandbox> & { taskId: string };
+type Research = ReturnType<typeof researchSandbox> & { taskId: string; close(): void };
 type Active = { binding: RoleBinding; caller: Caller; session: Session; input: ReturnType<typeof businessInput>;
-  research?: Research; consumerGeneration?: number; stopReady?: () => void };
+  research?: Research; consumerGeneration?: number; stopReady?: () => void; stopApproval?: () => void };
 type TuiOptions = ReturnType<NonNullable<CubeOptions['tui']>>;
 type Pending = { keys: Key[]; ready: PromiseWithResolvers<boolean>; launch?: TuiOptions };
 type Checkout = { cwd: string; writePaths: readonly string[] };
@@ -114,13 +127,26 @@ export type LoomAppOptions = {
   approval: ProjectApproval;
   currentCharterSha256: () => string | undefined;
   cube?: CubeRegistry;
-  tui?: Pick<TuiOptions, 'runtimeDir'> & { agy?: Pick<TuiOptions, 'agyDataDir' | 'onAgyReady'> & { executable: NonNullable<TuiOptions['executable']> } };
+  codexHost?: CubeOptions['codex'];
+  codexAuditorHost?: CubeOptions['codex'];
+  tui?: Pick<TuiOptions, 'runtimeDir'> & { agy?: AgyLaunch | ((slot: RoleSlot) => AgyLaunch);
+    agySandbox?: (slot: RoleSlot) => { settings: string; writePaths: readonly string[]; files?: readonly string[]; port?: number; denyRead?: readonly string[] } };
   history: Exclude<AppOrchestratorOptions['history'], false>;
   delivery: Omit<NonNullable<AppOrchestratorOptions['delivery']>, 'readyForDelivery' | 'formatInput' | 'onInputRefused'>;
   memory?: Omit<CubeMemoryOptions, 'bindingFor' | 'project'> | false;
   oa?: false | (Omit<OA, 'incidents'> & { incidents?: Omit<IncidentOptions, 'escalation' | 'finalRecipient'> | false });
+  usageProviders?: Partial<Record<Role, UsageProvider>>;
+  decisions?: { autoResolveDefaults?: boolean };
+  notifySuper?: ExternalIncident;
+  businessAuditor?: string;
+  prepareResearchWorker?: (slot: RoleSlot, directory: string) => void;
   workerCheckout?: (binding: RoleBinding) => Checkout | undefined;
+  beforePrompt?: (binding: Pick<RoleSlot, 'id' | 'role'>, inputId: string) => void;
 };
+type AgyLaunch = Pick<TuiOptions, 'agyDataDir' | 'hookEndpointDir' | 'onAgyReady' | 'beforeObserve'> & { executable: NonNullable<TuiOptions['executable']> };
+const freezeAgyLaunch = (launch: AgyLaunch) => ({
+  ...launch, executable: [...launch.executable] as NonNullable<TuiOptions['executable']>,
+});
 
 async function awaitNativeIdle(session: Session) {
   if (!isTuiSession(session) || session.nativeStatus().state === 'idle') return;
@@ -135,17 +161,17 @@ async function awaitNativeIdle(session: Session) {
   if (session.nativeStatus().state !== 'idle') throw new Error('Role startup requires native idle');
 }
 
-export function createLoomApp({ project, approval, currentCharterSha256, history, cube: suppliedCube, tui, delivery, oa, memory, workerCheckout }: LoomAppOptions) {
-  if (tui && Object.keys(tui).some(key => key !== 'runtimeDir' && key !== 'agy')) throw new Error('Unsupported TUI startup configuration');
+export function createLoomApp({ project, approval, currentCharterSha256, history, cube: suppliedCube, codexHost, codexAuditorHost, tui, delivery, oa, memory, decisions: decisionOptions, notifySuper, businessAuditor, usageProviders, prepareResearchWorker, workerCheckout, beforePrompt }: LoomAppOptions) {
+  if (tui && Object.keys(tui).some(key => !['runtimeDir', 'agy', 'agySandbox'].includes(key))) throw new Error('Unsupported TUI startup configuration');
   const opening = new AsyncLocalStorage<Pending>();
-  const cube = suppliedCube ?? cubeRuntimes({ history, tui() {
+  const cube = suppliedCube ?? cubeRuntimes({ history, codex: codexHost, codexEphemeral: !!approval?.readOnlyResearch?.codex?.backend, tui() {
     const pending = opening.getStore();
     if (!pending?.launch) throw new Error('TUI startup requires an admitted role');
     const { launch } = pending;
     delete pending.launch;
     return launch;
   } });
-  const agy = tui?.agy && { executable: [...tui.agy.executable] as NonNullable<TuiOptions['executable']>, agyDataDir: tui.agy.agyDataDir, onAgyReady: tui.agy.onAgyReady };
+  const agy = typeof tui?.agy === 'function' ? tui.agy : tui?.agy && freezeAgyLaunch(tui.agy);
   const runtimeDir = tui?.runtimeDir;
   const admittedTui = new Map<string, { scope: string; nativeId: string; identity: string }>();
   const ticks = new Set<Promise<unknown>>();
@@ -155,7 +181,10 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     throw new Error('Project approval is for a different candidate');
   const charterSha256 = approval.charterSha256;
   const readOnlyResearch = approval.readOnlyResearch && Object.freeze({
+    runtimeDir: approval.readOnlyResearch.runtimeDir,
     executable: approval.readOnlyResearch.executable && Object.freeze({ ...approval.readOnlyResearch.executable }),
+    codex: approval.readOnlyResearch.codex && Object.freeze({ ...approval.readOnlyResearch.codex,
+      disabledMcpServers: Object.freeze([...(approval.readOnlyResearch.codex.disabledMcpServers ?? [])]) }),
   });
   if (readOnlyResearch && suppliedCube) throw new Error('Read-only research requires the managed runtime registry');
   const senior = { runtime: 'claude', mode: 'tui' } as const;
@@ -165,7 +194,14 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     if (!selection || !Object.hasOwn(runtimeIds, selection.runtime) ||
         (selection.mode !== (['agy', 'claude'].includes(selection.runtime) ? 'tui' : 'headless')))
       throw new Error('Unknown runtime capability');
-    configured[role as PilotRole] = { runtime: selection.runtime, mode: selection.mode };
+    const agySenior = selection.runtime === 'agy' && role !== 'worker';
+    const permissionMode = selection.permissionMode ?? (agySenior ? 'auto' : undefined);
+    if (permissionMode !== undefined && (!agySenior || !Object.hasOwn(agyPermissions, permissionMode)))
+      throw new Error('Unsupported role permission mode');
+    if (permissionMode === 'dangerously-skip-permissions' && (!runtimeDir || !agy || !tui?.agySandbox || suppliedCube))
+      throw new Error('skip-permissions requires the managed role sandbox');
+    configured[role as PilotRole] = { runtime: selection.runtime, mode: selection.mode,
+      ...(permissionMode !== undefined && { permissionMode }) };
   }
   for (const selection of Object.values(configured)) {
     const id = selection.mode === 'tui' ? 'tui' : runtimeIds[selection.runtime];
@@ -187,7 +223,10 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     pending.keys.push(key);
     return pending.ready.promise.then(accepted => accepted && pending.keys[0] === key);
   }, formatInput(key, prompt, inputId, event) {
-    return active.get(forKey(key)?.id ?? '')?.input.format(prompt, inputId, event) ?? prompt;
+    const entry = active.get(forKey(key)?.id ?? '');
+    if (!entry) return prompt;
+    beforePrompt?.(entry.binding, inputId);
+    return entry.input.format(prompt, inputId, event);
   }, onInputRefused(key, id) {
     active.get(forKey(key)?.id ?? '')?.input.refused(id);
   }, scheduling: { ...scheduling,
@@ -198,7 +237,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         (scheduling?.permitsWorker?.(runId, key, taskId) ?? true);
     },
   } }, oa: oa && { ...oa, incidents: oa.incidents === false ? false : {
-    ...oa.incidents, escalation: escalationOf, finalRecipient: 'user',
+    ...oa.incidents, escalation: owner => escalationOf(owner, false), finalRecipient: 'user',
   } }, memory: memory && { ...memory, project, bindingFor(key) {
     const actor = forKey(key);
     return actor && { sessionId: key.nativeId, principal: actor.id, role: actor.role, project };
@@ -206,7 +245,9 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
   const { core, sessions, coordinator, delivery: transport } = app;
   if (!core || !sessions || !coordinator || !transport) throw new Error('Loom requires Orch delivery and history');
   const live: LiveOrch = { core, sessions, coordinator, delivery: transport };
-  const meter = createUsageMeter(project, delivery.db, history, delivery.onError);
+  const decisions: DecisionPolicy = decisionPolicy(app.oa, decisionOptions);
+  if (app.oa?.incidents) routeIncidentNotices(core, app.oa, show, notifySuper);
+  const meter = createUsageMeter(project, delivery.db, history, delivery.onError, core);
   const readPorts = projectStatus(project, app, approved.authority, show, meter.read);
 
   function coordinatedRun(runId: string, key: Key) {
@@ -242,11 +283,15 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       core!.getDispatchContext(dispatch.task_id)?.id === dispatch.id && dispatch.process_incarnation === actor.key.openId &&
       dispatch.assignee_handle === dispatchSessionAddress(actor.key));
   }
-  function escalationOf(owner: Address): Address[] {
+  function escalationOf(owner: Address, fallback = true): Address[] {
     const roster = show();
     const origin = roster.find(({ key }) => dispatchSessionAddress(key) === dispatchSessionAddress(owner));
-    const candidates = roster.filter(actor => actor !== origin && (!origin?.runId || !actor.runId || actor.runId === origin.runId));
-    const peer = candidates.find(({ role }) => role === 'auditor') ?? candidates.find(({ role }) => role === 'leader');
+    const candidates = roster.filter(actor => actor !== origin);
+    const sameRun = (actor: RoleBinding) => !origin?.runId || !actor.runId || actor.runId === origin.runId;
+    const auditors = candidates.filter(({ role }) => role === 'auditor');
+    const auditor = businessAuditor ? auditors.find(({ id }) => id === businessAuditor) :
+      auditors.find(sameRun) ?? (auditors.length === 1 ? auditors[0] : undefined);
+    const peer = auditor ?? (fallback && candidates.find(actor => actor.role === 'leader' && sameRun(actor)));
     return peer ? [{ runtime: peer.key.runtime, nativeId: peer.key.nativeId }] : [];
   }
   function assertReleasable(entry?: Active) {
@@ -266,12 +311,13 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
   async function release(entry: Active) {
     assertReleasable(entry);
     entry.stopReady?.();
+    entry.stopApproval?.();
     sessions!.unbind(entry.caller);
-    await entry.session.dispose();
-    active.delete(entry.binding.id);
+    try { await entry.session.dispose(); } finally { entry.research?.close(); active.delete(entry.binding.id); }
   }
-  function start({ id, role, runId }: RoleSlot, open: { cwd: string; resume?: string } | { taskId: string } |
+  function start(slot: RoleSlot, open: { cwd: string; resume?: string } | { taskId: string } |
     ((selection: RoleRuntime) => Promise<Session>), input = ''): Promise<Caller> {
+    const { id, role, runId } = slot;
     return change(id, async () => {
       if (!approvalCurrent()) throw new Error('Project approval is stale');
       if (!Object.hasOwn(approved.roles, role)) throw new Error('Role is not open in this project');
@@ -283,7 +329,15 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       if (prior && (prior.binding.role !== role || prior.binding.runId !== runId)) throw new Error('Role slot scope changed');
       assertReleasable(prior);
       const agent = selection.runtime === 'claude' || selection.runtime === 'agy' ? selection.runtime : undefined;
+      const agyLaunch = agent === 'agy' ? (typeof agy === 'function' ? freezeAgyLaunch(agy(slot)) : agy) : undefined;
+      const sandbox = agent === 'agy' && tui?.agySandbox?.(slot);
+      const settingsAt = agyLaunch?.executable.indexOf('--settings') ?? -1;
+      if (sandbox && (settingsAt < 0 || agyLaunch?.executable[settingsAt + 1] !== sandbox.settings))
+        throw new Error('Role sandbox settings must match the native --settings');
+      const launchPrefix = sandbox ? ['/usr/bin/sandbox-exec', '-p', roleSandbox(sandbox.writePaths, sandbox)] as const : undefined;
+      const permissionArgs = selection.permissionMode === undefined ? [] : agyPermissions[selection.permissionMode];
       const customOpen = typeof open === 'function';
+      const hosted = selection.runtime === 'codex' ? (role === 'leader' ? codexHost : role === 'auditor' ? codexAuditorHost : undefined) : undefined;
       let research: Research | undefined;
       if (role === 'worker' && readOnlyResearch) {
         if (customOpen || !('taskId' in open) || Object.keys(open).length !== 1 || input.trim()) {
@@ -293,10 +347,29 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         if (task?.run_id !== runId || !task?.spec.startsWith(cardSpec)) throw new Error('Research card is unavailable');
         const checkout = JSON.parse(task.spec.split('\n', 1)[0]) as Checkpoint;
         if (checkout.writePaths.length !== 1) throw new Error('Research card needs one artifact directory');
-        research = { ...researchSandbox(checkout.cwd, checkout.writePaths[0]), taskId: open.taskId };
-        if (research.cwd !== checkout.cwd || research.artifacts !== checkout.writePaths[0]) throw new Error('Research paths must be canonical');
+        const output = checkout.writePaths[0];
+        const baseDir = readOnlyResearch.runtimeDir;
+        const state = baseDir ? resolve(baseDir, task.id) : mkdtempSync(join(realpathSync(tmpdir()), 'loom-state-'));
+        if (baseDir) {
+          if (realpathSync(baseDir) !== baseDir || state !== join(baseDir, task.id) || !state.startsWith(baseDir + sep))
+            throw new Error('Invalid research runtime path');
+          mkdirSync(state, { mode: 0o700 });
+        }
+        const close = () => rmSync(state, { recursive: true, force: true });
+        try {
+          if (realpathSync(state) !== state || realpathSync(checkout.cwd) !== checkout.cwd || realpathSync(output) !== output)
+            throw new Error('Research paths must be canonical');
+          const fields = parseCardTemplate(task.spec.slice(task.spec.indexOf('\n') + 1));
+          const files = Array.isArray(fields?.artifacts) ? fields.artifacts : undefined;
+          if (files && !files.every(file => typeof file === 'string' && resolve(file) === file && file.startsWith(output + sep)))
+            throw new Error('Invalid research artifact path');
+          research = { ...researchSandbox(checkout.cwd, output, state, files), taskId: open.taskId, close };
+          prepareResearchWorker?.(slot, state);
+        } catch (error) { close(); throw error; }
       }
-      if (agent ? customOpen || suppliedCube || !runtimeDir || (agent === 'agy' && !agy?.executable[0]) : !customOpen && !research) {
+      if (agent ? customOpen || suppliedCube || !runtimeDir || (agent === 'agy' && !agyLaunch?.executable[0]) ||
+          (selection.permissionMode === 'dangerously-skip-permissions' && !launchPrefix) : !customOpen && !research && !hosted) {
+        research?.close();
         throw new Error('Role requires its approved startup path');
       }
       if (!customOpen && !research && (!('cwd' in open) || Object.keys(open).some(key => key !== 'cwd' && key !== 'resume'))) {
@@ -308,20 +381,39 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       if (launch?.resume !== undefined && (prior || source?.scope !== scope || source.nativeId !== launch.resume)) throw new Error('Unverified TUI recovery source');
       const generation = randomUUID();
       const pending: Pending = { keys: [], ready: Promise.withResolvers<boolean>(), launch: agent && runtimeDir ?
-        { runtimeDir, agent, ...(agent === 'claude' ? { executable: ['/Users/sun/.local/bin/claude'] } : agy) } : undefined };
-      if (research && pending.launch) Object.assign(pending.launch, { launchPrefix: research.prefix, agyDataDir: research.artifacts });
-      let session: Session | undefined;
+        { runtimeDir, agent, launchPrefix, ...(agyLaunch ? { ...agyLaunch, executable: [...agyLaunch.executable, ...permissionArgs] } :
+          { executable: ['/Users/sun/.local/bin/claude'] }) } : undefined };
+      if (research && pending.launch) Object.assign(pending.launch, { launchPrefix: research.prefix, agyDataDir: research.env.CODEX_HOME });
+      let session: Session | undefined, stopApproval: (() => void) | undefined;
       try {
         session = await opening.run(pending, async () => {
           if (typeof open === 'function') return open(selection);
+          if (hosted && launch?.cwd === hosted.cwd) {
+            const { threadId } = await hosted.createThread({ name: `${project} ${role}` });
+            if (cube.openHosted) return cube.openHosted(hosted, threadId);
+            const runtime = cube.require('codex-hosted');
+            const installation = await runtime.installation?.();
+            if (installation?.kind !== 'available') throw new Error('Hosted Codex unavailable');
+            return runtime.session(installation, { cwd: launch.cwd, resume: threadId });
+          }
           if (research && !agent) {
             const runtime = cube.require(runtimeIds[selection.runtime]);
             const installation = readOnlyResearch?.executable;
             if (!installation?.version.trim()) throw new Error('Research runtime needs an approved executable and version');
-            const launcher = sandboxExecutable(research, installation.command);
+            const codex = selection.runtime === 'codex' ? readOnlyResearch?.codex : undefined;
+            if (codex?.backend && (!isAbsolute(codex.backend) || !isAbsolute(installation.command)))
+              throw new Error('Native research requires absolute executables');
+            const native = codex?.backend && codexRoleConfig(research.state, [research.state], research.files ?? [],
+              runtimeDir ? [runtimeDir] : [], codex.disabledMcpServers);
+            if (native && !research.files?.length) throw new Error('Native research requires declared artifacts');
+            const launcher = native ? { executable: installation.command, close() {} } : sandboxExecutable(research, installation.command);
             try {
               const opened = await runtime.session({ kind: 'available', via: 'executable', version: installation.version, command: launcher.executable },
-                { cwd: research.cwd, env: research.env });
+                { cwd: codex?.artifactCwd ? research.artifacts : research.cwd, env: research.env,
+                  ...(native && { nativePermissions: 'inherit' as const, launchArgs: native.args,
+                    env: { TMPDIR: research.state, LOOM_WORKER_RUNTIME: research.state,
+                      LOOM_CODEX_PROFILE: native.profile, LOOM_CODEX_BACKEND: codex.backend } }),
+                  ...(codex && { model: codex.model, effort: codex.effort }) });
               return { ...opened, async dispose() { try { await opened.dispose(); } finally { launcher.close(); } } };
             } catch (error) { launcher.close(); throw error; }
           }
@@ -347,9 +439,36 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         const target = sessions!.resolveTarget(key, { openId: key.openId });
         if (closing || target.kind !== 'live' || target.target.session.rawEvents !== session.rawEvents || [...active.values()].some(entry => entry !== prior &&
             dispatchSessionAddress(entry.binding.key) === dispatchSessionAddress(key))) throw new Error('Runtime observation is unavailable');
+        const hostedRole = key.runtime === 'codex-hosted';
+        if ((isTuiSession(session) || hostedRole) && app.oa) {
+          const approvals = new Map<string | number, string>();
+          const prefix = hostedRole ? 'codex-hosted/' : 'tui/';
+          stopApproval = session.rawEvents(event => {
+            if (event.kind !== 'frame' || event.sessionId !== key.nativeId || event.agentPath.length) return;
+            type Fact = { requestId?: string | number; summary?: string; rootTurnId?: number; turnId?: string };
+            const native = event.body.native as (Fact & { threadId?: string; openId?: string; evidence?: Fact }) | null;
+            const fact = hostedRole ? (native?.threadId === key.nativeId ? native : undefined) :
+              (native?.openId === key.openId ? native?.evidence : undefined);
+            const { requestId, summary, rootTurnId, turnId } = fact ?? {};
+            if (typeof requestId !== 'string' && typeof requestId !== 'number') return;
+            if (event.body.type === prefix + 'approval' && summary && !approvals.has(requestId) && approvalCurrent()) {
+              approvals.set(requestId, decisions.request({ kind: 'native-approval', key: JSON.stringify([key, requestId]),
+                question: `${[role, key.nativeId, turnId ?? rootTurnId].filter(value => value !== undefined).join(' / ')} · 原生审批 · ${summary}` }).id);
+            } else if (event.body.type === prefix + 'approval-closed' && approvals.has(requestId)) {
+              decisions.closeApproval(approvals.get(requestId)!);
+              approvals.delete(requestId);
+            }
+          }, { sessionId: key.nativeId, afterSeq: -1 });
+        }
         const business = businessInput(role, key.runtime, history.read({ key }));
+        if (input.trim()) beforePrompt?.({ id, role }, generation);
         const sent = input.trim() && await session.prompt(business.format(input, generation), { inputId: generation, origin: { kind: 'notification' } });
         if (closing || (sent && sent.kind !== 'accepted')) throw new Error('Role startup was not accepted');
+        if (sent && isTuiSession(session)) {
+          const end = await session.awaitTurnEnd(sent.seq, generation, 45_000);
+          if (end.kind !== 'ended' || end.outcome.kind !== 'completed') throw new Error('Role startup did not complete natively');
+          await awaitNativeIdle(session);
+        }
         if (!approvalCurrent()) throw new Error('Project approval is stale');
         if (prior) await release(prior);
         if (closing) throw new Error('App closed during role startup');
@@ -381,18 +500,20 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
           queueMicrotask(ready);
         }
         active.set(id, entry);
+        entry.stopApproval = stopApproval;
         if (identity) admittedTui.set(id, { scope, nativeId: key.nativeId, identity });
         else admittedTui.delete(id);
         pending.ready.resolve(true);
         return caller;
-      } catch (error) { await session?.dispose(); throw error; }
+      } catch (error) { stopApproval?.(); try { await session?.dispose(); } finally { research?.close(); } throw error; }
       finally { pending.ready.resolve(false); }
     });
   }
   const roles = { async start(...args: Parameters<typeof start>): Promise<Caller> {
     const caller = await start(...args);
     const binding = who(caller);
-    if (binding) meter.bind(binding);
+    if (binding) meter.bind(binding, usageProviders?.[binding.role] ?? (binding.key.runtime === 'tui'
+        ? { vendor: configured[binding.role as PilotRole].runtime === 'claude' ? 'Anthropic' : 'Google' } : undefined));
     return caller;
   }, show, who, authorize, escalationOf,
     stop: (id: string) => change(id, async () => {
@@ -418,6 +539,8 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     if ((actor.runId && actor.runId !== runId) || (input.project !== undefined && input.project !== project))
       cardError('任务卡超出会话授权范围。');
     const address = dispatchSessionAddress(actor.key);
+    const ownsRun = () => (authorize(evidence, 'dispatch', { project, runId }) ||
+      actor.role === 'auditor' && actor.runId === runId && who(evidence) === actor) && coordinatedRun(runId, actor.key);
     const id = input.id ?? core.findActiveDispatchForAssignee(address)?.task_id ?? cardError('需要任务 ID。');
     let warning: string | undefined;
     if (verb === 'start') {
@@ -428,8 +551,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       const taskSpec = `${JSON.stringify({ ...face, template: 1, project, runId, owner: address })}\n${spec}`;
       const { normal, max } = approved.wip;
       const occupied = core.transaction(() => {
-        if (!authorize(evidence, 'dispatch', { project, runId }) || !core.getCoordinatedRun({ orcaSessionId: address, terminalHandle: null, paneKey: null }, runId))
-          cardError('只有当前 Run 的协调 Leader 可以开卡。');
+        if (!ownsRun()) cardError('只有当前 Run 的协调角色可以开卡。');
         const prior = core.getTask(id);
         const card = store.show(id);
         // The approved App uses one project's Orch database across all its Runs.
@@ -526,7 +648,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         });
       }
     } else if (verb === 'accept') {
-      if (!authorize(evidence, 'dispatch', work) || dispatchSessionAddress(card.owner) !== address ||
+      if (!ownsRun() || dispatchSessionAddress(card.owner) !== address ||
           !['review', 'closed'].includes(card.state) || card.closeReason === 'dropped') cardError('只有负责人可验收当前已完成的派发。');
       store.close(id, 'accepted', actor.key);
     }
@@ -540,7 +662,13 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
       receipt: core.getTask(id)?.result ?? blocked, ...(warning && { warning }) };
   };
   const mailLifetime = new AbortController();
-  return Object.assign(app, live, { approved, roles, cards, status: readPorts.status, readPorts, usage: meter.read,
+  type AddTodo = Parameters<NonNullable<typeof app.oa>['add']>[0];
+  const rawOA = app.oa;
+  const oaPorts: Pick<Orchestrator, 'oa'> = { oa: rawOA && { ...rawOA, add<Owner extends AddTodo['owner']>(input: AddTodo & { owner: Owner }) {
+    if (input?.type === 'decision') throw new Error('Decision 请求必须使用 app.decisions');
+    return rawOA.add<Owner>(input);
+  } } };
+  return Object.assign(app, live, oaPorts, { approved, roles, cards, decisions, status: readPorts.status, readPorts, usage: meter.read,
     mail: mailCommands(core, app.oa, roles, mailLifetime.signal), close: () => closing ??= (async () => {
     mailLifetime.abort();
     await Promise.allSettled(changing.values());
@@ -548,7 +676,9 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     try { await transport.close(); }
     finally { const entries = [...active.values()]; active.clear();
       try { meter.close(); } finally {
-        await Promise.all(entries.map(({ session, stopReady }) => { stopReady?.(); return session.dispose(); }));
+        await Promise.all(entries.map(async ({ session, stopReady, stopApproval, research }) => {
+          stopReady?.(); stopApproval?.(); try { await session.dispose(); } finally { research?.close(); }
+        }));
       }
     }
   })() });

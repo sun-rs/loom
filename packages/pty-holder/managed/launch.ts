@@ -24,6 +24,7 @@ export type ManagedTuiOptions = {
   claudeHome?: string
   launchPrefix?: readonly [string, ...string[]]
   hooks?: boolean
+  hookEndpointDir?: string
   agyDataDir?: string
   /** Called once on the quiet agy composer so the caller can submit the first native input. */
   onAgyReady?: (address: string) => void
@@ -64,9 +65,11 @@ export async function openManagedTui(options: ManagedTuiOptions): Promise<OrcaPt
       const agentArgs = [...(launchToken ? installHooks(directory, agent) : []),
         ...(agent === 'claude' ? ['--session-id', sessionId] : ['--app-data-dir', agyDataDir])]
       const brainDir = resolveAntigravityBrainDir({ args: agentArgs, env: {} })
-      const manifest: AgentManifest = { cwd, agent, launchToken, claudeHome, brainDir }
+      const hookDirectory = options.hookEndpointDir ? join(options.hookEndpointDir, sessionId) : directory
+      if (launchToken && hookDirectory !== directory) mkdirSync(hookDirectory, { recursive: true, mode: 0o700 })
+      const manifest: AgentManifest = { cwd, agent, launchToken, claudeHome, brainDir, hookDirectory }
       writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
-      const endpoint = join(directory, 'endpoint.env')
+      const endpoint = join(hookDirectory, 'endpoint.env')
       if (launchToken) writeFileSync(endpoint, '', { mode: 0o600 })
       const env = { CUBE_PTY_PANE_KEY: sessionId, CUBE_PTY_AGENT_HOOK_ENDPOINT: endpoint, CUBE_PTY_AGENT_LAUNCH_TOKEN: launchToken,
         ...(agent === 'claude' ? { CLAUDE_CONFIG_DIR: claudeHome } : {}) }

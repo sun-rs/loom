@@ -28,7 +28,7 @@ node scripts/live-smoke/run.mjs --help
 | 场景 | 验证内容 |
 | --- | --- |
 | `codex` | 使用默认 ChatGPT Pro、`gpt-6.2-sol`、low 和私有 app-server。短答在同线程 TUI 显示，另验同轮 steer、中断、新宿主接回在途回合和跨进程同 ID 重投。 |
-| `codex-tui` | 单独复现 TUI 共连和短答显示，上限 5 个占位，默认全套已在 `codex` 内覆盖。 |
+| `codex-tui` | 单独复现 TUI 共连和短答显示，上限 5 个占位。使用 Codex 默认本地线程存储。需要验证跨进程恢复时运行 `codex`。 |
 | `orch-main` | 两任务 DAG、派发、ask、reply、交付、验收、正常宿主重启后零事故和零事故消息。 |
 | `orch-fault` | 只杀自建且当时在途的 worker bridge，核对事故首报、真实窗口 ack、重复拒绝、重启后无升级。 |
 | `agy` | 使用本机 Magpie 临时启动参数及私有 holder，核对短答、长粘贴、跨进程 Esc、重投零写入、接回和后台计时器回 idle。唯一自动放行的是私有测试目录内的 `sleep 35 && /usr/bin/touch timer.done`。 |
@@ -40,6 +40,8 @@ node scripts/live-smoke/run.mjs --help
 | `claude` | 只经 `/Users/sun/.local/bin/claude`。私有 holder 探针在启动 Claude 时传 `--model haiku` 和 Cube 会话 ID。验证首条约 4 KB 粘贴、紧接的两次提交、另一进程 Esc 和原生正文逐字节对账。 |
 
 各场景顺序执行，分别在 /tmp 下创建自己的临时目录，容纳工作目录、Hist、SQLite、holder、socket 和 PTY trace。入口从临时数据核对 Hist 与 State 并提取原生回合数，场景退出后立即删除自己的临时目录。全套结束后将回合账本汇总到 JSON，再删除账本数据库。输出目录只保留场景日志 run.jsonl、机器摘要 summary.json 和人读摘要 summary.md。
+
+托管 Codex 的冷启动窗口为 150 秒，`codex.preflight` 记录实际耗时。原生 app-server 在默认 Codex home 保存线程和运行状态，会话工具遵循角色沙箱。
 
 运行额外磁盘使用目标为 500 MB 以内。摘要记录每个场景清理前的磁盘采样，含临时目录、公共账本和累计日志。任何必需的通过证据缺失、断言失败或回合预算被拒绝，入口均返回非零。
 

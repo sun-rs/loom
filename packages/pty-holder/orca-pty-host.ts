@@ -199,7 +199,7 @@ export class OrcaPtyHost implements PtyHost {
           () => this.submit(expect),
           (stage, reason) => owner.skipWrite(writeId, stage, reason, () => this.writeFenceIsCurrent(expect)),
           () => this.writeFenceIsCurrent(expect) ? null : 'submit_preflight_failed',
-          text
+          text, expect.binding.profile === 'agy'
         ))
       } finally {
         await this.releaseWrite()

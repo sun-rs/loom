@@ -80,7 +80,7 @@ function snapshotFence(value: PtySnapshot): PtySnapshot {
 }
 
 function matchesFence(view: OwnerView, expected: PtySnapshot): boolean {
-  return view.focused && view.status.state === 'idle' && sameFence(view.status, expected)
+  return view.focused && view.status.state === 'idle' && !view.status.approval && sameFence(view.status, expected)
 }
 
 function matchesScreen(view: CompleteView, ticket?: Ticket): boolean {
@@ -357,14 +357,14 @@ export class OwnerInput {
   private async discardDraft(actionId: string, reason: string, isCurrent?: () => boolean): Promise<string> {
     const ticket = this.ticket
     const pasted = ticket?.pasted
-    if (!isCurrent || !ticket || !pasted || pasted.readyAt === Infinity || ticket.fence.binding.profile !== 'claude') return reason
+    if (!isCurrent || !ticket || !pasted || pasted.readyAt === Infinity || !['claude', 'agy'].includes(ticket.fence.binding.profile)) return reason
     pasted.clearing = true
     let clearSequence = Infinity
     try {
       for (let attempt = 0; attempt <= 2; attempt++) {
         const view = isCurrent() && this.checkTicket(ticket, actionId, ticket.fence)
         if (!view || this.ticket !== ticket) break
-        const draft = readScreenDraft('claude', view.screen, view.cursor, pasted.text)
+        const draft = readScreenDraft(ticket.fence.binding.profile, view.screen, view.cursor, pasted.text)
         if (draft.kind === 'blocked' || (draft.kind === 'unknown' && !readTerminalComposerTypedText(view.cursor))) break
         if (draft.kind === 'draft' && !draft.text && view.observedOutputSequence > clearSequence) return DRAFT_CLEARED
         if (attempt === 2) break

@@ -3,10 +3,10 @@ const scenario = process.argv[3]
 const startPaste = '\x1b[200~'
 const endPaste = '\x1b[201~'
 const rule = '────────────────────'
-const prompt = profile === 'agy' ? '> ' : '❯ '
+const prompt = profile === 'agy' ? '> ' : profile === 'codex' ? '› ' : '❯ '
 let pending = ''
 let draft = ''
-let modal = false
+let modal = scenario === 'permission'
 let busy = false
 let enters = 0
 let pastedBytes = 0
@@ -22,9 +22,10 @@ function paint(): void {
     'fake composer · Enter count ' + enters + (pastedBytes ? ' · Paste bytes ' + pastedBytes : ''),
     ...(scenario === 'agy-history' ? [rule, '> earlier input', '  earlier reply'] : []),
     rule,
-    ...draftRows,
+    ...draftRows.map((row, index) => profile === 'codex' && index === 0 ? '\x1b[1m›\x1b[22m' + row.slice(1) : row),
     rule,
-    profile === 'agy' ? '? for shortcuts' : ''
+    ...(profile === 'codex' ? ['  gpt-6.2-sol medium · ~/fixture · Protected thread', '  ← for agents · ? for shortcuts'] :
+      [profile === 'agy' ? '? for shortcuts' : ''])
   ]
   if (busy) body.push('BUSY')
   if (modal) {
@@ -68,6 +69,8 @@ function receive(data: string): void {
       enters += 1
       draft = ''
       modal = false
+    } else if (scenario === 'agy-preflight-replay' && (key === '\x15' || key === '\x0b')) {
+      draft = ''
     } else if (key === '\x1b') {
       modal = false
     } else {

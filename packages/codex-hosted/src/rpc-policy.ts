@@ -14,10 +14,11 @@ export function isRerouted(latch: string): boolean {
   return lstatSync(latch, { throwIfNoEntry: false }) !== undefined;
 }
 
-function usesSafeConfig(value: unknown): boolean {
+function usesSafeConfig(value: unknown, resumeEffort?: string): boolean {
   if (value == null) return true;
   const config = object(value);
-  if (value !== config || Object.keys(config).some(key => key !== 'features')) return false;
+  if (value !== config || Object.keys(config).some(key => key !== 'features' &&
+    !(key === 'model_reasoning_effort' && resumeEffort !== undefined && config[key] === resumeEffort))) return false;
   const features = object(config.features);
   return config.features === undefined || config.features === features &&
     Object.entries(features).every(([key, enabled]) => configurableFeatures.includes(key) && enabled === false);
@@ -37,12 +38,12 @@ function usesAllowedCollaboration(value: unknown): boolean {
     settings.model === pinnedRoute.model && settings.reasoning_effort !== 'ultra' && settings.developer_instructions == null;
 }
 
-export function permitted(method: string, params: JsonObject, role: string): boolean {
+export function permitted(method: string, params: JsonObject, role: string, resumeEffort?: string): boolean {
   const allowed = fields.get(method);
   if (!allowed || Object.entries(params).some(([key, value]) =>
     !allowed.includes(key) && !(value === null && nullOnly.get(method)?.includes(key)))) return false;
   if (!Object.entries(optionalValues).every(([key, value]) => params[key] == null || params[key] === value)) return false;
-  if (!usesAllowedCollaboration(params.collaborationMode) || !usesSafeConfig(params.config) ||
+  if (!usesAllowedCollaboration(params.collaborationMode) || !usesSafeConfig(params.config, resumeEffort) ||
       params.effort === 'ultra' || params.history != null) return false;
   if (method === 'thread/start') return role === 'host' && params.model === pinnedRoute.model && params.ephemeral !== true;
   if (method === 'thread/name/set') return typeof params.name === 'string' && !!params.name.trim();

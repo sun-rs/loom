@@ -18,9 +18,12 @@ const unknown = /** @type {const} */ ({ kind: 'unknown' });
 
 /** @param {string} runtime @param {Refusal} refusal @returns {Transport} */
 function rejected(runtime, { code, reason, native }) {
-  const proof = /** @type {{code?: unknown; write?: {paste?: {outcome?: string}; submit?: {outcome?: string}}}} */ (native);
+  const proof = /** @type {{code?: unknown; write?: {paste?: {outcome?: string}; submit?: {outcome?: string; reason?: string}}}} */ (native);
   const codex = runtime === 'codex' || runtime === 'codex-hosted';
   const zero = proof?.write?.paste?.outcome === 'zero' && proof?.write?.submit?.outcome === 'zero';
+  if (proof?.write?.paste?.outcome === 'full' && proof.write.submit?.outcome === 'zero' &&
+      proof.write.submit.reason === 'submit_preflight_failed_draft_cleared') return { kind: 'absent', reason, retryable: false };
+  if (proof?.write?.paste?.outcome === 'full' && proof.write.submit?.outcome === 'zero') return { kind: 'unknown', reason, stalled: true };
   if (zero) return { kind: 'absent', reason, retryable: true };
   if (!proof?.write && (code === 'busy' || code === 'unsupported' ||
       (code === 'runtime_refused' && codex && typeof proof?.code === 'number'))) {
@@ -70,9 +73,9 @@ export function createChannels(history) {
         return rejected(key.runtime, body?.kind === 'rejected' ? body : response);
       }
       if (response.kind === 'accepted') return { kind: 'accepted' };
-      if (response.kind === 'verifying') return { kind: 'unknown', reason: response.reason };
       const body = response.response.body;
-      return rejected(key.runtime, body.kind === 'rejected' ? body : response);
+      if (body.kind === 'rejected') return rejected(key.runtime, body);
+      return response.kind === 'verifying' ? { kind: 'unknown', reason: response.reason } : rejected(key.runtime, response);
     },
     /** @param {Address} key @param {Attempt} attempt @param {string | undefined} liveOpenId */
     inspect(key, attempt, liveOpenId) {
@@ -131,6 +134,7 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
   let completion;
   /** @type {Absent | undefined} */
   let refusal;
+  /** @type {string | undefined} */ let stalled;
   /** @type {import('@loom/orch-core').MailEvidence['refusal']} */
   let drop;
   /** @type {Map<string, 'prompt' | 'queue'>} */
@@ -157,6 +161,7 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
       row.body.inputId === attempt.inputId && row.body.input === attempt.prompt) {
       requests.set(row.id, row.body.kind);
       refusal = undefined;
+      stalled = undefined;
     }
     if (row.kind === 'response' && requests.has(row.requestId)) {
       const mode = requests.get(row.requestId);
@@ -164,6 +169,7 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
       if (row.body.kind === 'rejected' && (!attempt.baseline.durable || mode === 'queue' || row.body.code !== 'busy')) {
         const verdict = rejected(key.runtime, row.body);
         if (verdict.kind === 'absent') refusal = verdict;
+        if ('stalled' in verdict) stalled = verdict.reason;
       }
     }
     if (row.kind !== 'frame') continue;
@@ -210,7 +216,7 @@ function inspectOar(history, key, attempt, head, liveOpenId) {
   }
   gap ||= expected <= head || head < attempt.baseline.cursor;
   const replaced = (liveOpenId ?? openId) !== attempt.baseline.openId;
-  return { accepted: accepted ?? observed ?? started ?? completion, observed, started, completion, gap, replaced, refusal: drop ?? refusal };
+  return { accepted: accepted ?? observed ?? started ?? completion, observed, started, completion, gap, replaced, refusal: drop ?? refusal, stalled };
 }
 
 /** @param {Partial<import('agent-tui-runtime').TuiInputStatus> | undefined} evidence
@@ -219,9 +225,12 @@ export function inputEvidence(evidence, attempt, proof) {
   if (evidence?.inputId !== attempt.inputId || evidence.requestOpenId !== attempt.baseline.openId) return;
   const started = evidence.receipt && evidence.stages?.includes('turn_started') ? proof : undefined;
   return {
-    accepted: evidence.stages?.includes('input_accepted') ? proof : undefined,
+    accepted: evidence.state !== 'refused' && (evidence.enter === 'written' || evidence.receipt) &&
+      evidence.stages?.includes('input_accepted') ? proof : undefined,
     observed: started, started,
-    refusal: evidence.state === 'refused' && evidence.enter === 'not_sent' && !evidence.written
+    refusal: evidence.state === 'refused' && evidence.reason === 'submit_preflight_failed_draft_cleared'
+      ? /** @type {const} */ ({ kind: 'absent', reason: evidence.reason, retryable: false })
+      : evidence.state === 'refused' && evidence.enter === 'not_sent' && !evidence.written && !evidence.stages?.includes('input_accepted')
       ? /** @type {const} */ ({ kind: 'absent', reason: evidence.reason ?? 'holder_refused', retryable: true }) : undefined,
   };
 }

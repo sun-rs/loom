@@ -2,7 +2,7 @@ import type { RawEvent, RequestRecord, RuntimeEventBody } from '@botiverse/oar';
 import type { SessionKernel } from '@botiverse/oar/kernel';
 import { latestNativeTime, type NativeEnd, type NativeEntry, type NativePosition, type TuiProfile } from './profile.ts';
 import { sameBinding, sameFence, type PtyBinding, type PtyHost, type PtyObservation, type PtySnapshot } from './pty-host.ts';
-import type { PromptStage, TuiCoverage, TuiInputReceipt, TuiInputResolution, TuiInputStatus, TuiTurnResult } from './session.ts';
+import type { PromptStage, TuiApprovalFact, TuiCoverage, TuiInputReceipt, TuiInputResolution, TuiInputStatus, TuiTurnResult } from './session.ts';
 import { readTranscript, sha256, type TranscriptBatch, type TranscriptWatermark } from './transcript.ts';
 
 type NativeInput = Extract<NativeEntry, { kind: 'input' }>;
@@ -128,6 +128,8 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
   let retired = false;
   let closed = false;
   let stopped = false;
+  let approval: TuiApprovalFact | undefined;
+  let approvalSource: string | undefined;
   let promptInFlight: string | undefined;
   const deferredActivity: Round[] = [];
   let validUntil = 0;
@@ -194,7 +196,8 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     if (previous && next.connection < previous.connection) return;
     if (previous && next.connection === previous.connection && next.seq < previous.seq) return;
     if (previous && next.connection === previous.connection && next.seq === previous.seq && !gap) {
-      if (!sameFence(previous, next) || previous.reason !== next.reason) onGap('conflicting_source_position');
+      if (!sameFence(previous, next) || previous.reason !== next.reason || previous.approval?.summary !== next.approval?.summary ||
+          previous.approval?.requestId !== next.approval?.requestId) onGap('conflicting_source_position');
       return;
     }
     if (previous && next.connection !== previous.connection && !gap) onGap('connection_generation_changed');
@@ -207,11 +210,25 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     const resumed = gap;
     current = next;
     gap = false;
-    statusIssue = next.reason ?? (next.state === 'blocked' ? 'unspecified' : undefined);
+    const pending = next.state === 'blocked' ? next.approval : undefined;
+    statusIssue = pending ? 'approval' : next.reason ?? (next.state === 'blocked' ? 'unspecified' : undefined);
     if (observation.kind === 'snapshot' || next.state !== previous?.state || next.reason !== previous?.reason ||
         next.turn !== previous?.turn) validUntil = now() + 45_000;
     revision++;
     frame('status', { snapshot: next, historicalGap }, [], next.observedAt);
+    const source = pending && JSON.stringify([next.turn, pending.requestId, pending.summary]);
+    const rootTurnId = round && !round.leftWorking ? round.id : previous?.turn === next.turn ? approval?.rootTurnId : undefined;
+    if (next.state !== 'unknown' && approval && source !== approvalSource) {
+      frame('approval-closed', { requestId: approval.requestId }, [], next.observedAt);
+      approval = undefined;
+    }
+    if (!approval && pending?.summary) {
+      approvalSource = source;
+      approval = { state: 'blocked', reason: 'approval', nativeId: binding.nativeId,
+        rootTurnId: rootTurnId ?? ++roundCount,
+        requestId: `${openId}:${next.connection}:${next.seq}`, summary: pending.summary.slice(0, 240) };
+      frame('approval', approval, [], next.observedAt);
+    }
     if (next.state === 'closed') {
       closed = true;
       if (!active?.round?.boundary) markConflict(active, 'native_process_closed');
@@ -279,9 +296,16 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
   }
 
   function finalFrame(a: Attempt, observed: Round, root: NativeInput, anchor: NativeEntry,
-    end: Pick<NativeEnd, 'id' | 'text' | 'messageId' | 'outcome' | 'observedAt'>): void {
+    end: Pick<NativeEnd, 'id' | 'text' | 'messageId' | 'outcome' | 'observedAt'>, entries: readonly NativeEntry[]): void {
     const terminalEvents: RuntimeEventBody[] = [];
     if (end.text !== undefined) terminalEvents.push({ kind: 'text_delta', text: end.text, messageId: end.messageId });
+    const samples = entries.flatMap(entry => entry.usage === undefined ? [] : [entry.usage]);
+    const usageSource = profile.nativeUsageSource;
+    if (usageSource && samples.length && samples.every(sample => sample !== null)) {
+      const tokens = samples.reduce<{ input: number; output: number; cacheRead: number }>((total, sample) => ({ input: total.input + sample.input, output: total.output + sample.output,
+        cacheRead: total.cacheRead + (sample.cacheRead ?? 0) }), { input: 0, output: 0, cacheRead: 0 });
+      terminalEvents.push({ kind: 'usage', usage: { tokens } });
+    }
     terminalEvents.push({ kind: 'turn_ended', outcome: end.outcome, inputId: a.inputId, inputIds: [a.inputId] });
     // Complete the ledger before notifying synchronous record observers.
     const seq = (kernel.records().at(-1)?.seq ?? -1) + 1;
@@ -289,7 +313,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
     a.issue = undefined;
     if (active === a) active = undefined;
     frame('turn-ended', { rootTurnId: observed.id, rootOpenId: a.openId, requestOpenId: a.openId,
-      root: root.position, end: anchor.position, endId: end.id, anchorId: anchor.id, boundary: observed.boundary },
+      root: root.position, end: anchor.position, endId: end.id, anchorId: anchor.id, boundary: observed.boundary, usageSource, nativeResponses: samples.length },
       terminalEvents, end.observedAt, a.request.id);
   }
 
@@ -391,7 +415,7 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
       return;
     }
     a.audited = batch.watermark;
-    if (!a.result) finalFrame(a, r, root, anchor, end);
+    if (!a.result) finalFrame(a, r, root, anchor, end, entries);
     reportReuse();
     function setEndIssue(issue: string): void {
       if (a.result) return markConflict(a, issue);
@@ -431,9 +455,11 @@ export function observeEvidence(host: PtyHost, binding: PtyBinding, profile: Tui
 
   function nativeStatus(): TuiCoverage {
     const fresh = !gap && now() < validUntil;
+    const blocked = fresh && current?.state === 'blocked' ? approval : undefined;
     return { state: closed ? 'closed' : fresh ? current?.state ?? 'unknown' : 'unknown',
       detail: fresh || gap ? statusIssue : 'source_status_expired',
-      snapshot: current, rootTurnId: round?.id, closed, historicalGap, validUntil: validUntil || undefined };
+      snapshot: current, rootTurnId: blocked?.rootTurnId ?? round?.id, approval: blocked,
+      closed, historicalGap, validUntil: validUntil || undefined };
   }
 
   const unsubscribe = host.subscribe(onObservation);

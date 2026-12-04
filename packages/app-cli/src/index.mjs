@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { TextDecoder } from 'node:util';
+import { styleText, TextDecoder } from 'node:util';
 import { renderHelp, renderUsageError } from './help.mjs';
 import { document, layout, renderList } from './render.mjs';
 import { wrapText } from './width.mjs';
@@ -40,5 +40,6 @@ export function renderOutput(manifest, invocation, result = {}, terminals = {}) 
     ? renderHelp(manifest, invocation.entry.path, invocation.view, terminals.stdout)
     : textBody(result.human, terminals.stdout);
   const warnings = (result.warnings ?? []).map(message => textBody('Warning: ' + message, terminals.stderr)).join('');
-  return { stdout, stderr: warnings, exitCode };
+  return { stdout, stderr: warnings && layout(terminals.stderr).color
+    ? styleText('yellow', warnings, { validateStream: false }) : warnings, exitCode };
 }

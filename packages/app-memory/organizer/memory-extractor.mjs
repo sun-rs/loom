@@ -6,8 +6,8 @@ import { extractionEvents, extractionTurns, redactExtractor, seniorExtractor, st
 import { createMemoryProposals } from './memory-proposals.mjs';
 import { writeState } from '../lib/state-file.mjs';
 
-const defaultLimits = { maxInputBytes: 16_384, dailyCalls: 40, dailyTokens: 100_000 };
 const maxOutputTokens = 1024;
+const defaultLimits = { maxInputBytes: 16_384, dailyCalls: 40, dailyTokens: 100_000, maxInputTokens: Infinity, maxOutputTokens };
 const minOutputTokens = 64;
 const maxStageBatchFailures = 3;
 const maxStateEntries = 2000;
@@ -154,15 +154,25 @@ export function createMemoryExtractor({ project, storageDir, store, projectLibra
   async function run(config, input, runner, { stage = false, onSuccess = save, onFailure } = {}) {
     const limits = limitsFor(config);
     const day = today();
-    const messages = requestMessages(input, stage);
-    const bytes = requestBytes(config.model, messages);
+    let messages = requestMessages(input, stage);
+    let bytes = requestBytes(config.model, messages);
+    if (!stage && Number.isFinite(limits.maxInputTokens)) {
+      for (let chars = Math.min(limits.maxInputBytes, limits.maxInputTokens); chars >= 1 &&
+        (bytes > limits.maxInputBytes || inputTokens(bytes, day) > limits.maxInputTokens); chars = Math.floor(chars / 2)) {
+        const clip = text => typeof text === 'string' ? text.slice(0, chars).replace(/[\uD800-\uDBFF]$/u, '') : text;
+        const preview = list => list.slice(0, Math.max(1, Math.floor(chars / 40))).map(item => ({ ...item, text: clip(item.text) }));
+        input = { ...input, reply: clip(input.reply), tools: [], received: preview(input.received), events: preview(input.events) };
+        messages = requestMessages(input, stage);
+        bytes = requestBytes(config.model, messages);
+      }
+    }
     // Allow one token per byte, room for provider framing, and any additional
     // input undercount observed today. Reserve synchronously before awaiting I/O.
     const estimatedInput = inputTokens(bytes);
     const inputBudget = inputTokens(bytes, day);
     const remaining = limits.dailyTokens - day.charged;
-    const output = Math.min(maxOutputTokens, remaining - inputBudget);
-    day.stopReason = bytes > limits.maxInputBytes ? 'maxInputBytes' :
+    const output = Math.min(maxOutputTokens, limits.maxOutputTokens, remaining - inputBudget);
+    day.stopReason = bytes > limits.maxInputBytes ? 'maxInputBytes' : inputBudget > limits.maxInputTokens ? 'maxInputTokens' :
       day.calls + day.stageCalls >= limits.dailyCalls ? 'dailyCalls' : output < minOutputTokens ? 'dailyTokens' : null;
     if (day.stopReason) {
       save();
@@ -274,7 +284,8 @@ export function createMemoryExtractor({ project, storageDir, store, projectLibra
     }, classifySensitive);
     for (const item of work) item.entry = redactExtractor(item.entry, classifySensitive);
     const limits = limitsFor(config);
-    const libraryHeadroom = Math.floor(limits.maxInputBytes / 2) - stageLibraryBytes(emptyStageLibrary);
+    const requestLimit = Math.min(limits.maxInputBytes, limits.maxInputTokens - inputTokens(0));
+    const libraryHeadroom = Math.floor(requestLimit / 2) - stageLibraryBytes(emptyStageLibrary);
     const size = input => requestBytes(config.model, requestMessages(input, true));
     const hasCorrectionSource = input => input.history.some(turn => turn.received.some(delivery =>
       userDeliveries.has(delivery.source.id) && delivery.text.trim()));
@@ -287,7 +298,7 @@ export function createMemoryExtractor({ project, storageDir, store, projectLibra
       const bytes = size(input);
       // Today's observed estimation error can expire at rollover, so it
       // counts against current headroom but cannot justify dropping history.
-      const oversize = bytes > limits.maxInputBytes ? 'maxInputBytes' :
+      const oversize = bytes > requestLimit ? 'maxInputBytes' :
         inputTokens(bytes) + minOutputTokens > limits.dailyTokens ? 'dailyTokens' : null;
       if (oversize) {
         day.stopReason = oversize;
@@ -299,14 +310,14 @@ export function createMemoryExtractor({ project, storageDir, store, projectLibra
       const remainingTokens = limits.dailyTokens - day.charged;
       // Reserve space for the first item and minimum output tokens before adding library entries.
       input.existing = trimStageLibrary(context.existing,
-        Math.min(libraryHeadroom, limits.maxInputBytes - bytes, remainingTokens - inputTokens(bytes, day) - minOutputTokens));
+        Math.min(libraryHeadroom, requestLimit - bytes, remainingTokens - inputTokens(bytes, day) - minOutputTokens));
 
       let end = offset + 1;
       while (end < work.length) {
         const { field, entry } = work[end];
         input[field].push(entry);
         const bytes = size(input);
-        if (bytes > limits.maxInputBytes || inputTokens(bytes, day) + minOutputTokens > remainingTokens) {
+        if (bytes > requestLimit || inputTokens(bytes, day) + minOutputTokens > remainingTokens) {
           input[field].pop();
           break;
         }

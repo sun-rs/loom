@@ -43,6 +43,7 @@ export async function until(label, read, timeout = 30000, interval = 40) {
 export function codexHost(base, tag) {
   const cwd = join(base, 'cwd');
   const state = join(base, 'state');
+  const codexHome = join(homedir(), '.codex');
   mkdirSync(cwd, { recursive: true, mode: 0o700 });
   const command = join(base, 'native-backend');
   const preload = new URL('./guard-preload.mjs', import.meta.url).href;
@@ -53,11 +54,11 @@ export function codexHost(base, tag) {
   ].join('\n'), { mode: 0o700 });
   return new AppServerHost({
     scope: 'cube-live-smoke-' + tag + '-' + base,
-    cwd: realpathSync(cwd), stateDir: state, codexHome: join(homedir(), '.codex'),
-    command, effort: 'low', sandbox: 'read-only',
+    cwd: realpathSync(cwd), stateDir: state, codexHome,
+    command, effort: 'low', sandbox: 'read-only', startupMs: 150_000,
     disabledFeatures: ['hooks', 'plugins'], disableWebSearch: true,
     env: { OPENAI_API_KEY: undefined, OPENAI_BASE_URL: undefined, CODEX_API_KEY: undefined,
-      CODEX_ACCOUNT: undefined, RUST_LOG: 'off',
+      CODEX_ACCOUNT: undefined, RUST_LOG: 'off', CODEX_SQLITE_HOME: undefined,
       NODE_OPTIONS: '--import=' + preload },
   });
 }
@@ -68,7 +69,9 @@ export async function rpc(host, method, parameters) {
   finally { client.close(); }
 }
 export async function preflight(host) {
+  const started = performance.now();
   const health = await host.health() ?? (await host.ensure(), await host.health());
+  const startupMs = Math.round(performance.now() - started);
   assert.ok(health?.backendPid && health?.pid);
   assert.ok(![health.pid, health.backendPid].includes(26721));
   assert.equal(health.modelReroute, false);
@@ -76,10 +79,11 @@ export async function preflight(host) {
   const { account } = await rpc(host, 'account/read', { refreshToken: false });
   assert.equal(account?.type, 'chatgpt');
   assert.equal(account.planType, 'pro');
+  assert.ok(typeof account.email === 'string' && !/billie[._ -]*fitser/i.test(account.email), 'Default account did not pass smoke admission');
   const models = await rpc(host, 'model/list', { limit: 100 });
   assert.ok(models.data.some(item => item.model === model));
   log('codex.preflight', { accountType: account.type, plan: account.planType, model,
-    backendPid: health.backendPid, supervisorPid: health.pid, version: health.version });
+    backendPid: health.backendPid, supervisorPid: health.pid, version: health.version, startupMs });
   return health;
 }
 export function replayRecords(history, key) {

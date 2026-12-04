@@ -22,3 +22,5 @@ Orca 基线为 `60f0d45851bd1ec1c630dc151082478f205988b6`，OAR 实际解析版�
 
 逐文件 Orca 复制来源及裁剪理由见 [holder PROVENANCE](../pty-holder/PROVENANCE.md#cube-integrate-1-orca-复制件)。
 在 holder 中直接复用原有的 `agent-hook-scrub-safe-env.ts`、`shell-argument-quoting.ts` 和 `cross-platform-path.ts`，沿用既有出处。
+
+SOLARS-PILOT-2 WIP 收口。`src/index.ts` 在调用观察者前为受管临时 Codex 会话声明非持久队列。托管角色各用自己的 AppServerHost，并共用同一 Hist 及会话观察者。

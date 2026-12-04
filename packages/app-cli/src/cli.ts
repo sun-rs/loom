@@ -12,6 +12,7 @@ type Page = { items: readonly Row[]; nextOffset?: string };
 type Count = { count: number; ids: readonly string[] };
 type Awaitable<T> = T | Promise<T>;
 export type ReadPorts = {
+  usageWarnings?(query: Scope): Awaitable<readonly string[]>;
   status(query: Scope): Awaitable<Partial<Record<keyof typeof labels, Count>>>;
   statusSection(query: PageQuery & { section: Section; id?: string }): Awaitable<Page>;
   todoList(query: PageQuery & { all?: boolean; owner?: string; overdue?: boolean }): Awaitable<Page>;
@@ -41,12 +42,13 @@ export async function runCli(argv: string[], ports?: Ports, terminals: Terminals
   const invocation = parseInvocation(loomManifest, argv, view);
   const render = (result: Parameters<typeof renderOutput>[2]) =>
     outputBudget(renderOutput(loomManifest, invocation, result, terminals), invocation.mode);
-  const emit = (human?: string | ReturnType<typeof list>, data?: unknown) => render(
-    invocation.mode === 'json' ? { jsonDocument: jsonDocument(data) } : { human });
+  const emit = (human?: string | ReturnType<typeof list>, data?: unknown, warnings?: readonly string[]) => render(
+    invocation.mode === 'json' ? { jsonDocument: jsonDocument(data) } : { human, warnings });
   const fail = (code: string, message: string, exitCode: number) => render(
     { error: { message }, jsonDocument: jsonDocument({ error: { code, message } }), exitCode });
-  const page = ({ items, nextOffset }: Page, title: string, offset?: string) => emit(
-    list(items, nextOffset ? `${title}（下一页 --offset ${nextOffset}）` : title), jsonPage(items.map(row), nextOffset, Number(offset ?? 0)));
+  const page = ({ items, nextOffset }: Page, title: string, offset?: string, warnings?: readonly string[]) => emit(
+    list(items, nextOffset ? `${title}（下一页 --offset ${nextOffset}）` : title),
+    { ...jsonPage(items.map(row), nextOffset, Number(offset ?? 0)), ...(warnings?.length && { usageWarnings: warnings }) }, warnings);
 
   if (invocation.kind === 'help') return emit();
   if (invocation.kind === 'error') return fail(invocation.error.code, invocation.error.message, invocation.exitCode);
@@ -100,13 +102,14 @@ export async function runCli(argv: string[], ports?: Ports, terminals: Terminals
   try {
     switch (route) {
       case 'status': {
-        if (section) return page(await ports.statusSection({ ...query, section }), section === 'decisions' ? 'Decisions' : '状态明细', query.offset);
+        const warnings = !section || section === 'usage' ? await ports.usageWarnings?.(query) : undefined;
+        if (section) return page(await ports.statusSection({ ...query, section }), section === 'decisions' ? 'Decisions' : '状态明细', query.offset, warnings);
         const snapshot = await ports.status(query);
         const keys = Object.keys(labels) as (keyof typeof labels)[];
         const compact = compactGroups(keys, snapshot);
         const lines = keys.map(key => `${labels[key]} ${compact[key]?.count ?? 0}` +
           (key === 'decisions' && compact.decisions?.ids.length ? ` · user · ${compact.decisions.ids.slice(0, 3).join(' ')}` : ''));
-        return emit(['项目状态', ...lines].join('\n'), compact);
+        return emit(['项目状态', ...lines].join('\n'), { ...compact, ...(warnings?.length && { usageWarnings: warnings }) }, warnings);
       }
       case 'todo list': return page(await ports.todoList(values), '待办', query.offset);
       case 'todo show': {

@@ -76,9 +76,12 @@ codex-shared-lease-host.ts、codex-shared-lease-process-scan.ts 和 codex-shared
 | src/ownership.ts、src/process-registration.ts | 获批自写 ①、胶水 | 连接代文件、宿主身份和 GO 登记。PID 记录、取证、三态裁决和 POSIX 回收使用 Orca 原件。 |
 | src/supervisor.ts | 宿主和模型守卫胶水 | 组装 Orca 组件。登记后启动，按代复核退出证据并持久化改路封禁。控制端点只负责宿主生命周期。 |
 | src/host.ts | 宿主和 TUI 接入 | 启动、发现、回收、创建线程并立即命名。复用 Orca 所有权证据和一个启动探测循环。 |
+| src/mcp-admission.ts | 胶水，SOLARS-PILOT-2 | 复用 Codex 原生 MCP 状态，只接纳显式禁用且无工具、资源或能力的残留条目。托管入口与无头代理共用。 |
 | src/rpc-policy.ts、src/rpc-policy-data.ts | 获批自写 ②、白名单数据 | 固定 Sol 的 RPC、字段及有效路由白名单，按本机 0.173.0 schema 与离线原生 TUI 的实际报文裁定空字段、关闭 hooks/plugins、只读查询及本地 Bedrock 提示。 |
 | src/guard.ts | 模型守卫和 WS 胶水 | 连接独立的原生 peer。只执行白名单、已保存路由预检和改路封禁。模型之外的帧沿原生 WS 转发。 |
 | src/index.ts | OAR 胶水 | 直接返回 `codexRuntime.session`。向 L3 暴露 runtime factory，投递、等待、steer、queue 和事件均采用 OAR 实现。UPSTREAM-FOLLOW-1 已通过 OAR 0.143.0 包测试。 |
+
+PILOT2-FIX-1 与 SOLARS-PILOT-2 WIP 分开统计。已验证线程的原生 TUI 仅可提交与宿主一致的 `model_reasoning_effort`，原生 `turn/start` 的访问模式只接受 `standard` 或省略。模型与 provider 仍经原固定路由检查。RPC 改动计 14 行生产胶水。短测启动、隔离存储、就绪与默认账号观测另计 24 行，详见 [短测](../../scripts/live-smoke/README.md)。
 | src/app-server-client.ts | 胶水 | L2 接入提供 Unix WS 和 JSON 解码给 Orca RPC 连接，L0 连接及快照层无向上导入。 |
 | src/unix-websocket.ts | 胶水 | 接 Orca WebSocket 生命周期和 ws@8.23.1，配置 Unix socket、upgrade 和 flush。删除原自写帧解析及构造。 |
 | src/bridge.ts | 胶水 | 原生 WS 与 OAR stdio 的接点。JSONL 分帧由 Orca 处理。CUBE-V1-FIX-1 批准加入接回活动轮的读回胶水，使用既有 Orca RPC 连接及 OAR 的 `turn/started`、中断和终态投影。Orca 的结构化恢复接入自身 journal，不提供向 OAR stdio 重放已证实活动轮的组合。有效新增 22 行。 |

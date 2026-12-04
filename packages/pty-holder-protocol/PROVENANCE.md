@@ -151,3 +151,7 @@ CUBE-V2-FIX-4 清扫后保留 97 份上游源码或规则文件。现行逐文�
 | `protocol/daemon-fenced-kill-request.ts` | 已删除 | `src/main/daemon/protocol/daemon-fenced-kill-request.ts` | 46 |
 | `protocol/daemon-pty-router-events.ts` | 已删除 | `src/main/daemon/protocol/daemon-pty-router-events.ts` | 26 |
 | `upstream/src/shared/terminal/pty/lifecycle/pty-fenced-termination.ts` | 已删除 | `src/shared/terminal/pty/lifecycle/pty-fenced-termination.ts` | 46 |
+
+## PILOT-FIX-1 审批事实类型
+
+`pty-host-contract.ts` 为受绑定的 PTY 快照添加可选审批摘要。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)

@@ -31,6 +31,7 @@ let step = 0
 let rootId: string
 let waitingBackend = false
 let working = false
+let approval = false
 let omitInterruptRow = false
 let readerReady = true
 let starting = false
@@ -77,6 +78,11 @@ function submit(text: string) {
   omitInterruptRow = screenOnly && text.endsWith('early wait for escape')
   if (profile === 'agy') hook('PreInvocation', { initialNumSteps: step })
   else hook('UserPromptSubmit')
+  if (text.endsWith('approval replay')) {
+    if (profile === 'claude') hook('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls -la fixture' } })
+    approval = true
+    return
+  }
   if (text.endsWith('wait for escape')) return
   if (profile === 'agy' && text.endsWith('background timer')) {
     waitingBackend = true
@@ -123,7 +129,10 @@ function paint(): void {
     ...draftRows,
     rule,
     ...(waitingBackend ? ['● [12:00] timer running', rule] : []),
-    profile === 'agy' ? '? for shortcuts' : ''
+    ...(approval ? profile === 'agy'
+      ? ['Requesting permission for:', 'ls -la fixture', 'Run this command?', '> 1. Yes, run command', '2. No, cancel', '↑/↓ Enter confirm']
+      : ['Do you want to proceed?', '❯ 1. Yes', '   2. No', 'Enter to select']
+      : [profile === 'agy' ? '? for shortcuts' : ''])
   ]
   const cursorRow = 2 + rows.length
   const cursorColumn = draft.endsWith('altered draft!') ? 8 : 3 + [...(rows.at(-1) ?? '')].length
@@ -148,7 +157,8 @@ function receive(data: string): void {
       if (end === -1) return
       draft += pending.slice(startPaste.length, end)
       trace('paste', Buffer.byteLength(draft))
-      if (recovery && (++pastes === 1 || recovery === 'second-preflight-fails')) {
+      if (recovery === 'agy-preflight' && ++pastes === 1) draft += '!'
+      if (recovery && recovery !== 'agy-preflight' && (++pastes === 1 || recovery === 'second-preflight-fails')) {
         // The capture contains the two write sizes, not the query payload or cursor frames.
         draftUnreadable = true
         setTimeout(() => {
@@ -170,7 +180,10 @@ function receive(data: string): void {
     if (pending !== '\x1b' && startPaste.startsWith(pending)) return
     const key = pending[0]
     pending = pending.slice(1)
-    if (key === '\r') {
+    if (approval && key === '1') {
+      approval = false
+      finish(false)
+    } else if (key === '\r') {
       enters += 1
       trace('enter', Buffer.byteLength(draft))
       const text = draft

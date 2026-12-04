@@ -96,6 +96,10 @@ function findCodexFooterIndex(context: TerminalCursorContext): number {
   }
   // Why: Codex's separate status line keeps its hint row (`? for shortcuts`) directly below it.
   const status = last - 1
+  // Codex 0.174 also places that pair immediately below the composer frame.
+  if (COMPOSER_FRAME_LINE.test(context.rowsBelow[status - 1] ?? '') &&
+    CODEX_FOOTER_LINE.test(context.rowsBelow[status] ?? '') &&
+    /^\s*(?:← for agents · )?\? for shortcuts\s*$/u.test(context.rowsBelow[last] ?? '')) return status
   if (
     COMPOSER_FRAME_LINE.test(context.rowsBelow[last] ?? '') ||
     !(context.rowsBelow[status] ?? '').trim() ||
@@ -313,7 +317,17 @@ export function readCompleteClaudeComposerText(context: TerminalCursorContext): 
   if (!COMPOSER_FRAME_LINE.test(context.rowsBelow[frameIndex] ?? '')) {
     return null
   }
+  return readComposerThroughCursor(context, match)
+}
 
+export function readCompleteCodexComposerText(context: TerminalCursorContext): string | null {
+  const match = detectTerminalComposer(context, true)
+  if (!match || (match.promptGlyph !== '›' && match.promptGlyph !== '»') ||
+    match.endRow !== match.cursorRow || (context.afterCursor && !isCaretOverDimSuggestion(context))) return null
+  return readComposerThroughCursor(context, match)
+}
+
+function readComposerThroughCursor(context: TerminalCursorContext, match: TerminalComposerMatch): string | null {
   const cursorIndex = context.rows.length - 1
   const firstIndex = cursorIndex - (match.cursorRow - match.promptRow)
   const first = firstIndex === cursorIndex ? context.beforeCursor : context.rows[firstIndex]

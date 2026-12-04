@@ -35,3 +35,25 @@ APP-D 原审胶水为 120/95 行。保留同 Run 及当前派发校验、稳定�
 只读研究在获批配置 `approval.readOnlyResearch` 中启用。无头 Worker 在该配置中声明绝对路径和版本 `executable: { command, version }`，TUI 沿既有受管启动入口。宿主用 `roles.start(workerSlot, { taskId })` 按冻结卡面启动。卡的 `cwd` 必须是规范 Git 根，`write-path` 必须是一个已存在的、独立于目标仓和 Git 元数据的规范制品目录。macOS 用内核沙箱约束实际进程及后代，仅开放该制品目录的文件写入。无头启动使用 App 管理的沙箱启动器，AGY 的数据目录随卡绑定。首检从实际执行配置取 cwd 和写范围。其他平台在启动前拒绝该配置。
 
 P1-16 的 App 生产接线为 60 个新增或改写的非空行，计 `src/orchestrator.ts`。事件选取、沙箱执行策略和下层通用投递端口各自独立验证。
+
+## PILOT-FIX-1 OA 与角色用量接线
+
+`src/orchestrator.ts` 将可信的原生权限框写为项目授权人 Decision，等原生启动结束且 idle 后注册；`src/usage.ts`、`src/status.ts` 读取 agy 归一化样本并显示缓存口径。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)
+
+## APP-P2-CORE
+
+只读研究由 `src/research.mjs` 组合 App、角色 RPC、门禁邮箱和项目记忆。公开的 `app.decisions.request()` 按请求类型选择 SLA。可信用户入口使用 `app.decisions.answer()`。 `app.usage().byVendor` 和 `app.usage().turns` 分别给出厂商汇总与轮次证据。用量告警按原生业务轮起点及 Orch 邮件/派发证据归类，相同轮次计同一条预算。
+
+[试点迁移来源、胶水和验证](../../scripts/pilot/PROVENANCE.md#app-p2-core)
+
+## APP-E2E-1 回放门禁
+
+`test/research-replay.test.mjs` 直接启动 `src/research.mjs`。夹具使用临时 Git 仓、脚本化 Codex RPC 和 AGY holder 回执，保留 App、Cube、Orch、OA、记忆和角色 CLI 的实际接线。取证、综合、审计三张卡分别首检、提交和验收。门禁通过后，Leader 用新一代会话 RPC 读取启动索引中的显式种子，并等待 App 自动停止。现有 `loom.test.ts` 的 pass/reject 两条回放逐角色检查其余发布命令的可执行性。
+
+可运行 `./scripts/upstream-follow.sh --test-only --reuse-deps` 使用当前工作树依赖，或在 holder 和 Orch 构建完成后单跑 `node --test packages/app-roles/test/research-replay.test.mjs`。回放使用 macOS 的研究 Worker 沙箱。
+
+回放发现阶段记忆提炼可能因上下文触及 `maxInputBytes` 而跳过。显式种子写入、跨会话启动索引和 `mem show` 已验证。阶段提炼的输入切分，以及真机轮换时原生进程的提前退场，留作后续独立工作。
+
+SOLARS-PILOT-2 在 `src/research.mjs` 和 `src/orchestrator.ts` 接入各自绑定的 Codex 高级角色，复用托管入口和受限无头代理。`src/research-tui.mjs` 通过同一 Herdr tab 附着当前托管线程。短场景的卡数、结论制品及门禁终止规则由研究组合根配置。
+
+SOLARS-PILOT-2 Skill WIP 收口。`src/business-input.ts` 将现有 `references/card.md` 的三行回执格式带入 Worker 首派提示，生产提示改写 1 行。

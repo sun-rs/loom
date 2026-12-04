@@ -75,3 +75,7 @@
 | `fixtures/screens/agy-trust-dialog.txt` | 原样 | `exp-relay/fixture-lab/samples/screens/agy-trust-dialog.txt`。 |
 | `fixtures/screens/agy-executor-400.txt` | 裁剪 | `exp-relay/tui-host-0/matrix-hc-agy-delivery-error.jsonl` 的 400 画面，只取原生警告行。 |
 | `fixtures/agy-stops.jsonl` | 裁剪 | `exp-relay/tui-host-0/hc-agy-ZcV4wi/tui-C7FcmV/hooks.jsonl` 和 `exp-relay/tui-host-0/hc-agy-6gs5Ix/tui-vYDJaK/hooks.jsonl`。保留两个 Stop 用到的字段及 `continuationActive` 的缺失，替换本机会话标识、工作目录和转录路径。 |
+
+## PILOT-FIX-1 原生用量归一化
+
+`src/agy/profile.ts`、`src/profile.ts` 在既有 JSONL 解码中保留模型响应的用量，并注明 `agy-transcript-jsonl`。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)

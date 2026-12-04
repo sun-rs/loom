@@ -13,11 +13,18 @@ const invalidText = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]|[\ud800-\udfff]/u
 export type PromptStage = 'input_accepted' | 'turn_started';
 
 export interface TuiCursor extends Cursor { readonly openId: string }
+export type TuiApprovalFact = Required<NonNullable<PtySnapshot['approval']>> & {
+  readonly state: 'blocked';
+  readonly reason: 'approval';
+  readonly nativeId: string;
+  readonly rootTurnId: number;
+};
 export interface TuiCoverage {
   readonly state: PtySnapshot['state'];
   readonly detail?: string;
   readonly snapshot?: PtySnapshot;
   readonly rootTurnId?: number;
+  readonly approval?: TuiApprovalFact;
   readonly historicalGap: boolean;
   readonly closed: boolean;
   readonly validUntil?: number;
@@ -133,6 +140,7 @@ export function createTuiSession(
       return rejected('unsupported prompt text', 'unsupported');
     }
     const actionId = sha256(JSON.stringify([binding.nativeId, body.inputId]));
+    const approvalPending = () => evidence.current?.approval;
     if (host.durableSendReceipts && host.getSendReceipt) {
       const prior = await host.getSendReceipt(binding.address, actionId, AbortSignal.timeout(5_000)).catch(() => undefined);
       if (!prior || prior.actionId !== actionId) return settle(undefined);
@@ -140,6 +148,7 @@ export function createTuiSession(
         return settle(undefined, prior);
       }
     }
+    if (approvalPending()) return rejected('approval_pending', 'busy');
     if (controlling || hasUnresolved()) return rejected('another TUI input is in progress or remains unverified');
     if (!evidence.gap && evidence.current?.state === 'working') return rejected('native root turn is active', 'busy');
     if (evidence.gap || evidence.current?.state !== 'idle') return rejected('trustworthy native idle required');
@@ -154,7 +163,7 @@ export function createTuiSession(
       const previous = await readTranscript(path, binding, profile);
       if (!path || !previous || previous.trailing) return rejected('complete transcript watermark unavailable');
       if (evidence.stopped || evidence.gap || !evidence.current || !sameFence(evidence.current, baseline) || hasUnresolved()) {
-        return rejected('pre_paste_source_changed');
+        return approvalPending() ? rejected('approval_pending', 'busy') : rejected('pre_paste_source_changed');
       }
       const digest = sha256(body.input);
       const marker = `[tui-oar:v1 attempt=${randomUUID()} input=${body.inputId} sha256=${digest}]`;
@@ -171,7 +180,7 @@ export function createTuiSession(
       if (evidence.stopped || attempt.conflict || hasUnresolved(attempt)) {
         attempts.delete(attempt.inputId);
         evidence.active = undefined;
-        return rejected('pre_paste_source_changed');
+        return approvalPending() ? rejected('approval_pending', 'busy') : rejected('pre_paste_source_changed');
       }
       attempt.submitInvoked = true;
       const received = await Promise.try(() => host.send(binding.address, actionId, `${marker}\n${body.input}`, baseline))
@@ -192,8 +201,9 @@ export function createTuiSession(
       const submit = write?.submit;
       const partial = write?.paste.outcome === 'partial' && submit?.outcome === 'zero' ? write.paste : undefined;
       attempt.refused = write?.paste.outcome === 'zero' && submit?.outcome === 'zero' ? write.paste.reason : undefined;
-      if (binding.profile === 'claude' && write?.paste.outcome === 'full' && submit?.outcome === 'zero' &&
-          submit.reason.startsWith('submit_preflight_failed')) attempt.refused = submit.reason;
+      if (write?.paste.outcome === 'full' && submit?.outcome === 'zero' &&
+          (submit.reason === 'submit_preflight_failed_draft_cleared' ||
+            binding.profile === 'claude' && submit.reason.startsWith('submit_preflight_failed'))) attempt.refused = submit.reason;
       attempt.writePending = attempt.refused === undefined && !partial &&
         (write?.paste.outcome !== 'full' || (submit?.outcome !== 'zero' && submit?.outcome !== 'full'));
       attempt.enter = attempt.writePending ? 'unknown' : submit?.outcome === 'full' ? 'written' : 'not_sent';

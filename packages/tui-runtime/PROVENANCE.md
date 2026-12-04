@@ -94,3 +94,15 @@ CUBE-CLAUDE-FIX-2 参照 Orca `claude-terminal-interrupt.ts` 的终端标题确�
 | `fixtures/claude-2.1.331-interrupted.jsonl` | 裁剪（实录） | 同一会话的长回复后缀，保留父链、原生中断字段和文本标记，替换身份和其他正文。 |
 | `fixtures/claude-2.1.331-consecutive.jsonl` | 裁剪（实录） | `cube-live/claude2/run-1` 原生转录的前两轮，保留类型、父链、提交时间、终稿和尾部元数据。用替身 ID 与正文，省去附件及请求载荷。回放宿主时间取自同次 Hist。 |
 | `fixtures/recorded-oar-claude.ndjson` | 原样 | `exp-relay/agent-activity/test/fixtures/recorded-oar-claude.ndjson`。 |
+
+## PILOT-FIX-1 可信 Hist 帧
+
+`src/pty-host.ts`、`src/session-evidence.ts` 记录绑定审批与用量事实，`src/profile.ts` 接受原生来源，`src/session.ts` 识别可靠的 agy 清稿收据。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)
+
+## APP-P2-CUBE 审批事实
+
+`nativeStatus().approval` 和 `tui/approval` 共用 `TuiApprovalFact`，沿用 `tui/approval-closed`。事实包含会话、回合、请求 ID 和限长摘要。接入时已经阻塞的审批也能投影，宿主提供原生请求 ID 时用它区分同一轮同一命令的多个请求。Claude 和 agy 沿用 holder 的 hook 与 Orca 画面识别。Codex TUI 通过 `TuiResolver` 提供授权宿主和同一 `PtySnapshot.approval` 契约。本次用宿主事实回放 Codex，仓内 `openManagedTui` 仍提供 Claude 和 agy 启动入口。试点基线已经在 App 消费 `tui/approval`。
+
+Claude 请求 ID 字段沿用 Orca `60f0d458:src/shared/agent-hook-listener/providers/claude/claude-events.ts` 的 `tool_use_id` / `toolUseId`。agy 沿用 `antigravity-permission-prompt.ts`，写侧继续对追平的屏幕检查草稿、粘贴和提交票据。
+
+生产 diff 新增侧共 59 行。tui-runtime 32 行，holder、协议及物理写门 10 行，orch-core 与 orch-delivery 17 行。 [队列停滞](../orch-delivery/PROVENANCE.md)
