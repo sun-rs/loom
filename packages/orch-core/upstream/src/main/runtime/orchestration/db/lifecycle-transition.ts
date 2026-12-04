@@ -65,12 +65,12 @@ const TASK_STATUSES = ['pending', 'ready', 'dispatched', 'completed', 'failed', 
 /** Explicit lifecycle graph; Dispatch and worker terminal states have no outgoing edges. */
 const LEGAL_TRANSITIONS: Record<LifecycleEntity, Record<string, readonly string[]>> = {
   task: {
-    // Public taskUpdate accepts every status; its caller enforces active-Dispatch invariants.
+    // A committed completion may already have made dependent Tasks ready.
     pending: TASK_STATUSES,
     ready: TASK_STATUSES,
     dispatched: TASK_STATUSES,
     blocked: TASK_STATUSES,
-    completed: TASK_STATUSES,
+    completed: ['completed'],
     failed: TASK_STATUSES
   },
   dispatch: {
@@ -121,7 +121,7 @@ export function transitionLifecycle(
   this: OrchestrationDb,
   params: LifecycleTransitionParams
 ): { changed: boolean } {
-  return transitionLifecycleWithDb(this.db, params)
+  return this.transaction(() => transitionLifecycleWithDb(this.db, params))
 }
 
 /** DB-shaped variant used by low-level writers and tests. */

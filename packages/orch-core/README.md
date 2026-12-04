@@ -27,6 +27,7 @@ try {
 - `createRun` 创建代次为 1 的 Run。`bindRun` 更换或解除绑定时推进代次，重复绑定同一消费者保持当前代次。显式绑定将同一协调者此前占用的其他 Run 解绑。`requireCurrentConsumer(runId, generation)` 用于在同一事务内校验代次，过时代次返回 `consumer_fenced`。调用方负责验证协调者身份。
 - `createTask` 要求已有 Run，父 Task 和所有依赖必须属于该 Run。依赖已有且全部完成时，新 Task 为 `ready`。完成 Task 时，同一事务将依赖已满足的待办推进到 `ready`。`listTasks({ runId, status })` 和 `listTasks({ runId, ready: true })` 按 Run 查询。
 - Run ID 和 Task ID 在各自表中全库唯一。显式重复创建返回 SQLite 主键冲突。`updateTaskStatus(id, status, result)` 在原 Task 行写入状态和结果，保留创建数据、依赖及 Run 归属。省略结果并重复提交当前状态时，返回当前行。`dispatched` 需要活动派发，活动派发由认领事务建立。已接收的 worker 结果由派发账保留。
+- `completed` 是 Task 的终态。公开任务更新与生命周期 API 都拒绝将其转为其他状态，已晋升的依赖仍有效。
 
 ## Dispatch
 
@@ -34,6 +35,16 @@ try {
 - `createDispatchContext` 认领一个可执行 Task。需跟踪输入受理时用 `createStartingWorkerDispatch`，可同事务建立 Task、Dispatch、worker 和 mutation receipt。重复请求先通过 receipt 读取原受理记录。明确失败由 `failWorkerStart` 结账，超时或开轮证据不明由 `markWorkerStartUnknown` 保留占用并阻塞 Task。随后收到受理证据时可用 `markWorkerDispatchReady` 恢复，有效结果也可直接结算。显式重试的 `retryOf` 必须是该 Task 最新的可重试尝试。
 - `settleWorkerReport({ taskId, dispatchId, outcome, result, callerEvidence })` 使用名册认证的会话和认领时的 `openId` 检查归属。同一尝试首次有效结果结算 Task 和 worker，并在成功时推进依赖。原样重报幂等，异载荷或异结论返回冲突。已被替换的尝试返回 `stale_dispatch`。
 - `listDispatchFailureFacts(after, limit)` 按递增序号读出已提交的 `dispatch.failed` 和 `circuit_broken` 事实。明确启动失败和已证实的运行失败累计至三次时熔断。开轮不明由同一 Dispatch 等待证据。
+
+## 本地 DAG 调度
+
+用同一份 orch-session 名册构造 `OrchestrationDb` 和 `Coordinator` 的运行时端口。将 `roster.candidates` 接到 `candidates`，在 `permitsWorker(runId, target)` 中检查 Run 的 worker 许可。协调者地址用 `dispatchSessionAddress(key)`，派发认领复查当前已绑定的 `openId`。
+
+宿主在 Task、决策门或会话证据变化后调用 `coordinator.tick(runId)`。每次只处理该 Run 的 ready Task 和在途 Dispatch，并在同一写事务内检查依赖、决策门和在途上限后认领。默认每个 Run 最多四个在途派发，提交受理不明的派发也占用名额。状态 `empty` 表示无 Task，`all-done` 表示 Task 均已终结，可通过 Task 状态读取各自结果。
+
+有空位且暂时没有适用的会话时，每次推进最多调用一次可选的 `createWorker`，随后重新查询名册。`startWorker` 使用稳定的 Dispatch ID 提交，端口可使用最近已解门禁的决定。明确零写的拒绝会重新排队，提交不明会持久化等待证据并暂停同一派发。已有受理证据时，宿主可用 `markWorkerDispatchReady(id, undefined, 'start_unknown')` 继续。
+
+观察暂时缺失时保留原派发及其占用。`workerExitReason` 仅在 State 或 Hist 证明该 Dispatch 所记的观察实例已退出时返回原因。`releaseWorker` 幂等释放这个已退出实例的资源，随后由现有派发事务记失败并推进重试或熔断。已结束任务的活跃会话仍可供后续任务使用。
 
 ## 邮箱、问答与决策门
 
@@ -53,12 +64,13 @@ npm test --prefix packages/orch-core
 ./scripts/upstream-follow.sh --test-only
 ```
 
-包测试构建 Node 入口与声明，编译 TypeScript 消费者，运行本地移植用例，并验证包根入口和 orch-session 名册。以下两个脚本比对固定提交的原测文件，并在 Orca 实验目录的隔离运行器中复验。
+包测试构建 Node 入口与声明，编译 TypeScript 消费者，运行本地移植用例，并验证包根入口和 orch-session 名册。以下脚本比对固定提交的原测文件，并在隔离运行器中复验。
 
 ```sh
 experiment=/Users/sun/Code/exp-relay/orca-orch-spike/experiment
 packages/orch-core/test/orca-original/run.sh "$experiment"
 packages/orch-core/test/orca-original/run-mail.sh "$experiment"
+packages/orch-core/test/orca-original/run-dag.sh "$experiment"
 ```
 
 [逐文件来源](PROVENANCE.md)
