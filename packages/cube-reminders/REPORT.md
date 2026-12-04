@@ -3,10 +3,10 @@ CUBE-INCIDENT-1 已实现默认关闭的 OA 事故确认、固定升级链和持
 配置 `cubeRuntimes({ delivery, reminders: { ...options, incidents: { peer, super: supervisor } } })` 启用。默认链依次为负责人、同项目另一高级、Super、用户。用 `route(owner)` 可指定负责人之后的各档。通过 `registry.reminders.incidents.list()` 读取事故、通知 ID 和时限，当前办理人调用 `ack(id, by)` 停止升级，也可调用 `resolve(id, reason)` 人工结案。
 
 - 进程退出即时触发。原生 `error` 或 `blocked` 持续 5 分钟时触发，可用 `healthAfter` 修改门槛，用 `ownerFor` 指定健康事故负责人。投递 `stalled/failed` 和到期未处理的 OA 待办同样触发。
-- 每档默认给 1 分钟送达窗口。取得原生观察或回合回执后，按回执时间起算 5 分钟确认窗口。超时推进一档。同一主体和原因合并，明确恢复或人工结案后的真实复发使用新 ID。
+- 每档默认给 1 分钟送达窗口。取得原生观察或回合回执后，按回执时间起算 5 分钟确认窗口。超时推进一档。同一原生故障周期的重复信号合并，明确恢复后的复发和独立进程的退出使用新 ID。
 - 事故和各档意图沿用待办 SQLite 事务及 outbox，Cube 会话通知用稳定 ID 查账并经 Delivery 入队。启用事故模式时，事故链负责到期通知，待办继续可查询及结案。
 
-首片原件和裁剪件均为 103 行，逐字对齐 43 行，接线胶水 100 行。 [PROVENANCE.md](./PROVENANCE.md)
+首轮原件和裁剪件均为 103 行，逐字对齐 43 行，接线胶水 100 行。修复后的统计见 [PROVENANCE.md](./PROVENANCE.md)。
 
 ### 已知缺口
 
@@ -21,6 +21,13 @@ CUBE-INCIDENT-1 已实现默认关闭的 OA 事故确认、固定升级链和持
 - Node v25.9.0。五个假时钟用例覆盖首报、显式确认、逐档升至用户、仅传输受理、原生收件、重复合并、恢复与人工结案后的复发、以及入队后回执丢失的重启续接。
 - 组合根以受控 Session 录入退出事件，从 Hist 经 State 建立事故并在 Delivery 账本登记首报。另验事故模式默认关闭。
 - 在 `packages/cube` 运行 `./node_modules/.bin/tsc -p tsconfig.json --noEmit --strict --lib esnext --pretty false`，退出码 0。
+
+## CUBE-INCIDENT-FIX-1
+
+OA 重启回放时，Hist 中的明确恢复可区分当前持续的原生故障与前一周期。相同逻辑会话的退出由 `openId` 区分。在原 SQLite 事务内结案旧单并保留其证据和确认，同时新开事故并写入负责人首报 outbox。重复信号与同一事实重放沿用原事故和通知 ID。
+
+- 从审计原件复制并扩充组合根探针。两例在 `bdbf31a8` 上均失败，修复后均通过。已断言旧单证据、确认人、确认时间和通知记录保留，新单独立首报且超时升至同伴档。持续阻塞跨重启重放仍只有一个首报 ID。增强探针共 9 项。 [探针](/tmp/cube-incident-fix-1-ZDzywe/registry-probe.mjs) · [修复前日志](/tmp/cube-incident-fix-1-ZDzywe/registry-red.log) · [修复后日志](/tmp/cube-incident-fix-1-ZDzywe/registry-green.log)
+- 在隔离副本以 Node v25.9.0、空 npm 配置和离线缓存运行 `./scripts/upstream-follow.sh --test-only`，916 项全部通过，退出码 0。在该副本的 `packages/cube` 运行 `./node_modules/.bin/tsc -p tsconfig.json --noEmit --strict --lib esnext --pretty false`，退出码 0，零诊断。 [全量日志](/tmp/cube-incident-fix-1-ZDzywe/suite.log) · [类型检查日志](/tmp/cube-incident-fix-1-ZDzywe/tsc.log)
 
 ## CUBE-REMINDERS-1 FIX-2
 

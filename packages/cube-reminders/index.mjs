@@ -73,7 +73,7 @@ export function createCubeReminders({
   const store = openStore(directory);
   const sources = createSources({ store, delivery, resultMs, queueMs });
   const workMonitor = createDeliveryMonitor(store, delivery, { history: hist, blockTimes, workingMs, escalateTo, escalateMs });
-  const incidents = incidentOptions && createIncidents({ store, delivery, sender, options: incidentOptions,
+  const incidents = incidentOptions && createIncidents({ store, history: hist, delivery, sender, options: incidentOptions,
     validAddress, report, schedule, sendRetryMs });
   let unsubscribe;
   let closed = false;

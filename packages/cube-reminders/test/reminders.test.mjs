@@ -192,6 +192,29 @@ test('空闲和普通待批没有健康告警，原生超阈值与进程退出�
   assert.deepEqual(incidents.list().filter(row => row.state === 'open').map(row => row.kind), ['exited']);
 });
 
+for (const kind of ['blocked', 'exited']) test(`已确认的 ${kind} 复发后独立首报及升级`, async t => {
+  const f = fixture(t, { incidents: incidentOptions });
+  let reminders = f.open();
+  const fault = (cursor, openId = key.openId) => f.row(kind, { openId, nativeFault: { kind, since: Date.now(), cursor } });
+  fault(1);
+  await f.advance(10);
+  const [first] = reminders.incidents.list();
+  assert.ok(reminders.incidents.ack(first.id, to));
+  const [confirmed] = reminders.incidents.list();
+  reminders.close();
+  if (kind === 'blocked') f.row('idle', {}, true, { agentPath: [], kind: 'frame',
+    body: { type: 'tui/status', native: { evidence: { snapshot: { state: 'idle' } } } } });
+  fault(kind === 'blocked' ? 3 : 2, kind === 'blocked' ? key.openId : 'new-open');
+  reminders = f.open();
+  await f.advance(10);
+  const [old, next] = reminders.incidents.list();
+  assert.deepEqual(old, { ...confirmed, state: 'resolved', resolvedAt: Date.now() });
+  assert.notEqual(next.id, old.id);
+  assert.deepEqual(f.sent.map(message => message.id), [old.notices[0].id, next.notices[0].id]);
+  await f.advance(20);
+  assert.deepEqual(f.sent.map(message => message.to), [to, to, incidentOptions.peer]);
+});
+
 test('事故 outbox 跨入队回执断点续接，末档用户接口只调用一次', async t => {
   const intents = [];
   const f = fixture(t, { sendRetryMs: 1, incidents: { ...incidentOptions, notifyUser(intent) {

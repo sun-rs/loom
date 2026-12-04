@@ -1,7 +1,7 @@
 import { incidentRules } from './incident-rules.mjs';
 import { addressOf } from './sources.mjs';
 
-export function createIncidents({ store, delivery, sender, options, validAddress, report, schedule, sendRetryMs }) {
+export function createIncidents({ store, history, delivery, sender, options, validAddress, report, schedule, sendRetryMs }) {
   const { peer, super: supervisor, route, notifyUser, healthAfter = 300_000,
     notifyDeliveryAfter = 60_000, confirmAfter = 300_000, ownerFor } = options;
   const rules = incidentRules({ healthAfter, notifyDeliveryAfter, confirmAfter, ownerFor, routes(owner) {
@@ -19,6 +19,18 @@ export function createIncidents({ store, delivery, sender, options, validAddress
     const { changes, notifications, next } = rules.proposals({ records, incidents: rows.all(),
       status: new Map(snapshot.map(row => [addressOf(row), row])),
       todos: new Map(store.todos('open').map(todo => [todo.id, todo])),
+      recoveredBetween(row, cursor) {
+        for (const { source, body: record } of history.read({ key: row, from: cursor + 1, to: row.nativeFault.cursor - 1 })) {
+          if (source !== 'oar-record' || record.sessionId !== row.nativeId || record.agentPath.length) continue;
+          if (record.kind === 'response' && record.body.kind === 'exited') return true;
+          if (record.kind !== 'frame') continue;
+          const evidence = record.body.native?.evidence;
+          const state = record.body.type === 'tui/status' ? evidence?.snapshot?.state :
+            record.body.type === 'tui/coverage' ? evidence?.state : undefined;
+          if (state !== row.nativeFault.kind && ['idle', 'working', 'done', 'closed', 'error', 'blocked'].includes(state)) return true;
+        }
+        return false;
+      },
       receipt({ id, state }) {
         const record = records.get(id);
         if (state === 'awaiting-delivery' && record?.status === 'input_accepted' && !record.observed) {

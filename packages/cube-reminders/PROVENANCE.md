@@ -1,5 +1,11 @@
 # Cube OA 文件来源
 
+## CUBE-INCIDENT-FIX-1
+
+以 `bdbf31a8` 为基线，按审计阻断收紧原生事故的周期合并。规则将旧周期的结案变更、新周期的开单变更和首报意图同批返回。裁剪件现为 114 行，与 103 行原件按顺序逐字对齐 43 行。 [审计原件](/Users/sun/Code/exp-relay/gates/CUBE-INCIDENT-1-AUDIT.md)
+
+本轮新增或改写 12 行有效生产接线。`incidents.mjs` 占 11 行，读取旧事故证据和当前故障起点之间的 Hist 根会话记录。`index.mjs` 占 1 行，透传已有 Hist 读取器。规则裁剪件新增或改写 13 行有效逻辑，连同接线共 25 行。沿用原事务、事故表和 outbox。
+
 ## CUBE-INCIDENT-1
 
 从任务卡指定的 Loom 首片 `/Users/sun/Code/exp-relay/slice1-oar/c/rules.mjs` 整文件复制后运行 `cmp` 核对，再裁剪为 [incident-rules.mjs](./incident-rules.mjs)。原件 SHA-256 为 `ee55f0e3ad88d960bdb91b332add6768cb76ad4f1898358ab09fcba2b5acb19f`。原件 103 行，成品 103 行，按文件顺序逐字对齐 43 行。保留 `proposals/confirm`、事故与通知意图同批产生、按档收件与确认时钟、超时推进和当前办理人确认。把单卡、单 Worker 和 Leader/Auditor 角色替换为 Cube 实信号、会话地址及持久升级链。复用待办底座基线 `38d40a6d`，第三方新增复制件为零。

@@ -6,7 +6,7 @@ const inactive = row => ['unknown', 'disconnected', 'unavailable'].includes(row.
 export const incidentPrefix = `${reminderPrefix}incident:`;
 
 export function incidentRules(config) {
-  function proposals({ status, records, todos, incidents, receipt }, now) {
+  function proposals({ status, records, todos, incidents, receipt, recoveredBetween }, now) {
     const desired = [];
     const put = (kind, subject, owner, since, episode, evidence) => desired.push({
       key: JSON.stringify([kind, subject]), kind, subject, owner, since, episode, evidence,
@@ -35,7 +35,16 @@ export function incidentRules(config) {
       else put('todo-overdue', todo.id, todo.owner, todo.dueAt, todo.id, { subject: todo.subject });
     }
     const changes = [], notifications = [];
-    const open = incidents.filter(item => item.state !== 'resolved');
+    const open = incidents.filter(item => {
+      if (item.state === 'resolved') return false;
+      const row = status.get(item.subject);
+      if (row?.nativeFault?.kind !== item.kind || inactive(row) || row.nativeFault.cursor <= item.evidence.cursor) return true;
+      const ended = item.kind === 'exited' ? item.evidence.openId && row.openId && item.evidence.openId !== row.openId :
+        recoveredBetween(row, item.evidence.cursor);
+      if (!ended) return true;
+      changes.push([item.id, { state: 'resolved', resolvedAt: now }]);
+      return false;
+    });
     function notify(incident, tier, recipient) {
       const id = `${incidentPrefix}${incident.id}:${tier}`;
       const notice = { id, incidentId: incident.id, recipient, tier, eligibleAt: now,
@@ -47,12 +56,14 @@ export function incidentRules(config) {
     for (const trigger of triggers.values()) {
       const active = open.find(item => item.key === trigger.key);
       if (active) {
+        if (active.evidence.cursor != null) continue;
         if (active.episode !== trigger.episode || JSON.stringify(active.evidence) !== JSON.stringify(trigger.evidence)) {
           changes.push([active.id, { episode: trigger.episode, evidence: trigger.evidence }]);
         }
         continue;
       }
-      if (incidents.some(item => item.key === trigger.key && item.episode === trigger.episode)) continue;
+      if (incidents.some(item => item.key === trigger.key && (item.episode === trigger.episode ||
+          trigger.kind === 'exited' && trigger.evidence.openId && item.evidence.openId === trigger.evidence.openId))) continue;
       const id = randomUUID();
       const incident = { ...trigger, id, triggeredAt: trigger.since, state: 'open', route: config.routes(trigger.owner), tier: 0 };
       const notice = notify(incident, 0, trigger.owner);
