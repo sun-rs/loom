@@ -1,9 +1,10 @@
 import type Database from '../../../../sqlite/sync-database'
+import { createDispatchTables } from '../dispatch-context/dispatch-schema'
 import { runLifecycleWriteTransaction } from '../lifecycle-write-transaction-runner'
 import { createCoreTablesSql } from './create-core-tables-sql'
 import { createGraphTablesSql } from './create-graph-tables-sql'
 
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 2
 
 // CREATE TABLE IF NOT EXISTS won't alter existing tables; migrate atomically before bumping user_version.
 export function migrate(db: Database.Database): void {
@@ -12,11 +13,14 @@ export function migrate(db: Database.Database): void {
     if (current === SCHEMA_VERSION) {
       return
     }
-    if (current !== 0) {
+    if (current !== 0 && current !== 1) {
       throw new Error(`Unsupported orch-core schema version: ${current}`)
     }
-    db.exec(createCoreTablesSql())
-    db.exec(createGraphTablesSql())
+    if (current === 0) {
+      db.exec(createCoreTablesSql())
+      db.exec(createGraphTablesSql())
+    }
+    createDispatchTables(db)
     db.pragma(`user_version = ${SCHEMA_VERSION}`)
   })
 }

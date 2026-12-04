@@ -1,5 +1,7 @@
 import { OrchestrationError } from '../../orchestration-error'
 import type { TaskRow, TaskStatus } from '../orchestration-records'
+import { getActiveDispatchForTask } from '../dispatch-context/task-dispatch-reconciliation'
+import { settleActiveDispatchesForTask } from '../dispatch-context/dispatch-completion'
 import type { OrchestrationDb } from '../orchestration-db'
 import {
   beginLifecycleWriteTransaction,
@@ -25,12 +27,35 @@ export function updateTaskStatus(
       commitLifecycleWriteTransaction(this.db, transaction)
       return undefined
     }
-    if (status === 'dispatched') {
+    const active = getActiveDispatchForTask(this, id)
+    if (status === 'dispatched' && !active) {
       throw new OrchestrationError(
         'task_not_startable',
         `Task ${id} cannot move to dispatched without an active Dispatch.`,
         { taskId: id }
       )
+    }
+    if (active && status !== task.status) {
+      const worker = this.getWorkerDispatch(active.id)
+      if (!terminalStatus || worker) {
+        throw new OrchestrationError(
+          'task_not_startable',
+          `Task ${id} cannot move to ${status} while ${worker ? 'supervised ' : ''}Dispatch ${active.id} is active.`,
+          { taskId: id, dispatchId: active.id }
+        )
+      }
+    }
+    const settled = !active ? this.getDispatchContext(id) : undefined
+    if (settled?.report_outcome) {
+      if (task.status !== status || (result !== undefined && task.result !== result)) {
+        throw new OrchestrationError(
+          'task_not_startable',
+          `Task ${id} already has an accepted result for Dispatch ${settled.id}.`,
+          { taskId: id, dispatchId: settled.id }
+        )
+      }
+      commitLifecycleWriteTransaction(this.db, transaction)
+      return task
     }
     if (task.status === status && result === undefined) {
       commitLifecycleWriteTransaction(this.db, transaction)
@@ -58,6 +83,9 @@ export function updateTaskStatus(
       }
       commitLifecycleWriteTransaction(this.db, transaction)
       return current
+    }
+    if (terminalStatus) {
+      settleActiveDispatchesForTask(this, id, status, result)
     }
     if (status === 'completed') {
       this.promoteReadyTasks(id)

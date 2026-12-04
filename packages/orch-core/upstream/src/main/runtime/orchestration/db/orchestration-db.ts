@@ -2,6 +2,7 @@ import { closeSync, openSync } from 'node:fs'
 import { types } from 'node:util'
 import Database from '../../../sqlite/sync-database'
 import { attachOrchestrationDbMethods } from './attach-orchestration-db-methods'
+import type { DispatchSessionPort } from './dispatch-context/dispatch-session-port'
 import { hardenOrchestrationDatabaseFiles } from './database-file-permissions'
 import { runLifecycleWriteTransaction } from './lifecycle-write-transaction-runner'
 import type { OrchestrationDbMethods } from './orchestration-db-methods'
@@ -10,7 +11,7 @@ import { migrate } from './schema/migrate'
 class OrchestrationDbCore {
   readonly db: Database.Database
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, readonly sessions?: DispatchSessionPort) {
     // Create the empty file with private permissions before SQLite opens it or creates sidecars.
     if (dbPath !== ':memory:' && process.platform !== 'win32') {
       closeSync(openSync(dbPath, 'a', 0o600))
@@ -62,5 +63,6 @@ attachOrchestrationDbMethods(OrchestrationDbCore)
 
 // Prototype installation supplies the methods modeled by this construct type.
 export const OrchestrationDb = OrchestrationDbCore as new (
-  dbPath: (string & {}) | ':memory:'
+  dbPath: (string & {}) | ':memory:',
+  sessions?: DispatchSessionPort
 ) => OrchestrationDb

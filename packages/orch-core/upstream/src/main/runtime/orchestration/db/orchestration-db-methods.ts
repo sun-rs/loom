@@ -1,3 +1,11 @@
+import type { DispatchContextStoreMethods } from './dispatch-context/dispatch-context-store'
+import type { DispatchCompletionMethods } from './dispatch-context/dispatch-completion'
+import type { DispatchProgressMethods } from './dispatch-context/dispatch-progress'
+import type { WorkerReportSettlementMethods } from './dispatch-context/worker-report-settlement'
+import type { WorkerDispatchStartMethods } from './worker-dispatch/worker-dispatch-start'
+import type { WorkerDispatchOutcomeMethods } from './worker-dispatch/worker-dispatch-outcome'
+import type { MutationReceiptStoreMethods } from './mutation-receipts/mutation-receipt-store'
+import type { listDispatchFailureFacts } from '../workers/reports/worker-failure-escalation'
 import type { LifecycleTransitionMethods } from './lifecycle-transition'
 import type { RunBindingMethods } from './runs/run-binding'
 import type { RunCreateMethods } from './runs/run-create'
@@ -12,4 +20,11 @@ export type OrchestrationDbMethods = RunCreateMethods &
   RunDeliveryMethods &
   TaskStoreMethods &
   TaskStatusTransitionMethods &
-  LifecycleTransitionMethods
+  LifecycleTransitionMethods &
+  DispatchContextStoreMethods &
+  DispatchCompletionMethods &
+  DispatchProgressMethods &
+  WorkerReportSettlementMethods &
+  WorkerDispatchStartMethods &
+  WorkerDispatchOutcomeMethods &
+  MutationReceiptStoreMethods & { listDispatchFailureFacts: typeof listDispatchFailureFacts }

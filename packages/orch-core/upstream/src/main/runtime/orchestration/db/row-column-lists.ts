@@ -1,4 +1,4 @@
-import type { RunRow, TaskRow } from './orchestration-records'
+import type { MutationReceiptRow, RunRow, TaskRow, WorkerDispatchRow } from './orchestration-records'
 
 // Explicit projections enable SyncDatabase caching; type exhaustiveness and schema tests prevent column drift.
 
@@ -46,3 +46,32 @@ export function selectColumns(columns: readonly string[], alias?: string): strin
 }
 
 export const RUN_COLUMN_LIST = selectColumns(RUN_COLUMNS)
+
+export const MUTATION_RECEIPT_COLUMNS = [
+  'caller_fingerprint',
+  'request_id',
+  'method',
+  'payload_hash',
+  'state',
+  'receipt',
+  'created_at',
+  'updated_at'
+] as const satisfies readonly (keyof MutationReceiptRow)[]
+export const MUTATION_RECEIPT_COLUMN_LIST = selectColumns(MUTATION_RECEIPT_COLUMNS)
+
+export const WORKER_DISPATCH_COLUMNS = [
+  'dispatch_id',
+  'runtime_epoch',
+  'state',
+  'stage',
+  'worktree_id',
+  'agent_terminal_handle',
+  'setup_state',
+  'effects',
+  'residual_resources',
+  'start_options',
+  'last_error',
+  'created_at',
+  'updated_at'
+] as const satisfies readonly (keyof WorkerDispatchRow)[]
+export const WORKER_DISPATCH_COLUMN_LIST = selectColumns(WORKER_DISPATCH_COLUMNS)

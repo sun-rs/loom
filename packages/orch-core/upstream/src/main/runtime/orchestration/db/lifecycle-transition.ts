@@ -52,8 +52,6 @@ export type LifecycleTransitionParams = {
   to: string
   /** Additional legacy projection columns written with the state change. */
   projection?: Record<string, string | number | null>
-  /** Narrow exception for a worker report correcting an unobserved prompt start. */
-  correction?: 'unobserved_prompt_report'
 }
 
 const ENTITY_TABLE: Record<LifecycleEntity, { table: string; id: string; state: string }> = {
@@ -105,8 +103,9 @@ const PROJECTION_COLUMNS = new Set([
   'completed_at',
   'last_failure',
   'failure_count',
-  'capability_revoked_at',
   'termination_reason',
+  'report_outcome',
+  'report_result',
   'stage',
   'worktree_id',
   'agent_terminal_handle',
@@ -153,14 +152,7 @@ export function transitionLifecycleWithDb(
     )
   }
   const legal = LEGAL_TRANSITIONS[params.entity][current.state] ?? []
-  const promptReportCorrection =
-    params.correction === 'unobserved_prompt_report' &&
-    (current.state === 'failed' ||
-      (params.entity === 'dispatch' && current.state === 'circuit_broken')) &&
-    ((params.entity === 'task' && params.to === 'completed') ||
-      (params.entity === 'dispatch' && params.to === 'completed') ||
-      (params.entity === 'worker' && params.to === 'succeeded'))
-  if (!legal.includes(params.to) && !promptReportCorrection) {
+  if (!legal.includes(params.to)) {
     throw new OrchestrationError(
       'lifecycle_conflict',
       `${params.entity} ${params.id} cannot transition from ${current.state} to ${params.to}.`,
