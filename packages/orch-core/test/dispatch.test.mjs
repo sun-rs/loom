@@ -55,6 +55,11 @@ test('claims a task, exchanges mailbox messages and settles in the same database
   const report = { taskId, dispatchId: dispatch.id, outcome: 'succeeded', result: reply.message.body, callerEvidence }
   assert.equal(db.settleWorkerReport(report).action, 'settled')
   assert.equal(db.getTask(taskId).result, 'Proceed')
+  const events = db.events.read()
+  assert.deepEqual(events.map(event => event.type), [
+    'dispatch.claimed', 'question.opened', 'question.answered', 'dispatch.settled'
+  ])
+  assert(events.every(event => event.taskId === taskId && event.dispatchId === dispatch.id))
 })
 
 test('claims only an admitted current session and fences the Run creator', t => {
@@ -242,6 +247,10 @@ test('records each proven start failure once and opens the circuit on the third 
     [['dispatch.failed', 1], ['dispatch.failed', 2], ['dispatch.failed', 3], ['circuit_broken', 3]])
   assert.deepEqual(db.listDispatchFailureFacts(facts[2].sequence), [facts[3]])
   assert.equal(new Set(facts.map(fact => fact.event_id)).size, 4)
+  const events = db.events.read().filter(event => event.dispatchId === retryOf)
+  assert.deepEqual(events.map(event => event.type).sort(),
+    ['dispatch.circuit_broken', 'dispatch.claimed', 'dispatch.failed', 'dispatch.settled'])
+  assert.equal(events.find(event => event.type === 'dispatch.circuit_broken').reason, 'refused 3')
 })
 
 test('keeps a committed first result and its failure fact across database reopen', t => {
@@ -274,7 +283,7 @@ test('keeps a committed first result and its failure fact across database reopen
   }
 })
 
-test('opens an existing v1 database and installs both v2 table sets atomically', t => {
+test('opens an existing v1 database and installs both v2 table sets and the v3 outbox atomically', t => {
   const directory = mkdtempSync(join(tmpdir(), 'orch-schema-'))
   const path = join(directory, 'orch.db')
   t.after(() => rmSync(directory, { force: true, recursive: true }))
@@ -285,6 +294,7 @@ test('opens an existing v1 database and installs both v2 table sets atomically',
   try {
     original.db.exec(`
       DROP TRIGGER trg_tasks_pending_gate;
+      DROP TABLE orch_events;
       DROP VIEW outstanding_deliveries;
       DROP TABLE question_dispatch_links;
       DROP TABLE question_threads;
@@ -306,7 +316,7 @@ test('opens an existing v1 database and installs both v2 table sets atomically',
 
   const reopened = new OrchestrationDb(path)
   try {
-    assert.equal(reopened.db.pragma('user_version', { simple: true }), 2)
+    assert.equal(reopened.db.pragma('user_version', { simple: true }), 3)
     assert.deepEqual(reopened.getRun(run.id), run)
     assert.deepEqual(reopened.getTask(task.id), task)
     assert.equal(reopened.getDispatchContext(task.id), undefined)

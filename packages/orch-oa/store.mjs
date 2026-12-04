@@ -10,7 +10,7 @@ export function readTodos(directory) {
   if (!existsSync(path)) return;
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    return db.prepare('SELECT value FROM todos ORDER BY rowid').all().map(decode);
+    return db.prepare("SELECT value FROM todos WHERE status IN ('open', 'done') ORDER BY rowid").all().map(decode);
   } finally { db.close(); }
 }
 
@@ -29,7 +29,8 @@ export function openStore(directory) {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS open_key ON todos(key) WHERE status = 'open';
       CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS result_watches (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS phase_watches (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS event_watermark (id INTEGER PRIMARY KEY, sequence INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS delivery_watches (id TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -37,11 +38,15 @@ export function openStore(directory) {
     `);
     const put = db.prepare(`INSERT INTO todos VALUES (?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET status = excluded.status, value = excluded.value`);
-    const get = db.prepare('SELECT value FROM todos WHERE id = ?');
+    const get = db.prepare("SELECT value FROM todos WHERE id = ? AND status IN ('open', 'done')");
     const find = db.prepare("SELECT value FROM todos WHERE key = ? AND status = 'open'");
     const byStatus = db.prepare('SELECT value FROM todos WHERE status = ? ORDER BY rowid');
     const mark = db.prepare('INSERT OR IGNORE INTO seen VALUES (?)');
+    const watermark = db.prepare('SELECT sequence FROM event_watermark WHERE id = 1');
+    const advance = db.prepare('INSERT OR REPLACE INTO event_watermark VALUES (1, ?)');
     const store = {
+      watermark: () => watermark.get()?.sequence ?? 0,
+      advance: sequence => advance.run(sequence),
       save: todo => put.run(todo.id, todo.key, todo.status, JSON.stringify(todo)),
       get: id => decode(get.get(id)),
       find: key => decode(find.get(key)),
@@ -60,7 +65,7 @@ export function openStore(directory) {
       },
       close: () => db.close(),
     };
-    for (const [name, table] of [['watches', 'result_watches'], ['monitor', 'delivery_watches'], ['outbox', 'outbox'], ['incidents', 'incidents']]) {
+    for (const [name, table] of [['watches', 'phase_watches'], ['monitor', 'delivery_watches'], ['outbox', 'outbox'], ['incidents', 'incidents']]) {
       const all = db.prepare(`SELECT value FROM ${table} ORDER BY rowid`);
       const get = db.prepare(`SELECT value FROM ${table} WHERE id = ?`);
       const save = db.prepare(`INSERT OR REPLACE INTO ${table} VALUES (?, ?)`);

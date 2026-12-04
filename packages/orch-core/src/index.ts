@@ -54,3 +54,4 @@ export {
 } from '../upstream/src/main/runtime/orchestration/mailbox/questions/question-answer-delivery'
 export { RestoredMailRedrive } from '../upstream/src/main/runtime/orchestration/mailbox/notifications/restored-mail-redrive'
 export type { StructuredMailTransport } from '../upstream/src/main/runtime/orchestration/mailbox/notifications/structured-mail-transport'
+export type { OrchEvent, OrchEventInput } from '../upstream/src/main/runtime/orchestration/db/orchestration-events'
