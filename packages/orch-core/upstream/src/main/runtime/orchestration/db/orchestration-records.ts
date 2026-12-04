@@ -31,3 +31,92 @@ export type TaskRow = {
   created_at: string
   completed_at: string | null
 }
+
+export const MESSAGE_TYPES = [
+  'status',
+  'dispatch',
+  'worker_done',
+  'merge_ready',
+  'escalation',
+  'handoff',
+  'decision_gate',
+  'question',
+  'heartbeat'
+] as const
+
+export type MessageType = (typeof MESSAGE_TYPES)[number]
+
+export type MessagePriority = 'normal' | 'high' | 'urgent'
+
+export type MessageDeliveryContract = 'current_delivery' | 'audit_only'
+
+export type DeliveryStatus = 'outstanding' | 'acknowledged' | 'fenced'
+
+export type DeliveryRow = {
+  id: string
+  run_id: string
+  mailbox_handle: string
+  consumer_generation: number
+  operation_id: string | null
+  operation_payload: string | null
+  message_ids: string
+  status: DeliveryStatus
+  created_at: string
+  acknowledged_at: string | null
+}
+
+export type QuestionStatus = 'pending' | 'answered' | 'closed'
+
+export type QuestionRow = {
+  message_id: string
+  run_id: string
+  dispatch_id: string
+  asker_handle: string
+  status: QuestionStatus
+  answer_message_id: string | null
+  answer_body: string | null
+  answered_by_generation: number | null
+  created_at: string
+  answered_at: string | null
+  taken_by: string | null
+  awaiting: number | null
+  closed_at: string | null
+  /** How it ended with no answer: its asker was told it went unanswered, or no one read it. */
+  told: 'unanswered' | 'dropped' | null
+}
+
+export type MessageRow = {
+  id: string
+  run_id: string
+  delivery_contract: MessageDeliveryContract
+  from_handle: string
+  to_handle: string
+  subject: string
+  body: string
+  type: MessageType
+  priority: MessagePriority
+  thread_id: string | null
+  payload: string | null
+  read: number
+  sequence: number
+  created_at: string
+  delivered_at: string | null
+  sender_pane_key: string | null
+  answer_sender_snapshot: string | null
+  reply_to: string | null
+  sender_dispatch_id: string | null
+}
+
+export type GateStatus = 'pending' | 'resolved' | 'timeout'
+
+export type DecisionGateRow = {
+  id: string
+  run_id: string
+  task_id: string
+  question: string
+  options: string
+  status: GateStatus
+  resolution: string | null
+  created_at: string
+  resolved_at: string | null
+}

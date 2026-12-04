@@ -1,9 +1,10 @@
+import { MAILBOX_TABLES_SQL } from '../messages/create-mailbox-tables-sql'
 import type Database from '../../../../sqlite/sync-database'
 import { runLifecycleWriteTransaction } from '../lifecycle-write-transaction-runner'
 import { createCoreTablesSql } from './create-core-tables-sql'
 import { createGraphTablesSql } from './create-graph-tables-sql'
 
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 2
 
 // CREATE TABLE IF NOT EXISTS won't alter existing tables; migrate atomically before bumping user_version.
 export function migrate(db: Database.Database): void {
@@ -12,11 +13,14 @@ export function migrate(db: Database.Database): void {
     if (current === SCHEMA_VERSION) {
       return
     }
-    if (current !== 0) {
+    if (current !== 0 && current !== 1) {
       throw new Error(`Unsupported orch-core schema version: ${current}`)
     }
-    db.exec(createCoreTablesSql())
-    db.exec(createGraphTablesSql())
+    if (current === 0) {
+      db.exec(createCoreTablesSql())
+      db.exec(createGraphTablesSql())
+    }
+    db.exec(MAILBOX_TABLES_SQL)
     db.pragma(`user_version = ${SCHEMA_VERSION}`)
   })
 }

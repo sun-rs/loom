@@ -1,3 +1,4 @@
+import { dropReaderlessRunQuestions } from '../questions/readerless-run-questions'
 import { runBoundToCoordinator } from '../../addressing/orchestration-caller-identity'
 import type { RunRow } from '../orchestration-records'
 import type { OrchestrationDb } from '../orchestration-db'
@@ -28,6 +29,8 @@ export function bindRun(
                updated_at = datetime('now')
            WHERE id = ?`
         ).run(previous.id)
+        dropReaderlessRunQuestions(this, previous.id)
+        this.fenceUnacknowledgedMailboxDeliveries(previous.id, `run:${previous.id}`)
       }
     }
     const sameBinding =
@@ -43,6 +46,8 @@ export function bindRun(
                updated_at = datetime('now')
            WHERE id = ?`
       ).run(coordinator.terminalHandle, coordinator.paneKey, coordinator.orcaSessionId, run.id)
+      dropReaderlessRunQuestions(this, run.id)
+      this.fenceUnacknowledgedMailboxDeliveries(run.id, `run:${run.id}`)
     } else if (currentRunCoordinatorOrcaSessionId(run) !== coordinator.orcaSessionId) {
       // The pane is still the same consumer when a session id is supplied later.
       this.db.prepare(

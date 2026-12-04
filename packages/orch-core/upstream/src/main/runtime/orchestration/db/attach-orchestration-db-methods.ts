@@ -1,3 +1,9 @@
+import { attachMessageInbox } from './messages/message-inbox'
+import { attachMessageInsert } from './messages/message-insert'
+import { attachRoleMailboxDelivery } from './messages/role-mailbox-delivery'
+import { attachStructuredMailSendStore } from './messages/structured-mail-send-store'
+import { attachQuestionThreads } from './questions/question-threads'
+import { attachDecisionGateStore } from './decision-gates/decision-gate-store'
 import { attachLifecycleTransition } from './lifecycle-transition'
 import { attachRunBinding } from './runs/run-binding'
 import { attachRunCreate } from './runs/run-create'
@@ -14,4 +20,10 @@ export function attachOrchestrationDbMethods(ctor: { prototype: object }): void 
   attachTaskStore(ctor)
   attachTaskStatusTransition(ctor)
   attachLifecycleTransition(ctor)
+  attachMessageInbox(ctor)
+  attachMessageInsert(ctor)
+  attachRoleMailboxDelivery(ctor)
+  attachStructuredMailSendStore(ctor)
+  attachQuestionThreads(ctor)
+  attachDecisionGateStore(ctor)
 }
