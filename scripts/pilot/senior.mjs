@@ -100,7 +100,9 @@ exec /usr/bin/sandbox-exec -p "$profile" /Users/sun/.local/bin/agy --settings ${
           const sessionId = sessions.get(role), deadline = Date.now() + 15_000;
           while (sessionId && !stop.aborted && Date.now() < deadline) {
             const { agent } = await client.request('getSnapshot', { sessionId, scrollbackRows: 0 });
-            if (agent?.snapshots.at(-1)?.state === 'idle' && agent.snapshots.some(snapshot => snapshot.state === 'done')) {
+            const idle = agent?.snapshots.at(-1);
+            if (idle?.state === 'idle' && agent.snapshots.some(snapshot => snapshot.state === 'done' &&
+                snapshot.turn === idle.turn && snapshot.agy?.terminal?.kind === 'completed')) {
               ledger('agy.bootstrap.completed', { role, sessionId });
               return;
             }

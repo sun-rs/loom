@@ -75,6 +75,10 @@ export function decodeAgyEntry(
   const candidate = row.status === 'DONE' &&
     (row.tool_calls === undefined || (Array.isArray(row.tool_calls) && row.tool_calls.length === 0))
     ? planner : undefined;
+  const { input_tokens: input, cache_read_tokens: cacheRead, output_tokens: output } = row;
+  const usage = [input, cacheRead, output].every((value): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+    ? { input: Number(input) + Number(cacheRead), cacheRead: Number(cacheRead), output: Number(output) } : null;
   const issue = row.type === 'SYSTEM_MESSAGE' &&
     (row.source === 'SYSTEM' || row.source === 'SYSTEM_SDK') && typeof row.content === 'string'
     ? classifyAgyNotice(row.content) : null;
@@ -82,6 +86,7 @@ export function decodeAgyEntry(
   return {
     ...base,
     kind: 'link',
+    ...(row.type === 'PLANNER_RESPONSE' && row.source === 'MODEL' ? { usage } : {}),
     parentId: step > 0 ? `step:${step - 1}` : null,
     agy: { step, ...(candidate ? { candidate } : {}), ...(issue ? { issue } : {}) },
   };
@@ -166,6 +171,7 @@ export function resolveAgyEnd(evidence: NativeTurnEvidence): DerivedNativeEnd | 
 /** Structurally compatible with TUI-RUNTIME-1. Its owner supplies reconciled NativeTurnEvidence. */
 export const agyProfile: TuiProfile = {
   id: 'agy',
+  nativeUsageSource: 'agy-transcript-jsonl',
   matchesTranscriptPath(path, binding) {
     const name = basename(path);
     return binding.profile === 'agy' && (name === 'transcript_full.jsonl' || name === 'transcript.jsonl');

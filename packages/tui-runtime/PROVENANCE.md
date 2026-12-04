@@ -94,3 +94,7 @@ CUBE-CLAUDE-FIX-2 参照 Orca `claude-terminal-interrupt.ts` 的终端标题确�
 | `fixtures/claude-2.1.331-interrupted.jsonl` | 裁剪（实录） | 同一会话的长回复后缀，保留父链、原生中断字段和文本标记，替换身份和其他正文。 |
 | `fixtures/claude-2.1.331-consecutive.jsonl` | 裁剪（实录） | `cube-live/claude2/run-1` 原生转录的前两轮，保留类型、父链、提交时间、终稿和尾部元数据。用替身 ID 与正文，省去附件及请求载荷。回放宿主时间取自同次 Hist。 |
 | `fixtures/recorded-oar-claude.ndjson` | 原样 | `exp-relay/agent-activity/test/fixtures/recorded-oar-claude.ndjson`。 |
+
+## PILOT-FIX-1 可信 Hist 帧
+
+`src/pty-host.ts`、`src/session-evidence.ts` 记录绑定审批与用量事实，`src/profile.ts` 接受原生来源，`src/session.ts` 识别可靠的 agy 清稿收据。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)

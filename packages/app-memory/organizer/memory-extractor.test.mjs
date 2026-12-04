@@ -1767,3 +1767,16 @@ test('invariant [retry] an unavailable stage executor retains the window for the
   await completeStageGate(f, leader, 'AVAILABLE-STAGE');
   assert.deepEqual(sent.flatMap(({ history }) => history.map(({ reply }) => reply)), ['Keep this stage history pending.']);
 });
+
+test('pilot trims an oversized recorded turn before one metered extraction', async t => {
+  const f = fixture(t, { config: { limits: { maxInputBytes: 5200, maxInputTokens: 2000, maxOutputTokens: 512 } } });
+  const leader = await f.spawn('leader', '保留用户目标 ' + '界'.repeat(2400));
+  await f.finish(leader, '已确定两个候选 ' + '结'.repeat(1800));
+  assert.equal(f.requests.length, 1);
+  assert.ok(Buffer.byteLength(f.requests[0].raw) + 32 <= 2000);
+  assert.equal(JSON.parse(f.requests[0].raw).max_tokens, 512);
+  assert.match(f.requests[0].raw, /保留用户目标/);
+  assert.match(f.requests[0].raw, /已确定两个候选/);
+  assert.equal(f.cost().memoryExtractor.calls, 1);
+  assert.ok(f.cost().memoryExtractor.tokens > 0);
+});

@@ -10,7 +10,8 @@ export function createHolderAgentPromptPort(
   submit: () => Promise<PtyEffect>,
   skip: (stage: WriteStage, reason: string) => Promise<WriteReceipt>,
   checkNow: () => string | null,
-  text: string
+  text: string,
+  recoverExact = false
 ) {
   return {
     async beforeWrite() {
@@ -32,6 +33,12 @@ export function createHolderAgentPromptPort(
       const effect = await submit()
       if (effect.kind === 'refused') await skip('submit', effect.reason)
     },
-    recordSubmitHold: (reason: string) => skip('submit', reason)
+    async recordSubmitHold(reason: string) {
+      if (recoverExact && reason === 'submit_preflight_failed' && !checkNow() && await inspectDraft(text) === 'exact') {
+        const effect = await submit()
+        if (effect.kind !== 'refused') return
+      }
+      await skip('submit', reason)
+    }
   }
 }

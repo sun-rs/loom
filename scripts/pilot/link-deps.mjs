@@ -1,11 +1,10 @@
-import { existsSync, lstatSync, mkdirSync, readlinkSync, readdirSync, realpathSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readlinkSync, readdirSync, realpathSync, symlinkSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { integration } from './config.mjs';
 
-// Recreate only package links. Third-party modules and identical holder builds
-// are reused from the checked-out integration worktree.
+// Reuse third-party modules. Build local runtime entry points from this worktree.
 const worktree = fileURLToPath(new URL('../../', import.meta.url));
 const packages = join(integration, 'packages');
 const revision = execFileSync('/usr/bin/git', ['--no-optional-locks', '-C', integration, 'rev-parse', 'HEAD'], {
@@ -33,7 +32,13 @@ for (const pkg of readdirSync(packages)) {
   const source = join(packages, pkg), local = join(worktree, 'packages', pkg);
   if (!existsSync(local)) continue;
   if (existsSync(join(source, 'node_modules'))) deps(join(source, 'node_modules'), join(local, 'node_modules'));
-  if (!['app-roles', 'app-memory', 'cube'].includes(pkg) && existsSync(join(source, 'dist'))) {
-    for (const entry of readdirSync(join(source, 'dist'))) link(join(source, 'dist', entry), join(local, 'dist', entry));
+}
+for (const name of ['pty-holder', 'orch-core']) {
+  const cwd = join(worktree, 'packages', name);
+  const dist = join(cwd, 'dist');
+  for (const entry of existsSync(dist) ? readdirSync(dist) : []) {
+    const output = join(dist, entry);
+    if (lstatSync(output).isSymbolicLink()) unlinkSync(output);
   }
+  execFileSync(process.execPath, ['build.mjs'], { cwd, stdio: 'inherit' });
 }

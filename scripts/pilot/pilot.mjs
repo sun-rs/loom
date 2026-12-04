@@ -123,8 +123,10 @@ function summarize() {
   const { stdout } = lastStatus;
   const info = app.status();
   const usage = app.usage();
-  const view = `${project}  ${new Date().toISOString()}\n${stdout}` + usage.byRole.map(row =>
-    `${row.role} · 回合 ${row.turns} · 请求 ${row.requests ?? '未知'} · token ${row.rawTokens ?? '未知'}`).join('\n') + '\n';
+  const pyramid = [['角色', '回合', '请求', '含缓存', '扣除缓存读'], ...usage.byRole.map(row =>
+    [row.role, row.turns, row.requests, row.rawTokens, row.uncachedTokens])];
+  const view = `${project}  ${new Date().toISOString()}\n${stdout}` +
+    pyramid.map(row => row.map(value => value ?? '未知').join('\t')).join('\n') + '\n';
   writeFileSync(statusPath + '.tmp', view);
   renameSync(statusPath + '.tmp', statusPath);
   return { info, usage };

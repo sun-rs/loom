@@ -10,7 +10,10 @@ import { OrchestrationDb, connectStructuredMail, sessionMailTaker } from '../../
 import { cubeMailTransport } from '../../packages/orch-delivery/index.mjs';
 import { DaemonClient, getDaemonSocketPath, getDaemonTokenPath } from '../../packages/pty-holder/dist/index.js';
 import { classifyAgyScreen } from '../../packages/tui-runtime-agy/src/agy/screen.ts';
-import { decodeAgyEntry } from '../../packages/tui-runtime-agy/src/agy/profile.ts';
+import { agyProfile } from '../../packages/tui-runtime-agy/src/agy/profile.ts';
+import { readTranscript } from '../../packages/tui-runtime/src/transcript.ts';
+import { sameBinding } from '../../packages/tui-runtime/src/pty-host.ts';
+import { recoveredTurn } from './recovery-evidence.mjs';
 import { project, workspace, limits } from './config.mjs';
 
 const [messageId, inputId] = process.argv.slice(2);
@@ -48,7 +51,8 @@ const proof = inputRow?.body.body.native.evidence;
 const write = records.findLast(row => row.body.body?.type === 'tui/input' &&
   row.body.body.native?.evidence?.inputId === inputId)?.body.body.native.evidence.write;
 requireProof(proof && proof.digest === digest(frozen.prompt) && write?.paste.outcome === 'full' &&
-  write.submit.outcome === 'zero' && write.submit.reason === 'submit_preflight_failed', 'Submit-only recovery is not proven');
+  write.submit.outcome === 'zero' && ['submit_preflight_failed', 'submit_preflight_failed_draft_unconfirmed',
+    'submit_composer_or_fence_changed'].includes(write.submit.reason), 'Submit-only recovery is not proven');
 const expected = [proof.marker, ...frozen.prompt.split('\n')];
 const expectedBytes = Buffer.from(expected.join('\n'));
 requireProof(expected.every(line => line === line.trimEnd()), 'Rendered draft cannot prove trailing whitespace');
@@ -59,73 +63,65 @@ for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => shutdown.ab
 let recoveryStore, extraHistory, secondary, stopMail, core, watchMail;
 try {
   await client.ensureConnected();
-  let pane;
-  const take = sessionId => client.request('getSnapshot', { sessionId, scrollbackRows: 0, visibleProjection: true });
-  for (const candidate of (await client.request('listSessions')).sessions) {
-    const { agent } = await take(candidate.sessionId);
-    if (agent?.binding?.nativeId === binding.nativeId) { pane = candidate; break; }
-  }
-  requireProof(pane?.isAlive && pane.cwd === workspace && pane.pid !== 26721, 'Unexpected native session');
-  const attached = await client.request('createOrAttach', {
-    sessionId: pane.sessionId, attachOnly: true, cols: 240, rows: 30,
-  });
+  const { address: sessionId, pid } = proof.snapshot.binding;
+  const take = () => client.request('getSnapshot', { sessionId, scrollbackRows: 0, visibleProjection: true });
+  const pane = (await client.request('listSessions')).sessions.find(row => row.sessionId === sessionId);
+  requireProof(pane?.isAlive && pane.cwd === workspace && pane.pid === pid && pid !== 26721, 'Unexpected native session');
+  const attached = await client.request('createOrAttach', { sessionId, attachOnly: true, cols: pane.cols, rows: pane.rows });
   requireProof(!attached.isNew && attached.pid === pane.pid, 'Attachment replaced the native session');
+  const observe = async () => {
+    const view = await take();
+    const transcript = realpathSync(view.agent.path);
+    requireProof(sameBinding(view.agent.binding, proof.snapshot.binding) &&
+      transcript.startsWith(runtimeDir + '/'), 'Native recovery binding changed');
+    const batch = await readTranscript(transcript, view.agent.binding, agyProfile, proof.watermark);
+    return { ...view, transcript, batch };
+  };
   const prove = async () => {
-    const { agent, snapshot } = await take(pane.sessionId);
+    const { agent, snapshot, batch } = await observe();
     const lines = snapshot.visibleProjection.lines;
     const rootLine = lines.findIndex(line => line.startsWith('> ' + proof.marker));
     const current = agent.snapshots.at(-1);
-    const transcript = realpathSync(agent.path);
     const visible = lines.slice(rootLine, rootLine + expected.length);
     const bytes = Buffer.from(visible.map(line => line.slice(2).trimEnd()).join('\n'));
-    requireProof(agent.binding.nativeId === binding.nativeId && agent.binding.profile === 'agy' &&
-      current.state === 'idle' && current.turn === proof.snapshot.turn && classifyAgyScreen(lines).kind === 'composer',
+    requireProof(current.state === 'idle' && current.turn === proof.snapshot.turn && classifyAgyScreen(lines).kind === 'composer',
       'Native composer fence changed');
     requireProof(rootLine >= 0 && visible[0].startsWith('> ') && visible.slice(1).every(line => line.startsWith('  ')) &&
       /^─{8}/.test(lines[rootLine + expected.length] ?? '') && bytes.equals(expectedBytes),
       'Exact draft bytes cannot be proven');
-    requireProof(transcript.startsWith(runtimeDir + '/'), 'Transcript escaped the Pilot runtime');
-    const data = readFileSync(transcript);
-    requireProof(data.length === proof.watermark.end && !data.includes(inputId), 'Native transcript advanced before recovery');
-    return { agent, snapshot, transcript, offset: data.length };
+    requireProof(batch && !batch.trailing && batch.watermark.end === proof.watermark.end, 'Native transcript advanced before recovery');
+    return { snapshot };
+
   };
 
-  const first = await prove();
+  const { transcript } = await observe();
   recoveryStore = openStore(join(root, 'recovered-draft-hist.sqlite'), false);
   const append = detail => recoveryStore.append(binding, new Date().toISOString(), [{
-    source: 'native-pointer', body: { inputId, messageId, path: first.transcript, ...detail },
+    source: 'native-pointer', body: { inputId, messageId, path: transcript, ...detail },
   }]);
   const claim = { inputId, byteLength: expectedBytes.length, sha256: digest(expectedBytes), cursor: inputRow.cursor };
-  writeFileSync(join(root, 'draft-submit-' + inputId + '.json'), JSON.stringify(claim) + '\n', { flag: 'wx', mode: 0o600 });
-  const before = await prove();
-  requireProof(before.snapshot.outputSequence === first.snapshot.outputSequence && Date.now() < deadline, 'Composer output fence moved');
-  append({ action: 'verified-submit-intent', offset: first.offset, ...claim });
-  log('verified-draft', claim);
-  await client.request('write', {
-    sessionId: pane.sessionId, data: before.snapshot.modes.kittyKeyboardFlags & 8 ? '\x1b[13u' : '\r',
-  });
-  append({ action: 'owner-submit-ack', offset: first.offset });
-  log('submit-ack');
+  const claimPath = join(root, 'draft-submit-' + inputId + '.json');
+  if (existsSync(claimPath)) {
+    requireProof(JSON.stringify(JSON.parse(readFileSync(claimPath, 'utf8'))) === JSON.stringify(claim), 'Frozen recovery claim changed');
+  } else {
+    const first = await prove();
+    writeFileSync(claimPath, JSON.stringify(claim) + '\n', { flag: 'wx', mode: 0o600 });
+    const before = await prove();
+    requireProof(before.snapshot.outputSequence === first.snapshot.outputSequence && Date.now() < deadline, 'Composer output fence moved');
+    append({ action: 'verified-submit-intent', offset: proof.watermark.end, ...claim });
+    log('verified-draft', claim);
+    await client.request('write', {
+      sessionId, data: before.snapshot.modes.kittyKeyboardFlags & 8 ? '\x1b[13u' : '\r',
+    });
+    append({ action: 'owner-submit-ack', offset: proof.watermark.end });
+    log('submit-ack');
+  }
 
   let completed;
   while (!shutdown.signal.aborted && Date.now() < deadline && !existsSync(join(root, 'final.json'))) {
-    const { agent } = await take(pane.sessionId);
-    const bytes = readFileSync(first.transcript);
-    const tail = bytes.subarray(first.offset).toString();
-    const rows = tail.trimEnd().split('\n').filter(Boolean).flatMap(line => {
-      try { return [JSON.parse(line)]; } catch { return []; }
-    });
-    const position = proof.watermark;
-    const inputs = rows.map(row => decodeAgyEntry(row, position, agent.binding)).filter(entry => entry?.kind === 'input');
-    if (inputs.length > 1 || (inputs.length === 1 && inputs[0].text !== expectedBytes.toString()))
-      throw new Error('Native transcript root does not match the submitted draft');
-    if (inputs.length === 1 && agent.snapshots.at(-1)?.state === 'idle' && agent.snapshots.at(-1)?.turn > proof.snapshot.turn) {
-      const end = agent.snapshots.findLast(snap => snap.agy?.terminal?.inputStep === inputs[0].sequence);
-      if (end?.agy.terminal.kind === 'completed') {
-        completed = { start: inputs[0], end, offset: bytes.length };
-        break;
-      }
-    }
+    const { agent, batch } = await observe();
+    completed = recoveredTurn(batch, agent.snapshots, proof.snapshot, expectedBytes.toString());
+    if (completed) break;
     await delay(200);
   }
   requireProof(completed, 'Native completion did not reconcile');
@@ -139,9 +135,9 @@ try {
       'Original structured delivery changed during recovery');
     for (const type of ['mail.received', 'turn.started', 'turn.completed']) core.events.append({
       eventId: JSON.stringify([type, messageId, inputId]), type, objectId: messageId, runId,
-      dispatchId: message.sender_dispatch_id, attemptId: inputId, openId: binding.openId,
+      dispatchId: message.sender_dispatch_id, attemptId: inputId, openId: binding.openId, generation: frozen.generation,
       to: { runtime: binding.runtime, nativeId: binding.nativeId },
-      at: type === 'turn.completed' ? Date.now() : completed.start.observedAt ?? Date.now(),
+      at: (type === 'turn.completed' ? completed.end.observedAt : completed.start.observedAt) ?? Date.now(),
       ...(type === 'turn.completed' && { status: 'completed' }),
       evidence: { openId: binding.openId, inputId, histPath: join(root, 'recovered-draft-hist.sqlite'),
         nativeStartStep: completed.start.sequence, nativeEndStep: completed.end.agy.terminal.finalStep },
@@ -153,6 +149,12 @@ try {
   // The original OAR open still contains its immutable zero-submit observation.
   // Reopen observation for normal mailbox delivery, retaining the native session
   // and the app's original Leader/card identity. The old holder stays live.
+  while (!shutdown.signal.aborted && Date.now() < deadline && !existsSync(join(root, 'final.json'))) {
+    const { agent } = await observe();
+    if (agent.snapshots.at(-1)?.state === 'idle') break;
+    await delay(200);
+  }
+  requireProof(!shutdown.signal.aborted && Date.now() < deadline && !existsSync(join(root, 'final.json')), 'Mailbox observation window closed');
   extraHistory = openHist(join(root, 'recovery-mail-hist.sqlite'));
   const cube = cubeRuntimes({ history: extraHistory, tui: () => ({ runtimeDir, agent: 'agy' }) });
   let key;

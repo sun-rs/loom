@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createOwnerInputFactory, createWritePort, readClaudeScreenState, readActionReceipts, ReceiptLedger } from '@loom/pty-holder-write'
+import { createOwnerInputFactory, createWritePort, readAgyApproval, readClaudeScreenState, readActionReceipts, ReceiptLedger } from '@loom/pty-holder-write'
 import type { PtySnapshot } from '@loom/pty-holder-protocol/pty-host-contract'
 import type { OwnerWriteFactory, OwnerWriteSession } from '@loom/pty-holder-protocol/write-port'
 import { DAEMON_EXIT_ENDPOINT_OCCUPIED, DaemonEndpointUnavailableError } from './endpoint/publication/daemon-endpoint-ownership'
@@ -50,7 +50,7 @@ export async function serve(runtimeDir: string, options: HolderServeOptions = {}
   let receipts: ReceiptLedger | undefined
   let defaultFactory: ReturnType<typeof createOwnerInputFactory> | undefined
   const getReceipts = () => receipts ??= new ReceiptLedger(join(runtimeDir, 'write-receipts.sqlite'))
-  const readAgent = createManagedState(runtimeDir, launchNonce, readClaudeScreenState)
+  const readAgent = createManagedState(runtimeDir, launchNonce, readClaudeScreenState, readAgyApproval)
   const factory: OwnerWriteFactory = options.ownerInputFactory ?? ((session, manualInputHeld) => {
     if (!defaultFactory) {
       defaultFactory = createOwnerInputFactory({ receipts: getReceipts(), readAuthority: options.readAuthority ?? (source => {

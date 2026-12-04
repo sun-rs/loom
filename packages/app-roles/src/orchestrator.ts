@@ -82,7 +82,7 @@ type Scope = { project: string; runId?: string; dispatchId?: string; taskId?: st
 export type RoleBinding = Readonly<{ id: string; role: Role; project: string; runId?: string; key: Key; generation: string }>;
 type Research = ReturnType<typeof researchSandbox> & { taskId: string };
 type Active = { binding: RoleBinding; caller: Caller; session: Session; input: ReturnType<typeof businessInput>;
-  research?: Research; consumerGeneration?: number; stopReady?: () => void };
+  research?: Research; consumerGeneration?: number; stopReady?: () => void; stopApproval?: () => void };
 type TuiOptions = ReturnType<NonNullable<CubeOptions['tui']>>;
 type Pending = { keys: Key[]; ready: PromiseWithResolvers<boolean>; launch?: TuiOptions };
 type Checkout = { cwd: string; writePaths: readonly string[] };
@@ -289,6 +289,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
   async function release(entry: Active) {
     assertReleasable(entry);
     entry.stopReady?.();
+    entry.stopApproval?.();
     sessions!.unbind(entry.caller);
     await entry.session.dispose();
     active.delete(entry.binding.id);
@@ -337,7 +338,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         { runtimeDir, agent, ...(agyLaunch ? { ...agyLaunch, executable: [...agyLaunch.executable, ...permissionArgs] } :
           { executable: ['/Users/sun/.local/bin/claude'] }) } : undefined };
       if (research && pending.launch) Object.assign(pending.launch, { launchPrefix: research.prefix, agyDataDir: research.artifacts });
-      let session: Session | undefined;
+      let session: Session | undefined, stopApproval: (() => void) | undefined;
       try {
         session = await opening.run(pending, async () => {
           if (typeof open === 'function') return open(selection);
@@ -376,10 +377,31 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         const target = sessions!.resolveTarget(key, { openId: key.openId });
         if (closing || target.kind !== 'live' || target.target.session.rawEvents !== session.rawEvents || [...active.values()].some(entry => entry !== prior &&
             dispatchSessionAddress(entry.binding.key) === dispatchSessionAddress(key))) throw new Error('Runtime observation is unavailable');
+        if (isTuiSession(session) && app.oa) {
+          const decisions = new Map<string, string>();
+          stopApproval = session.rawEvents(event => {
+            if (event.kind !== 'frame' || event.sessionId !== key.nativeId || event.agentPath.length) return;
+            const native = event.body.native as { openId?: string; evidence?: { requestId: string; summary?: string; rootTurnId?: number } } | null;
+            if (native?.openId !== key.openId || !native.evidence?.requestId) return;
+            const { requestId, summary, rootTurnId } = native.evidence;
+            if (event.body.type === 'tui/approval' && summary && approvalCurrent()) {
+              decisions.set(requestId, app.oa!.add({ owner: approved.authority, type: 'decision', delayMs: 1000, dedupeKey: requestId,
+                subject: `${role} / ${key.nativeId} / ${rootTurnId} · 原生审批 · ${summary}` }).id);
+            } else if (event.body.type === 'tui/approval-closed' && decisions.has(requestId)) {
+              app.oa!.done(decisions.get(requestId)!, '原生审批提示已关闭');
+              decisions.delete(requestId);
+            }
+          }, { sessionId: key.nativeId, afterSeq: -1 });
+        }
         const business = businessInput(role, key.runtime, history.read({ key }));
         if (input.trim()) beforePrompt?.({ id, role }, generation);
         const sent = input.trim() && await session.prompt(business.format(input, generation), { inputId: generation, origin: { kind: 'notification' } });
         if (closing || (sent && sent.kind !== 'accepted')) throw new Error('Role startup was not accepted');
+        if (sent && isTuiSession(session)) {
+          const end = await session.awaitTurnEnd(sent.seq, generation, 45_000);
+          if (end.kind !== 'ended' || end.outcome.kind !== 'completed') throw new Error('Role startup did not complete natively');
+          await awaitNativeIdle(session);
+        }
         if (!approvalCurrent()) throw new Error('Project approval is stale');
         if (prior) await release(prior);
         if (closing) throw new Error('App closed during role startup');
@@ -411,11 +433,12 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
           queueMicrotask(ready);
         }
         active.set(id, entry);
+        entry.stopApproval = stopApproval;
         if (identity) admittedTui.set(id, { scope, nativeId: key.nativeId, identity });
         else admittedTui.delete(id);
         pending.ready.resolve(true);
         return caller;
-      } catch (error) { await session?.dispose(); throw error; }
+      } catch (error) { stopApproval?.(); await session?.dispose(); throw error; }
       finally { pending.ready.resolve(false); }
     });
   }
@@ -578,7 +601,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     try { await transport.close(); }
     finally { const entries = [...active.values()]; active.clear();
       try { meter.close(); } finally {
-        await Promise.all(entries.map(({ session, stopReady }) => { stopReady?.(); return session.dispose(); }));
+        await Promise.all(entries.map(({ session, stopReady, stopApproval }) => { stopReady?.(); stopApproval?.(); return session.dispose(); }));
       }
     }
   })() });

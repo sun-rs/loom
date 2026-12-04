@@ -15,3 +15,7 @@ Orca 固定提交 `665ee162a15a52f8238d81194b4689cdb9895ab6`。MIT 许可和版�
 | `package-lock.json` | 生成 | npm 锁定依赖。 |
 | `tsconfig.json` | 胶水 | Cube 严格类型检查设置。 |
 | `PROVENANCE.md` | 胶水 | 固定来源与逐文件记录。 |
+
+## PILOT-FIX-1 清稿回执胶水
+
+`channel.mjs` 将全写 paste、Enter 零写并已核验清稿的结果接到既有发送失败结算。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)

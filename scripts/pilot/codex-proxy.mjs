@@ -4,6 +4,7 @@ import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { codex, codexModel, limits } from './config.mjs';
+import { pilotRpcRefusal } from './codex-policy.mjs';
 
 const cwd = process.cwd();
 const state = JSON.parse(readFileSync(join(cwd, '.pilot-worker.json'), 'utf8'));
@@ -36,8 +37,6 @@ function book() {
 const send = row => backend.stdin.write(JSON.stringify(row) + '\n');
 const emit = row => process.stdout.write(JSON.stringify(row) + '\n');
 const refusal = (id, message) => emit({ id, error: { code: -32602, message } });
-const allowed = new Set(['initialize', 'initialized', 'thread/start', 'thread/read', 'thread/queue/add',
-  'turn/start', 'turn/interrupt', 'thread/unsubscribe', 'account/rateLimits/read']);
 let verified = false, used = 0, openId, thread;
 const accountId = 'pilot-account-admission';
 const held = [];
@@ -48,16 +47,11 @@ backend.once('error', () => process.exit(1));
 backend.once('exit', code => { clearTimeout(timer); process.exitCode = code ?? 1; process.stdin.destroy(); });
 
 function admit(row) {
-  const { id, method, params = {} } = row;
+  const { id, method } = row;
   if (method === undefined) return;
-  if (!allowed.has(method)) return id === undefined ? undefined : refusal(id, 'RPC is outside the pilot allowlist');
-  if (method === 'thread/start') {
-    if (openId !== undefined || params.cwd !== cwd || params.model !== codexModel) return refusal(id, 'Pilot thread cwd or Sol model mismatch');
-    openId = id;
-  }
-  if ((method === 'turn/start' || method === 'thread/queue/add') && (params.threadId !== thread || !thread ||
-    params.model && params.model !== codexModel || params.effort && params.effort !== 'medium' || !book()))
-    return refusal(id, 'Pilot thread, model, reasoning effort or budget mismatch');
+  const error = pilotRpcRefusal(row, { thread, opened: openId !== undefined, cwd, model: codexModel, book });
+  if (error) return id === undefined ? undefined : refusal(id, error);
+  if (method === 'thread/start') openId = id;
   send(row);
 }
 const input = createInterface({ input: process.stdin });

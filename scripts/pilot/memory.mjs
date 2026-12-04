@@ -79,7 +79,7 @@ export function createPilotMemory({ storageDir, project, app, history, log }) {
     if (next === signature) return;
     signature = next;
     metrics = await memory.extract({ rows, readTurns: row => turns.get(row.addr) ?? [], messages, events,
-      config: { model, limits: { dailyCalls: limits.memoryCalls, dailyTokens: limits.memoryTokens, maxInputBytes: 5200 } } });
+      config: { model, limits: { dailyCalls: limits.memoryCalls, dailyTokens: limits.memoryTokens, maxInputBytes: 5200, maxInputTokens: 2000, maxOutputTokens: 512 } } });
     log('memory.tick', { calls: metrics.calls, stageCalls: metrics.stageCalls, stopped: metrics.stopped });
   }
   const process = () => pending ??= tick().catch(error => log('memory.error', { error: error.code ?? error.name }))

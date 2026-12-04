@@ -1051,3 +1051,7 @@ Super 追加 63 批准 Orca 发送方法与提示词编排的整文件复制裁�
 | `upstream/src/shared/native-chat/transcript/turns/native-chat-turn-membership.ts` | 已删除 | `src/shared/native-chat/transcript/turns/native-chat-turn-membership.ts` | 342 |
 | `upstream/src/shared/native-chat/transcript/turns/native-chat-turn-row-attribution.ts` | 已删除 | `src/shared/native-chat/transcript/turns/native-chat-turn-row-attribution.ts` | 46 |
 | `upstream/src/shared/terminal/input/image-paste-following-text.ts` | 已删除 | `src/shared/terminal/input/image-paste-following-text.ts` | 27 |
+
+## PILOT-FIX-1 原生审批与补交接线
+
+`managed/state.ts`、`service.ts` 接入既有权限框识别和 hook；`orca-pty-host.ts`、`holder-agent-prompt-port.ts` 复用当前围栏及既有的提交收据。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)

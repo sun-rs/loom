@@ -112,3 +112,7 @@ CUBE-CLAUDE-FIX-3 采用 Orca `833d887e` 的 `runtime-worktree-startup-readiness
 
 - `upstream/src/shared/terminal/input/terminal-cursor-line-context.ts`
 - `upstream/src/shared/terminal/input/terminal-grid-cursor-line-context.ts`
+
+## PILOT-FIX-1 审批摘要和清稿复用
+
+`screen-draft.ts`、`index.ts` 使用 Orca 已复制的 agy 权限框判定。 `owner-input.ts` 将已有 Claude 清稿和空 composer 复核接到 agy。 [逐项胶水统计](../../scripts/pilot/PROVENANCE.md)

@@ -28,6 +28,13 @@ export function readClaudeScreenState({ lastTitle = '', visibleProjection: { lin
   if (claudeIdle.some(matches => matches(lastTitle))) return 'idle'
 }
 
+export function readAgyApproval({ visibleProjection }: TerminalVisibleProjectionSnapshot): string | undefined {
+  const lines = restoreProjectedComposerDraft(visibleProjection.lines, visibleProjection.draft)
+  if (!showsAntigravityPermissionPrompt(lines)) return
+  const heading = lines.findLastIndex(line => line.trim() === 'Requesting permission for:')
+  return (heading < 0 ? undefined : lines[heading + 1]?.trim()) || 'agy 工具权限请求'
+}
+
 export type ScreenDraft =
   | { kind: 'draft'; text: string }
   | { kind: 'blocked' | 'unknown' }

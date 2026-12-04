@@ -18,9 +18,11 @@ const unknown = /** @type {const} */ ({ kind: 'unknown' });
 
 /** @param {string} runtime @param {Refusal} refusal @returns {Transport} */
 function rejected(runtime, { code, reason, native }) {
-  const proof = /** @type {{code?: unknown; write?: {paste?: {outcome?: string}; submit?: {outcome?: string}}}} */ (native);
+  const proof = /** @type {{code?: unknown; write?: {paste?: {outcome?: string}; submit?: {outcome?: string; reason?: string}}}} */ (native);
   const codex = runtime === 'codex' || runtime === 'codex-hosted';
   const zero = proof?.write?.paste?.outcome === 'zero' && proof?.write?.submit?.outcome === 'zero';
+  if (proof?.write?.paste?.outcome === 'full' && proof.write.submit?.outcome === 'zero' &&
+      proof.write.submit.reason === 'submit_preflight_failed_draft_cleared') return { kind: 'absent', reason, retryable: false };
   if (zero) return { kind: 'absent', reason, retryable: true };
   if (!proof?.write && (code === 'busy' || code === 'unsupported' ||
       (code === 'runtime_refused' && codex && typeof proof?.code === 'number'))) {
@@ -219,9 +221,11 @@ export function inputEvidence(evidence, attempt, proof) {
   if (evidence?.inputId !== attempt.inputId || evidence.requestOpenId !== attempt.baseline.openId) return;
   const started = evidence.receipt && evidence.stages?.includes('turn_started') ? proof : undefined;
   return {
-    accepted: evidence.stages?.includes('input_accepted') ? proof : undefined,
+    accepted: evidence.state !== 'refused' && evidence.stages?.includes('input_accepted') ? proof : undefined,
     observed: started, started,
-    refusal: evidence.state === 'refused' && evidence.enter === 'not_sent' && !evidence.written
+    refusal: evidence.state === 'refused' && evidence.reason === 'submit_preflight_failed_draft_cleared'
+      ? /** @type {const} */ ({ kind: 'absent', reason: evidence.reason, retryable: false })
+      : evidence.state === 'refused' && evidence.enter === 'not_sent' && !evidence.written && !evidence.stages?.includes('input_accepted')
       ? /** @type {const} */ ({ kind: 'absent', reason: evidence.reason ?? 'holder_refused', retryable: true }) : undefined,
   };
 }
