@@ -17,6 +17,11 @@ const approval: ProjectApproval = { project, charterSha256, candidate: appP1Cand
 const currentCharterSha256 = () => charterSha256;
 const address = (nativeId: string) => ({ runtime: 'codex', nativeId });
 type Agent = ReturnType<typeof scriptedSession>;
+const cardTemplate = (dir: string, goal = '验证证据') => JSON.stringify({
+  goal, permissions: '只在临时工作树内施工', lineBudget: 0, commit: '不提交', tests: '首检',
+  red: '不匹配时拒绝', green: '匹配时通过', acceptance: '核对原派发状态', prerequisites: '无',
+  artifacts: [join(dir, 'evidence.log')],
+});
 
 function fakeCube(history: ReturnType<typeof openHist>) {
   const cube = cubeRuntimes({ history });
@@ -228,7 +233,7 @@ test('runs the card CLI with a fake runtime and durable dispatches, checks, hand
     assert.equal(output.exitCode, data.error ? 1 : 0, String(output.stdout));
     return data;
   };
-  const start = (id: string, spec = '验证证据') => ['start', id, '--spec', spec, '--path', join(dir, `${id}.md`),
+  const start = (id: string, goal?: string) => ['start', id, '--spec', cardTemplate(dir, goal), '--path', join(dir, `${id}.md`),
     '--cwd', dir, '--base', base, '--write-path', dir];
   assert.equal((await cli(leader, ...start('CARD'))).state, 'open');
   let refusal = true;
@@ -239,7 +244,7 @@ test('runs the card CLI with a fake runtime and durable dispatches, checks, hand
       return { kind: 'rejected', code: 'busy', reason: 'zero write' };
     }
   } });
-  const openWorker = () => app.roles.start({ id: 'builder', role: 'worker', runId: run.id }, () => app.open(agent));
+  const openWorker = (session = agent) => app.roles.start({ id: 'builder', role: 'worker', runId: run.id }, () => app.open(session));
   let worker = await openWorker();
   const [first, replay] = await Promise.all([cli(leader, ...start('CARD')), cli(leader, ...start('CARD'))]);
   const current = first.dispatchId ?? replay.dispatchId;
@@ -308,7 +313,23 @@ test('runs the card CLI with a fake runtime and durable dispatches, checks, hand
   assert.ok((await cli(worker, ...report('LATE', stale.dispatchId, receipt.replace('CARD', 'LATE')))).error);
   assert.equal(app.core.getTask('LATE')?.status, 'dispatched');
   assert.equal((await cli(worker, 'check')).checked, true);
-  assert.equal((await cli(worker, ...report('LATE', fresh.dispatchId, receipt.replace('DONE CARD', 'FAILED LATE')))).taskStatus, 'failed');
+  const failed = report('LATE', fresh.dispatchId, receipt.replace('DONE CARD', 'FAILED LATE'));
+  const verifiedWorker = worker;
+  await app.shutdown();
+  app = boot();
+  leader = await openLeader();
+  worker = await openWorker(scriptedSession('builder', { complete: true }));
+  assert.notEqual(worker.key.openId, verifiedWorker.key.openId);
+  assert.equal((await cli(leader, 'show', 'LATE')).checked, false);
+  assert.ok((await cli(worker, ...failed)).error);
+  assert.ok((await cli(verifiedWorker, ...failed)).error);
+  assert.equal(app.core.getTask('LATE')?.status, 'dispatched');
+  assert.equal(app.core.getDispatchContext('LATE')?.status, 'dispatched');
+  await app.shutdown();
+  app = boot();
+  leader = await openLeader();
+  worker = await openWorker();
+  assert.equal((await cli(worker, ...failed)).taskStatus, 'failed');
 
   const unknown = await cli(leader, ...start('UNCERTAIN'));
   assert.equal(unknown.state, 'needs-verification');
@@ -329,6 +350,99 @@ test('runs the card CLI with a fake runtime and durable dispatches, checks, hand
   effective = charterSha256;
   assert.ok((await cli(leader, ...start('STALE'))).error);
   assert.deepEqual(errors, []);
+});
+
+test('freezes the card template and admits at most five open cards across Runs', { timeout: 8000 }, async t => {
+  const dir = realpathSync(mkdtempSync('/tmp/loom-app-wip-'));
+  const git = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '--initial-branch=fixture');
+  git('-c', 'user.name=Card fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'baseline', '--allow-empty');
+  const base = git('rev-parse', 'HEAD');
+  const errors: unknown[] = [];
+  const onError = (error: unknown) => errors.push(error);
+  const history = openHist(join(dir, 'hist.sqlite'));
+  const { cube, open } = fakeCube(history);
+  const app = createLoomApp({ project, approval, currentCharterSha256, cube, history,
+    workerCheckout: () => ({ cwd: dir, writePaths: [dir] }), delivery: { db: join(dir, 'orch.sqlite'), onError },
+    oa: { directory: dir, sender: address('lead-review'), cards: {}, onError } });
+  t.after(async () => {
+    try { await app.close(); assert.deepEqual(errors, []); }
+    finally { history.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+  const store = app.oa!.cards!;
+  const input = (id: string, spec = cardTemplate(dir)) => ({
+    id, cwd: dir, path: join(dir, `${id}.md`), base, 'write-path': [dir], spec,
+  });
+  async function run(name: string, agent?: Agent) {
+    const { id: runId } = app.core.createRun({ objective: name });
+    const slot = `lead-${name}`;
+    const leader = await app.roles.start({ id: slot, role: 'leader', runId }, () => open(scriptedSession(slot, { complete: true })));
+    const worker = agent && await app.roles.start({ id: `worker-${name}`, role: 'worker', runId }, () => open(agent));
+    return { runId, worker, cards: app.cards(leader) };
+  }
+  const reviewAgent = scriptedSession('worker-review', { complete: true });
+  const review = await run('review', reviewAgent);
+  const pending = await run('pending', scriptedSession('worker-pending', { complete: true, before: ({ input }) => {
+    if (input.includes('[Orca task')) return { kind: 'rejected', code: 'runtime_refused', reason: 'submit unproven' };
+  } }));
+  const blocked = await run('blocked', scriptedSession('worker-blocked', { complete: true }));
+  const queue = await run('queue');
+  const queuedElsewhere = await run('queue-other');
+
+  const reviewInput = input('REVIEW');
+  const first = await review.cards('start', reviewInput);
+  assert.equal(first.warning, undefined);
+  const frozen = app.core.getTask('REVIEW')!.spec;
+  assert.deepEqual(JSON.parse(frozen.split('\n', 1)[0]), {
+    card: 1, cwd: dir, base, writePaths: [dir], taskPath: reviewInput.path,
+    template: 1, project, runId: review.runId, owner: dispatchSessionAddress(address('lead-review')),
+  });
+  assert.ok(frozen.endsWith('\n' + reviewInput.spec));
+  assert.equal(reviewAgent.writes.filter(write => write.input.endsWith(frozen)).length, 1);
+  const sendReceipt = (id: string, dispatch: string, outcome: string) => ({
+    id, dispatch, receipt: `${outcome} ${id}\n已记录\nLeftovers & deviations: none`,
+  });
+  await app.cards(review.worker)('check', { id: 'REVIEW' });
+  const result = await app.cards(review.worker)('report', sendReceipt('REVIEW', first.dispatchId!, 'DONE'));
+  assert.equal(result.state, 'review');
+  assert.equal((await pending.cards('start', input('PENDING'))).state, 'needs-verification');
+  const third = await blocked.cards('start', input('BLOCKED'));
+  assert.match(third.warning ?? '', /3\/5/);
+  const blockedReport = sendReceipt('BLOCKED', third.dispatchId!, 'BLOCKED');
+  assert.equal((await app.cards(blocked.worker)('report', blockedReport)).receipt, blockedReport.receipt);
+
+  const legacy = input('LEGACY', '冻结前的纯文本卡面');
+  app.core.transaction(() => {
+    const header = { card: 1, cwd: dir, base, writePaths: [dir], taskPath: legacy.path };
+    app.core.createTask({ id: legacy.id, runId: queue.runId, spec: JSON.stringify(header) + '\n' + legacy.spec });
+    store.add({ id: legacy.id, runId: queue.runId, title: legacy.id, taskPath: legacy.path, owner: address('lead-queue') });
+  });
+  for (const [id, spec, error] of [
+    ['MISSING', '{}', /非空字段/],
+    ['ESCAPE', JSON.stringify({ ...JSON.parse(cardTemplate(dir)), artifacts: [dir + '-outside/report.md'] }), /可写范围/],
+  ] as const) {
+    await assert.rejects(queue.cards('start', input(id, spec)), error);
+    assert.equal(app.core.getTask(id), undefined);
+    assert.equal(store.show(id), null);
+  }
+  const attempts = [queue.cards('start', input('FIFTH')), queuedElsewhere.cards('start', input('SIXTH'))];
+  const [admitted, denied] = await Promise.allSettled(attempts);
+  assert.equal(admitted.status, 'fulfilled');
+  assert.match(admitted.status === 'fulfilled' ? admitted.value.warning ?? '' : '', /5\/5/);
+  assert.equal(denied.status, 'rejected');
+  assert.match(denied.status === 'rejected' ? denied.reason.message : '', /硬上限 5/);
+  assert.equal(app.core.getTask('SIXTH'), undefined);
+  assert.equal(store.show('SIXTH'), null);
+  assert.equal((await queue.cards('start', legacy)).state, 'open');
+  assert.equal((await queue.cards('start', input('FIFTH'))).state, 'open');
+  await assert.rejects(review.cards('start', input('REVIEW', cardTemplate(dir, '改动卡面'))), /另一份任务/);
+  assert.equal(app.core.getTask('REVIEW')!.spec, frozen);
+  assert.equal(store.list({ json: true }).count, 5);
+  assert.equal((await review.cards('accept', { id: 'REVIEW' })).state, 'closed');
+  assert.equal(store.list({ json: true }).count, 4);
+  assert.equal((await queuedElsewhere.cards('start', input('SIXTH'))).state, 'open');
+  assert.equal((await review.cards('start', reviewInput)).state, 'closed');
+  assert.equal(store.list({ json: true }).count, 5);
 });
 
 test('invariant [persistence|idempotency] same Run mail and one consumer per answer', { timeout: 8000 }, async t => {
