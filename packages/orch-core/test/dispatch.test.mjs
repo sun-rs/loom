@@ -341,7 +341,7 @@ test('keeps a committed first result and its failure fact across database reopen
   }
 })
 
-test('opens an existing v1 database and installs both v2 table sets atomically', t => {
+test('opens an existing v1 database and installs both v2 table sets and the v3 outbox atomically', t => {
   const directory = mkdtempSync(join(tmpdir(), 'orch-schema-'))
   const path = join(directory, 'orch.db')
   t.after(() => rmSync(directory, { force: true, recursive: true }))
@@ -352,6 +352,8 @@ test('opens an existing v1 database and installs both v2 table sets atomically',
   try {
     original.db.exec(`
       DROP TRIGGER trg_tasks_pending_gate;
+      DROP TRIGGER orch_event_mail_queue;
+      DROP TABLE orch_events;
       DROP VIEW outstanding_deliveries;
       DROP TABLE question_dispatch_links;
       DROP TABLE question_threads;
@@ -373,7 +375,7 @@ test('opens an existing v1 database and installs both v2 table sets atomically',
 
   const reopened = new OrchestrationDb(path)
   try {
-    assert.equal(reopened.db.pragma('user_version', { simple: true }), 2)
+    assert.equal(reopened.db.pragma('user_version', { simple: true }), 3)
     assert.deepEqual(reopened.getRun(run.id), run)
     assert.deepEqual(reopened.getTask(task.id), task)
     assert.equal(reopened.getDispatchContext(task.id), undefined)

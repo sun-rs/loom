@@ -12,7 +12,7 @@ function temporaryDatabasePath(t) {
   return join(directory, 'orch.sqlite')
 }
 
-test('invariant [persistence] migrations install only the local v2 schema and reopen committed data', t => {
+test('invariant [persistence] migrations install the local v3 schema and reopen committed data', t => {
   const path = temporaryDatabasePath(t)
   const first = new OrchestrationDb(path)
   let task
@@ -21,13 +21,17 @@ test('invariant [persistence] migrations install only the local v2 schema and re
     task = first.createTask({ runId: run.id, id: 'review', spec: 'Review results' })
     first.updateTaskStatus(task.id, 'completed', 'Accepted')
     assert.equal(first.db.pragma('journal_mode', { simple: true }), 'wal')
-    assert.equal(first.db.pragma('user_version', { simple: true }), 2)
+    assert.equal(first.db.pragma('user_version', { simple: true }), 3)
     assert.deepEqual(first.db.prepare(
       "SELECT name FROM sqlite_schema WHERE type IN ('table', 'trigger') ORDER BY name"
     ).all().map(row => row.name), [
       'decision_gates', 'deliveries', 'dispatch_contexts', 'dispatch_failure_facts', 'messages',
       'mutation_caller_identities', 'mutation_receipt_ledger', 'mutation_receipts',
-      'mutation_receipts_count_delete', 'mutation_receipts_count_insert', 'question_dispatch_links',
+      'mutation_receipts_count_delete', 'mutation_receipts_count_insert',
+      'orch_event_circuit', 'orch_event_claim', 'orch_event_fail', 'orch_event_gate_end', 'orch_event_gate_open',
+      'orch_event_mail_queue', 'orch_event_progress',
+      'orch_event_question_end', 'orch_event_question_open', 'orch_event_settle', 'orch_event_start', 'orch_events',
+      'question_dispatch_links',
       'question_threads', 'runs', 'sqlite_sequence', 'structured_mail_sends', 'tasks',
       'trg_deliveries_one_outstanding', 'trg_tasks_pending_gate', 'worker_dispatches'
     ])
@@ -51,6 +55,27 @@ test('invariant [persistence] migrations install only the local v2 schema and re
   }
 })
 
+test('a v2 mailbox keeps its message and existing reservation when v3 adds transport evidence', t => {
+  const path = temporaryDatabasePath(t)
+  const old = new OrchestrationDb(path)
+  const run = old.createRun({ objective: 'v2 mailbox' })
+  const mailbox = `run:${run.id}`
+  old.insertMessage({ id: 'v2', runId: run.id, from: 'worker', to: mailbox, subject: 'Stored' })
+  const reservation = { mailbox_handle: mailbox, message_id: 'v2', session_id: 'coordinator', operation_id: 'v2-op', minted_at_ms: 1 }
+  old.reserveStructuredMailSend(reservation)
+  const triggers = old.db.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'orch_event_*'").all()
+  for (const { name } of triggers) old.db.exec(`DROP TRIGGER "${name}"`)
+  old.db.exec('ALTER TABLE structured_mail_sends DROP COLUMN binding; DROP TABLE orch_events; PRAGMA user_version = 2')
+  old.close()
+
+  const db = new OrchestrationDb(path)
+  try {
+    assert.deepEqual(db.getStructuredMailSend(mailbox, 'v2'), reservation)
+    assert.equal(db.getMessageById('v2').subject, 'Stored')
+    assert.deepEqual(db.events.read(), [])
+  } finally { db.close() }
+})
+
 test('invariant [persistence] failed migration rolls back DDL and leaves the old version', t => {
   const path = temporaryDatabasePath(t)
   const fixture = new DatabaseSync(path)
@@ -63,11 +88,11 @@ test('invariant [persistence] failed migration rolls back DDL and leaves the old
     assert.equal(check.prepare('PRAGMA user_version').get().user_version, 0)
     assert.equal(check.prepare('SELECT payload FROM tasks').get().payload, 'original')
     assert.equal(check.prepare("SELECT name FROM sqlite_schema WHERE name = 'runs'").get(), undefined)
-    check.exec('DROP TABLE tasks; PRAGMA user_version = 3')
+    check.exec('DROP TABLE tasks; PRAGMA user_version = 4')
   } finally {
     check.close()
   }
-  assert.throws(() => new OrchestrationDb(path), /Unsupported orch-core schema version: 3/)
+  assert.throws(() => new OrchestrationDb(path), /Unsupported orch-core schema version: 4/)
 })
 
 test('invariant [persistence] nested writes roll back to their savepoint and the outer write owns commit', () => {
@@ -222,5 +247,47 @@ test('invariant [retry] failure during promotion rolls back the completion and a
     assert.equal(db.getTask(child.id).status, 'ready')
   } finally {
     db.close()
+  }
+})
+
+test('invariant [idempotency] outbox commits with business rows, wakes other connections and replays after reopen', async t => {
+  const path = temporaryDatabasePath(t)
+  const reader = new OrchestrationDb(path)
+  const writer = new OrchestrationDb(path)
+  t.after(() => { writer.close(); reader.close() })
+  const run = writer.createRun({ objective: 'Outbox integration' })
+  const { id: taskId } = writer.createTask({ runId: run.id, spec: 'Decide' })
+  const pages = []
+  const unsubscribe = reader.events.subscribe(() => pages.push(reader.events.read()))
+  assert.throws(() => writer.transaction(() => {
+    writer.createGate({ taskId, question: 'Rollback' })
+    throw new Error('cancel mutation')
+  }), /cancel mutation/)
+  await Promise.resolve()
+  assert.deepEqual(reader.events.read(), [])
+  assert.deepEqual(pages, [[]])
+  const gate = writer.createGate({ taskId, question: 'Commit' })
+  assert.equal(reader.getGate(gate.id).status, 'pending')
+  await Promise.resolve()
+  const [opened] = pages.at(-1)
+  assert.equal(opened.type, 'gate.opened')
+  assert.equal(opened.objectId, gate.id)
+
+  const mail = { eventId: 'stable-mail-attempt', objectId: 'message', type: 'mail.accepted', at: Date.now() }
+  assert.throws(() => writer.events.append(mail), /business transaction/)
+  writer.transaction(() => {
+    writer.events.append(mail)
+    writer.events.append(mail)
+    writer.resolveGate(gate.id, 'Yes')
+    writer.resolveGate(gate.id, 'Yes')
+  })
+  const reopened = new OrchestrationDb(path)
+  try {
+    const tail = reopened.events.read(opened.sequence)
+    assert.deepEqual(tail.map(event => event.type), ['mail.accepted', 'gate.resolved'])
+    assert.equal(tail[0].eventId, mail.eventId)
+  } finally {
+    unsubscribe()
+    reopened.close()
   }
 })

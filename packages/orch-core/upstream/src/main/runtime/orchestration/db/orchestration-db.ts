@@ -6,10 +6,12 @@ import type { DispatchSessionPort } from './dispatch-context/dispatch-session-po
 import { hardenOrchestrationDatabaseFiles } from './database-file-permissions'
 import { runLifecycleWriteTransaction } from './lifecycle-write-transaction-runner'
 import type { OrchestrationDbMethods } from './orchestration-db-methods'
+import { orchestrationEvents } from './orchestration-events'
 import { migrate } from './schema/migrate'
 
 class OrchestrationDbCore {
   readonly db: Database.Database
+  readonly events: ReturnType<typeof orchestrationEvents>
 
   constructor(dbPath: string, readonly sessions?: DispatchSessionPort) {
     // Create the empty file with private permissions before SQLite opens it or creates sidecars.
@@ -34,6 +36,7 @@ class OrchestrationDbCore {
         PRAGMA cache_size = -32768;
       `)
       migrate(this.db)
+      this.events = orchestrationEvents(this.db, dbPath)
       hardenOrchestrationDatabaseFiles(dbPath)
     } catch (error) {
       hardenOrchestrationDatabaseFiles(dbPath)

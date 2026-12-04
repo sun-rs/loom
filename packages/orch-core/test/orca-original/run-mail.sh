@@ -7,6 +7,7 @@ tests=(
   db/messages/message-batch-atomicity.test.ts
   db/decision-gates/decision-gate-resolution.test.ts
   mailbox/questions/question-reconcile.invariant.test.ts
+  mailbox/structured-pointer/structured-mail-one-turn.test.ts
   mailbox/terminal-pointer/orchestration-mailbox-crash-recovery.test.ts
 )
 for suite in "${tests[@]}"; do
