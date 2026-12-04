@@ -5,6 +5,7 @@ import { OrchestrationError } from '../../orchestration-error'
 import { exposeDeliveryTimestamps } from '../utc-timestamp'
 import { requireMailboxConsumer } from './mailbox-consumer'
 import type { MailTaker } from './mail-taker'
+import { loadMailboxMessagesByIds } from './role-mailbox-filtered-selection'
 
 /** The caller's transaction owns reconciliation, final membership, read/ack and its response. */
 export function finalizeMailboxDelivery(
@@ -54,15 +55,15 @@ export function finalizeMailboxDelivery(
   ) {
     throw new Error('mailbox finalization must be a subset of its original claim')
   }
-  this.db.prepare('UPDATE deliveries SET message_ids=? WHERE id=?').run(JSON.stringify(ids), raw.id)
   const delivery = markDeliveryAcknowledged(
     this,
     { ...raw, message_ids: JSON.stringify(ids) },
     params.taker
   )
+  const taken = new Set<string>(JSON.parse(delivery.message_ids))
   return {
     delivery: exposeDeliveryTimestamps(delivery),
-    messages: params.messages,
+    messages: params.messages.filter(({ id }) => taken.has(id)),
     replayed: params.claim.replayed
   }
 }
@@ -72,15 +73,17 @@ export function markDeliveryAcknowledged(
   delivery: DeliveryRow,
   taker: MailTaker
 ): DeliveryRow {
-  const messageIds: string[] = JSON.parse(delivery.message_ids)
+  // Recheck the current reservations under the final write lock, just as Orca's check-mail does.
+  const messageIds = loadMailboxMessagesByIds(db, JSON.parse(delivery.message_ids) as string[], true)
+    .map(({ id }) => id)
   if (messageIds.length > 0) {
     db.markAsRead(messageIds, taker)
   }
   db.db
     .prepare(
-      "UPDATE deliveries SET status = 'acknowledged', acknowledged_at = datetime('now') WHERE id = ?"
+      "UPDATE deliveries SET status = 'acknowledged', acknowledged_at = datetime('now'), message_ids = ? WHERE id = ?"
     )
-    .run(delivery.id)
+    .run(JSON.stringify(messageIds), delivery.id)
   return requireDeliveryRaw(db, delivery.id)
 }
 

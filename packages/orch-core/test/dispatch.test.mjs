@@ -384,7 +384,7 @@ test('opens an existing v1 database and installs both v2 table sets and the v3 o
 
   const reopened = new OrchestrationDb(path)
   try {
-    assert.equal(reopened.db.pragma('user_version', { simple: true }), 3)
+    assert.equal(reopened.db.pragma('user_version', { simple: true }), 4)
     assert.deepEqual(reopened.getRun(run.id), run)
     assert.deepEqual(reopened.getTask(task.id), task)
     assert.equal(reopened.getDispatchContext(task.id), undefined)

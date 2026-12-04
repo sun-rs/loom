@@ -4,6 +4,7 @@ import type { MessageRow } from '../../db/orchestration-records'
 import type { StructuredMailSendRow } from '../../db/messages/structured-mail-send-store'
 import { listenForQuestionEdges } from '../../db/messages/question-edges'
 import { sessionMailTaker } from '../../db/messages/mail-taker'
+import { runOwnsCoordinatorAddress } from '../../db/runs/run-coordinator-orca-session'
 import type { OrchEventInput } from '../../db/orchestration-events'
 
 export type MailBaseline = { openId: string; cursor: number; durable: boolean }
@@ -38,9 +39,7 @@ function address(handle: string) {
 function owner(db: OrchestrationDb, handle: string, sessionId: string, openId: string) {
   if (handle.startsWith('run:')) {
     const run = db.getRun(handle.slice(4))
-    if (run && (run.coordinator_handle === sessionId ||
-        (run.coordinator_orca_session_id === sessionId &&
-          run.coordinator_orca_session_id_generation === run.consumer_generation))) return run
+    if (run && runOwnsCoordinatorAddress(run, sessionId)) return run
   }
   if (handle.startsWith('dispatch:')) {
     const dispatch = db.getDispatchContextById(handle.slice(9))
@@ -85,14 +84,19 @@ function reconcile(db: OrchestrationDb, row: StructuredMailSendRow, frozen: Froz
     if (evidence.started) emit('turn.started', evidence.started)
     if (evidence.completion) {
       emit('turn.completed', evidence.completion)
-      db.retireStructuredMailSend(row)
+      if (db.getMessageById(id)?.read) db.retireStructuredMailSend(row)
       return
     }
     const refusal = write?.kind === 'absent' ? write : evidence.refusal
-    if (refusal?.retryable && !evidence.gap && !seen('mail.accepted')) {
-      if (current) db.releaseStructuredMailSend(row)
-      else db.retireStructuredMailSend(row)
-      return 'retry'
+    if (refusal && !evidence.gap && !seen('mail.accepted')) {
+      if (refusal.retryable) {
+        if (current) db.releaseStructuredMailSend(row)
+        else db.retireStructuredMailSend(row)
+        return 'retry'
+      }
+      emit('mail.stalled', { ...proof, reason: refusal.reason })
+      db.retireStructuredMailSend(row, current ? { read: false, taker: null } : undefined)
+      return
     }
     if (seen('mail.stalled')) return
     const started = seen('turn.started')
@@ -137,8 +141,11 @@ export function connectStructuredMail(db: OrchestrationDb, transport: Structured
       const reserved = db.transaction(() => {
         for (const mailbox of db.getUndeliveredUnreadMailboxHandles()) {
           const recipient = owner(db, mailbox, sessionId, baseline.openId)
-          const message = recipient && db.getUndeliveredUnreadMessages(mailbox, undefined, { limit: 1 })[0]
-          if (!message || !recipient || message.run_id !== ('run_id' in recipient ? recipient.run_id : recipient.id)) continue
+          if (!recipient) continue
+          const runId = 'run_id' in recipient ? recipient.run_id : recipient.id
+          const excludeIds = db.getOutstandingMailboxDelivery(runId, mailbox)?.messageIds
+          const message = db.getUndeliveredUnreadMessages(mailbox, undefined, { limit: 1, excludeIds })[0]
+          if (!message || message.run_id !== runId) continue
           const now = Date.now()
           const frozen: Frozen = { baseline, prompt: envelope(message, mailbox), generation: recipient.consumer_generation }
           const row = { mailbox_handle: mailbox, message_id: message.id, session_id: sessionId,

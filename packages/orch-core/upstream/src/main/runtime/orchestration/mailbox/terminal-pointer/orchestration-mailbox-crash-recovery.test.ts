@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { OrchestrationDb } from '../../db/orchestration-db'
+import { sessionMailTaker } from '../../db/messages/mail-taker'
 
 const temporaryDirectories: string[] = []
 
@@ -13,7 +14,7 @@ describe('orchestration mailbox crash recovery', () => {
     }
   })
 
-  it('keeps reserved mail available to an explicit check after reopening', () => {
+  it('holds reserved mail across reopening until transport proves no write occurred', () => {
     const directory = mkdtempSync(join(tmpdir(), 'orca-mailbox-reservation-crash-'))
     temporaryDirectories.push(directory)
     const dbPath = join(directory, 'orchestration.db')
@@ -38,6 +39,8 @@ describe('orchestration mailbox crash recovery', () => {
       minted_at_ms: Date.now()
     }
     expect(firstDb.reserveStructuredMailSend(reservation)).toBe(true)
+    const ordinary = firstDb.insertMessage({ runId: run.id, from: 'sender',
+      to: params.mailboxHandle, subject: 'Never reserved' })
     const delivery = firstDb.getOrCreateMailboxDelivery(params)!
     firstDb.close()
 
@@ -48,10 +51,17 @@ describe('orchestration mailbox crash recovery', () => {
         delivered_at: null
       })
       expect(restartedDb.getStructuredMailSend(params.mailboxHandle, message.id)).toEqual(reservation)
-      expect(restartedDb.getUndeliveredUnreadMessages(params.mailboxHandle)).toEqual([])
+      expect(restartedDb.getUndeliveredUnreadMessages(params.mailboxHandle).map(({ id }) => id))
+        .toEqual([ordinary.id])
       const checked = restartedDb.getOrCreateMailboxDelivery(params)
       expect(checked).toMatchObject({ replayed: true, delivery: { id: delivery.delivery.id } })
-      expect(checked?.messages).toEqual([expect.objectContaining({ id: message.id })])
+      expect(checked?.messages).toEqual([expect.objectContaining({ id: ordinary.id })])
+      const taker = sessionMailTaker('recipient')
+      restartedDb.acknowledgeMailboxDelivery({ ...params, deliveryId: delivery.delivery.id, taker })
+      expect(restartedDb.takeMailboxDelivery({ ...params, taker })).toBeUndefined()
+      expect(restartedDb.releaseStructuredMailSend(reservation)).toBe(true)
+      expect(restartedDb.takeMailboxDelivery({ ...params, taker })?.messages.map(({ id }) => id))
+        .toEqual([message.id])
     } finally {
       restartedDb.close()
     }
