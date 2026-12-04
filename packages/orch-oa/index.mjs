@@ -396,7 +396,7 @@ export function createCubeReminders({
     unsubscribeEvents = core.events.subscribe(schedule);
     unsubscribe = state.subscribe(({ current }) => observe(current));
     const ready = state.ready.then(() => { stateReady = true; for (const current of state.snapshot()) observe(current); });
-    void ready.catch(report);
+    void ready.catch(error => { if (!closed) report(error); });
   } catch (error) {
     unsubscribeEvents?.();
     unsubscribe?.();
