@@ -20,6 +20,10 @@ export function projectStatus(project: string, app: Pick<AppOrchestrator, 'oa' |
   const selected = ({ offset = '0', limit = '8' }: Page) => ({ offset: Number(offset), limit: Math.min(100, Number(limit)) });
   const next = ({ offset, limit }: ReturnType<typeof selected>, count: number) =>
     limit > 0 && offset + limit < count ? String(offset + limit) : undefined;
+  const isDecision = (item: Readonly<ReturnType<OA['add']>>) =>
+    item.owner === authority && item.type === 'decision' && item.status === 'open';
+  const todoPage = (page: ReturnType<typeof selected>, list?: ReturnType<OA['list']>) =>
+    ({ items: list?.items.map(({ id }) => todoRow(oa!.show(id)!)) ?? [], nextOffset: next(page, list?.count ?? 0) });
   const todoShow = (query: Scope & { id: string }) => {
     scoped(query);
     const item = oa?.show(query.id);
@@ -29,11 +33,10 @@ export function projectStatus(project: string, app: Pick<AppOrchestrator, 'oa' |
     const roster = scoped(query), page = selected(query);
     const owner = query.owner === undefined || query.owner === authority ? query.owner :
       roster.filter(binding => binding.role === query.owner).map(binding => dispatchSessionAddress(binding.key));
-    const list = oa?.list({ ...page, all: query.all, owner, overdue: query.overdue });
-    return { items: list?.items.map(({ id }) => todoRow(oa!.show(id)!)) ?? [], nextOffset: next(page, list?.count ?? 0) };
+    return todoPage(page, oa?.list({ ...page, all: query.all, owner, overdue: query.overdue }));
   };
   const status = (query: Scope = {}) => {
-    const roster = scoped(query), todos = oa?.list({ limit: 20 }), decisions = oa?.list({ owner: authority, limit: 20 });
+    const roster = scoped(query), todos = oa?.list({ limit: 20 }), decisions = oa?.list({ filter: isDecision, limit: 20 });
     const runs = query.run ? [{ id: query.run }] : core?.listRuns().runs ?? [], tasks = core?.listTasks({ runId: query.run }) ?? [];
     const dispatches = tasks.flatMap(({ id }) => core?.getDispatchContext(id) ?? []);
     return { runs: group(runs), tasks: group(tasks), dispatches: group(dispatches), roles: group(roster), roster: group(roster),
@@ -43,10 +46,10 @@ export function projectStatus(project: string, app: Pick<AppOrchestrator, 'oa' |
   const statusSection = (query: Page & { section: string }) => {
     const roster = scoped(query), page = selected(query);
     if (query.section === 'todos' || query.section === 'decisions') {
-      const owner = query.section === 'decisions' ? authority : undefined;
-      if (!query.id) return todoList({ ...query, owner });
-      const item = todoShow({ id: query.id });
-      return { items: item && (!owner || item.owner === owner) ? [item] : [] };
+      const decisions = query.section === 'decisions';
+      if (!query.id) return decisions ? todoPage(page, oa?.list({ ...page, filter: isDecision })) : todoList(query);
+      const item = oa?.show(query.id);
+      return { items: item && (!decisions || isDecision(item)) ? [todoRow(item)] : [] };
     }
     const items = query.section === 'incidents' ? (oa?.incidents?.list() ?? []).filter(item => query.id || item.state !== 'resolved').map(item => ({
       id: item.id, owner: ownerLabel(item.owner), state: item.state,

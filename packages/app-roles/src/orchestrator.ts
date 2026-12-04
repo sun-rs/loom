@@ -471,9 +471,12 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
         binding.role === 'worker' && binding.runId === runId && binding.key.openId === current.process_incarnation &&
         dispatchSessionAddress(binding.key) === current.assignee_handle))) return false;
       const expected = cardCheckMessage(current, checkout);
-      const message = core.getMessageById(expected.id);
+      // New checks are append-only in a private mailbox. The old proof is a fallback for existing databases.
+      const latest = core.getAllMessages(expected.id, 1)[0];
+      const message = latest ?? core.getMessageById(expected.id);
       return message?.type === expected.type && message.run_id === expected.runId && message.from_handle === expected.from &&
-        message.to_handle === expected.to && message.subject === expected.subject && message.body === expected.body &&
+        (latest ? latest.delivery_contract === 'audit_only' && latest.id.startsWith(expected.id + ':') : message.to_handle === expected.to) &&
+        message.subject === expected.subject && message.body === expected.body &&
         message.sender_dispatch_id === expected.senderDispatchId;
     };
     const record = (kind: string, body: string, type: 'handoff' | 'status') => core.transaction(() => {
@@ -486,6 +489,7 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
     });
     if (verb === 'check' && dispatch?.status !== 'pending') {
       if (dispatch?.status !== 'dispatched' || !checkout) throw cardError('首检需要当前在途派发和固定卡面。');
+      let verified: Checkpoint | null = null;
       try {
         const research = active.get(actor.id)?.research;
         const actual = research ? { cwd: research.cwd, writePaths: [research.artifacts] } : workerCheckout?.(actor);
@@ -493,12 +497,16 @@ export function createLoomApp({ project, approval, currentCharterSha256, history
             JSON.stringify(canonicalPaths(actual.writePaths)) !== JSON.stringify(checkout.writePaths) ||
             execFileSync('/usr/bin/git', ['rev-parse', '--show-toplevel', 'HEAD'], { cwd: actual.cwd, encoding: 'utf8',
               env: {}, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trimEnd() !== `${checkout.cwd}\n${checkout.base}`) throw new Error();
-      } catch { cardError('首检未通过，请停工并提交 BLOCKED。'); }
+        verified = checkout;
+      } catch { /* Persist the failed check before returning the error. */ }
       core.transaction(() => {
         const current = core.getDispatchContext(id);
         if (current?.status !== 'dispatched' || !authorize(evidence, 'report', work)) throw cardError('卡或派发已变更。');
-        core.insertMessage(cardCheckMessage(current, checkout));
+        const proof = cardCheckMessage(current, checkout);
+        core.insertMessage({ ...proof, id: `${proof.id}:${randomUUID()}`, to: proof.id,
+          body: JSON.stringify(verified), deliveryContract: 'audit_only' });
       });
+      if (!verified) cardError('首检未通过，请停工并提交 BLOCKED。');
     } else if (verb === 'report' || verb === 'handoff') {
       if (!assigned || !input.dispatch) cardError('需指定当前 Worker 的派发 ID。');
       const { wip, passed, pending, receipt } = input;

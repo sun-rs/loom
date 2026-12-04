@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { cubeRuntimes, openHist, type CubeRegistry } from '@loom/cube';
 import { dispatchSessionAddress, sessionMailTaker } from '@loom/orch';
 import { runCli } from '@loom/app-cli/cli';
@@ -204,7 +205,18 @@ test('status and CLI share the overdue user decision without a model write', asy
   assert.equal((await cli('todo', 'list', '--owner', 'user', '--overdue')).items[0].owner, 'user');
   assert.equal((await cli('todo', 'show', item.id)).dueAt, item.dueAt);
   app.oa!.done(item.id, '已裁决');
-  assert.equal(app.status().decisions.count, 0);
+  const dueAt = Date.now() + 60_000;
+  const reminders = Array.from({ length: 22 }, (_, index) => app.oa!.add({
+    owner: 'user', subject: `普通提醒 ${index}`, dueAt,
+  }));
+  const decision = app.oa!.add({ owner: 'user', type: 'decision', subject: '审批窗口', dueAt: dueAt + 1 });
+  assert.deepEqual((await cli('status')).decisions, { count: 1, ids: [decision.id] });
+  assert.deepEqual((await cli('status', '--section', 'decisions')).items.map(({ id }: { id: string }) => id), [decision.id]);
+  assert.deepEqual((await cli('status', '--section', 'decisions', '--id', reminders[0].id)).items, []);
+  assert.equal((await cli('todo', 'show', reminders[0].id)).id, reminders[0].id);
+  app.oa!.done(decision.id, '已裁决');
+  assert.deepEqual(app.status().decisions, { count: 0, ids: [] });
+  assert.deepEqual((await cli('status', '--section', 'decisions', '--id', decision.id)).items, []);
 });
 
 test('native token evidence survives replay and retains unknowns by role', async t => {
@@ -215,16 +227,20 @@ test('native token evidence survives replay and retains unknowns by role', async
   let app = createLoomApp(options);
   t.after(async () => { await app.close(); history.close(); rmSync(dir, { recursive: true, force: true }); });
   const run = app.core.createRun({ objective: 'Measure' });
+  const workerAgent = scriptedSession('worker');
+  const sample = (agent: Agent, spanId: string, input: number, output: number, lastInput = input, lastOutput = output) => {
+    const tokens = { input, output, cacheRead: 20 };
+    const native = { tokenUsage: { last: { inputTokens: lastInput, outputTokens: lastOutput } } };
+    const event = { type: 'thread/tokenUsage/updated', native, events: [{ kind: 'usage', usage: { tokens } }] } as const;
+    agent.kernel.frame(event, { spanId });
+    agent.kernel.frame(event, { spanId });
+  };
   for (const [role, input] of [['worker', 400], ['leader', 200], ['auditor', 100]] as const) {
-    const agent = scriptedSession(role);
+    const agent = role === 'worker' ? workerAgent : scriptedSession(role);
     await app.roles.start({ id: role, role, runId: run.id }, () => open(agent), 'Measure a real business input');
     const id = agent.writes[0].inputId;
     agent.start(id, id);
-    const tokens = { input, output: 10, cacheRead: 20 };
-    const native = { tokenUsage: { last: { inputTokens: input, outputTokens: 10 } } };
-    const event = { type: 'thread/tokenUsage/updated', native, events: [{ kind: 'usage', usage: { tokens } }] } as const;
-    agent.kernel.frame(event, { spanId: id });
-    agent.kernel.frame(event, { spanId: id });
+    sample(agent, id, input, 10);
     agent.finish(id, id);
   }
   const report = app.usage({ project, run: run.id });
@@ -233,13 +249,30 @@ test('native token evidence survives replay and retains unknowns by role', async
   assert.equal(report.turns.every(turn => turn.source.tokenCursor && turn.source.requestCursor), true);
   assert.match(String((await runCli(['status', '--section', 'usage'], app.readPorts)).stdout), /410/);
   assert.throws(() => app.usage({ project: 'other' }), /项目不匹配/);
+  workerAgent.start('unmetered');
+  workerAgent.finish('unmetered');
+  await delay(5);
+  workerAgent.start('missing-baseline');
+  sample(workerAgent, 'missing-baseline', 800, 50, 80, 10);
+  workerAgent.finish('missing-baseline');
+  const gap = app.usage({ run: run.id }).turns.find(turn => turn.turn === 'missing-baseline')!;
+  assert.deepEqual([gap.coverageGap, gap.tokens.input, gap.tokens.output, gap.requests], [true, null, null, null]);
+  assert.equal(app.usage({ since: gap.at }).byRole[0].coverageGap, true);
+  await delay(5);
+  workerAgent.start('recovered');
+  sample(workerAgent, 'recovered', 855, 55, 55, 5);
+  workerAgent.finish('recovered');
+  const complete = app.usage({ run: run.id });
+  const recovered = complete.turns.find(turn => turn.turn === 'recovered')!;
+  const window = app.usage({ since: recovered.at }).byRole[0];
+  assert.deepEqual([window.rawTokens, window.requests, window.coverageGap], [60, 1, false]);
   await app.close();
   app = createLoomApp(options);
-  assert.deepEqual(app.usage({ run: run.id }), report);
+  assert.deepEqual(app.usage({ run: run.id }), complete);
   const agent = scriptedSession('worker-new', { complete: true });
   await app.roles.start({ id: 'worker', role: 'worker', runId: run.id }, () => open(agent), 'Measure with missing evidence');
   const worker = app.usage({ run: run.id }).byRole[0];
-  assert.deepEqual([worker.turns, worker.requests, worker.rawTokens], [2, null, null]);
+  assert.deepEqual([worker.turns, worker.requests, worker.rawTokens], [5, null, null]);
 });
 
 test('authenticates the three approved roles, fences takeovers, and reopens the same Orch and Hist databases', { timeout: 8000 }, async t => {
@@ -458,15 +491,25 @@ test('runs the card CLI with a fake runtime and durable dispatches, checks, hand
   assert.match((await cli(worker, 'check')).error.message, /BLOCKED/);
   assert.match((await cli(worker, ...report('CARD', current, receipt))).error.message, /须通过首检/);
   assert.deepEqual(await cli(leader, 'show', 'CARD'), unchecked);
-  const blocked = 'BLOCKED CARD\n等待写入授权\nLeftovers & deviations: none';
-  assert.equal((await cli(worker, ...report('CARD', current, blocked))).receipt, blocked);
-  assert.equal(app.core.getTask('CARD')?.status, 'dispatched');
   writePaths = [dir];
   git('-c', 'user.name=Card fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'wrong baseline', '--allow-empty');
   assert.match((await cli(worker, 'check')).error.message, /BLOCKED/);
   git('checkout', '-q', '--detach', base);
   assert.equal((await cli(worker, 'check')).checked, true);
   assert.equal((await cli(worker, 'check', 'CARD')).checked, true);
+  writePaths = [];
+  assert.match((await cli(worker, 'check')).error.message, /BLOCKED/);
+  assert.deepEqual(await cli(leader, 'show', 'CARD'), unchecked);
+  for (const outcome of ['DONE', 'FAILED']) {
+    assert.match((await cli(worker, ...report('CARD', current, receipt.replace('DONE', outcome)))).error.message, /须通过首检/);
+  }
+  assert.deepEqual(await cli(leader, 'show', 'CARD'), unchecked);
+  const blocked = 'BLOCKED CARD\n等待写入授权\nLeftovers & deviations: none';
+  assert.equal((await cli(worker, ...report('CARD', current, blocked))).receipt, blocked);
+  assert.equal(app.core.getTask('CARD')?.status, 'dispatched');
+  writePaths = [dir];
+  assert.match((await cli(worker, ...report('CARD', current, receipt))).error.message, /须通过首检/);
+  assert.equal((await cli(worker, 'check')).checked, true);
   const handoff = ['handoff', '--dispatch', current, '--wip', '完成主体', '--passed', 'RED', '--pending', 'GREEN', '--path', join(dir, 'wip.md')];
   assert.deepEqual(await cli(worker, ...handoff), await cli(worker, ...handoff));
   assert.equal((await cli(leader, 'show', 'CARD')).handoff.pending, 'GREEN');

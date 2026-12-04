@@ -240,12 +240,12 @@ export function createCubeReminders({
   function list(options = {}) {
     assertOpen();
     const { limit, offset } = pagination(options);
-    const { owner, all, overdue: dueOnly } = options;
+    const { owner, all, overdue: dueOnly, filter } = options;
     const owners = owner === undefined ? undefined : new Set(Array.isArray(owner) ? owner : [owner]);
     const now = Date.now();
     const todos = [...store.todos('open'), ...(all ? store.todos('done') : [])].filter(todo =>
       (!owners || owners.has(typeof todo.owner === 'string' ? todo.owner : addressOf(todo.owner))) &&
-      (!dueOnly || todo.status === 'open' && todo.dueAt <= now));
+      (!dueOnly || todo.status === 'open' && todo.dueAt <= now) && (!filter || filter(detail(todo))));
     todos.sort((a, b) => a.dueAt - b.dueAt || a.createdAt - b.createdAt);
     const overdue = todos.filter(todo => todo.status === 'open' && todo.dueAt <= now).length;
     return {
