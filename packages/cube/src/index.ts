@@ -5,16 +5,19 @@ import { createRuntimeRegistry, defaultRuntimes, type ControlOutcome, type Deliv
 import { openHist, type HistWriter, type SessionKey } from '@loom/cube-hist';
 import { openManagedTui, type ManagedTuiOptions } from '@loom/pty-holder';
 import { createCodexHostedRuntime, type AppServerHost } from 'agent-codex-host';
+import { createCubeMemory, type CubeMemoryOptions } from 'agent-memory/cube';
 import { claudeProfile, createTuiRuntime, type TuiResolver } from 'agent-tui-runtime';
 import { agyProfile } from 'agent-tui-runtime-agy';
 
 export { AppServerHost } from 'agent-codex-host';
 export { isTuiSession } from 'agent-tui-runtime';
+export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from 'agent-memory/cube';
 
 export type CubeOptions = {
   codex?: AppServerHost;
   tui?: (session: Parameters<TuiResolver>[0]) => Omit<ManagedTuiOptions, 'cwd' | 'resume'>;
   history?: HistWriter | false;
+  memory?: CubeMemoryOptions | false;
 };
 const defaultHistories = new Map<string, HistWriter>();
 function defaultHistory() {
@@ -77,7 +80,9 @@ const recordRuntime = (runtime: Runtime, configuredHistory?: HistWriter): Runtim
   },
 });
 
-export function cubeRuntimes({ codex, tui, history }: CubeOptions = {}) {
+type CubeRegistry = ReturnType<typeof createRuntimeRegistry> & { memory?: ReturnType<typeof createCubeMemory> };
+
+export function cubeRuntimes({ codex, tui, history, memory }: CubeOptions = {}): CubeRegistry {
   const runtimes = [
     ...defaultRuntimes.list(),
     createCodexHostedRuntime(codex),
@@ -86,7 +91,10 @@ export function cubeRuntimes({ codex, tui, history }: CubeOptions = {}) {
       return { host, profile: host.binding.profile === 'agy' ? agyProfile : claudeProfile };
     })),
   ];
-  return createRuntimeRegistry(history === false ? runtimes : runtimes.map(runtime => recordRuntime(runtime, history)));
+  const registry = createRuntimeRegistry(history === false ? runtimes : runtimes.map(runtime => recordRuntime(runtime, history)));
+  return memory ? Object.assign(registry, {
+    memory: createCubeMemory(memory, () => history === false ? undefined : history ?? defaultHistory()),
+  }) : registry;
 }
 
 export function upstreamVersions(): { oar: string; orca: string; syncedAt: string; packages: Record<string, string> } {
