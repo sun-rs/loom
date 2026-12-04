@@ -132,3 +132,15 @@ Claude runtime 119 项、agy runtime 118 项、cube 9 项测试通过。两套 r
 | 跨进程 Esc | `claude3/run-short-stable` 实写 Esc 后 92 ms 回到 idle，转录只有输入行。`claude2/run-3` 有独立的原生中断行。两份录制在 integration `4a3e891c` 重放分别为 verifying 和 aborted。修复按 Orca 标题确认窗口关联同轮实写 Esc 与更新后的 idle。原宿主归档 aborted，Hist/State 回到 idle。随后出现的相反转录终稿触发冲突。 |
 
 离线用例覆盖连续提交、之前通过的折叠长粘贴、同 inputId 重投和宿主接回。生产胶水新增或改写 39 行，另适配 Orca 写循环与行规程探针。 [claude3 录制报告](</Users/sun/Code/exp-relay/cube-live/REPORT-CLAUDE3.md>) · [claude2 录制报告](</Users/sun/Code/exp-relay/cube-live/REPORT-CLAUDE.md>) · [脱敏转录夹具](../tui-runtime/fixtures/claude-2.1.331-cross-process-esc.json)
+
+### CUBE-CLAUDE-FIX-3 离线回放
+
+| 场景 | 基线与修复 |
+| --- | --- |
+| 信任确认后首条输入 | 从 `claude4/run-1` 与 `run-short` 提取时间、写入计数和折叠行数。假 TUI 根据录制模拟启动重绘和提前粘贴后草稿无法核对。两份在基线分别写满 4,282 B 与 203 B，均停在 `submit_preflight_failed`、Enter 0。修复沿用 Orca 的括号粘贴与输出静默判定，2.5 秒静默窗覆盖长录制约 2.1 秒时的终端活动，等待预算 5 秒。首条均正常结束。 |
+| 长粘贴背压 | 写端回放 `run-1` 的五段实际写入和 149 次 `EAGAIN`。验证括号帧逐字节一致，Enter 恰好一次。下一条可立即取得空 composer 票据。 |
+| 提交预检与清稿 | 延迟出现的草稿通过预检重试，仅一次 Enter。持续无法精确核对的草稿按 Orca 的清除键规则清理，回读确认后返回 `submit_preflight_failed_draft_cleared`，保留全写正文与零 Enter 回执。同 inputId 重投复用回执，后续新提示从空 composer 开始。清理仍受原票据、画面和人工租约约束，无法确认清除时保留可见的失败原因。 |
+
+录制包含 PTY 写入账和折叠提示，假 TUI 补建启动重绘和光标行为。验证全程使用离线夹具。静默与清除规则的适配在 owner 内完成，跨层接线和入口改动共 29 行。 [claude4 录制报告](</Users/sun/Code/exp-relay/cube-live/REPORT-CLAUDE4.md>) · [提取数据](../pty-holder-write/fixtures/claude4-startup.json) · [Orca 规则来源](../pty-holder-write/PROVENANCE.md)
+
+`./scripts/upstream-follow.sh --test-only` 通过 1,056 项，零失败、跳过或取消。Cube 边界门禁 3 项通过。外置 Cube、Orch 调用方按包名用 TypeScript 5.9.3、NodeNext、`strict`、`allowJs=false`、`skipLibCheck=false` 编译，均无诊断。

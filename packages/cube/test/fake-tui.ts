@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { execSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import startupRecordings from '../../pty-holder-write/fixtures/claude4-startup.json' with { type: 'json' }
 
 const profile = process.argv[2]
 const arg = (name: string) => process.argv[process.argv.indexOf(name) + 1]
@@ -16,8 +17,10 @@ const config = screenOnly ? null : JSON.parse(readFileSync(profile === 'agy'
   ? join(arg('--gemini-dir'), 'config', 'hooks.json') : arg('--settings'), 'utf8'))
 const hooks = profile === 'agy' ? config.cube : config?.hooks
 let trustDialog = screenOnly && process.argv.includes('--fake-trust-dialog')
+const startupFlag = process.argv.find(arg => arg.startsWith('--recorded-startup='))
+const startup = startupRecordings[startupFlag?.split('=')[1] as keyof typeof startupRecordings]
 if (screenOnly) assert.deepEqual(process.argv.slice(3), [
-  ...(trustDialog ? ['--fake-trust-dialog'] : []), '--session-id', nativeId
+  ...(trustDialog ? ['--fake-trust-dialog'] : []), ...(startupFlag ? [startupFlag] : []), '--session-id', nativeId
 ])
 let step = 0
 let rootId: string
@@ -25,6 +28,8 @@ let waitingBackend = false
 let working = false
 let omitInterruptRow = false
 let readerReady = true
+let starting = false
+let draftUnreadable = false
 function hook(name: string, facts: Record<string, unknown> = {}) {
   if (!hooks) return
   const row = hooks[name][0]
@@ -86,6 +91,9 @@ function paint(): void {
     return
   }
   const rows = draft.split('\n')
+  if (startup && 'foldedLines' in startup && rows.length === startup.foldedLines + 1) {
+    rows.splice(0, rows.length, `[Pasted text #1 +${startup.foldedLines} lines]`)
+  }
   const draftRows = rows.map((row, index) => (index === 0 ? prompt : '  ') + row)
   const body = [
     'fake composer · Enter count ' + enters,
@@ -96,10 +104,10 @@ function paint(): void {
     profile === 'agy' ? '? for shortcuts' : ''
   ]
   const cursorRow = 2 + rows.length
-  const cursorColumn = 3 + [...(rows.at(-1) ?? '')].length
+  const cursorColumn = draft.endsWith('altered draft!') ? 8 : 3 + [...(rows.at(-1) ?? '')].length
   const title = screenOnly ? `\x1b]0;${working ? '⠋' : '✳'} Claude Code\x07` : ''
   process.stdout.write(title + '\x1b[?2004h\x1b[H\x1b[2J' + body.join('\r\n') +
-    '\x1b[' + cursorRow + ';' + cursorColumn + 'H')
+    (draftUnreadable ? '\x1b[H' : '\x1b[' + cursorRow + ';' + cursorColumn + 'H'))
 }
 
 function receive(data: string): void {
@@ -109,7 +117,13 @@ function receive(data: string): void {
     if (pending.startsWith(startPaste)) {
       const end = pending.indexOf(endPaste, startPaste.length)
       if (end === -1) return
-      draft = pending.slice(startPaste.length, end)
+      draft += pending.slice(startPaste.length, end)
+      if (starting) draftUnreadable = true
+      if (draft.endsWith('delayed draft')) {
+        draftUnreadable = true
+        setTimeout(() => { draftUnreadable = false; paint() }, 350)
+      }
+      if (draft.endsWith('altered draft')) draft += '!'
       pending = pending.slice(end + endPaste.length)
       paint()
       continue
@@ -124,6 +138,9 @@ function receive(data: string): void {
       submit(text)
     } else if (key === '\x1b') {
       if (working) finish(true)
+    } else if (key === '\x15' || key === '\x0b') {
+      draft = ''
+      draftUnreadable = false
     } else {
       draft += key
     }
@@ -135,6 +152,13 @@ process.stdin.setEncoding('utf8')
 process.stdin.on('data', receive)
 process.stdin.setRawMode(true)
 if (trustDialog) process.once('SIGUSR2', () => {
+  if (startup) {
+    starting = true
+    setTimeout(() => { trustDialog = false; paint() }, startup.firstIdleMs)
+    const lastActivity = startup.terminalActivityMs.at(-1)!
+    for (const at of startup.terminalActivityMs) setTimeout(() => { starting = at !== lastActivity; paint() }, at)
+    return
+  }
   readerReady = false
   process.stdin.setRawMode(false)
   trustDialog = false

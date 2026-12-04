@@ -17,6 +17,7 @@ import { openChatSwitch } from '@loom/cube-switch';
 import { AppServerHost } from 'agent-codex-host';
 import { isTuiSession } from 'agent-tui-runtime';
 import { cubeRuntimes, upstreamVersions } from '../src/index.ts';
+import startupRecordings from '../../pty-holder-write/fixtures/claude4-startup.json' with { type: 'json' };
 
 const exec = promisify(execFile);
 const takeoverClient = fileURLToPath(new URL('./takeover-client.ts', import.meta.url));
@@ -216,6 +217,57 @@ for (const scenario of ['first short input', 'early cross-process Esc']) test(`C
   assert.equal(end.outcome.kind, 'aborted');
   const key = { runtime: runtime.id, nativeId: session.id };
   await until(() => state.get(key)?.lastTurnOutcome?.kind === 'aborted' && state.get(key)?.status === 'idle', 'Hist converges after Esc');
+});
+
+for (const run of ['run-1', 'run-short'] as const) test(`Claude claude4/${run} startup and staged draft recovery`, { timeout: 25000 }, async t => {
+  const { cwd, codex } = await setup(t);
+  const runtimeDir = await startHolder(t, cwd);
+  const runtime = cubeRuntimes({ codex, tui: () => ({
+    runtimeDir, agent: 'claude', executable: [process.execPath, fixture, 'claude', '--fake-trust-dialog', `--recorded-startup=${run}`],
+    claudeHome: join(cwd, 'claude'), hooks: false,
+  }) }).require('tui');
+  const session = await runtime.session(await available(runtime), { cwd });
+  assert.ok(isTuiSession(session));
+  t.after(() => session.dispose());
+  await until(() => session.nativeStatus().state === 'blocked', 'recorded trust prompt');
+  process.kill(session.nativeStatus().snapshot!.binding.pid, 'SIGUSR2');
+  await until(() => session.nativeStatus().state === 'idle', 'recorded first idle');
+
+  const recording = startupRecordings[run];
+  const bytes = recording.pasteWrites.reduce((sum, written) => sum + written);
+  const bodyBytes = bytes - 185;
+  const prefix = run === 'run-1' ? 'recorded line\n'.repeat(18) : '';
+  const firstText = prefix.padEnd(bodyBytes, 'x');
+  const first = await session.prompt(firstText);
+  assert.equal(first.kind, 'accepted', JSON.stringify(first.response.body));
+  assert.equal((await session.awaitTurnEnd(first.seq, promptInputId(first.request.body), 5000)).kind, 'ended');
+  if (run === 'run-1') return;
+
+  const delayed = await session.prompt('delayed draft');
+  assert.equal(delayed.kind, 'accepted', JSON.stringify(delayed.response.body));
+  assert.equal((await session.awaitTurnEnd(delayed.seq, promptInputId(delayed.request.body), 5000)).kind, 'ended');
+  const inputId = randomUUID();
+  const refused = await session.promptVerified('altered draft', { inputId });
+  assert.equal(refused.kind, 'rejected', JSON.stringify(refused));
+  assert.equal(refused.reason, 'submit_preflight_failed_draft_cleared');
+  const db = new DatabaseSync(join(runtimeDir, 'write-receipts.sqlite'), { readOnly: true });
+  t.after(() => db.close());
+  const writes = db.prepare('SELECT action_id, stage, outcome, written FROM write_receipt ORDER BY rowid');
+  const beforeRetry = writes.all();
+  assert.equal(beforeRetry.length, 6);
+  assert.equal(beforeRetry[0].written, bytes);
+  assert.deepEqual(beforeRetry.slice(-2).map(({ stage, outcome, written }) => [stage, outcome, written]),
+    [['paste', 'full', 198], ['submit', 'zero', 0]]);
+  const repeated = await session.promptVerified('altered draft', { inputId });
+  assert.equal(repeated.kind, 'rejected');
+  assert.deepEqual(writes.all(), beforeRetry);
+  const next = await session.prompt('clean draft');
+  assert.equal(next.kind, 'accepted', JSON.stringify(next.response.body));
+  assert.equal((await session.awaitTurnEnd(next.seq, promptInputId(next.request.body), 5000)).kind, 'ended');
+  const transcript = await readFile((await session.nativeSessionFile?.())!, 'utf8');
+  const inputs = transcript.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.type === 'user');
+  assert.deepEqual(inputs.map(row => row.message.content.replace(/^\[tui-oar:[^\n]+\]\n/, '')),
+    [firstText, 'delayed draft', 'clean draft']);
 });
 
 test('Claude without hooks completes, retries and interrupts across clients', { timeout: 25000 }, async t => {

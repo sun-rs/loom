@@ -29,13 +29,13 @@ export async function inspectDraft(
 ): Promise<DraftState> {
   const paste = pastedText === undefined ? null : preparePaste(pastedText)
   if (pastedText !== undefined && !paste) return 'unknown'
-  const deadline = performance.now() + 2_000 + getTerminalPasteIngestMs(process.platform, paste?.bytes.length ?? 0)
+  const startup = pastedText === undefined && isCurrent !== alwaysCurrent && expected.binding.profile === 'claude'
+  const deadline = performance.now() + (startup ? 5_000 : 2_000 + getTerminalPasteIngestMs(process.platform, paste?.bytes.length ?? 0))
   // Presentation can lag the write. Wait outside the input queue so human input and resize still run.
   while (isCurrent()) {
-    const draft = await owner.inspectDraft(actionId, expected, pastedText)
+    const draft = await owner.inspectDraft(actionId, expected, pastedText, startup)
     if (!isCurrent()) return 'unknown'
-    if (draft !== 'unknown' || performance.now() >= deadline ||
-        (pastedText === undefined && (isCurrent === alwaysCurrent || expected.binding.profile !== 'claude'))) return draft
+    if (draft !== 'unknown' || performance.now() >= deadline || (pastedText === undefined && !startup)) return draft
     await waitForAgentPromptDelay(25)
   }
   return 'unknown'
@@ -48,9 +48,9 @@ export async function paste(
 }
 
 export async function submit(
-  owner: OwnerInput, actionId: string, expected: PtySnapshot
+  owner: OwnerInput, actionId: string, expected: PtySnapshot, isCurrent?: () => boolean
 ): Promise<PtyEffect> {
-  return toEffect(await owner.submit(actionId, expected))
+  return toEffect(await owner.submit(actionId, expected, isCurrent))
 }
 
 export function releaseWrite(owner: OwnerInput, actionId: string): Promise<void> {
@@ -68,9 +68,9 @@ export function createWritePort(owner: OwnerInput): WritePort {
     inspectDraft: (actionId, expect, pastedText, isCurrent) =>
       inspectDraft(owner, actionId, expect, pastedText, isCurrent),
     paste: (actionId, expect, text, isCurrent) => paste(owner, actionId, expect, text, isCurrent),
-    submit: (actionId, expect) => submit(owner, actionId, expect),
+    submit: (actionId, expect, isCurrent) => submit(owner, actionId, expect, isCurrent),
     releaseWrite: (actionId) => releaseWrite(owner, actionId),
-    skipWrite: (actionId, stage, reason) => owner.skipWrite(actionId, stage, reason),
+    skipWrite: (actionId, stage, reason, isCurrent) => owner.skipWrite(actionId, stage, reason, isCurrent),
     lookupReceipt: (actionId) => owner.lookupReceipt(actionId)
   }
 }

@@ -158,10 +158,11 @@ export class OrcaPtyHost implements PtyHost {
   }
 
   async submit(expected: PtySnapshot): Promise<PtyEffect> {
-    if (!this.owner || !this.writeScope || !this.writeFenceIsCurrent(expected)) {
+    const scope = this.writeScope
+    if (!this.owner || !scope || !this.writeFenceIsCurrent(expected)) {
       return { kind: 'refused', reason: 'PTY write authority is unavailable' }
     }
-    return this.owner.submit(this.writeScope.actionId, expected)
+    return this.owner.submit(scope.actionId, expected, () => this.writeScope === scope && this.writeFenceIsCurrent(expected))
   }
 
   async releaseWrite(): Promise<void> {
@@ -194,7 +195,7 @@ export class OrcaPtyHost implements PtyHost {
         (pastedText) => this.inspectDraft(expect, pastedText),
         (prompt) => this.paste(expect, prompt),
         () => this.submit(expect),
-        (stage, reason) => owner.skipWrite(actionId, stage, reason),
+        (stage, reason) => owner.skipWrite(actionId, stage, reason, () => this.writeFenceIsCurrent(expect)),
         () => this.writeFenceIsCurrent(expect) ? null : 'submit_preflight_failed',
         text
       ))
