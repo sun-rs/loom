@@ -1,6 +1,6 @@
 # Cube v2（2026-12-04）
 
-L0–L3 的 Cube 是可独立使用的 agent CLI 库，提供 OAR 会话、Hist、State 和 v1 的 `inputId` 幂等。L4 的 Orch 是调用 Cube 的应用层，负责持久投递、任务卡、OA 提醒与事故报警，以及记忆。依赖从 Orch 指向 Cube。
+L0–L3 的 Cube 是可独立使用的 agent CLI 库，提供 OAR 会话、Hist、State 和 v1 的 `inputId` 幂等。L4 的 Orch 是调用 Cube 的应用层，用 Orca 本地编排内核管理 Run、Task、Dispatch 和邮箱，由 OA 投影任务卡、待办和事故，并提供记忆。依赖从 Orch 指向 Cube。
 
 ## Cube 公开 API
 
@@ -18,52 +18,50 @@ Cube 给应用层留的唯一挂钩是 `cube.onSession(history, listener)`。应
 
 ## Orch 能力
 
+`@loom/orch` 的 `createOrchestrator({ cube, history, delivery?, oa?, memory? })` 是组合入口。运行时和 Hist 写者与 Cube 共用。各能力按需启用。
+
 | 部件 | 内容与启用方式 |
 | --- | --- |
-| `@loom/orch-memory/cube` | 配置 `memory` 启用。宿主用 `bindingFor` 为当前打开段提供可信角色和项目，随后显式调用 `importHistory(key)` 导入有用户来源的已完成根轮。启动时用 `recall(binding)` 取短索引，按需 `get(binding, id)` 查正文，也可用 `write(binding, request)` 带证据显式写入。 |
-| `@loom/orch-delivery` | 配置 `delivery: { directory }` 启用，依赖 Hist。用 `send({ id, from, to, text })` 发送正文，也可用 `source: { openId, cursor }` 引用已定稿正文。按目标持久 FIFO 排队，同 ID 同内容幂等。`query` 可查受理、启动、完成、核实中或滞留等状态。人工处置用 `applyDisposition(id, { action, inputId, reason })`，支持取消或结案。 |
-| `@loom/orch-oa` | 配置 `oa: { directory, sender }` 启用 OA，依赖 Delivery 和 State。用 `add`、`done` 办理待办，用 `list`、`show`、`history` 查询。自动 SLA 覆盖排队、审批或提问、工作停滞、等待显式回复、投递失败或滞留。默认阈值分别为 10、5、20、15 分钟和失败即开单。 |
-| OA 事故 | 配置 `oa.incidents` 启用。根据原生退出、持续错误或阻塞、投递失败或滞留、OA 到期形成事故，区分送达与显式确认。默认路由按负责人、同伴、Super、用户逐级升级。用 `incidents.list()` 查看，`ack(id, by)` 确认并停止后续升级，`resolve(id, reason)` 结案。 |
-| OA 任务卡 | 配置 `oa.cards: {}` 启用。用 `cards.add` 建卡，Delivery 派发携带 `card`，交付用 `replyTo` 关联当前派发。卡从 `open` 进入 `active`，worker 最终结果完成回送后进入 `review`，返工重新派发后回到 `active`，用 `cards.close` 验收或废弃。默认验收 SLA 为 1 小时，遗忘 SLA 为 24 小时。 |
+| Orca 内核 | `delivery: { db }` 接收 SQLite 文件路径，返回 `core`、`sessions`、`coordinator` 和 `delivery`。通过 `core` 创建 Run 和带显式依赖的 Task，执行邮箱收取、问答、决策门和 worker 结算。业务事实与带稳定 `eventId` 的 outbox 同事务提交，`core.events.read(after)` 按水位读取。 |
+| 会话与 DAG | 宿主用 `sessions.resolveTarget(address)` 查当前打开段，以 `sessions.bind(target)` 准入并取得结算所需的调用身份。宿主在任务、门或会话证据变化后调用 `await coordinator.tick(runId)`。调度只使用当前已绑定、可写且经 Run 许可的会话，遵守依赖、待答门和在途上限。重启后按原库续接，宿主重新准入会话。 |
+| Cube 通道 | `core.insertMessage` 向 `run:<id>` 或 `dispatch:<id>` 写邮件。耐久队列使用 `deliver(..., { inputId, when: 'after_turn' })`，其它无头会话用 `prompt`，TUI 用 `promptVerified` 与 holder 的写入回执。受理、消费、开轮和完成分阶段写入 outbox。可能已经写入的尝试保留原预约并等 Hist 证据。 |
+| OA 待办和事故 | 配置 `oa: { directory, sender }`。OA 从 Orca outbox 补读阶段事件，从 Cube State 和 Hist 读取原生证据，持久化待办、事故和消费水位。通过 `oa.list/show/history` 查询，`oa.add/done` 办理。配置 `oa.incidents` 后，通知从 Orca 邮箱发出，按收件凭据开始确认计时。以 `incidents.ack(id, by, { tier, noticeId })` 确认当前档，或以 `resolve(id, reason)` 结案。 |
+| OA 任务卡 | 配置 `oa.cards: {}`。 `cards.add({ id, title, taskPath, owner, runId })` 创建关联 Task，也可给出既有 `taskId`。当前 Dispatch 受理时进入 `active`，成功结算时进入 `review`，负责人用 `cards.close(id, 'accepted' \| 'dropped', owner)` 结案。验收和遗忘的默认期限分别为 1 小时和 24 小时。列表每页最多 1 KiB。 |
+| 记忆 | `memory.bindingFor` 提供打开段的可信角色和项目。宿主调用 `importHistory(key)` 导入已完成的普通根轮和 Orca 邮件回合。新邮件回链保存 `taskId`（若关联 Task）、`messageId` 和原有 Hist 打开段、游标。旧回链格式仍可查询。通过 `recall/get/write` 召回、查阅或带证据写入。每条消息增加零次模型请求。 |
 
 ## 用法
-
-`memory`、`delivery`、`oa` 默认关闭。事故和任务卡各自默认关闭，启用 OA 后仍可分别选择。下面的 `directory` 是宿主准备的独立状态目录，`owner`、`worker` 和 `supervisor` 是含 `runtime` 和 `nativeId` 的 Cube 会话地址。
 
 ```ts
 import { join } from 'node:path';
 import { cubeRuntimes, openHist } from '@loom/cube';
-import { createOrchestrator } from '@loom/orch';
+import { createOrchestrator, dispatchSessionAddress } from '@loom/orch';
 
 const history = openHist(join(directory, 'hist.sqlite'));
 const cube = cubeRuntimes({ history });
 const orch = createOrchestrator({
   cube,
   history,
-  memory: { storageDir: directory, project: 'cube' },
-  delivery: { directory },
-  oa: {
-    directory,
-    sender: supervisor,
-    incidents: { peer: worker, super: supervisor },
-    cards: {},
-  },
+  delivery: { db: join(directory, 'orch.sqlite'), scheduling: { maxConcurrent: 2 } },
+  oa: { directory, sender: owner, cards: {} },
 });
 
-const { delivery, oa } = orch;
-const card = oa?.cards?.add({
-  id: 'CUBE-42', title: '核对交付', taskPath: 'tasks/CUBE-42.md', owner,
-});
-if (card) {
-  delivery?.send({ id: 'dispatch-42', card: card.id, from: owner, to: worker, text: '请执行任务卡' });
-}
+const { core, sessions, coordinator, oa } = orch;
+// 先建组合根，再由宿主打开负责人和 worker 的 Cube 会话。
+const target = sessions!.resolveTarget(worker);
+if (target.kind === 'live') sessions!.bind(target.target);
+
+const run = core!.createRun({ objective: '核对交付', coordinatorOrcaSessionId: dispatchSessionAddress(owner) });
+const inspect = core!.createTask({ runId: run.id, spec: '检查交付清单' });
+const review = core!.createTask({ runId: run.id, spec: '审核清单', deps: [inspect.id] });
+oa!.cards!.add({ id: 'CUBE-42', taskId: review.id, title: '核对交付', taskPath: 'tasks/CUBE-42.md', owner });
+await coordinator!.tick(run.id);
 ```
 
-宿主可以只配置所需模块。需要导入 Hist 时补上 `memory.bindingFor`，在完整根轮结束后调用导入。需要显式回复的投递可设 `expectsReply: true`，回复沿用 `replyTo`。worker 的待答提问会刷新卡活动时间，最终结果的完成回执触发验收。事故升级至用户时由宿主的 `incidents.notifyUser` 适配器发送，可返回已核实的送达时间。宿主退出时先释放已打开的 Session，再调用 `await orch.delivery?.close()` 关闭投递、OA 和其内部 State，最后由宿主关闭 Hist。
+`owner` 和 `worker` 是 `{ runtime, nativeId }` 地址。worker 交付可用 `core.insertMessage` 挂上 `senderDispatchId`，再用当前身份调用 `core.settleWorkerReport` 提交结果。依赖若需要人工批准，可另设决策门。宿主可配置 `delivery.scheduling` 的 Run 许可、创建 worker 与退出资源回收端口。正常停机时先等待调度调用结束，关闭 `orch.delivery` 和 Hist 观察，再释放宿主持有的会话。
 
 ## 测试与类型
 
-- `./scripts/upstream-follow.sh --test-only` 安装锁定依赖、构建 holder 和 Cube 声明，再验证 Orch 组合根和各包测试。Node.js v25.9.0 下通过 15 组共 926 项。依赖边界测试检查 Cube 各包的源码、上游复制件、包清单和 holder 的 `dist/service.js`。
+- `./scripts/upstream-follow.sh --test-only` 安装锁定依赖、构建 holder 和公开声明，再验证 Orch 组合根和各包测试。第三波在 Node v25.9.0 下通过 1008 项，另复验 84 项固定 Orca 原测。冒烟使用真实 SQLite、模拟 app-server 和本地假 TUI，验证重启前后的稳定写入与通知 ID。Cube 边界门禁检查源码、上游复制件、包清单和 holder 的 `dist/service.js`。
 - Cube 和 Orch 的 `npm run check:consumer` 分别用公开包名和严格 NodeNext 解析校验声明。外部项目以 `--strict --skipLibCheck false` 编译时，TypeScript 必须能找到 `@types/node`，供 Cube、Orch 和 OAR 声明解析 `NodeJS` 与 `Buffer`。复验使用 TypeScript 5.9.3 和 `@types/node@24.10.1`。若 tsconfig 限制了 `compilerOptions.types`，将 `node` 加入列表。
 - [独立调用方测试](packages/cube/test/standalone.test.ts) 只从 `@loom/cube` 导入，使用模拟 app-server 打开会话、发送 prompt 并查询 Hist。外部调用方可在独立目录将已构建的 Cube 包链接为唯一直接依赖，再运行该测试。移到仓库外时用 `CUBE_TEST_MOCK_SERVER` 指向 `packages/codex-hosted/test/mock-app-server.ts`。
 
@@ -72,8 +70,8 @@ if (card) {
 | 范围 | 仍需留意的边界 | 审计 |
 | --- | --- | --- |
 | 记忆 | 宿主负责可信绑定、导入时点和启动注入。当前 `cube-chat` 的普通 prompt 未标注用户来源，记忆导入会跳过这些轮次。跨打开段或归属不明的轮次也会跳过。缺消息阶段标记时取完成段最后一段根回复。扫描按逻辑会话进行，Hist 过保留期后回链可能无法展开。`importHistory` 计映射成功的轮数，实际写入以 `recall/get` 为准。多写者共享目录未经验证。 | [记忆审计](/Users/sun/Code/exp-relay/gates/CUBE-MEMORY-1-AUDIT.md) |
-| 投递 | 非持久队列目标仍忙时，人工处置解除队头阻塞，次封等运行时可写。跨帧定稿依赖连续 Hist，早段过保留期可能拒绝取文。底层 `dispose()` 抛错时，组合根仍释放 Hist 附着。历史复审首行因严格 NodeNext 调用方报 TS5097 判为 REJECT。v2 的公开声明已解决该诊断和 holder 的 TS7016。 | [投递复审](/Users/sun/Code/exp-relay/gates/CUBE-DELIVERY-1-REAUDIT.md) |
+| 投递与 DAG | 跨帧定稿依赖连续 Hist。写入不明时保留原邮件预约或派发，等明确证据或人工处理。只能以所记录打开段的原生退出证据回收 worker。 | [内核来源](packages/orch-core/PROVENANCE.md) |
 | 待办与 SLA | 原生 blocked 缺少请求标识时可暂停工作提醒，独立审批或提问单仍需要可归属的请求证据。测试以通知入队为准，忙碌或离线仍会推迟送达。大账本对账和历史匹配延迟未经测量。 | [提醒复审](/Users/sun/Code/exp-relay/gates/CUBE-REMINDERS-1-REAUDIT2.md) |
 | 事故 | 持续的原生 `error` 或 `blocked` 事故依赖托管 TUI（`runtime: 'tui'`）的原生状态证据。停机期间发生且恢复的短故障可能只留在 Hist。确认前已入队的通知仍可能到达。用户通知适配器需按意图 ID 去重，覆盖外部发送成功后、持久化回执前中断的窗口。 | [事故复审](/Users/sun/Code/exp-relay/gates/CUBE-INCIDENT-1-REAUDIT.md) |
-| 任务卡 | 验收依赖当前派发的 `replyTo` 链和回送负责人的 `completed` 回执。仅有受理时继续等待，由遗忘 SLA 督办。停用期间已消费的投递事件在重新启用后不会补投。来源表的许可简称省略了 Raft 的 Part I 附加条件和 Orbital 的 “or later”。 | [任务卡复审](/Users/sun/Code/exp-relay/gates/CUBE-CARDS-1-REAUDIT.md) |
+| 任务卡 | 结算和验收是两个动作。成功结算推进 DAG 并让卡进入验收，负责人确认后才闭卡。 | [OA](packages/orch-oa/REPORT.md) |
 | 验证范围 | 五份审计和本轮回归使用仓内受控 Session、模拟运行时、本地持久化及假时钟等夹具。真实供应商、终端与用户端送达、线上部署均未实测。 | 同上 |

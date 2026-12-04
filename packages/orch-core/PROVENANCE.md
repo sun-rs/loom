@@ -135,8 +135,8 @@ Orca 固定提交 [`665ee162a15a52f8238d81194b4689cdb9895ab6`](https://github.co
 
 | 本地文件 | 分类 | Orca 路径 | 说明 |
 | --- | --- | --- | --- |
-| `upstream/src/main/runtime/orchestration/coordinator/coordinator.ts` | 裁剪 | `src/main/runtime/orchestration/coordinator/coordinator.ts` | 保留显式任务调度、并发上限、单次创建和收敛，按 Run 认领并接宿主事件及退出回收端口 |
-| `upstream/src/main/runtime/orchestration/coordinator/coordinator-runtime-contract.ts` | 裁剪 | `src/main/runtime/orchestration/coordinator/coordinator-runtime-contract.ts` | 将终端宿主契约换为 Cube 会话候选、创建、输入受理、退出证据和回收端口 |
+| `upstream/src/main/runtime/orchestration/coordinator/coordinator.ts` | 裁剪 | `src/main/runtime/orchestration/coordinator/coordinator.ts` | 保留显式任务调度、并发上限、单次创建和收敛，按 Run 认领并接退出回收端口。只有待答门阻塞新派发，认领事务保存 OAR 输入 UUID |
+| `upstream/src/main/runtime/orchestration/coordinator/coordinator-runtime-contract.ts` | 裁剪 | `src/main/runtime/orchestration/coordinator/coordinator-runtime-contract.ts` | 将终端宿主契约换为 Cube 会话候选、创建、冻结输入 ID、受理、退出证据和回收端口 |
 | `upstream/src/main/runtime/orchestration/coordinator/coordinator-dag-convergence.ts` | 裁剪 | `src/main/runtime/orchestration/coordinator/coordinator-dag-convergence.ts` | 保留收敛判断，以 Run 范围读取状态计数 |
 | `upstream/src/main/runtime/orchestration/coordinator/dispatch/coordinator-task-dispatch.ts` | 裁剪 | `src/main/runtime/orchestration/coordinator/dispatch/coordinator-task-dispatch.ts` | 接真实会话实例和三态受理端口，保留决策结果上下文、认领和失败事实 |
 | `upstream/src/main/runtime/orchestration/db/tasks/task-status-queries.ts` | 裁剪 | `src/main/runtime/orchestration/db/tasks/task-status-queries.ts` | 保留聚合状态计数，按 Run 过滤 |

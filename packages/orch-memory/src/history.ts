@@ -3,7 +3,36 @@ import { initialSessionView, reduceSessionView, type SessionView } from '@botive
 import type { HistReader, SessionKey } from '@loom/cube-hist';
 
 export type HistoryOpen = SessionKey & { openId: string };
-export type HistoryBacklink = HistoryOpen & { cursor: number };
+export type HistoryBacklink = HistoryOpen & { cursor: number; taskId?: string; messageId?: string };
+
+export type MemoryOutbox = {
+  events: { read(after: number): {
+    sequence: number; type: string; status?: string; objectId: string; taskId?: string;
+    to?: Pick<HistoryOpen, 'runtime' | 'nativeId'>;
+    evidence?: { openId: string; cursor?: number; finalAnswer?: string };
+  }[] };
+  getMessageById(id: string): { body: string } | undefined;
+};
+
+export function readMailTurns(history: Pick<HistReader, 'read'>, key: HistoryOpen, core?: MemoryOutbox) {
+  const turns: ReturnType<typeof readHistoryTurns> = [];
+  if (!core) return turns;
+  for (let after = 0, page; (page = core.events.read(after)).length; after = page.at(-1)!.sequence) {
+    for (const { type, status, taskId, objectId: messageId, to, evidence } of page) {
+      if (type !== 'turn.completed' || status !== 'completed' ||
+          to?.runtime !== key.runtime || to.nativeId !== key.nativeId || evidence?.openId !== key.openId) continue;
+      const { cursor, finalAnswer } = evidence;
+      if (cursor === undefined || !finalAnswer?.trim()) continue;
+      const row = history.read({ key, from: cursor, to: cursor }).next().value;
+      const message = core.getMessageById(messageId);
+      if (row?.source !== 'oar-record' || row.key.openId !== key.openId || !message) continue;
+      const id = JSON.stringify({ ...key, cursor, taskId, messageId } satisfies HistoryBacklink);
+      turns.push({ turn: { id, status: 'completed', startedAt: row.at, endedAt: row.at, reply: finalAnswer,
+        prompts: [message.body], deliveryIds: [messageId] } });
+    }
+  }
+  return turns;
+}
 
 function completedTurn(view: SessionView, frame: Extract<RawEvent, { kind: 'frame' }>,
   phases: ReadonlyMap<string, string>, backlink: HistoryBacklink, endedAt: string) {

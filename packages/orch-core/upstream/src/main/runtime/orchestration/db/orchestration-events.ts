@@ -22,6 +22,7 @@ export type OrchEventInput = {
   to?: DispatchSessionAddress
   status?: string
   reason?: string
+  evidence?: { openId: string; cursor?: number; finalAnswer?: string }
 }
 export type OrchEvent = OrchEventInput & { sequence: number }
 

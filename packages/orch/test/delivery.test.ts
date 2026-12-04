@@ -6,8 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openHist } from '@loom/cube-hist';
 import { AppServerHost, cubeRuntimes } from '@loom/cube';
-import { dispatchSessionAddress, OrchestrationDb } from '@loom/orch-core';
-import { createOrchestrator } from '../src/index.ts';
+import { createOrchestrator, dispatchSessionAddress } from '@loom/orch';
 
 const host = (cwd: string) => new AppServerHost({ cwd, scope: 'lost-ack', codexHome: join(cwd, 'codex'), stateDir: cwd,
   command: fileURLToPath(new URL('../../codex-hosted/test/mock-app-server.ts', import.meta.url)),
@@ -17,18 +16,17 @@ test('opt-in delivery binds and unbinds the registry Session with shared Hist', 
   const codex = host(cwd);
   const history = openHist(join(cwd, 'hist.sqlite'));
   const cube = cubeRuntimes({ codex, history });
-  const db = new OrchestrationDb(join(cwd, 'orch.sqlite'));
+  const dbPath = join(cwd, 'orch.sqlite');
   const withoutHistory = { cube: cubeRuntimes({ history: false }), history: false } as const;
   assert.equal(createOrchestrator(withoutHistory).delivery, undefined);
-  assert.throws(() => createOrchestrator({ ...withoutHistory, delivery: { db } }), /requires history/);
-  const { delivery, oa } = createOrchestrator({ cube, history, delivery: { db }, oa: {
+  assert.throws(() => createOrchestrator({ ...withoutHistory, delivery: { db: dbPath } }), /requires history/);
+  const { core: db, delivery, oa } = createOrchestrator({ cube, history, delivery: { db: dbPath }, oa: {
     directory: cwd, sender: { runtime: 'fixture', nativeId: 'oa' }, repeatMs: [],
   } });
-  assert.ok(delivery && oa);
+  assert.ok(db && delivery && oa);
   t.after(async () => {
     await delivery.close();
     history.close();
-    db.close();
     await codex.recycle();
     rmSync(cwd, { recursive: true, force: true });
   });

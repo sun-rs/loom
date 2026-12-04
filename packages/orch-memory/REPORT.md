@@ -1,5 +1,7 @@
 Cube 已原样复用 Loom 记忆核心，接通可选的 Hist 导入、启动召回和显式写入，常规消息增加 0 次模型请求。
 
+第三波合流后，`importHistory(key)` 同时读取 Orca `turn.completed` 事件。它核对收件地址、原生打开段和位于 Hist 的完成凭据，再按原有角色规则提取最终答复中的事实。新链接在既有 `runtime/nativeId/openId/cursor` 基础上保存 `messageId` 和可用的 `taskId`，旧链接仍可查询。与其它 Hist 导入一样，使用本地提取和持久去重。
+
 ## 用法
 
 在 `createOrchestrator({ cube, history, memory })` 传入 `memory: { storageDir, project, evidenceRoot, bindingFor }` 即可启用。`storageDir` 使用绝对路径，每个目录由一个活动记忆实例写入。`bindingFor` 由宿主按 `{ runtime, nativeId, openId }` 返回已认证的角色和项目绑定。启动时调用 `orch.memory.recall(binding)`，取 `indexText` 作为短索引。通过 `orch.memory.get(binding, id)` 展开条目，通过 `orch.memory.write(binding, { requestId, entry })` 按 Loom 的角色权限显式写入。文件证据使用真实绝对目录 `evidenceRoot` 下的相对路径。

@@ -65,13 +65,14 @@ export class Coordinator {
           return dependency?.run_id === runId && dependency.status === 'completed'
         })) return
         const gates = this.db.listGates({ taskId: task.id })
-        if (gates.some((gate) => gate.status !== 'resolved')) return
+        if (gates.some((gate) => gate.status === 'pending')) return
         const [target] = listAvailableWorkers(this.db, this.runtime, runId)
         if (!target) return
+        const inputId = crypto.randomUUID()
         const { dispatch } = this.db.createStartingWorkerDispatch({
-          taskId: task.id, target, creator: { kind: 'system' }, maxDepth: 1, startOptions: {}
+          taskId: task.id, target, creator: { kind: 'system' }, maxDepth: 1, startOptions: { inputId }
         })
-        return { dispatch, task, target, gate: gates.at(-1) }
+        return { dispatch, task, target, inputId, gate: gates.findLast((gate) => gate.status === 'resolved') }
       })
       if (claimed) await dispatchTaskToWorker(this.db, this.runtime, claimed)
     }

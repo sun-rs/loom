@@ -2,10 +2,12 @@
 
 ```
 L4  Orch 应用层
-    packages/orch            组合投递、OA 与记忆，调用 Cube
-    packages/orch-delivery   持久投递与回执 → 任务卡状态
-    packages/orch-oa         任务卡、待办、阶段 SLA 提醒与事故报警
-    packages/orch-memory     记忆导入、查阅与启动召回
+    packages/orch            唯一组合入口，通过 Cube 公开接口挂载会话
+    packages/orch-core       Orca 本地 SQLite 内核：Run、Task、Dispatch、DAG、决策门、问答、邮箱与事务 outbox
+    packages/orch-session    Cube 会话名册、打开段准入与 worker 调度端口
+    packages/orch-delivery   无头与 TUI 写入通道、Hist 回执和最终答复取证
+    packages/orch-oa         Task/Dispatch 任务卡投影、待办、阶段 SLA 与事故确认
+    packages/orch-memory     Hist 与 Orca 邮件回链、提取、授权查阅与启动召回
 
 L3  Cube 的 OAR 注册表 cubeRuntimes()：OAR 内置 runtime + codex-hosted + tui
     packages/cube-hist       记录 Session 事件，提供历史查询及订阅
@@ -52,4 +54,8 @@ L3 packages/cube-state  从 cube-hist 的流（回放+实时尾随）在内存�
 
 `createOrchestrator({ cube, history, delivery?, oa?, memory? })` 接收已创建的 Cube 注册表和同一个 Hist 写者。Orch 通过 `cube.onSession(history, listener)` 获取已附着 Hist 的 Session、会话打开段和附着前游标，在会话释放时撤销绑定。
 
-Delivery 持久化投递队列，通过 OAR Session 送达并用 Hist 核对阶段回执。OA 消费投递事件与 State、Hist 证据，在自己的 SQLite 中保存任务卡、待办和事故。派发和完成回执推进任务卡，阶段 SLA 驱动提醒与报警，通知经 Delivery 送达。记忆独立读取 Hist 的已完成根轮，身份绑定和导入时点由应用提供。各能力按需启用。详见 [Cube v2](CUBE-V2.md)。
+编排状态保存在 `orch-core` 的 Orca SQLite 中。调度在 Run 内检查依赖、门和在途数量，从已绑定的 Cube 会话名册认领 worker。每次认领持久化与 OAR 相容的 `inputId`，邮件则由邮箱在发送前预约另一稳定输入 ID。投递适配器调用会话或 holder 一次，并按 Hist 确认受理、消费、开始与完成。确定零写时可以重排，可能已写时等证据，换代迟回执归回原尝试。
+
+Orca 的业务事务同时写 outbox。OA 分页续读并在一次 OA SQLite 提交中存储处理结果、去重记录与水位。待办和事故同时参考 Cube State 的原生证据，通知经当前 Orca 邮箱送达。任务卡在 Orca Task 上附加路径、备注、负责人和验收结果，阶段由当前 Dispatch 与 Task 结算投影。
+
+记忆沿用已完成根轮的 Hist 取证和原有角色规则。Orca 邮件由 `turn.completed` 关联 `taskId/messageId`，保留同一套打开段与游标回链。读取、提取与事件重放均在本地完成。详见 [Cube v2](CUBE-V2.md)。

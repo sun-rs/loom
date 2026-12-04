@@ -1,3 +1,7 @@
+## ORCH-W3-MERGE
+
+组合根与传输共用 Orca outbox。普通提醒没有事故 ID，收件跟踪直接略过事故查账。第一笔预约若在通道受理之前进入 `mail.stalled`，OA 把排队阶段接到该尝试并按故障开单，重放仍沿用同一通知 ID。
+
 ## ORCH-OA-REWIRE-1
 
 `createCubeReminders({ core, state, history, directory, sender, ...options })` 启动后按 OA SQLite 水位补读 Orca outbox。阶段投影、事件去重和水位同事务提交。实时唤醒覆盖进程内连接，重启时直接补读已提交事件。工作和投递待办在会话代次缺证时暂停，同代证据恢复后沿用原期限。

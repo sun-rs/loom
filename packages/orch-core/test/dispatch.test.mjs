@@ -55,7 +55,7 @@ test('claims a task, exchanges mailbox messages and settles in the same database
   const report = { taskId, dispatchId: dispatch.id, outcome: 'succeeded', result: reply.message.body, callerEvidence }
   assert.equal(db.settleWorkerReport(report).action, 'settled')
   assert.equal(db.getTask(taskId).result, 'Proceed')
-  const events = db.events.read()
+  const events = db.events.read().filter(event => event.type !== 'mail.queued')
   assert.deepEqual(events.map(event => event.type), [
     'dispatch.claimed', 'question.opened', 'question.answered', 'dispatch.settled'
   ])

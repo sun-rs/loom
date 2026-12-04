@@ -18,6 +18,7 @@
     "@loom/cube-state": "file:../cube-state",
     "@loom/orch-delivery": "file:../orch-delivery",
     "@loom/orch-memory": "file:../orch-memory",
-    "@loom/orch-oa": "file:../orch-oa"
+    "@loom/orch-oa": "file:../orch-oa",
+    "@loom/orch-session": "file:../orch-session"
   }
 }

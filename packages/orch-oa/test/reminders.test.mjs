@@ -161,6 +161,21 @@ test('invariant [idempotency] 同尝试的滞留、重放和结案收敛，新�
   assert.equal(incidents.list().find(row => row.id === second.id).state, 'resolved');
 });
 
+test('首次写入不明时，从尚未受理的排队阶段开启事故', async t => {
+  const f = fixture(t, { incidents: incidentOptions });
+  const reminders = f.open();
+  f.emit('mail.queued', 'missing-ack', { attemptId: undefined, openId: undefined });
+  await flush();
+  const stalled = f.emit('mail.stalled', 'missing-ack', { attemptId: 'first-write', reason: 'write_unconfirmed' });
+  f.core.transaction(() => f.core.events.append(stalled));
+  await flush();
+  const [incident] = reminders.incidents.list();
+  assert.equal(incident.kind, 'delivery-failed');
+  assert.equal(incident.evidence.reason, 'write_unconfirmed');
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
 test('只有匹配收件人的 Orca 收件凭据才启动确认时钟', async t => {
   const f = fixture(t, { incidents: { ...incidentOptions, notifyDeliveryAfter: 100 } });
   const reminders = f.open();

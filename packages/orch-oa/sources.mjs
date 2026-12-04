@@ -34,7 +34,7 @@ export function createSources({ store, core, sender, cards, coverage, ...timings
       if (type.startsWith('mail.') || receiptTypes.has(type)) {
         const old = watches.get(objectId);
         const incidentId = objectId.split(':')[2];
-        const notice = store.incidents.get(incidentId)?.notices.find(notice => notice.id === objectId);
+        const notice = incidentId && store.incidents.get(incidentId)?.notices.find(notice => notice.id === objectId);
         const receipt = receiptTypes.has(type) && to && openId && attemptId && Number.isSafeInteger(at) && notice && notice.recipient !== 'user' &&
           at >= notice.eligibleAt && at < notice.deliverBy && addressOf(to) === addressOf(notice.recipient) ? at : undefined;
         watches.save({ id: objectId, attemptId, openId, receipt: old?.receipt ?? receipt });
@@ -52,7 +52,8 @@ export function createSources({ store, core, sender, cards, coverage, ...timings
     const previous = watches.get(id);
     const dispatch = dispatchId && core.getDispatchContextById(dispatchId);
     if (domain === 'dispatch' && core.getDispatchContext(taskId)?.id !== dispatchId) return;
-    const begins = ['dispatch.claimed', 'mail.queued', 'mail.accepted'].includes(type);
+    const begins = ['dispatch.claimed', 'mail.queued', 'mail.accepted'].includes(type) ||
+      (type === 'mail.stalled' && previous?.type === 'mail-queue' && !previous.attemptId);
     const attempt = [dispatchId, attemptId, generation, openId];
     const attemptKey = JSON.stringify(attempt);
     if (previous?.attempt !== attemptKey && (previous && !begins || !store.mark(JSON.stringify([id, attemptKey])))) return;

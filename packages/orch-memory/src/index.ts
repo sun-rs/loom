@@ -1,6 +1,6 @@
 import type { HistReader } from '@loom/cube-hist';
 import { createMemory, type MemoryBinding } from '../index.mjs';
-import { readHistoryTurns, type HistoryOpen } from './history.ts';
+import { readHistoryTurns, readMailTurns, type HistoryOpen, type MemoryOutbox } from './history.ts';
 
 export type { MemoryBinding } from '../index.mjs';
 export type { HistoryBacklink, HistoryOpen } from './history.ts';
@@ -15,7 +15,7 @@ export type CubeMemoryOptions = {
 };
 
 export function createCubeMemory({ storageDir, project, evidenceRoot, report, bindingFor }: CubeMemoryOptions,
-  history: () => Pick<HistReader, 'read'> | undefined) {
+  history: () => Pick<HistReader, 'read'> | undefined, core?: MemoryOutbox) {
   const memory = createMemory({ storageDir, project, report, evidence: { root: evidenceRoot } });
   return {
     recall: (binding: MemoryBinding) => memory.recall(binding, { mode: 'startup' }),
@@ -27,7 +27,7 @@ export function createCubeMemory({ storageDir, project, evidenceRoot, report, bi
       if (!binding || binding.project !== project) return 0;
       const hist = history();
       if (!hist) return 0;
-      const turns = readHistoryTurns(hist, key);
+      const turns = [...readHistoryTurns(hist, key), ...readMailTurns(hist, key, core)];
       if (!turns.length) return 0;
       const addr = binding.sessionId;
       await memory.extract({ config: null, rows: [{ addr, sessionId: binding.sessionId, role: binding.role, project, binding }],

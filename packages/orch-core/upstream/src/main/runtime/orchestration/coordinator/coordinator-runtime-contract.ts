@@ -2,6 +2,7 @@ import type { DispatchSessionKey } from '../db/dispatch-context/dispatch-session
 import type { DecisionGateRow, DispatchContextRow, TaskRow } from '../db/orchestration-records'
 
 export type WorkerStart = Readonly<{
+  inputId: string
   dispatch: Readonly<DispatchContextRow>
   task: Readonly<TaskRow>
   target: Readonly<DispatchSessionKey>
@@ -14,7 +15,7 @@ export type CoordinatorRuntime = {
   permitsWorker(runId: string, target: Readonly<DispatchSessionKey>): boolean
   /** Optionally open a worker and admit its exact observation through the trusted roster. */
   createWorker?(runId: string): Promise<void>
-  /** Submit with dispatch.id as the operation ID; refusal requires proof of zero writes. */
+  /** Submit with the reserved inputId; refusal requires proof of zero writes. */
   startWorker(start: WorkerStart): Promise<'accepted' | 'refused' | 'unknown'>
   /** Return a reason only when State or Hist proves the recorded openId's process exited. */
   workerExitReason(dispatch: Readonly<DispatchContextRow>): Promise<string | undefined>
