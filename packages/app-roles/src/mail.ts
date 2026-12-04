@@ -5,6 +5,7 @@ type MailInput = { id: string; target: string; body: string; run?: string; proje
 type MailVerb = 'send' | 'ask' | 'reply';
 const denied = (): never => { throw new OrchestrationError('mail_scope', '当前角色或收件地址不属于获准的 Run 邮箱。'); };
 const levels = ['queued', 'accepted', 'consumed', 'turn completed'] as const;
+export const cardCheckPrefix = 'loom:card-check:';
 
 export function mailCommands(core: NonNullable<Orchestrator['core']>, oa: Orchestrator['oa'],
   roles: { who(evidence: unknown): RoleBinding | undefined; show(): RoleBinding[] }, signal: AbortSignal) {
@@ -17,6 +18,7 @@ export function mailCommands(core: NonNullable<Orchestrator['core']>, oa: Orches
     if (!id?.trim() || !target?.trim() || !body?.trim() || (input['wait-ms'] !== undefined &&
         (verb !== 'ask' || !Number.isInteger(timeout) || timeout < 1 || timeout > 2147483647)))
       throw new OrchestrationError('invalid-arguments', '需要消息 ID、目标和正文，等待时间须为有效的正整数毫秒数。');
+    if (id.startsWith(cardCheckPrefix)) throw new OrchestrationError('invalid-arguments', '消息 ID 使用了首检保留前缀。');
     const run = `run:${runId}`;
     const coordinator = (address: string) => core.getCoordinatedRun({ orcaSessionId: address, terminalHandle: null, paneKey: null }, runId);
     const ownedDispatch = (binding: RoleBinding) => {

@@ -206,7 +206,8 @@ test('runs the card CLI with a fake runtime and durable dispatches, checks, hand
       return { kind: 'rejected', code: 'busy', reason: 'zero write' };
     }
   } });
-  const worker = await app.roles.start({ id: 'builder', role: 'worker', runId: run.id }, () => app.open(agent));
+  const openWorker = () => app.roles.start({ id: 'builder', role: 'worker', runId: run.id }, () => app.open(agent));
+  let worker = await openWorker();
   const [first, replay] = await Promise.all([cli(leader, ...start('CARD')), cli(leader, ...start('CARD'))]);
   const current = first.dispatchId ?? replay.dispatchId;
   assert.ok(current);
@@ -223,8 +224,21 @@ test('runs the card CLI with a fake runtime and durable dispatches, checks, hand
 
   const receipt = 'DONE CARD\n验证通过\nLeftovers & deviations: none';
   const report = (id: string, dispatch: string, body: string) => ['report', id, '--dispatch', dispatch, '--receipt', body];
-  assert.ok((await cli(worker, ...report('CARD', current, receipt))).error);
+  const send = (id: string) => app.mail(worker)('send', { id, target: 'lead', body: '首检通过' });
+  await send(`${current}:card:check`);
+  const unchecked = await cli(leader, 'show', 'CARD');
+  assert.equal(unchecked.checked, false);
+  assert.match((await cli(worker, ...report('CARD', current, receipt))).error.message, /须通过首检/);
+  assert.deepEqual(await cli(leader, 'show', 'CARD'), unchecked);
+  await assert.rejects(send(`loom:card-check:${JSON.stringify([current, worker.key.openId])}`), { code: 'invalid-arguments' });
+  await app.shutdown();
+  app = boot();
+  leader = await openLeader();
+  worker = await openWorker();
+  assert.equal(app.core.getMessageById(`${current}:card:check`)?.type, 'status');
   assert.match((await cli(worker, 'check')).error.message, /BLOCKED/);
+  assert.match((await cli(worker, ...report('CARD', current, receipt))).error.message, /须通过首检/);
+  assert.deepEqual(await cli(leader, 'show', 'CARD'), unchecked);
   const blocked = 'BLOCKED CARD\n等待写入授权\nLeftovers & deviations: none';
   assert.equal((await cli(worker, ...report('CARD', current, blocked))).receipt, blocked);
   assert.equal(app.core.getTask('CARD')?.status, 'dispatched');
@@ -240,8 +254,10 @@ test('runs the card CLI with a fake runtime and durable dispatches, checks, hand
   assert.ok((await cli(worker, 'accept', 'CARD')).error);
   assert.ok((await cli(leader, 'accept', 'CARD')).error);
   assert.ok((await cli(worker, ...report('CARD', current, receipt + '\nextra'))).error);
-  assert.equal((await cli(worker, ...report('CARD', current, receipt))).state, 'review');
-  assert.equal((await cli(worker, ...report('CARD', current, receipt))).receipt, receipt);
+  const settled = await cli(worker, ...report('CARD', current, receipt));
+  assert.equal(settled.state, 'review');
+  assert.equal(settled.receipt, receipt);
+  assert.deepEqual(await cli(worker, ...report('CARD', current, receipt)), settled);
   assert.equal((await cli(leader, 'accept', 'CARD')).closeReason, 'accepted');
   assert.equal((await cli(leader, 'accept', 'CARD')).state, 'closed');
   const human = await runCli(['card', 'show', 'CARD'], { card: app.cards(leader) });
@@ -271,6 +287,7 @@ test('runs the card CLI with a fake runtime and durable dispatches, checks, hand
   leader = await openLeader();
   assert.deepEqual(await cli(leader, ...start('UNCERTAIN')), unknown);
   assert.equal((await cli(leader, 'show', 'CARD')).receipt, receipt);
+  assert.equal((await cli(leader, 'show', 'CARD')).checked, true);
   assert.equal((await cli(leader, 'show', 'CARD')).closeReason, 'accepted');
   assert.deepEqual(errors, []);
 });

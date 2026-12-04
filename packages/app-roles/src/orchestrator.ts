@@ -7,7 +7,7 @@ import { createCubeMemory, type CubeMemoryOptions } from '@loom/app-memory/cube'
 import { cubeRuntimes, isTuiSession, type CubeRegistry } from '@loom/cube';
 import { createOrchestrator, dispatchSessionAddress, type DispatchContextRow, type Orchestrator, type OrchestratorOptions } from '@loom/orch';
 import { roleCore } from '../lib/role-skill.mjs';
-import { mailCommands } from './mail.ts';
+import { cardCheckPrefix, mailCommands } from './mail.ts';
 
 export type { CubeMemoryOptions, HistoryBacklink, HistoryOpen, MemoryBinding } from '@loom/app-memory/cube';
 
@@ -67,6 +67,13 @@ type CardView = { id: string; runId: string; dispatchId?: string; taskPath: stri
 const cardSpec = '{"card":1,';
 const cardError = (message: string): never => { throw Object.assign(new Error(message), { name: 'CardCommandError' }); };
 const canonicalPaths = (paths: readonly string[]) => [...new Set(paths)].sort();
+
+function cardCheckMessage(dispatch: DispatchContextRow, checkout: Checkpoint) {
+  return { id: `${cardCheckPrefix}${JSON.stringify([dispatch.id, dispatch.process_incarnation])}`,
+    runId: dispatch.run_id, from: dispatch.assignee_handle, to: `run:${dispatch.run_id}`,
+    subject: `${dispatch.task_id} check`, body: JSON.stringify(checkout), senderDispatchId: dispatch.id, type: 'heartbeat' } as const;
+}
+
 export type LoomAppOptions = {
   project: string;
   cube?: CubeRegistry;
@@ -271,7 +278,16 @@ export function createLoomApp({ project, history, cube = cubeRuntimes({ history 
     const assigned = authorize(evidence, 'report', work);
     if ((actor.role === 'worker' || verb === 'check') && !assigned) cardError('卡或派发不属于当前 Worker 会话。');
     const checkout = task.spec.startsWith(cardSpec) ? JSON.parse(task.spec.split('\n', 1)[0]) as Checkpoint : undefined;
-    const record = (kind: string, body: string, type: 'heartbeat' | 'handoff' | 'status') => core.transaction(() => {
+    const hasCardCheck = () => {
+      const current = core.getDispatchContext(id);
+      if (!checkout || !current || current.id !== dispatchId || current.run_id !== runId) return false;
+      const expected = cardCheckMessage(current, checkout);
+      const message = core.getMessageById(expected.id);
+      return message?.type === expected.type && message.run_id === expected.runId && message.from_handle === expected.from &&
+        message.to_handle === expected.to && message.subject === expected.subject && message.body === expected.body &&
+        message.sender_dispatch_id === expected.senderDispatchId;
+    };
+    const record = (kind: string, body: string, type: 'handoff' | 'status') => core.transaction(() => {
       if (!authorize(evidence, 'report', work)) cardError('卡或派发已变更。');
       const messageId = `${dispatchId}:card:${kind}`;
       if (!core.getMessageById(messageId) && !['pending', 'dispatched'].includes(core.getDispatchContext(id)?.status ?? '')) cardError('派发已结束。');
@@ -287,7 +303,11 @@ export function createLoomApp({ project, history, cube = cubeRuntimes({ history 
             execFileSync('/usr/bin/git', ['rev-parse', '--show-toplevel', 'HEAD'], { cwd: actual.cwd, encoding: 'utf8',
               env: {}, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trimEnd() !== `${checkout.cwd}\n${checkout.base}`) throw new Error();
       } catch { cardError('首检未通过，请停工并提交 BLOCKED。'); }
-      record('check', JSON.stringify(checkout), 'heartbeat');
+      core.transaction(() => {
+        const current = core.getDispatchContext(id);
+        if (current?.status !== 'dispatched' || !authorize(evidence, 'report', work)) throw cardError('卡或派发已变更。');
+        core.insertMessage(cardCheckMessage(current, checkout));
+      });
     } else if (verb === 'report' || verb === 'handoff') {
       if (!assigned || !input.dispatch) cardError('需指定当前 Worker 的派发 ID。');
       const { wip, passed, pending, receipt } = input;
@@ -302,7 +322,7 @@ export function createLoomApp({ project, history, cube = cubeRuntimes({ history 
             !summary?.trim() || !/^Leftovers & deviations: \S.*$/.test(leftovers ?? '') || extra !== undefined) cardError('回执必须使用原卡三行格式。');
         core.transaction(() => {
           if (outcome === 'BLOCKED') return record('blocked', receipt!, 'status');
-          if (!core.getMessageById(`${dispatchId}:card:check`)) cardError('提交结果前须通过首检。');
+          if (!hasCardCheck()) cardError('提交结果前须通过首检。');
           record('result', receipt!, 'status');
           const result = core.settleWorkerReport({ taskId: id, dispatchId: input.dispatch!,
             callerEvidence: evidence, outcome: outcome === 'DONE' ? 'succeeded' : 'failed', result: receipt! });
@@ -316,7 +336,7 @@ export function createLoomApp({ project, history, cube = cubeRuntimes({ history 
     }
     const current = store.show(id)!;
     const dispatchStatus = dispatchId ? core.getDispatchContextById(dispatchId)?.status : undefined;
-    const checked = Boolean(dispatchId && core.getMessageById(`${dispatchId}:card:check`));
+    const checked = hasCardCheck();
     const handoff = dispatchId && core.getMessageById(`${dispatchId}:card:handoff`)?.body;
     const blocked = dispatchId && core.getMessageById(`${dispatchId}:card:blocked`)?.body;
     return { id, runId, dispatchId, taskPath: card.taskPath, state: dispatchStatus === 'pending' ? 'needs-verification' : current.state,
