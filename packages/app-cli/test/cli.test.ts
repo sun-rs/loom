@@ -40,6 +40,27 @@ test('section and roster alias pass explicit context and page selectors to the p
   assert.equal((await runCli(['status', '--limit', '1'], ports)).exitCode, 2);
 });
 
+test('UTF-8 budgets keep status counts, valid JSON, and an advancing detail page', async () => {
+  const ids = Array.from({ length: 30 }, (_, i) => `${i}${'中文😀"'.repeat(100)}`);
+  const group = { count: ids.length, ids };
+  const status = await runCli(['status', '--json'], { ...ports, status: () => ({ decisions: group, todos: group }) });
+  assert.ok(Buffer.byteLength(status.stdout) > 1024 && Buffer.byteLength(status.stdout) <= 4096);
+  for (const item of Object.values(JSON.parse(String(status.stdout))) as { count: number; ids: string[]; omitted: number }[]) {
+    assert.equal(item.ids.length + item.omitted, ids.length);
+    assert.ok(item.ids.every(id => ids.includes(id)));
+  }
+  const detail = { ...ports, todoList: () => ({ items: ids.map(id => ({ id, text: '说明🧪'.repeat(100) })) }) };
+  const jsonPage = await runCli(['todo', '--offset', '5', '--json'], detail);
+  const page = JSON.parse(String(jsonPage.stdout));
+  assert.ok(Buffer.byteLength(jsonPage.stdout) <= 4096);
+  assert.equal(page.nextOffset, String(5 + page.items.length));
+  for (const width of [1, 19, 80]) {
+    const { stdout } = await runCli(['todo'], detail, { stdout: { width, isTTY: true } });
+    assert.ok(Buffer.byteLength(stdout) <= 1024 && String(stdout).endsWith('…\n'));
+    assert.ok(String(stdout).split('\n').every(line => displayWidth(line) <= width));
+  }
+});
+
 test('todo reads in Chinese on narrow TTYs and in non-TTY output', async () => {
   for (const argv of [['todo'], ['todo', 'list'], ['todo', 'show', item.id]]) {
     const narrow = await runCli(argv, ports, { stdout: { isTTY: true, columns: 18 } });
